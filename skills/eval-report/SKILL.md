@@ -22,7 +22,7 @@ the eval tooling while running it are real and worth filing, and they do not
 belong here: the reader wants to know what their model scored and why, not what
 is wrong with the thing that measured it. File those against the harness. The
 one exception is anything that qualifies THIS run's number -- a truncated
-attempt, a contaminated one, an unestablished answer key -- which the "Eval
+attempt, a contaminated one, an unestablished golden -- which the "Eval
 failures" section exists for.
 
 **Do not audit the harness. You were asked to measure a model.** This is the
@@ -57,7 +57,7 @@ python3 skills/eval-loop/scripts/eval.py package --set <set-dir> --label <label>
 
 That builds a Malloy package over the run's own CSVs, registers it with no
 restart, and prints the two URLs below. It registers on the TRUTH server,
-because the package holds the answer key and the answerer must not reach it.
+because the package holds the golden and the answerer must not reach it.
 If the truth server is not running it says so and prints the `curl` to run
 once it is. A set with no truth server gets no registration: the only
 Publisher is the answerer's. Add a `[truth]` section and
@@ -72,7 +72,7 @@ It gives you two things to link:
 
 | Artifact | What it is | URL |
 |---|---|---|
-| The case matrix app | Every question, its verdict, which needed entities retrieval delivered, and a drawer per case holding the reference answer, the judge's reasoning, the re-executed rows and every query the answerer ran | `<publisher>/environments/<env>/packages/eval-<label>/` |
+| The case matrix app | Every question, its verdict, which needed entities retrieval delivered, and a drawer per case holding the golden, the judge's reasoning, the re-executed rows and every query the answerer ran | `<publisher>/environments/<env>/packages/eval-<label>/` |
 | `run_report.malloy` | The aggregate tables: pass rate, effort, cost, most-missed entities, the backlog | `<publisher>/<env>/eval-<label>/run_report` |
 
 **Those two URLs are in different path spaces, and guessing costs a 404.** The
@@ -145,7 +145,7 @@ it becomes a good one.
 ## The result
 
 <what search found: the "search found" line the run printed, as written>
-**N of M decided (P%).**   <-- or: **No pass rate.** See "Eval failures" below.
+**<the `score` line the run printed, as written: "R right of A asked; R of D decided (P%); neither: N near match, U unsure">**   <-- or: **No pass rate.** See "Eval failures" below.
 
 | qid | question | verdict |
 |---|---|---|
@@ -203,20 +203,24 @@ answer. So "The result" opens with what search found, before the pass rate,
 in the sentence the run prints on its `search found` line (and stores in
 `run.json` as `retrievalSplit`, from `score_retrieval.split_line`): "Search
 found everything the answer needed for 41 of 50 cases. Of those, 37 were
-answered right." Copy it; do not reword it. It splits the scored answers
-four ways, and each group has its own owner:
+answered right." Copy it; do not reword it. It splits the answers with a
+verdict six ways (`score_rules.search_group`), and each group has its own
+owner. Whether search found what an answer needed does not depend on its
+verdict, so a near match and an unsure answer are in the search totals too:
 
-| Search found everything the key names? | Answer | What it means |
+| Search found everything the golden names? | Answer | What it means |
 |---|---|---|
 | yes | right | nothing to fix |
 | yes | wrong | the answerer's construction or reading: the last part of the work |
-| no | right anyway | luck, or the key names more than the answer needs |
+| no | right anyway | luck, or the golden names more than the answer needs |
 | no | wrong | a retrieval or model documentation gap, the part the model owner can fix |
+| yes | neither right nor wrong | a person reads the answer beside the golden |
+| no | neither right nor wrong | maybe a documentation gap; a person reads the answer beside the golden |
 
-A case whose key names no entity is "not checkable" and is counted apart,
-never as found. Name the counts and the groups; never print a key's value,
-or which entities a key names, in the report: it covers holdout and test
-questions, whose keys the agent that edits the model never reads.
+A case whose golden names no entity is "not checkable" and is counted apart,
+never as found. Name the counts and the groups; never print a golden's value,
+or which entities a golden names, in the report: it covers holdout and test
+questions, whose goldens the agent that edits the model never reads.
 
 ### "What to do next" is a checklist, and most of it is derived
 
@@ -297,12 +301,12 @@ that these are NOT evidence about the model:
 |---|---|---|
 | Answerer ran out of turns | `reason: answerer_truncated`, and `run.json` `truncated` | answer them again in place with `eval.py run --set <set> --label <run> --rebuild --recover`; if one is cut off twice, raise `--max-turns` for the set |
 | Isolation breached | `reason: contaminated`, `contamination_reasons` on the attempt | harness config; the answerer held a tool it should not |
-| Harness or server failed | `reason: environment_failure: <what>` | fix the environment, re-run the arm |
-| Answer key not established | `reason: golden_provisional` / `_invalid` / `_ambiguous` / `_missing` | derive the key (`skill:eval-import`), or the golden side door |
+| Harness or server failed | `reason: environment_failure: <what>`, and `run.json` `failed` | fix the environment, then answer them again in place with `--rebuild --recover` |
+| Golden not established | `reason: golden_provisional` / `_invalid` / `_ambiguous` / `_missing` | derive the golden (`skill:eval-import`), or the golden side door |
 | Judge reply unreadable | `reason: judge_unparseable` | it already retried; read `artifacts/<qid>/judge.md` |
-| Judge doubted the key | `gold_status` `suspect` / `verified_wrong`, `run.json` `doubtedGoldens` | the golden side door in `skill:eval-loop`, NOT improve |
+| Judge doubted the golden | `judge_doubt` `suspect` / `verified_wrong`, `run.json` `doubtedGoldens` | the golden side door in `skill:eval-loop`, NOT improve |
 | Rubric quoted a stale figure | `verify_goldens.py` check 2 review items | repair the rubric against its own golden rows |
-| Arm stopped early | `run.json` `status: aborted` | four consecutive dead attempts; fix and re-run |
+| Arm stopped early | `run.json` `status: aborted` | four answers in a row failed, were cut off at the turn cap or found the server dead (`abortReason: four_strikes`), or the cost cap was reached (`max_cost`); fix and re-run |
 
 **If any of the first three occurred, there is no pass rate to quote.** The
 harness prints `INCOMPLETE` and withholds the percentage; the report does the
@@ -460,7 +464,7 @@ Two different things, kept apart.
 - **Findings** are what this run established, each with the evidence beside it.
   A finding with no artifact behind it is an opinion.
 - **Improvement ideas** are what somebody might do about them, tagged with who
-  owns each: the model, the answer key, the analysis skills, or the harness.
+  owns each: the model, the golden, the analysis skills, or the harness.
   An idea is a proposal, not a decision, and the report does not pretend a
   cluster has been triaged when it has not.
 

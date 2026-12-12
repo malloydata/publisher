@@ -32,9 +32,9 @@ given:
     python3 check_judge.py --set <set-dir> --repeat 3
 
 Two things it reports besides pass and fail. A fixture with no `goldenRevision`
-is not pinned to an answer key, so a golden repair changes what it asserts
+is not pinned to a golden, so a golden repair changes what it asserts
 without anyone noticing; one pinned to a revision the case has moved past is
-skipped rather than failed, because the judge did not regress, the key moved.
+skipped rather than failed, because the judge did not regress, the golden moved.
 And it counts fixtures by what they `protects`, against REQUIRED_CLASSES below:
 a file covering none of the classes a run's verdicts turn on is not yet a check
 on the judge, however many fixtures it holds.
@@ -55,9 +55,10 @@ sys.path.insert(0, str(HERE))
 
 import run_baseline as rb  # noqa: E402
 import ledger  # noqa: E402
+from boxes import measure_rules, score_rules  # noqa: E402
 
 DEFAULT_JUDGE = "sonnet"
-VERDICTS = ("match", "near_match", "no_match", "needs_human")
+VERDICTS = score_rules.JUDGE_VERDICTS
 
 
 # The judge decisions a run's verdicts actually turn on, and therefore the
@@ -65,9 +66,9 @@ VERDICTS = ("match", "near_match", "no_match", "needs_human")
 # Each is a `protects` value on a fixture. Drawn from where the ecommerce set's
 # own failures landed: both headline failures turned on a REQUIRED disclosure,
 # eight of its cases are refusals in one direction or the other, and
-# gold_status decides whether a case counts at all.
+# judge_doubt decides whether a case counts at all.
 REQUIRED_CLASSES = ("required_disclosure", "refusal_correct", "refusal_wrong",
-                    "gold_status", "near_match_boundary")
+                    "judge_doubt", "near_match_boundary")
 
 
 def read_jsonl(p: pathlib.Path) -> list[dict]:
@@ -108,11 +109,29 @@ def gate_exit(n_fixtures: int, rows: list[dict], fails: list[dict],
     return 0
 
 
+def first_vote(e: dict) -> str | None:
+    """The judge's own first vote on a score event, before the veto and
+    before votes were tallied: what one judgement in this check is compared
+    with. A run stored before `judge_votes` existed gives its judge's verdict."""
+    votes = [v for v in str(e.get("judge_votes") or "").split(",") if v and v != "None"]
+    if votes:
+        return votes[0]
+    return e.get("judge_verdict") or e.get("verdict")
+
+
+def default_cap(answers: int, repeat: int) -> float:
+    """The judge check's cost cap when none is given: Measure's (measure_rules.calls_cap)."""
+    return measure_rules.calls_cap(answers * repeat)
+
+
 def sample_answers(run: pathlib.Path, n: int) -> list[dict]:
     """Up to `n` of a run's answers that a judge scored, chosen by a hash of
     the run and the question, so the same run always gives the same sample.
-    Each is (qid, the recorded verdict and confidence, the attempt as
-    run_judge reads one)."""
+    Every judged answer can be sampled, the ones the judges were not sure of
+    included: they are the likeliest to split. Left out: an answer code
+    scored, or one the `mustNotUse` veto decided, since no judge decided
+    either. Each is (qid, the recorded first vote and confidence, the attempt
+    as run_judge reads one)."""
     import hashlib
     events = read_jsonl(run / "events.jsonl")
     queries: dict[str, list[str]] = collections.defaultdict(list)
@@ -122,8 +141,8 @@ def sample_answers(run: pathlib.Path, n: int) -> list[dict]:
     attempts = {e["qid"]: e for e in events if e.get("kind") == "attempt"}
     out = []
     for e in events:
-        if e.get("kind") != "score" or e.get("scorer") == "code" \
-                or e.get("verdict") not in ("match", "near_match", "no_match"):
+        if e.get("kind") != "score" or e.get("scorer") in ("code", "veto") \
+                or e.get("must_not_use_hits") or first_vote(e) not in VERDICTS:
             continue
         att = attempts.get(e["qid"])
         if not att:
@@ -132,7 +151,7 @@ def sample_answers(run: pathlib.Path, n: int) -> list[dict]:
         if not text:
             f = run / "artifacts" / e["qid"] / "answer.md"
             text = f.read_text() if f.exists() else ""
-        out.append({"qid": e["qid"], "recorded": e["verdict"],
+        out.append({"qid": e["qid"], "recorded": first_vote(e),
                     "confidence": e.get("confidence"),
                     "attempt": {"answer_text": text or "",
                                 "final_query": att.get("final_query") or "",
@@ -146,12 +165,17 @@ def sample_answers(run: pathlib.Path, n: int) -> list[dict]:
 def judge_sample(a: argparse.Namespace) -> int:
     """`--from-run`: judge a sample of a run's answers again, `--repeat`
     times each, and count how often a verdict changed. A verdict the judge
-    gave above `run_baseline.LOW_CONFIDENCE` that changes is the number that
+    gave above `score_rules.LOW_CONFIDENCE` that changes is the number that
     says whether the judge's confidence can be trusted: the rejudge rule only
     re-checks unsure verdicts and changed ones.
 
+    Like is compared with like: each new judgement is one raw vote (no veto,
+    no second votes), and it is compared with the run's first raw vote, by
+    outcome (pass, fail or neither, score_rules.outcome). A match against a
+    near match is a change; a near match against "judges not sure" is not.
+
     The report holds verdicts and counts only, never the judge's reasons, which
-    quote the key.
+    quote the golden.
 
     The judge is the run's own (its `judgeModel`) unless --judge-model names
     another: a check of a different judge says nothing about this run's
@@ -177,9 +201,15 @@ def judge_sample(a: argparse.Namespace) -> int:
     # code-scored answer costs nothing.
     cost = 0.0
     want = {x.strip() for x in a.only.split(",")} if a.only else None
-    for s in sample_answers(run, a.sample):
-        c = cases.get(s["qid"])
-        if not c or (want is not None and s["qid"] not in want):
+    todo = [s for s in sample_answers(run, a.sample)
+            if cases.get(s["qid"]) and (want is None or s["qid"] in want)]
+    cap = a.max_cost_usd if a.max_cost_usd is not None else default_cap(len(todo), a.repeat)
+    not_judged: list[str] = []
+    for s in todo:
+        c = cases[s["qid"]]
+        # The cap stops new answers from being judged; one started finishes its repeats.
+        if cost >= cap:
+            not_judged.append(s["qid"])
             continue
         got = []
         for _ in range(a.repeat):
@@ -187,17 +217,20 @@ def judge_sample(a: argparse.Namespace) -> int:
             (art / s["qid"]).mkdir(parents=True, exist_ok=True)
             try:
                 v = rb.run_judge(c, s["attempt"], a, art, "", model_src, bool(model_src))
-                got.append(v.get("verdict"))
+                # The raw vote: before the confidence floor turned it into needs_human.
+                got.append(v.get("judge_votes") or v.get("verdict"))
                 cost += float(v.get("judge_cost_usd") or 0)
             finally:
                 shutil.rmtree(art, ignore_errors=True)
-        sure = isinstance(s["confidence"], int) and s["confidence"] > rb.LOW_CONFIDENCE
+        sure = isinstance(s["confidence"], int) and s["confidence"] > score_rules.LOW_CONFIDENCE
         judged = [g for g in got if g in VERDICTS]
         rows.append({"qid": s["qid"], "recorded": s["recorded"],
                      "confidence": s["confidence"], "sure": sure, "got": got,
                      "errors": len(got) - len(judged),
-                     "changed": any(g != s["recorded"] for g in judged),
-                     "stable": len(set(judged)) <= 1})
+                     "changed": any(score_rules.outcome(g) != score_rules.outcome(s["recorded"])
+                                    for g in judged),
+                     # The repeats landed on different outcomes.
+                     "mixed": score_rules.mixed(judged)})
         print(f"  {'changed' if rows[-1]['changed'] else 'same   '} {s['qid']:34s} "
               f"recorded {s['recorded']} (confidence {s['confidence']}) "
               f"got {'/'.join(str(g) for g in got)}  (judge spend so far ${cost:.2f})")
@@ -210,8 +243,9 @@ def judge_sample(a: argparse.Namespace) -> int:
               "sure": len(sure_rows),
               "sureChanged": sum(1 for r in sure_rows if r["changed"]),
               "changed": sum(1 for r in rows_judged if r["changed"]),
-              "unstable": sum(1 for r in rows_judged if not r["stable"]),
-              "costUsd": round(cost, 4),
+              # Stored as `unstable` (the judge_check table's column): the mixed ones.
+              "unstable": sum(1 for r in rows_judged if r["mixed"]),
+              "costUsd": round(cost, 4), "maxCostUsd": cap, "notJudged": not_judged,
               "rows": rows}
     print(f"\n{report['sampled']} answers judged {a.repeat} times: "
           f"{report['sureChanged']} of {report['sure']} verdicts the judge was sure of "
@@ -220,6 +254,11 @@ def judge_sample(a: argparse.Namespace) -> int:
           + f" Judge spend ${cost:.2f}.")
     if a.out:
         a.out.write_text(json.dumps(report, indent=2))
+    if not_judged:
+        print(f"\nstopped at the cost cap: the judge has cost ${cost:.2f}, at or over --max-cost-usd {cap:g}, "
+              f"so {len(not_judged)} answer(s) were not judged again: {', '.join(not_judged)}. Fix: R judge-check "
+              f"--again with a larger --max-cost-usd", file=sys.stderr)
+        return 1
     if not rows_judged:
         print(f"\nnothing was judged: {len(rows)} answer(s) sampled from {run.name}, "
               f"{errors} judgement(s) failed. A check of zero answers is no check. Fix: name a "
@@ -265,6 +304,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="with --from-run: how many answers to judge again (R judge-check "
                          "passes every answer)")
     ap.add_argument("--out", type=pathlib.Path, default=None)
+    ap.add_argument("--max-cost-usd", type=float, default=None,
+                    help="with --from-run: stop judging new answers once the judge has cost this much, "
+                         "name the ones not judged and exit 1 (default: measure_rules.calls_cap over "
+                         "the answers times --repeat)")
     a = ap.parse_args(argv)
     # The default depends on the mode, so it is applied only when --repeat was
     # not given. This turned an explicit `--repeat 1` into 3 under --from-run,
@@ -352,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
             unresolved.append((f, "qid is no longer in cases.jsonl"))
             continue
         # A fixture is a human verdict about a prediction judged against ONE
-        # answer key. Repair the key and the verdict may be right about a
+        # golden. Repair the golden and the verdict may be right about a
         # question nobody is asking any more, so the fixture has to say which
         # revision it was settled against. Unpinned is reported and still run;
         # pinned-and-stale is skipped, because failing it would report the

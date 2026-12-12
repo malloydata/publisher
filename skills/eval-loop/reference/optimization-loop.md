@@ -87,7 +87,7 @@ record of every run, with export_run.py's builders, so every number has the rows
 behind it. In `optimization.malloy`:
 
 ```
-runs.run ──< answers (run_id, qid) >── questions.qid       the eval set and its keys
+runs.run ──< answers (run_id, qid) >── questions.qid       the eval set and its goldens
               ├──< tool_calls   (run_id|qid)                each search and query, in order
               ├──< issues       (run_id|qid)                diagnosed causes, with an owner
               └─── answer_texts (run_id|qid)                answer, judge write-up, transcript (cut)
@@ -112,7 +112,7 @@ addressed by the URL hash so a tab or a drill-down can be linked:
    link; and "what the optimizer did", counted (`work_done -> totals`).
 2. Quality: score by run (dev and holdout apart) -> a run's questions -> one
    answer: the agent's tool calls in order, its answer and final query, the
-   judge's reasons, the key and how it was verified, and the diagnosed cause.
+   judge's reasons, the golden and how it was verified, and the diagnosed cause.
 3. Questions: how the eval set was made and its holdout; eval set against
    workload, by source and measure; each question across every run.
 4. Speed and cost: every replay measured, with time and money saved against the
@@ -172,12 +172,12 @@ runs a day (`workload -> heaviest`, `by_source`); and builds per version with
 the bytes they scanned (`builds -> by_version`).
 
 The production quality number comes from judging a sample, because a
-production turn has no answer key:
+production turn has no golden:
 
 ```bash
 python3 eval.py ingest --set <set> --turns turns.jsonl --queries queries.jsonl --versions versions.jsonl
 python3 eval.py judge-sample pick --set <set> --label prod-20261125    # draw unjudged question groups as a set
-# a standalone question the set already keys takes that verified key;
+# a standalone question the set already keys takes that verified golden;
 # derive the rest (skill:eval-import), copy each group's key to its other turns,
 # then judge the logged answers:
 python3 eval.py judge-sample share-keys --set <set> --label prod-20261125
@@ -195,7 +195,7 @@ What `pick` draws, and what `collect` records:
   judged against it, because the same question can be answered right one day
   and wrong the next. `collect` shares the group's other turns out among the
   judged ones, each carrying that verdict (`sampled_because: carried`,
-  `judged_turn`). A demo prompt asked 45 times costs one key and three judge
+  `judged_turn`). A demo prompt asked 45 times costs one golden and three judge
   calls, and weighs 45 in the rate.
 - **User signals first.** A group whose next message corrected the answer
   (`correction`) or asked it again (`asked_again`) is drawn before the rest.
@@ -203,9 +203,9 @@ What `pick` draws, and what `collect` records:
 - **Earlier messages.** Each case carries up to three earlier user messages
   of its session, with a short excerpt of each answer, never their tool calls.
   The judge records which the question needs (`depends_on`).
-- **Retrieval.** Where the key lists `expectedEntities`, `collect` records the
+- **Retrieval.** Where the golden lists `expectedEntities`, `collect` records the
   recall of what `get_context` returned (`retrieval_recall`).
-- **Key kind.** `key_kind` is the key's kind, so the history model can report
+- **Key kind.** `key_kind` is the golden's kind, so the history model can report
   coverage (the share it can answer) and correct refusals (`unanswerable`).
 
 Each verdict records its `basis`. `answer`: the log held the prose the person
@@ -250,12 +250,14 @@ A version holds only questions judging keyed, one per question group:
 
 The workload is every production query that succeeded, counted.
 
-Improve mode stops after `--max-rejected` edits in a row are not accepted
-(default 3), and writes the pull request body beside the routine record
+Improve mode decides each edit as `R decide` does (`keep-rule.md`), and stops
+by the loop's stop rules (`../scripts/boxes/loop_rules.py`): after
+`--max-rejected` edits in a row are dropped (an undecided edit is not a
+drop), at `--max-cost-usd`, or at `--max-edits`. It writes the pull request body beside the routine record
 (`<workdir>/routines/<label>.pr.md`): the production failures the edit closes
 with how often each was asked, the edit, before and after on the targets and the
-controls, the run ids, and what a person must settle (unverified keys,
-undecided verdicts, doubted keys, failures diagnosed as the eval's own).
+controls, the run ids, and what a person must settle (unverified goldens,
+undecided verdicts, doubted goldens, failures diagnosed as the eval's own).
 
 **Measuring speed before a change.** Three things make a "before" number wrong
 on a warehouse like BigQuery, and the speed side guards against each:
@@ -395,7 +397,7 @@ environment first (your host's own skill or CLI covers getting one); it is
 sent as a bearer token and never printed. On dev, a status rollup made four of five queries about ten times
 faster with every answer unchanged. A query no table answers stays live, and a
 live hosted query moved up to 27% between two replays of an unchanged package,
-more than the default 20% band: measure the band with two replays of the
+more than the default band (`latency-concepts.md`): measure the band with two replays of the
 baseline before reading "slower" on a live query.
 
 **Keeping the history in a managed database.** A managed database takes a
@@ -413,8 +415,8 @@ table from the database, cast to the local model's types, and the same app. On
 a host, load each CSV into a database and publish the package in the same
 environment as the served package (your host's own skill or CLI covers this
 step), and let only modelers read it, since the tables hold verdicts,
-production answers and the answer key (`sharing-runs.md`, "The store holds the
-answer key").
+production answers and the golden (`sharing-runs.md`, "The store holds the
+golden").
 
 **What the tables saved** is in `reference/cost-model.md` too.
 
@@ -486,7 +488,7 @@ shows a bias the ranges hide.
 - **Never land your own change.** The loop proposes; a person lands it.
 - **A number without its noise is not a result.** Measure the noise (a run
   against itself) before claiming a change beat it.
-- **Keep the answer key away from the thing measured.** A metric the
+- **Keep the golden away from the thing measured.** A metric the
   optimizer can read the answer to measures nothing.
 - **Every assumption is written down and open to question**: prices,
   estimates, which items count.

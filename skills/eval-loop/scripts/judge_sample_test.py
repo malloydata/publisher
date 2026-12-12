@@ -117,9 +117,10 @@ class Collect(unittest.TestCase):
         ev = [{"kind": "attempt", "qid": "p-a", "answer_text": "Top is X.", "final_query": "run: q"},
               {"kind": "attempt", "qid": "p-b", "answer_text": "", "final_query": "run: q"},
               {"kind": "score", "qid": "p-a", "verdict": "match"},
-              {"kind": "score", "qid": "p-b", "verdict": "no_match"},
-              {"kind": "issue", "qids": ["p-b"], "primary_code": "MISSING", "component": "model-definition",
-               "owner": "model"}]
+              {"kind": "score", "qid": "p-b", "verdict": "no_match"}]
+        (run / "findings.jsonl").write_text(json.dumps(
+            {"kind": "issue", "qids": ["p-b"], "primary_code": "MISSING", "component": "model-definition",
+             "owner": "model"}) + "\n")
         (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         cases = [{"qid": "p-a", "source": "a", "sourceFields": {"group": "g1", "members": ["a", "a2", "a3"]}},
                  {"qid": "p-b", "source": "b", "sourceFields": {"signal": "correction"},
@@ -184,7 +185,7 @@ class Main(unittest.TestCase):
             js.main(["pick", "--set", str(root / "set"), "--label", "prod-01"])
         judging = root / "w" / "judging" / "prod-01"
         cases = [json.loads(l) for l in (judging / "cases.jsonl").read_text().splitlines()]
-        # Same question twice: one group, both turns judged, the key derived on one.
+        # Same question twice: one group, both turns judged, the golden derived on one.
         self.assertEqual(len(cases), 2)
         self.assertEqual({c["sourceFields"]["group"] for c in cases}, {cases[0]["sourceFields"]["group"]})
         self.assertEqual(sorted(c["sourceFields"]["keyHere"] for c in cases), [False, True])

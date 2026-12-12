@@ -1,8 +1,8 @@
-<!-- How to audit a key you doubt, before you change it. Read it when you are about to repair more than one golden, or a key someone else authored. The repair steps themselves are in golden-side-door.md. -->
+<!-- How to audit a golden you doubt, before you change it. Read it when you are about to repair more than one golden, or a golden someone else authored. The repair steps themselves are in golden-side-door.md. -->
 
-# Auditing an answer key
+# Auditing a golden
 
-`golden-side-door.md` says what to do once you know a key is wrong. This says
+`golden-side-door.md` says what to do once you know a golden is wrong. This says
 how to know. Read it before a sweep, and before touching a set you did not
 author.
 
@@ -18,13 +18,13 @@ One claim carries the whole procedure:
 
 ## Never change the question
 
-The question is what a human asked. It is the stimulus. Only the key is
+The question is what a human asked. It is the stimulus. Only the golden is
 arguable.
 
 In the audit above, four questions asking for "the frequency distribution" were
 edited to "the **reach** frequency distribution", because the model documented
 one default and the answerer kept using the other. On three of the four,
-nothing else changed: the key was untouched. The edit deleted the thing those
+nothing else changed: the golden was untouched. The edit deleted the thing those
 cases existed to test, which was whether the documented default gets followed,
 and handed the model a pass.
 
@@ -88,7 +88,7 @@ For each case you are considering repairing. Do not skip to step 5.
    exists for this.
 5. **Only now classify, then decide.**
 
-## Four ways a key goes wrong
+## Four ways a golden goes wrong
 
 Different check, different fix. Picking the wrong class produces a repair that
 sounds plausible and fixes nothing.
@@ -132,7 +132,7 @@ judged, and delete a clause that restates another in different words. A judge
 reads a restatement as an extra requirement.
 
 `golden-side-door.md` has the two classes that are about timing rather than
-wording: a rubric that quotes a model since fixed, and a key written for a
+wording: a rubric that quotes a model since fixed, and a golden written for a
 model that does not define the concept yet.
 
 ## Before you relax a clause
@@ -158,18 +158,18 @@ All four of the wrong causes above were reconstructed from rubric text.
 ## Rule out the other owners first
 
 `skill:eval-diagnose` owns the vocabulary: `dataset`, `model`, `agent-skill`,
-`retrieval`. A bad key is `dataset`, and in one audit the same set of failures
+`retrieval`. A bad golden is `dataset`, and in one audit the same set of failures
 spread across all of them. Two of the confusions are worth naming here.
 
 A clause can require knowledge no semantic model could carry. One required
 explaining that a metric depends on a setting chosen when the report was
 created: true, useful, and not a property of any model. That is `agent-skill`,
-in the host's own skill layer, not a defective key and not a model gap.
+in the host's own skill layer, not a defective golden and not a model gap.
 
 A harness defect is not an owner, it invalidates the arm. If the judge could
 not re-execute, or the index served a different build, or the answerer was
 granted fewer tools than production, then every verdict in that arm is suspect.
-Fix the harness and re-score before touching any key. Step 1 is where this
+Fix the harness and re-score before touching any golden. Step 1 is where this
 usually surfaces.
 
 ## Record the measurement, not the reasoning
@@ -183,7 +183,7 @@ both have burned an audit.
   history. Hiding it leaves the next reader unable to tell a considered
   decision from an oversight.
 - **An audit that changes nothing is still an audit.** Where your finding
-  disagrees with the key and the key is right, record the rejection. On one run
+  disagrees with the golden and the golden is right, record the rejection. On one run
   three findings were struck that way, one of them claiming a model recipe
   produced over 100%. It was run. It produced exactly 100.00%.
 - **Keep one definition of each fact.** The reason lives on the case, once.
@@ -197,12 +197,12 @@ both have burned an audit.
 - Keep the file exactly as it arrived beside the converted one, in
   `evals/<set>/as-received/`. `skill:eval-import` step 1.
 - Verify every question and every clause byte for byte **at conversion time,
-  before any repair**, so a later disagreement is about the key and not about
+  before any repair**, so a later disagreement is about the golden and not about
   the transcription. `skill:eval-import` is that conversion.
 - Report the honest headline: **N of M keys changed**, and which.
 - Send the disagreements back with the original text quoted, grouped by kind,
   and separate the settled defects from the open questions. Some of what looks
-  like a defective key is the author asserting a behavior the system does not
+  like a defective golden is the author asserting a behavior the system does not
   deliver yet, and then the fix is the system.
 
 ## Checklist

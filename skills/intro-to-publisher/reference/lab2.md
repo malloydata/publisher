@@ -65,7 +65,7 @@ they do. Never send the person to the file.
   1988-89, behind a dashboard of ten charts. The app walks through one slow query and the change
   that made it fast. Publisher stored some results as tables and answered later queries from them.
 - The same list as 7b. The same rules: answer from the page. When the person asks about the
-  change, quote the key lines of `examples/feederwatch-evals/latency/slow-to-fast.diff` in the
+  change, quote the golden lines of `examples/feederwatch-evals/latency/slow-to-fast.diff` in the
   chat, with one sentence on what they do.
 
 Never run `fetch.sh --all` or load the slow and fast packages unless the person asks.

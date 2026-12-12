@@ -28,7 +28,7 @@ WHAT IT PRODUCES
                      the header comment says to; the script will not guess
                      semantics, because guessed semantics are exactly what a
                      truth package exists to exclude.
-                     A key that composes two tables (the top N by one
+                     A golden that composes two tables (the top N by one
                      measure, then another measure over those rows) is written
                      as a raw per-key rollup declared in truth.malloy --
                      `source: t_x_by_key is t_x -> { group_by: key; aggregate:
@@ -343,7 +343,7 @@ def skipped_notes(skipped: list[tuple[str, str, str]],
                 + "".join(f"- `{conn}`, {where}: {why}.\n" for conn, where, why in skipped))
     if parsed:
         out += ("\n## JSON columns to add\n\nThe model parses these JSON (or JSON-in-STRING) "
-                "columns. The truth server refuses JSON functions in an ad-hoc query, so a key that "
+                "columns. The truth server refuses JSON functions in an ad-hoc query, so a golden that "
                 "needs one fails until the truth model has a dimension for that path. Add them "
                 "before deriving keys:\n\n"
                 + "".join(f"- `{col}` with `{fn}`" + (f" at `{path}`" if path else "") + f" ({where})\n"
@@ -423,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
         "//   - raw-column dimensions for anything nested (a VARIANT column, a JSON",
         "//     path) that a golden query will need to group by",
         "//   - a raw per-key rollup (`source: t_x_by_key is t_x -> { group_by: key;",
-        "//     aggregate: ... }`) wherever a key composes two tables, joined from an",
+        "//     aggregate: ... }`) wherever a golden composes two tables, joined from an",
         "//     `extend` in the canonical query: the server refuses an inline join",
         "// Keep column names in the warehouse's own case so a golden query reads as",
         "// a warehouse query, not as a model query.",
@@ -465,7 +465,7 @@ def main(argv: list[str] | None = None) -> int:
         lines += [f"//   {conn}: {where}" for conn, where, _ in skipped]
     if parsed:
         lines.append("// JSON COLUMNS the model parses: the truth server refuses json_value! and the")
-        lines.append("// like in an ad-hoc query, so add a dimension per path a key needs, e.g.")
+        lines.append("// like in an ad-hoc query, so add a dimension per path a golden needs, e.g.")
         lines += [f"//   dimension: {col.split('.')[-1]}_{re.sub(r'[^A-Za-z0-9]+', '_', path or 'value').strip('_').lower()}"
                   f" is {fn}!({col}{', ' + repr(path) if path else ''})" for _, fn, col, path in parsed]
     a.out.mkdir(parents=True, exist_ok=True)

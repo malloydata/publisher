@@ -6,8 +6,10 @@ JSON object per line, with an optional `at` ISO timestamp. Case-scoped kinds
 run-level kinds do not. (An earlier draft of this document nested fields under
 a `payload` with a `caseId`; no writer ever did that, and 23 run directories
 exist in the flat shape, so the flat shape is the contract.) `kind` is one of:
-`attempt`, `tool_call`, `score`, `retrieval_score`, `issue`, `issue_status`,
-`candidate`, `acceptance_check`, `checkpoint`.
+`attempt`, `tool_call`, `score`, `retrieval_score`, `candidate`,
+`acceptance_check`, `checkpoint`. The three kinds Diagnose writes, `issue`,
+`issue_status` and `diagnoser`, have the same shape and live in the run's
+`findings.jsonl` instead (`ledger.read_findings`).
 
 ### `attempt`
 
@@ -86,11 +88,11 @@ The answer judge's verdict for one attempt (protocol in
 
 | Field | Type | Notes |
 |---|---|---|
-| `verdict` | string or null | `match` / `near_match` / `no_match` / `needs_human`; null when the attempt is not scorable. Only `match` and `no_match` are decisions; see below. |
-| `reason` | string | Why, from the judge; for a null verdict, why not scorable, and it is ALWAYS one of these: `not_submitted`, `answerer_truncated`, `no_answer_captured`, `contaminated`, `judge_unparseable`, `no_saved_verdict`, `judge_error: <text>`, or `golden_<status>` -- `golden_missing`, `golden_provisional`, `golden_invalid`, `golden_ambiguous`, `golden_verified_wrong`. A null verdict never arrives without one: a nulling that does not say which of these it was is indistinguishable from the field being dropped on the write path, and was read as exactly that from a real run. The `golden_*` reasons, `answerer_truncated` and `no_answer_captured` are decided before the judge is called, so neither an unestablished key, a cut-off attempt, nor an attempt whose source never recorded the prose costs a judge call. |
-| `confidence` | int or null | 1 to 10. Confidence of 5 or lower forces `needs_human` for a single vote; for several, when every vote of the majority is 5 or lower. Null when code scored it. |
-| `scorer` | string | `llm` (the judge) or `code`: `run_baseline.code_score` found every value of a `scalar` or `rows` key in the re-executed rows and in the answer, with no rubric (or the golden's `"scorer": "code"`), and no judge was called. Code only ever says `match`. |
-| `judge_votes` | string or null | Every judge vote in order, comma-joined (`no_match,match,match`). One vote unless the first was at confidence 7 or lower or differed from the previous run's verdict on the same key revision; then three, and `verdict` is the majority's (`needs_human` with no majority). Null when code scored it. |
+| `verdict` | string or null | `match` / `near_match` / `no_match` / `needs_human`; null when the attempt is not scorable. Which is a pass, a fail or neither, and which count toward a total, is `score_rules.outcome` and `score_rules.counts` (eval-loop scripts/boxes/score_rules.py). |
+| `reason` | string | Why, from the judge; for a null verdict, why not scorable, and it is ALWAYS one of these: `not_submitted`, `answerer_truncated`, `environment_failure: <error>`, `no_answer_captured`, `contaminated`, `judge_unparseable`, `no_saved_verdict`, `judge_error: <text>`, or `golden_<status>` -- `golden_missing`, `golden_provisional`, `golden_invalid`, `golden_ambiguous`, `golden_verified_wrong`. A null verdict never arrives without one: a nulling that does not say which of these it was is indistinguishable from the field being dropped on the write path, and was read as exactly that from a real run. The `golden_*` reasons, `answerer_truncated` and `no_answer_captured` are decided before the judge is called, so neither an unestablished key, a cut-off attempt, nor an attempt whose source never recorded the prose costs a judge call. |
+| `confidence` | int or null | 1 to 10. At or below `score_rules.UNSURE_CONFIDENCE` it forces `needs_human` for a single vote; for several, when every vote of the majority is. Null when code or the veto scored it. |
+| `scorer` | string | `llm` (the judge), `code`, or `veto`. `code`: `run_baseline.code_score` found every value of a `scalar` or `rows` key in the re-executed rows (by the one number comparison, `score_rules.states_value`) and in the answer at the precision the answer states, with no rubric (or the golden's `"scorer": "code"`), and no judge was called. Code only ever says `match`. `veto`: a `must_not_use_hits` hit decided `no_match` before any judge was asked. |
+| `judge_votes` | string or null | Every judge vote in order, comma-joined (`no_match,match,match`), each as the judge wrote it. How many and why: skill:eval-judge, "Confidence, and being asked again" (`score_rules.rejudge_reason`); `verdict` is the majority's (`needs_human` with no majority). Null when code or the veto scored it. |
 | `judge_agree` | bool or null | The votes agreed. Null for one vote. `false` is the judge's noise, reported apart from the answer's. |
 | `rejudge_reason` | string or null | Why the judge was asked again: `low_confidence` or `verdict_changed`. |
 | `column_pairing` | object or null | The judge's named gold-to-prediction column correspondence. |
@@ -98,22 +100,23 @@ The answer judge's verdict for one attempt (protocol in
 | `golden_revision` | int | From the case at score time. |
 | `contaminated` | bool or `"unknown"` | Copied from the attempt; true or unknown means `verdict: null`. |
 | `must_not_use_hits` | list or null | Entries of `golden.mustNotUse` a script found in the final query. A hit forces `verdict: no_match`. Decided by `check_must_not_use.py`, never by the judge: it is a question about query text. Only a BARE name vetoes; an entry with a connective (`X as ...`, `X through ...`) objects to a use of X rather than to X, and goes to the judge with the prose entries and a path's bare leaf. |
-| `judge_verdict` | string or null | What the judge said when a MECHANICAL override replaced it: a `must_not_use_hits` veto, or contamination voiding the verdict. Null otherwise, so the judge's own agreement rate stays measurable across both. When a case is vetoed AND contaminated this still holds the judge's read, not the veto's `no_match`. |
+| `judge_verdict` | string or null | What the judge said when contamination voided the verdict. Null otherwise, and null under a `must_not_use_hits` veto: since 2026-12-11 the veto decides before any judge is asked, so there is no judge's read to keep (an older run's vetoed rows hold one). |
 | `artifactPath` | string | The full judge output under `artifacts/`. |
-| `gold_status` | string | `verified` / `verified_benign` / `suspect` / `verified_wrong`, and never anything else: the case file's `golden.status` is a DIFFERENT vocabulary that shares only `verified` and `verified_wrong`, and only those two fall back into this field. A `provisional` / `invalid` / `ambiguous` key is reported through the verdict's `reason` (`golden_<status>`) instead, so nothing downstream has to match on two vocabularies in one field. **From the judge**, which scored against the golden as written and reports separately whether it believes it; falls back to the case's standing `golden.status` when the judge does not say, written onto the verdict itself so the run summary and the aggregates see it too. `verified_wrong` excludes the case from run aggregates -- from the judge OR from the case file; assigning the fallback into a copy of the verdict meant a key the set had marked wrong stayed in the aggregates unless the judge independently agreed. `suspect` and `verified_wrong` route to the golden side door as `dataset` issues, never to improve. |
-| `gold_note` | string or null | The judge's evidence for a non-`verified` status: the two values, or the model line against the rubric sentence. Null when `verified`. |
+| `judge_doubt` | string or null | The judge's word about the golden, and only that: `verified` / `verified_benign` / `suspect` / `verified_wrong` (`golden_rules.JUDGE_GOLDEN_DOUBTS`). Null when no judge read the answer (code or the veto scored it, or the verdict was refused before judging). A word outside the four is not stored here: it goes in `judge_doubt_unknown`, and the run prints it. `verified_wrong` takes the answer out of every total (`score_rules.counts`); `suspect` and `verified_wrong` route to the golden side door as `dataset` issues, never to improve. A row written before 2026-12-11 may hold the case's own `golden.status` here when the judge gave none. |
+| `golden_status` | string or null | The case's own `golden.status`, as the set states it (the Golden box's word). Written since 2026-12-11; before, it was copied into `judge_doubt` when the judge gave none. |
+| `judge_doubt_unknown` | string or null | A `judge_doubt` the judge wrote outside its four words, kept so it is reported rather than dropped. |
+| `judge_doubt_note` | string or null | The judge's evidence for a non-`verified` status: the two values, or the model line against the rubric sentence. Null when `verified`. |
 | `model_gap` | list or absent | Terms the answer depended on that the model does not define, or defines in competing versions (`skill:eval-judge` rule 15), a few words each, never a golden's value. `diagnose.py` writes one `UNDEFINED-TERM` issue per term, whatever the verdict. Absent when there is none. |
 
 A `golden_*` reason means the ANSWER KEY is not something a verdict can be
-issued against. A golden the set stamps `provisional`, `invalid` or `ambiguous`
-is refused, as is a case with no golden at all and one the set marks
-`verified_wrong`; a golden with NO `status` is unguarded rather than
-unscorable, because sets that predate the field would otherwise score zero of
-zero. A golden holding no value is not refused either: that is how a
+issued against: Golden's rule (`golden_rules.scorable` in `skill:eval-loop`) says
+which statuses are scored, and every other one is refused, as is a case with
+no golden at all. A golden with NO `status` reads as provisional, so it is
+refused too. A golden holding no value is not refused for that: that is how a
 `kind: unanswerable` case and a `kind: criteria` golden are written. This
 matters most for an imported set, because `skill:eval-import` stamps
 `provisional` on every golden it writes and enforces it -- so a set is
-unscorable by construction until its keys are re-derived, and `run_baseline`
+unscorable by construction until its goldens are re-derived, and `run_baseline`
 refuses to spend at all when every case in a set is in that state.
 
 `not_submitted` means the attempt produced NOTHING to judge: no answer text and
@@ -142,9 +145,17 @@ reasonably concluded the ledger was dropping the field -- it recovered nine
 "lost" verdicts by re-parsing the stored judge replies, every one of which had
 been voided on purpose.
 
-Both are HARNESS-owned, not model-owned, and a run containing either reports
-`status: incomplete` in `run.json` and **prints no pass rate**. `--recover`
-answers each such case once more, a truncated one at double the cap, and marks
+`environment_failure: <error>` means the environment failed under the answer:
+the answerer errored, or the server was not there (the MCP server did not
+connect, or a probe before the attempt found it down). It is never called
+`contaminated`, even when the attempt also lists the dead server among its
+`contamination_reasons`: the error is read first (`skill:eval-loop`'s
+`scripts/boxes/measure_rules.py`, `void_kind`).
+
+All three are HARNESS-owned, not model-owned, and a run containing any of them
+reports `status: incomplete` in `run.json` and **prints no pass rate**.
+`--recover` answers each such case once more, a truncated one at double the
+cap, and marks
 the new attempt `recovered_from` (why the first was voided, what it cost, the
 cap this one ran under). It is the only time an answerer is run twice: a voided
 attempt is not evidence about the model, so a second one is not picking the
@@ -192,13 +203,19 @@ Run-level metrics fall out by counting:
 |---|---|---|
 | `issue_id` | string | Stable across status events. |
 | `qids` | list | Affected cases. |
-| `primary_code` / `contributing_codes` | string / list | From `skill:eval-diagnose`, verbatim. An event written before the codes were renamed may carry a retired one: `COVERAGE` is now `MISSING`, `NO-DISAMBIG` is `AMBIGUOUS`, and `CONVENTION` is `RULE_UNWRITTEN`. Read those as the new name; nothing rewrites old events. |
+| `primary_code` / `contributing_codes` | string / list | From `skill:eval-diagnose`, verbatim. A run written before the codes were renamed is converted once with eval-loop's `convert_record.py`, which rewrites `COVERAGE` as `MISSING`, `NO-DISAMBIG` as `AMBIGUOUS` and `CONVENTION` as `RULE_UNWRITTEN`; nothing reads the old names. |
 | `component` | string | `dataset` / `agent-call` / `get_context/model` / `get_context/retrieval` / `construction` / `model-definition`. |
-| `owner` | string | `model` / `retrieval` / `agent-skill` / `dataset`. Environment failures stop the run; they are never diagnosed, so there is no environment owner. |
+| `owner` | string | One of eval-diagnose's owners (`OWNERS` in `eval-loop/scripts/boxes/diagnose_rules.py`, the one list). Environment failures stop the run; they are never diagnosed, so there is no environment owner. |
+| `subject` | string or absent | What the cause is about: a field, a term or a source. With the code and component it names the same finding in every run (`issue_key`). |
 | `severity` / `confidence` | string | |
 | `sufficiency` | string | `sufficient` / `insufficient` / `unknown`. |
 | `traceIds` | list | |
 | `diagnosis` | string | Written before any edit exists. |
+
+### `diagnoser`
+
+One per diagnosis pass: `model`, `manifest` (the skills it held, or null) and
+`cost_usd` (each per-case agent and the clustering call).
 
 ### `issue_status`
 

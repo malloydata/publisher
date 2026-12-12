@@ -30,13 +30,19 @@ model's repository owns (`--max-edits` of them), one agent makes one edit, the
 edit is re-asked twice as an experiment beside the main package, and the
 acceptance rules decide. When they need more tries, the reruns they name are
 run on both models, for at most two rounds, and the last check is --final.
-An accepted edit is left as a commit on the branch eval/<label> in the
-model's repository; a rejected or inconclusive one is taken off and
-recorded. Nothing is pushed or published (improve_mode.py).
+It decides each edit the way R decide does (boxes/decide_rules.py
+decide_quality): an edit a trigger asks a written reason for is left
+undecided, since nobody is there to write it. A kept edit is left as a
+commit on the branch eval/<label> in the model's repository; a dropped or
+undecided one is taken off and recorded. It stops trying edits as the loop's
+stop rules say (boxes/loop_rules.py): `--max-edits`, `--max-cost-usd`, and
+`--max-rejected` dropped in a row (an undecided edit is not a drop). Nothing
+is pushed or published (improve_mode.py).
 
 For speed, `--mode improve` tries a `#(rollup)` or a `#(materialize)` on the
 source that costs most, builds it as an experiment, replays twice, and keeps
-it only if both replays show the same rows and a faster total. `--queries
+it only if the latency keep rule (boxes/decide_rules.py latency_keep) keeps
+it on both replays. `--queries
 <file>` times a file of logged queries in place of the stored ones.
 
 `--max-cost-usd` bounds a quality routine's model spend: answering stops once
@@ -81,6 +87,7 @@ sys.path.insert(0, str(HERE))
 import ledger  # noqa: E402
 import rules  # noqa: E402
 from score_retrieval import split_line  # noqa: E402
+from boxes import decide_rules, loop_rules  # noqa: E402
 
 DONE, STEP_FAILED, CANNOT_START, NEEDS_A_LOOK, NO_NUMBER = 0, 1, 3, 4, 5
 KINDS = ("quality", "speed")
@@ -133,11 +140,13 @@ def quality_number(run: pathlib.Path, set_dir: pathlib.Path | None = None) -> di
             "retrieval": meta.get("retrievalSplit"),
             "truncated": meta.get("truncated") or [],
             "contaminated": meta.get("contaminated") or [],
+            # The third void (measure_rules.VOID_KINDS): the environment failed.
+            "failed": meta.get("failed") or [],
             "judgeErrors": meta.get("judgeErrors") or [],
             "recovered": meta.get("recovered") or [],
             "costUsd": {"answerer": meta.get("answererCostUsd"),
                         "judge": meta.get("judgeCostUsd"),
-                        "diagnose": meta.get("diagnoseCostUsd")},
+                        "diagnose": ledger.diagnoser(run).get("cost_usd")},
             **secondary(run, set_dir)}
 
 
@@ -147,7 +156,7 @@ def median(xs: list[float]) -> float | None:
 
 def secondary(run: pathlib.Path, set_dir: pathlib.Path | None) -> dict[str, Any]:
     """The numbers beside the pass rate. Coverage: the share of decided cases
-    the model can answer at all (the key is not `unanswerable`). Refusals: of
+    the model can answer at all (the golden is not `unanswerable`). Refusals: of
     the decided cases it cannot answer, how many the agent correctly refused.
     Effort: what a right answer took, at the median: tool calls, failed
     queries, turns and tokens. Fewer is better."""
@@ -162,7 +171,7 @@ def secondary(run: pathlib.Path, set_dir: pathlib.Path | None) -> dict[str, Any]
     decided_unans = [q for q in scores if q in unans]
     right = {q for q, v in scores.items() if passed(v)}
     att = [e for e in events if e.get("kind") == "attempt" and e.get("qid") in right]
-    # A question with no key yet, as a set written before launch starts: no
+    # A question with no golden yet, as a set written before launch starts: no
     # verdict, but whether the agent got to an answer through a query that ran
     # is already a measurement.
     bare = [q for q, c in cases.items() if not c.get("golden")]
@@ -196,25 +205,25 @@ def improve_said(imp: dict[str, Any]) -> str:
 
 def improve_blocked(imp: dict[str, Any] | None) -> bool:
     """An edit was tried and none reached the acceptance check: something
-    stopped it (the answer key's check, a doubted key, a leaked answer) that
+    stopped it (the golden's check, a doubted golden, a leaked answer) that
     a person has to settle, so the routine exits 4, not 0. An agent that
     looked and made no edit (`noEdit`) is a correct no-op, not a block. A
-    night whose every edit was inconclusive is blocked too: the check could
+    night whose every edit was undecided is blocked too: the check could
     not decide, and the same cause comes back every night until fixed."""
     stopped = [e for e in (imp or {}).get("edits") or [] if not e.get("noEdit")]
-    decided = [e for e in stopped if e.get("outcome") in ("accepted", "rejected")]
+    decided = [e for e in stopped if e.get("outcome") in ("kept", "dropped")]
     return bool(stopped and not decided)
 
 
 def improve_outcome(imp: dict[str, Any]) -> str:
     if not imp.get("edits"):
         return f"No edit was tried: {imp.get('capped') or imp.get('why')}"
-    n, tried = imp.get("accepted", 0), len(imp["edits"])
+    n, tried = imp.get("kept", 0), len(imp["edits"])
     if imp.get("branch") and n:
-        return (f"{n} of {tried} edit(s) accepted, on the branch {imp['branch']}. Nothing is "
+        return (f"{n} of {tried} edit(s) kept, on the branch {imp['branch']}. Nothing is "
                 f"pushed or published: open a pull request from it")
     if imp.get("measured"):
-        return (f"{imp['measured']} edit(s) measured and none accepted"
+        return (f"{imp['measured']} edit(s) measured and none kept"
                 + (f"; the attempt is recorded on the branch {imp['branch']}"
                    if imp.get("branch") else ""))
     # Nothing reached the acceptance check. Say why, for the first: it is
@@ -329,8 +338,8 @@ class Routine:
     def quality(self) -> tuple[int, str]:
         cap = (("--max-cost-usd", str(self.a.max_cost_usd))
                if self.a.max_cost_usd is not None else ())
-        # With no truth package, run's own key check would fall back to the
-        # server under test and refuse it as not isolated. The keys are scored
+        # With no truth package, run's own golden check would fall back to the
+        # server under test and refuse it as not isolated. The goldens are scored
         # as stored, and verify below records that they were not re-checked.
         unchecked = () if self.cfg.has_truth else ("--skip-golden-check",)
         for name, *args in (("check", "check", *self.s), ("verify", "verify", *self.s),
@@ -339,9 +348,9 @@ class Routine:
                              *cap, *unchecked)):
             code = self.do(name, *args)
             if name == "verify" and code == 3 and not self.cfg.has_truth:
-                # No truth package to re-derive the keys from, as on a machine
+                # No truth package to re-derive the goldens from, as on a machine
                 # that cannot serve one beside the model. The run still scores
-                # against the keys as stored; it says they were not re-checked.
+                # against the goldens as stored; it says they were not re-checked.
                 self.result["keysVerified"] = False
                 continue
             if code != 0 and name == "run" and read_json(
@@ -358,8 +367,8 @@ class Routine:
             # model failures, so it is not made.
             n = self.result["number"]
             return NO_NUMBER, (f"the run is {status}: {len(n['truncated'])} truncated, "
-                               f"{len(n['contaminated'])} contaminated, {len(n['judgeErrors'])} "
-                               f"the judge could not judge. No number is recorded")
+                               f"{len(n['contaminated'])} contaminated, {len(n['failed'])} failed, "
+                               f"{len(n['judgeErrors'])} the judge could not judge. No number is recorded")
         if not self.result["number"]["decided"]:
             # A pass rate of 0 of 0 is not a number: nothing is diagnosed or
             # shared.
@@ -391,8 +400,8 @@ class Routine:
         said += f"Pass rate: {n['passed']} of {n['decided']} decided cases passed"
         bare = n.get("unkeyed") or {}
         if bare.get("cases"):
-            said += (f"; {bare['cases']} question(s) have no answer key yet, and the agent "
-                     f"answered {bare['answered']} of them with a query that ran. Derive their keys "
+            said += (f"; {bare['cases']} question(s) have no golden yet, and the agent "
+                     f"answered {bare['answered']} of them with a query that ran. Derive their goldens "
                      f"(skill:eval-import) to score them")
         eff = n.get("effortToRight") or {}
         if eff.get("toolCalls") is not None:
@@ -402,8 +411,8 @@ class Routine:
                          f"questions correctly refused")
             said += ")"
         if self.result.get("keysVerified") is False:
-            said += (" (the answer keys were not re-derived: eval.toml has no [truth], "
-                     "so a key that drifted with the data would not be caught)")
+            said += (" (the goldens were not re-derived: eval.toml has no [truth], "
+                     "so a golden that drifted with the data would not be caught)")
         if "test" in n["bySplit"]:
             t = n["bySplit"]["test"]
             said += f" ({t['passed']} of {t['decided']} on the test split, the number to quote)"
@@ -424,7 +433,7 @@ class Routine:
                                   f"--label {self.label}")
         if improve_blocked(self.result.get("improve")):
             return NEEDS_A_LOOK, said
-        voided = n["truncated"] + n["contaminated"]
+        voided = n["truncated"] + n["contaminated"] + n["failed"]
         if voided:
             # Each was answered twice and is still voided. The number stands
             # over the rest; a person reads why these will not finish.
@@ -532,14 +541,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="quality: answer and score every case. speed: time the stored queries")
     ap.add_argument("--mode", choices=("run", "improve"), default="run",
                     help="run: report the number. improve: then try to close what the "
-                         "diagnosis found, and leave each accepted edit on a branch")
-    ap.add_argument("--max-edits", type=int, default=1,
+                         "diagnosis found, and leave each kept edit on a branch")
+    ap.add_argument("--max-edits", type=int, default=loop_rules.ROUTINE_MAX_EDITS,
                     help="improve mode: how many diagnosed clusters to try an edit for, "
                          "largest first. Each costs an improving agent and two runs of "
                          "the cases it aimed at")
-    ap.add_argument("--max-rejected", type=int, default=3,
+    ap.add_argument("--max-rejected", type=int, default=loop_rules.ROUTINE_MAX_DROPPED_IN_A_ROW,
                     help="improve mode: stop trying edits after this many in a row were "
-                         "not accepted, and say so. 0 means never stop for that")
+                         "dropped (an undecided edit is not a drop), and say so. 0 means "
+                         "never stop for that")
     ap.add_argument("--label", default=None,
                     help="default: <kind>-<UTC date and time, to the second>. A label "
                          "already used is refused")

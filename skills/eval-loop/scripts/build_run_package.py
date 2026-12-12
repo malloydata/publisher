@@ -46,7 +46,7 @@ import config  # noqa: E402
 import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 from score_retrieval import delivery, groups, score_case  # noqa: E402
-from flip_table import counts_toward_score, outcome  # noqa: E402  (same directory)
+from boxes.score_rules import counts, outcome  # noqa: E402  (Score's rules, one home)
 
 
 def read_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
@@ -91,7 +91,7 @@ def attempt_key(run_id: str, e: dict[str, Any]) -> str:
 
     attempts, scores and retrieval are one-to-one at (run, case, sample), but
     joining on the parts breaks the moment a case is sampled twice, and breaks
-    quietly -- as a fan-out that inflates every count. One key makes the grain
+    quietly -- as a fan-out that inflates every count. One golden makes the grain
     declarable as a primary key instead.
     """
     return f"{run_id}|{e.get('qid')}|{e.get('sample')}|{e.get('phase')}"
@@ -339,13 +339,13 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
         # event has neither: the schema gives it `qids` (a LIST of affected
         # cases) and keeps status in separate `issue_status` events whose
         # latest wins for an issue_id (both in ledger-schema-events.md).
-        # Copying the raw event left both columns blank, i.e. the backlog with
-        # no case linkage and no open/closed state.
+        # Both are in the run's findings.jsonl (ledger.read_findings).
+        findings = ledger.read_findings(rd)
         latest_status: dict[str, str] = {}
-        for e in events:
+        for e in findings:
             if e.get("kind") == "issue_status" and e.get("issue_id"):
                 latest_status[e["issue_id"]] = e.get("status")
-        for e in events:
+        for e in findings:
             if e.get("kind") != "issue":
                 continue
             row = {"run_id": run_id, **e,
@@ -390,7 +390,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
                            # the same function run_baseline.py uses before it
                            # prints one. Written as a column so the measures
                            # read the rule rather than restating it.
-                           "counts": counts_toward_score(s.get("gold_status")),
+                           "counts": counts(s),
                            **s})
 
             mine = tool_calls.get(kk, [])
@@ -536,7 +536,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
     write_csv(data / "scores.csv", scores, [
         "attempt_key", "run_id", "qid", "sample", "phase", "verdict", "outcome",
         "counts", "reason", "confidence",
-        "judge_version", "rubric_sha", "golden_revision", "gold_status",
+        "judge_version", "rubric_sha", "golden_revision", "judge_doubt",
         "contaminated", "judge_verdict", "must_not_use_hits", "artifactPath"])
     write_csv(data / "retrieval.csv", retr, [
         "attempt_key", "run_id", "qid", "sample", "phase", "coverage", "verdict", "failed",
@@ -597,7 +597,7 @@ def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
     """The registration command and both URLs, which are in different path spaces.
 
     Registered on the truth server when the set has one. The package holds the
-    answer key, and the truth server is the one the answerer has no route to.
+    golden, and the truth server is the one the answerer has no route to.
     With no truth server the only Publisher is the answerer's, so the command
     is printed only when asked for, and with the DELETE that must follow it.
     """
@@ -608,7 +608,7 @@ def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
     if not base and not on_model_server:
         return [f"# not registered: {cfg.file_hint} has no [truth] section, so the",
                 "# only Publisher is the model server, and this package holds the",
-                "# answer key. Registered there, the next run's answerer can read it.",
+                "# golden. Registered there, the next run's answerer can read it.",
                 "# Fix: add [truth] and start it with `eval.py serve truth`, then",
                 "# package again. Or pass --on-model-server for the command, and",
                 "# DELETE the package before the next run."]
@@ -616,7 +616,7 @@ def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
     if not base:
         base = run.get("publisher") or cfg.model_publisher()
         env = run.get("environment") or cfg.get("model", "environment") or "<env>"
-        note = ["# this is the MODEL server: the package holds the answer key,",
+        note = ["# this is the MODEL server: the package holds the golden,",
                 "# so delete it before the next run answers from this server"]
         tail = [f"curl -sS -X DELETE {base}/api/v0/environments/{env}/packages/{name}"]
     body = json.dumps({"name": name, "location": str(out.resolve())})
@@ -652,7 +652,8 @@ def register(base: str, env: str, out: pathlib.Path) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", action="append", required=True, type=pathlib.Path,
-                    help="run directory with events.jsonl; repeat for an A/B")
+                    help="run directory with events.jsonl; repeat for an A/B. eval.py package takes "
+                         "--label L instead, for <workdir>/runs/L")
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--out", type=pathlib.Path, default=None,
                     help="default: <workdir>/packages/eval-<run>, outside the "

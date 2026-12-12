@@ -8,10 +8,12 @@ case is target i of the request. This module scores that simpler case, and
 adds the three things a retrieval engine is tuned on that an answer run does
 not need:
 
-  recall       required answers that came back for their own target, over
-               required answers. A target with two required groups counts
-               twice. Exact ids only: the same name under another source, or a
-               name in a returned source's docs, is not the answer.
+  recall_exact required answers that came back for their own target under
+               their exact id, over required answers: the headline. A target
+               with two required groups counts twice.
+  recall       the same, credited by Score's one rule (score_rules.delivered):
+               the same kind and name under another source, or the name in a
+               returned source's docs, also counts. Shown beside the headline.
   precision    of the entities a target returned, the share that are required,
                in an any-of group, acceptable or the labelled closest field.
                Pooled over targets as one ratio (sum over sum), so a target
@@ -56,7 +58,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from score_retrieval import groups, target_hits
+from score_retrieval import delivery, groups, target_hits
 
 
 def outcome(index: int, target: dict[str, Any], call: dict[str, Any]) -> dict[str, Any]:
@@ -71,6 +73,8 @@ def outcome(index: int, target: dict[str, Any], call: dict[str, Any]) -> dict[st
     own = [e for e, _ in got]
     own_set = set(own)
     everything = set((call.get("rankedSummary") or {}).get("entityIds") or [])
+    docs = set((call.get("rankedSummary") or {}).get("docTokens") or [])
+    credited = sum(1 for g in req if any(delivery(e, own_set, docs) != "missing" for e in g))
     labelled = bool(req) or absent
     top = first_hit(got)
     members = {e for g in req for e in g}
@@ -84,6 +88,7 @@ def outcome(index: int, target: dict[str, Any], call: dict[str, Any]) -> dict[st
         "attribution": rule,
         "n_required": len(req),
         "n_found": sum(1 for g in req if own_set & set(g)),
+        "n_found_credited": credited,
         "n_found_anywhere": sum(1 for g in req if everything & set(g)),
         "found": [" | ".join(g) for g in req if own_set & set(g)],
         "missing": [" | ".join(g) for g in req if not own_set & set(g)],
@@ -99,7 +104,8 @@ def outcome(index: int, target: dict[str, Any], call: dict[str, Any]) -> dict[st
         "not_found_ok": (own_set <= ok) if absent else None,
         # The same two numbers `score_targets.py` reports per target, so a
         # replay row and an answer-run row read alike.
-        "recall": (sum(1 for g in req if own_set & set(g)) / len(req)) if req else None,
+        "recall_exact": (sum(1 for g in req if own_set & set(g)) / len(req)) if req else None,
+        "recall": (credited / len(req)) if req else None,
         "precision": (len(own_set & ok) / len(own)) if (labelled and own) else None,
     }
 
@@ -137,7 +143,8 @@ def pool(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "targets": len(rows),
         "labelled": len(lab),
         "required_answers": req,
-        "recall": share(sum(t["n_found"] for t in lab), req),
+        "recall_exact": share(sum(t["n_found"] for t in lab), req),
+        "recall": share(sum(t["n_found_credited"] for t in lab), req),
         "recall_anywhere": share(sum(t["n_found_anywhere"] for t in lab), req),
         "returned": back,
         "precision": share(sum(t["n_ok"] for t in lab), back),

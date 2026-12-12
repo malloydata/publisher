@@ -28,10 +28,14 @@ read most recently when it starts emitting.
   "severity": "high | medium | low",
   "confidence": "high | medium | low",
   "diagnosis": "the suspected entity, file, or root cause, in one or two sentences",
+  "subject": "what the cause is about, as the model names it: a field (`orders:net_revenue`), a term, or a source",
   "sharedWith": "a short phrase naming what other cases would share this cause"}
 
 `probes` must be non-empty: it is the record that you checked rather than
-assumed. `reasoning` precedes the codes because the codes must follow from it.
+assumed. A reply with none is read as `sufficiency: unknown`, whatever it
+says. `reasoning` precedes the codes because the codes must follow from it.
+A reply whose `owner`, `component` or `primary_code` is not one the skill
+defines, or whose code is a speed finding's, is not grouped.
 ```
 
 ## Per run, clustering (Step 5)
@@ -40,8 +44,9 @@ assumed. `reasoning` precedes the codes because the codes must follow from it.
 {"clusters": [
   {"cluster_id": "short-kebab-slug",
     "qids": ["every case in this cluster"],
-    "owner": "model | package-skill | retrieval | agent-skill | dataset",
+    "owner": "one its members hold: model | package-skill | retrieval | agent-skill | dataset",
     "component": "the shared component",
+    "subject": "what the cause is about: the field, term or source",
     "codes": ["the primary codes present"],
     "rootCause": "one or two sentences: the ONE thing explaining all of them",
     "evidence": "why these belong together, and what would prove it wrong",
@@ -51,7 +56,10 @@ assumed. `reasoning` precedes the codes because the codes must follow from it.
 
 Order clusters by the number of qids, descending. Every diagnosed case must
 appear in exactly one cluster; a case that shares a cause with nothing else is
-a cluster of one.
+a cluster of one. `diagnose.py` holds you to both: a case in two clusters is
+kept in the first, a case in none becomes a cluster of its own, and a
+cluster's owner that none of its members holds is replaced by the owner its
+members hold. Each change is printed.
 
 `cluster_id` names the DEFECT, never the remedy. An identifier is an
 interface: the moment it names a fix, the fix has been chosen by whoever wrote

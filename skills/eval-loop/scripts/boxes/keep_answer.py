@@ -1,0 +1,509 @@
+"""The answer run's keep rule: accept.py's rules, over tallies. Stdlib only.
+
+This is the body of `accept.check`, lifted here so the one rule has one
+copy. `accept.check` reads run folders, turns them into tallies and calls
+`keep`; Decide turns a pooled Comparison into the same tallies and calls it
+too (`from_comparison`). reference/keep-rule.md states the rule as one table.
+
+A tally is Compare's (boxes/compare_rules.py): (passes, fails, tries) for
+one question on one side, pooled over that side's runs. A try that is
+neither (a near match, or judges not sure) is not a pass and not a fail: it
+is in no rate and makes no regression. The numbers are Decide's
+(boxes/decide_rules.py).
+"""
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+from boxes import compare_rules as cr
+from boxes import decide_rules as dr
+
+# The keep rule's version. Bump it when a change can decide a recorded
+# candidate differently: R candidate --reopen allows a candidate decided by an
+# older version to be decided again. 2: a golden doubted only with the edit
+# counts as its loss and halts only when the decision hinges on it. 3: a
+# near match or an unsure judge is neither pass nor fail; a doubted golden the
+# decision hinges on leaves it undecided, not dropped; an edit that has
+# already lost is dropped without more runs.
+KEEP_RULE_VERSION = 3
+
+# A case is critical when its `tags` hold this: a loss on it makes the
+# conductor explain the edit.
+CRITICAL_TAG = "critical"
+
+# A set of one group (every question working, sizing-a-set.md) has no holdout
+# to check: the rule is skipped, and says so in plain words.
+NO_HOLDOUT = "No holdout: this set has one group, so this check is skipped"
+
+Tally = cr.Tally
+
+
+def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, Tally],
+         answered: list[str], targets: list[str] | None, *, candidates: int,
+         set_aside: Iterable[str] = (), doubted: Iterable[str] = (), doubted_base: Iterable[str] = (),
+         matched: dict[str, list[str]] | None = None, critical: Iterable[str] = (),
+         other_pins: Iterable[str] = (), extra_rules: dict[str, dict[str, Any]] | None = None,
+         final: bool = False, numbers: dict[str, int] | None = None) -> dict[str, Any]:
+    """accept.py's rules over tallies.
+
+    `split` is every case's split; `base` and `cand` each question's tally on
+    each side; `answered` the questions any candidate run scored;
+    `doubted` the questions whose golden the judge doubted on a candidate run,
+    `doubted_base` on a base run, and `matched` for each doubted question
+    the candidate runs that passed it. `other_pins` names the settings that
+    moved besides the model ("one change"); `extra_rules` are appended after
+    it ("rows held"). Returns accept.check's result without the run names."""
+    nb_ = {**dr.QUALITY_NUMBERS, **(numbers or {})}
+    min_attempts, one_target = nb_["min_attempts"], nb_["min_attempts_one_target"]
+    regression_fails, regression_attempts = nb_["regression_fails"], nb_["regression_attempts"]
+    held_out = {q for q, s in split.items() if s == "test"}
+    answered = sorted(q for q in answered if q not in held_out)
+    set_aside = set(set_aside)
+    matched = dict(matched or {})
+
+    def tally(side: dict[str, Tally], q: str) -> Tally:
+        return side.get(q, (0, 0, 0))
+
+    def not_passed(side: dict[str, Tally], q: str) -> int:
+        p, _, n = tally(side, q)
+        return n - p
+
+    named = targets is not None
+    if targets is None:
+        targets = [q for q in answered if not_passed(base, q) > 0]
+    set_aside_targets = sorted(q for q in targets if q in set_aside)
+    not_dev = sorted(q for q in targets if split.get(q) in ("holdout", "test"))
+    # Doubted goldens (reference/keep-rule.md). A doubt clears when a candidate
+    # run matched that golden: the golden was reachable, so the doubt is the
+    # model's ambiguity and the case counts by its results. A baseline match
+    # does not clear it: an edit can change what an entity means and leave
+    # the old golden behind. An uncleared doubt the judge also raised on a base
+    # run predates the edit, so no edit caused it: the question is held for
+    # repair, left out of every rule, and blocks only itself. An uncleared
+    # doubt raised only on the candidate counts as the worst case for the
+    # edit: a loss when it was lost, never rerun. When the edit is kept
+    # anyway, the question is held for repair. When the decision hinges on it
+    # (net would be 0 or less, or the holdout would drop), the result is
+    # undecided: the edit may have changed what the golden means, and a person
+    # repairs the golden first.
+    doubted_all = sorted(set(doubted))
+    in_base = set(doubted_base)
+    for q in doubted_all:
+        matched.setdefault(q, [])
+    held = sorted(q for q in doubted_all if not matched[q] and q in in_base)
+    # A question set aside (its golden changed since the baseline) compares with
+    # nothing, so its doubt neither halts nor holds the edit.
+    doubted_ = [q for q in doubted_all if not matched[q] and q not in in_base and q not in set_aside]
+    held_targets = sorted(q for q in targets if q in held)
+    targets = [q for q in dict.fromkeys(targets)
+               if q not in set_aside and q not in not_dev and q not in held]
+    rules: dict[str, dict[str, Any]] = {}
+    rules["twice"] = {"ok": candidates >= 2, "detail": f"{candidates} candidate run(s)"}
+
+    def rate_words(ts: list[Tally]) -> tuple[int, int, int]:
+        return sum(t[0] for t in ts), sum(t[0] + t[1] for t in ts), sum(cr.neither(t) for t in ts)
+
+    # Targets: each needs min_attempts tries on each side
+    # (min_attempts_one_target when it is the only one) before the check
+    # decides; until then it asks for reruns of the ones short of it. Their
+    # pooled pass rate is reported, and does not decide by itself: the score
+    # over every dev question does ("score rises", below).
+    need = one_target if len(targets) == 1 else min_attempts
+    short_base = [q for q in targets if tally(base, q)[2] < need]
+    short_cand = [q for q in targets if tally(cand, q)[2] < need]
+    pb, db, eb = rate_words([tally(base, q) for q in targets])
+    pc, dc, ec = rate_words([tally(cand, q) for q in targets])
+    rate_b = pb / db if db else None
+    rate_c = pc / dc if dc else None
+    solved = [q for q in targets if tally(cand, q)[2] and tally(cand, q)[0] == tally(cand, q)[2]]
+    still_open = [f"{q} ({tally(cand, q)[0]} of {tally(cand, q)[2]})" for q in targets
+                  if 0 < tally(cand, q)[0] < tally(cand, q)[2]]
+
+    def neither_words(e: int) -> str:
+        return f", {e} neither" if e else ""
+    evidence = (f"targets passed {pb} of {db} before{neither_words(eb)} and {pc} of {dc} with it{neither_words(ec)}"
+                if db and dc else f"targets passed {pb} of {db} before{neither_words(eb)}" if db
+                else "no baseline pass or fail of a target")
+    outcome = (f"; solved: {', '.join(solved) or 'none'}"
+               + (f"; still open (kept, not solved): {', '.join(still_open)}" if still_open else ""))
+    rerun_base: list[str] = []
+    rerun_cand: list[str] = []
+    if not targets:
+        ok, detail = True, ("every target is set aside, held for repair or not a dev case: its "
+                            "question or key changed, the judge doubts its golden, or it is on holdout or test"
+                            if set_aside_targets or not_dev or held_targets else "no targets")
+    elif (short_base or short_cand) and not final:
+        ok, detail = None, (f"more runs needed: each target needs {need} tries on each side; {evidence}")
+        rerun_base, rerun_cand = list(short_base), list(short_cand)
+    elif short_base or short_cand:
+        # A target no candidate try scored (voided on every one, or never
+        # answered) lands here too: it never lets the edit be kept.
+        ok, detail = None, (f"undecided: each target needs {need} tries on each side and the reruns "
+                            f"allowed are done; {evidence}{outcome}")
+    else:
+        ok, detail = True, evidence + outcome
+    rules["targets tried"] = {"ok": ok, "detail": detail}
+
+    # Regressions (compare_rules): a stable pass passed every one of at least
+    # stable_base_tries base tries; it regresses when it FAILS
+    # regression_fails or more candidate tries (neither is not a fail).
+    # Failing once (2 of 3) is rerun on the candidate until it has
+    # regression_attempts tries; failing once in those is noise. A question
+    # that passed every base try but had too few of them is rerun on the
+    # base; with --final it is not a stable pass, so a holdout one that
+    # failed leaves the holdout check unread. A dev regression is a loss on
+    # an easy question: listed, and the conductor must explain the edit to
+    # keep it. A holdout regression rejects.
+    def stable(q: str) -> bool:
+        p, _, n = tally(base, q)
+        return n >= nb_.get("stable_base_tries", cr.STABLE_BASE_TRIES) and p == n
+
+    regressions, noise, suspects, suspect_base, unstable_both = [], [], [], [], []
+    suspect_cand: list[str] = []
+    unmeasured: list[str] = []
+    short_holdout: list[str] = []
+    went_neither: list[str] = []
+    regressed: set[str] = set()
+    for q in answered:
+        if q in targets or q in set_aside or q in held:
+            continue
+        bp, bf, bn = tally(base, q)
+        cp, cf, cn = tally(cand, q)
+        every = cr.passed_every_try(tally(base, q))
+        if q in doubted_:
+            # Worst case, decided now: a rerun against a doubted golden measures
+            # nothing. A holdout one that passed every base try counts as a
+            # holdout regression; a dev one counts in the score by its results.
+            if split.get(q) == "holdout" and every and cf:
+                regressions.append(f"{q} ({cf} of {cn} candidate attempts failed, key doubted)")
+                regressed.add(q)
+            continue
+        # A void (no verdict: out of turns, unreadable judge) measures
+        # nothing, so a case voided on every candidate try is unmeasured,
+        # never a pass.
+        if every and not cn:
+            unmeasured.append(q)
+            continue
+        if not every:
+            # It failed on the base too: unstable on both, never a regression.
+            if bn and cn - cp and bp > 0:
+                unstable_both.append(f"{q} (passed {bp} of {bn} before, {cp} of {cn} with it)")
+            continue
+        if stable(q) and cf >= regression_fails:
+            regressions.append(f"{q} ({cf} of {cn} candidate attempts failed)")
+            regressed.add(q)
+        elif cf and not final and (cf >= regression_fails or cn < regression_attempts):
+            # Not yet known to be a stable pass, or failed once: more tries.
+            suspects.append(q)
+            if not stable(q):
+                suspect_base.append(q)
+            if cf < regression_fails:
+                suspect_cand.append(q)
+        elif cf >= regression_fails:
+            # --final, and too few base tries to call it a stable pass.
+            if split.get(q) == "holdout":
+                short_holdout.append(f"{q} (passed {bp} of {bn} before, failed {cf} of {cn} with it)")
+        elif cf == 1:
+            noise.append(f"{q} (1 of {cn})")
+        if stable(q) and q not in regressed and cr.neither((cp, cf, cn)) >= regression_fails:
+            went_neither.append(q)
+    holdout_regressions = [r for r in regressions if split.get(r.split(" (")[0]) == "holdout"]
+    if suspects:
+        rules["regressions"] = {"ok": None, "detail": "more runs needed: failed with the candidate, which "
+                                "cannot yet tell a regression from a question unstable on both models; "
+                                f"rerun: {', '.join(suspects + unmeasured)}"}
+        rerun_cand += [q for q in suspect_cand + unmeasured if q not in rerun_cand]
+        rerun_base += [q for q in suspect_base if q not in rerun_base]
+    elif unmeasured:
+        rules["regressions"] = {"ok": None, "detail": (
+            "undecided: " if final else "more runs needed: ") + "a stable pass got no verdict on "
+            f"any candidate try (voided), so whether it held is unknown: {', '.join(unmeasured)}"}
+        if not final:
+            rerun_cand += [q for q in unmeasured if q not in rerun_cand]
+    else:
+        rules["regressions"] = {"ok": True, "detail": (", ".join(regressions) or "none") + (
+            f" (failed once, noise: {', '.join(noise)})" if noise else "") + (
+            f" (unstable on both, not a regression: {', '.join(unstable_both)})" if unstable_both else "")}
+
+    def more_tries(side: dict[str, Tally], q: str, is_base: bool) -> int:
+        """How many more tries of `q` this side needs before the check can say."""
+        goal = (need if q in targets else min_attempts if is_base else
+                min_attempts if q in unmeasured else regression_attempts)
+        return max(1, goal - tally(side, q)[2])
+    rerun_tries = {"baseline": {q: more_tries(base, q, is_base=True) for q in rerun_base},
+                   "candidate": {q: more_tries(cand, q, is_base=False) for q in rerun_cand}}
+
+    # The score: every dev question both sides passed or failed at least once
+    # (targets included; holdout, test, set-aside and held questions left
+    # out), pooled over tries on each side, passes over passes and fails. Per
+    # question it is gained, lost or the same (compare_rules.moved). The edit
+    # is kept only when the pooled pass rate rises and net (gained minus lost)
+    # is above 0.
+    def scored_of(b: dict[str, Tally], c: dict[str, Tally]) -> list[str]:
+        return [q for q in answered if (split.get(q) or "dev") == "dev" and q not in set_aside
+                and q not in held and cr.share(tally(b, q)) is not None and cr.share(tally(c, q)) is not None]
+
+    def score_of(qs: list[str], b: dict[str, Tally], c: dict[str, Tally]) -> dict[str, Any]:
+        g = [q for q in qs if cr.moved(tally(b, q), tally(c, q)) == "gained"]
+        lo = [q for q in qs if cr.moved(tally(b, q), tally(c, q)) == "lost"]
+        pb_, db_, _ = rate_words([tally(b, q) for q in qs])
+        pc_, dc_, _ = rate_words([tally(c, q) for q in qs])
+        rise = (pc_ / dc_ - pb_ / db_) if db_ and dc_ else None
+        return {"gained": g, "lost": lo, "net": len(g) - len(lo), "pb": pb_, "db": db_, "pc": pc_, "dc": dc_,
+                "rise": rise, "ok": bool(rise is not None and rise > 0 and len(g) - len(lo) > 0)}
+    scored = scored_of(base, cand)
+    sc = score_of(scored, base, cand)
+    gained, lost, net, srise = sc["gained"], sc["lost"], sc["net"], sc["rise"]
+    _, _, ebs = rate_words([tally(base, q) for q in scored])
+    _, _, ecs = rate_words([tally(cand, q) for q in scored])
+    score_words = (f"dev questions passed {sc['pb']} of {sc['db']} tries before{neither_words(ebs)} and "
+                   f"{sc['pc']} of {sc['dc']} with it{neither_words(ecs)}; gained {len(gained)}, lost {len(lost)}, "
+                   f"net {net:+d}" if scored else "no dev question was passed or failed on both sides")
+    pending = any(r["ok"] is None for r in rules.values())
+    if pending and not final:
+        # Already lost? Score it again as if every pending try went the
+        # edit's way: each candidate rerun a pass, each base rerun a fail.
+        # When even that does not rise, more runs cannot keep it.
+        bb = {**base, **{q: (tally(base, q)[0], tally(base, q)[1] + k, tally(base, q)[2] + k)
+                         for q, k in rerun_tries["baseline"].items()}}
+        cb = {**cand, **{q: (tally(cand, q)[0] + k, tally(cand, q)[1], tally(cand, q)[2] + k)
+                         for q, k in rerun_tries["candidate"].items()}}
+        best = score_of(scored_of(bb, cb), bb, cb)
+        if best["ok"] or doubted_:
+            rules["score rises"] = {"ok": None, "detail": "more runs needed first; " + score_words}
+        else:
+            rules["score rises"] = {"ok": False, "detail": "already lost: even if every pending try went the "
+                                    f"edit's way, net would be {best['net']:+d}; " + score_words}
+    else:
+        rules["score rises"] = {"ok": sc["ok"], "detail": score_words}
+    # The holdout must not drop: no holdout stable pass regresses. Kept as it
+    # was, per question, not as a pooled rate: one noisy failure among
+    # stable holdout passes would drop a pooled rate and reject a good edit.
+    one_group = "holdout" not in split.values()
+    rules["holdout held"] = {"ok": False if holdout_regressions else None if short_holdout else True,
+                             "detail": (NO_HOLDOUT if one_group else
+                                        "holdout regressed: " + ", ".join(holdout_regressions)
+                                        if holdout_regressions else
+                                        "undecided: too few base tries to call these stable passes, and "
+                                        "they failed with it: " + ", ".join(short_holdout)
+                                        if short_holdout else
+                                        "no holdout question that passed every try before failed with it")}
+
+    # What makes the conductor explain the edit before it is kept
+    # (reference/keep-rule.md). Movement fires only where the score alone
+    # would keep it (net above 0). The flip trigger needs earlier decisions,
+    # which the caller reads and adds (`flips`).
+    critical = set(critical)
+    easy = [r.split(" (")[0] for r in regressions if r not in holdout_regressions]
+    triggers = {k: v for k, v in (
+        ("movement", lost if lost and net > 0 and len(lost) >= nb_["churn_lost_per_net"] * net else []),
+        ("easy_lost", easy),
+        ("easy_neither", went_neither),
+        ("critical_lost", [q for q in lost if q in critical])) if v}
+    has_holdout = "holdout" in split.values()
+    splits = {split.get(q) or "dev" for q in answered}   # no split field is a dev case
+    rules["both splits"] = {"ok": not has_holdout or {"dev", "holdout"} <= splits,
+                            "detail": (NO_HOLDOUT if not has_holdout else
+                                       f"answered {', '.join(sorted(splits))}")}
+    other = sorted(other_pins)
+    rules["one change"] = {"ok": not other,
+                           "detail": "only the model moved" if not other else
+                           f"also moved: {', '.join(other)}"}
+    rules.update(extra_rules or {})
+
+    # Does the decision hinge on a doubted question? Score the edit again
+    # without the doubted ones: when that passes where the worst case failed,
+    # the doubt decides, so the result is undecided until the golden is repaired.
+    halt_why: list[str] = []
+    if doubted_ and rules["score rises"]["ok"] is False \
+            and score_of([q for q in scored if q not in doubted_], base, cand)["ok"]:
+        halt_why.append("net would be above 0 without the doubted question(s), and is not with them "
+                        "counted as the edit's losses")
+        rules["score rises"] = {"ok": None, "detail": "hinges on a doubted golden; " + score_words}
+    doubted_holdout = [r for r in holdout_regressions if r.split(" (")[0] in doubted_]
+    if doubted_holdout and len(doubted_holdout) == len(holdout_regressions):
+        halt_why.append("the holdout drops only on the doubted question(s)")
+        rules["holdout held"] = {"ok": None, "detail": "hinges on a doubted golden: " + ", ".join(doubted_holdout)}
+    halted = doubted_ if halt_why else []
+    doubted_with_edit = [q for q in doubted_ if q not in halted]
+    held_why = {**{q: "doubted before this edit too" for q in held},
+                **{q: "doubted only with the edit" for q in doubted_with_edit}}
+    # The result and its reason: the first rule that failed drops it; a
+    # doubted golden it hinges on, or a rule short of tries, leaves it undecided.
+    failed = [k for k, r in rules.items() if r["ok"] is False]
+    unread = [k for k, r in rules.items() if r["ok"] is None]
+    if failed:
+        result, reason = "dropped", dr.rule_code(failed[0])
+    elif halted:
+        result, reason = "undecided", "doubted_golden"   # a person repairs the golden first
+    elif unread:
+        result, reason = "undecided", dr.rule_code(unread[0]) if final else "more_runs"
+    else:
+        result, reason = "kept", None
+
+    # Each question the rules read, with its role and its tallies on each
+    # side: what record.py stores as decision_question, so the app shows the
+    # evidence this check decided on instead of working it out again. The
+    # stored `Failures` are every try that did not pass (neither included),
+    # so passes are attempts minus failures; `Fails` are the fails alone.
+    def role(q: str) -> str:
+        return ("held" if q in held else "set_aside" if q in set_aside else "target" if q in targets
+                else "regression" if q in regressed else "other")
+
+    def moved_(q: str) -> str:
+        return "gained" if q in gained else "lost" if q in lost else "same" if q in scored else ""
+    questions = [{"qid": q, "split": split.get(q) or "", "role": role(q), "moved": moved_(q),
+                  "baseFailures": not_passed(base, q), "baseAttempts": tally(base, q)[2],
+                  "candidateFailures": not_passed(cand, q), "candidateAttempts": tally(cand, q)[2],
+                  "baseFails": tally(base, q)[1], "candidateFails": tally(cand, q)[1]}
+                 for q in dict.fromkeys([*targets, *answered])]
+    sfb = sum(not_passed(base, q) for q in scored)
+    snb = sum(tally(base, q)[2] for q in scored)
+    sfc = sum(not_passed(cand, q) for q in scored)
+    snc = sum(tally(cand, q)[2] for q in scored)
+    return {"openTargets": [q.split(" (")[0] for q in still_open], "namedTargets": named,
+            "noise": noise, "regressions": regressions, "unstableOnBoth": unstable_both,
+            "targetsFixed": solved, "testCasesLeftOut": len(held_out), "targets": targets,
+            "notDevTargets": not_dev,
+            "setAside": sorted(set_aside), "setAsideTargets": set_aside_targets,
+            "doubtedGoldens": halted, "haltWhy": "; ".join(halt_why),
+            "doubtedWithEdit": doubted_with_edit,
+            "heldForRepair": held + doubted_with_edit, "heldWhy": held_why, "heldTargets": held_targets,
+            "doubtedButMatched": {q: m for q, m in matched.items() if m and q in doubted_all},
+            "evidence": {"baselineFailures": sum(not_passed(base, q) for q in targets),
+                         "baselineAttempts": sum(tally(base, q)[2] for q in targets),
+                         "candidateFailures": sum(not_passed(cand, q) for q in targets),
+                         "candidateAttempts": sum(tally(cand, q)[2] for q in targets),
+                         "rise": round(rate_c - rate_b, 6) if rate_b is not None and rate_c is not None else None},
+            "rerun": {"baseline": rerun_base, "candidate": rerun_cand},
+            "rerunTries": rerun_tries,
+            "score": {"baselineFailures": sfb, "baselineAttempts": snb, "candidateFailures": sfc,
+                      "candidateAttempts": snc, "rise": round(srise, 6) if srise is not None else None,
+                      "gained": gained, "lost": lost, "net": net},
+            "explain": triggers,
+            "rules": rules, "result": result, "reason": reason, "questions": questions,
+            "ruleVersion": KEEP_RULE_VERSION, "accepted": result == "kept"}
+
+
+def flips(earlier_gained: dict[str, str], earlier_lost: dict[str, str],
+          questions: list[dict[str, Any]]) -> dict[str, str]:
+    """The flip trigger: the questions on which this candidate undoes an
+    earlier kept edit. `earlier_gained` and `earlier_lost` map each question
+    an earlier kept edit gained, or lost (or regressed), to that edit's id;
+    `questions` are this result's (keep's `questions`). A question an earlier
+    edit gained flips when this one fails it FLIP_FAILS tries or more; one an
+    earlier edit lost flips when this one passes every try of it, with at
+    least FLIP_FAILS tries. Returns {qid: words naming the earlier edit}."""
+    out: dict[str, str] = {}
+    for q in questions:
+        qid, ca = q.get("qid"), int(q.get("candidateAttempts") or 0)
+        cf = int(q.get("candidateFails", q.get("candidateFailures")) or 0)
+        passes = ca - int(q.get("candidateFailures") or 0)
+        if qid in earlier_gained and cf >= dr.FLIP_FAILS:
+            out[qid] = f"gained by the earlier kept {earlier_gained[qid]}, and fails {cf} of {ca} tries with this one"
+        elif qid in earlier_lost and ca >= dr.FLIP_FAILS and passes == ca:
+            out[qid] = f"lost by the earlier kept {earlier_lost[qid]}, and passes every try with this one"
+    return out
+
+
+# ------------------------------------------------------------ over a Comparison
+# Decide reads the rule from a pooled Comparison (compare.pool): each item's
+# split, tags, tries and passes on each side, and whether a side doubted its
+# key. Nothing else. accept.check reads the same facts from run folders.
+#
+# What a Comparison cannot carry, and so differs from accept.check:
+#   - a question whose text or key changed between the sides is set aside
+#     by Compare, which leaves it out of the Comparison Decide hands this rule;
+#   - a doubt cleared by a candidate match names how many tries matched,
+#     not which runs;
+#   - an empty `aims` means the default targets (every question a base try
+#     did not pass), as accept.check's no --targets does.
+
+# The rules, in accept.check's order, then the two that are not in its
+# `rules`: a doubted golden that decides the outcome, and the triggers that
+# need a written reason (accept's `explain`, which R decide enforces).
+RULE_NAMES = (("two_candidate_runs", "twice"), ("targets_tried", "targets tried"),
+              ("regressions_checked", "regressions"), ("score_rises", "score rises"),
+              ("holdout_held", "holdout held"), ("both_splits", "both splits"),
+              ("one_change", "one change"), ("doubt_does_not_decide", "doubt"),
+              ("reason_written", "explain"))
+
+
+def settings_moved(c: Any) -> list[str]:
+    """The settings that differ between the sides, or within one, as
+    accept.check counts them: a run setting (accept.RUN_SETTINGS) only when
+    both sides recorded it."""
+    import accept  # here, not at the top: accept imports this module
+    b, k = c.base_totals, c.candidate_totals
+    moved = set(b.get("settings_differ") or []) | set(k.get("settings_differ") or [])
+    bs, ks = b.get("settings") or {}, k.get("settings") or {}
+    for key in set(bs) | set(ks):
+        x, y = bs.get(key), ks.get(key)
+        if key in accept.RUN_SETTINGS and None in (x, y):
+            continue
+        if x != y:
+            moved.add(key)
+    return sorted(moved)
+
+
+def from_comparison(c: Any, aims: list[str] | None, final: bool = False,
+                    numbers: dict[str, int] | None = None) -> dict[str, Any]:
+    """`keep` over a pooled Comparison."""
+    if not c.items or "base_tries" not in c.items[0]:
+        raise ValueError(f"Refused: comparison {c.id} pairs one scorecard a side; the answer run's keep "
+                         "rule reads tries. Fix: compare with compare.pool (box.py compare pools the "
+                         "answer instrument).")
+    split = {i["qid"]: i.get("split") for i in c.items}
+    def side(i: dict[str, Any], k: str) -> Tally:
+        return i[f"{k}_passes"], i[f"{k}_fails"], i[f"{k}_tries"]
+    base = {i["qid"]: side(i, "base") for i in c.items}
+    cand = {i["qid"]: side(i, "candidate") for i in c.items}
+    doubted = [i["qid"] for i in c.items if i["candidate_doubted"]]
+    matched = {i["qid"]: ([f"{i['candidate_passes']} of {i['candidate_tries']} candidate tries"]
+                          if i["candidate_passes"] else []) for i in c.items if i["candidate_doubted"]}
+    return keep(split, base, cand, [i["qid"] for i in c.items if i["candidate_measured"]],
+                list(aims) if aims else None,
+                candidates=int(c.candidate_totals.get("measurements") or 0), doubted=doubted,
+                doubted_base=[i["qid"] for i in c.items if i["base_doubted"]], matched=matched,
+                critical=[i["qid"] for i in c.items if CRITICAL_TAG in (i.get("tags") or [])],
+                other_pins=settings_moved(c), final=final, numbers=numbers)
+
+
+def rerun_words(r: dict[str, Any]) -> str:
+    def times(t: dict[str, int]) -> str:
+        return ", ".join(f"{q} {k} more time{'s' if k != 1 else ''}" for q, k in t.items())
+    tb, tc = r["rerunTries"]["baseline"], r["rerunTries"]["candidate"]
+    parts = ([f"{times(tb)} on the base"] if tb else []) + ([f"{times(tc)} on the candidate"] if tc else [])
+    return ("; rerun " + " and ".join(parts)) if parts else ""
+
+
+def condition(cond: dict[str, Any], c: Any, aims: list[str]) -> tuple[bool | None, str]:
+    """One condition of the answer rule (decide.answer_rule): held, failed or
+    unread, and why. `cond["rule"]` names one of accept.check's rules, or
+    `doubt` or `explain`."""
+    p = cond.get("params") or {}
+    r = from_comparison(c, aims, final=bool(p.get("final")), numbers=p.get("numbers"))
+    name = cond["rule"]
+    if name == "doubt":
+        if r["doubtedGoldens"]:
+            return None, (f"the judge doubts the golden on {', '.join(r['doubtedGoldens'])}, and the decision "
+                          f"hinges on it: {r['haltWhy']}; a person repairs the golden first")
+        held = r["heldForRepair"]
+        return True, "no doubted golden decides it" + (f"; held for repair: {', '.join(held)}" if held else "")
+    if name == "explain":
+        # The flip trigger reads earlier kept decisions, which the rule
+        # carries as data (`earlier`: {"gained": {qid: cid}, "lost": {...}}).
+        earlier = p.get("earlier") or {}
+        flipped = flips(earlier.get("gained") or {}, earlier.get("lost") or {}, r["questions"])
+        fired_ = {**r["explain"], **({"flip": sorted(flipped)} if flipped else {})}
+        fired = "; ".join(f"{k}: {', '.join(v)}" for k, v in fired_.items())
+        if not fired:
+            return True, "no trigger needs a written reason"
+        if len((p.get("explanation") or "").strip()) >= dr.EXPLANATION_MIN_CHARS:
+            return True, f"explained ({fired}): {p['explanation']}"
+        return None, f"needs a written reason before it is kept ({fired})"
+    rule = r["rules"][name]
+    detail = rule["detail"]
+    if rule["ok"] is None and name in ("targets tried", "regressions"):
+        detail += rerun_words(r)
+    return rule["ok"], detail

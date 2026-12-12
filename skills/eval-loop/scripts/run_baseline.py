@@ -123,9 +123,9 @@ ANSWER_TOOLS = ("mcp__publisher__get_context",
 TOOL_ARM_TOOLS = ("mcp__publisher__get_skill",)
 
 # Publisher tools the answerer must NOT hold. `--allowedTools` grants
-# permission, it does not restrict availability, so the four above were the
-# allow list while all EIGHT of this server's tools were offered. Two of the
-# extras undo the measurement:
+# permission, it does not restrict availability, so the allow list above was
+# granted while every one of this server's tools (PUBLISHER_MCP_TOOLS) was
+# offered. Two of the extras undo the measurement:
 #
 #   search_database_schema  finds the raw table behind a gap in the model,
 #                           which is the proxy ANSWER_PROMPT tells the answerer
@@ -232,7 +232,7 @@ from agent_harness import (ALWAYS_BLOCKED, NO_EDITS, NO_SHELL,  # noqa: E402
                            manifest_skills, no_events, no_text,
                            package_skill_dirs, package_skills_sha,
                            run_cli, skills_roots)
-from flip_table import counts_toward_score, outcome, passed as verdict_passed  # noqa: E402
+from boxes import measure_rules, pin_rules, score_rules  # noqa: E402
 
 # `--restricted` used to do two jobs at once: hide the settings that load
 # skills, AND strip the host toolset down to nothing. Turning it off to get
@@ -254,7 +254,7 @@ SKILLS_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 REPO_ROOT = SKILLS_ROOT.parent
 
 # What the judge is allowed to know. Grain, fan-out and query-shape knowledge
-# so it can tell a wrong answer from a wrong answer key -- and nothing that
+# so it can tell a wrong answer from a wrong golden -- and nothing that
 # teaches it how the answerer was told to work.
 # The judge is a SKILL, installed into its workspace like every other agent's
 # doctrine, not 20KB pasted into the prompt. Two reasons beyond consistency: the
@@ -301,7 +301,7 @@ def question_sha(case: dict[str, Any]) -> str:
     Neither form catches a question edited between runs, because both follow
     the case as it now reads. What catches that is comparing the seal with the
     question, which `verify_goldens.py` does before every arm
-    (`skill:eval-loop`, `reference/auditing-an-answer-key.md`).
+    (`skill:eval-loop`, `reference/auditing-a-golden.md`).
     """
     return case.get("questionSha") or sha256(case["question"].encode())
 
@@ -647,8 +647,8 @@ def isolation_breaches(events: list[dict[str, Any]],
     `--strict-mcp-config` confined MCP to the configured server. That
     assumption was false twice over: the flag was passed only when a config
     accompanied it, so an account's own connectors arrived as `mcp__*` and were
-    exempted by name; and this server offers eight tools where the answerer is
-    allowed four."""
+    exempted by name; and this server offers every tool in PUBLISHER_MCP_TOOLS
+    where the answerer is allowed ANSWER_TOOLS (and TOOL_ARM_TOOLS on one arm)."""
     init = next((e for e in events
                  if e.get("type") == "system" and e.get("subtype") == "init"),
                 None)
@@ -670,7 +670,8 @@ def isolation_breaches(events: list[dict[str, Any]],
 
 
 def path_breaches(events: list[dict[str, Any]],
-                  set_dir: pathlib.Path, package: str | None = None) -> list[str]:
+                  set_dir: pathlib.Path, package: str | None = None,
+                  model_path: str | None = None) -> list[str]:
     """Host tool uses that touched the eval set or a gold path.
 
     `isolation_breaches` checks what the answerer was GRANTED; this checks
@@ -690,8 +691,10 @@ def path_breaches(events: list[dict[str, Any]],
     # and matches every tool input, voiding every verdict in the run.
     # With the package under test named, a call that names another package,
     # the history package (where the goldens live) or a stored table voids
-    # the attempt too.
-    r = path_check({"tool_uses": uses}, eval_paths=[str(set_dir.resolve())], target_package=package)
+    # the attempt too. With its model path named, a file tool that reads the
+    # model file does (eval-answer's checklist, item 2).
+    r = path_check({"tool_uses": uses}, eval_paths=[str(set_dir.resolve())], target_package=package,
+                   model_path=model_path)
     return list(r["reasons"])
 
 
@@ -900,59 +903,11 @@ def wait_alive(a: argparse.Namespace, tries: int = 3, pause: float = 10.0) -> bo
     return False
 
 
-# When an embedding provider is configured, `get_context` never answers
-# lexically. While the index builds it returns a normal result with
-# `retrieval: "indexing"`, empty `sources` and `retrieval_progress`; that is
-# the only state worth waiting on. After a failure it returns
-# `retrieval: "error"` with a `retrieval_reason`, and retrying that burns the
-# clock to arrive at the same answer. With no provider the `retrieval` field is
-# absent. That rule is the server's own, stated in `get_context`'s tool
-# description.
-RETRY_MODE = "indexing"
-
-# What to do about each `retrieval_reason` an error result can carry.
-ERROR_ADVICE = {
-    "too-many-entities": ("the package has more entities than an older "
-                          "Publisher will embed. Upgrade Publisher: current "
-                          "releases have no entity cap"),
-    "cooldown": ("the embedding provider failed and the package is waiting "
-                 "out a cool-down (about 60 seconds). Wait, then re-run"),
-    "provider-error": ("the embedding provider rejected the request (often a "
-                       "bad PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY or embedding model). Fix the "
-                       "provider settings and re-run"),
-    "unavailable": ("semantic search cannot serve this package. Read the "
-                    "Publisher log for the cause, fix it and re-run"),
-    "no-credential": ("the Publisher has no embedding key: the file named by "
-                      "retrieval.embedding.credentialFile is missing, cannot "
-                      "be read, or holds no key. Write the key to it and "
-                      "re-run; no restart is needed"),
-}
-
-
-def withheld_key_message(reason: str | None) -> str:
-    """The stop message for a lexical result that says why it is lexical.
-
-    `credential-withheld`: the credential file says there is no key for now.
-    `vectors-rebuild-failed`: a key arrived, building the vectors with it
-    failed, and the build waits to be tried again. Either way every search would be
-    lexical until the operator acts, so the gate stops rather than waits.
-    """
-    if reason == "vectors-rebuild-failed":
-        return ("the Publisher's index has no vectors: building them with its "
-                "new embedding key failed (retrieval_reason "
-                "'vectors-rebuild-failed'). "
-                "Read the Publisher log, fix the provider, and re-run")
-    return (f"the Publisher has no embedding key for now (retrieval_reason "
-            f"{reason!r}), so every search would be lexical. Re-run once its "
-            f"credential file holds a key")
-
-
-def retrieval_error_message(reason: str | None) -> str:
-    """The stop message for a `retrieval: "error"` result."""
-    advice = ERROR_ADVICE.get(reason or "",
-                              "read the Publisher log for the cause")
-    return (f"retrieval_reason {reason or 'not given'!r}: {advice}. "
-            f"Waiting does not change it")
+# Reading search readiness out of a get_context answer is Pin's rule
+# (boxes/pin_rules.py); the names stay importable from this module.
+from boxes.pin_rules import (ERROR_ADVICE, RETRY_MODE, AuthRequired,  # noqa: E402,F401
+                             retrieval_error_message, retrieval_of,
+                             withheld_key_message)
 
 
 def mcp_call(url: str, tool: str, arguments: dict[str, Any],
@@ -1033,23 +988,6 @@ class McpToolError(ValueError):
             f"{tool} returned isError: {said[:500] or '(no message)'}")
 
 
-class AuthRequired(Exception):
-    """The MCP endpoint refused the probe for want of credentials.
-
-    Its own class because it is the one probe failure that waiting cannot fix,
-    and because it is not a fact about retrieval at all. `mcp_call` is a raw
-    urllib POST from this process: it carries no token, reads no credential
-    store, and there is nothing a CLI login can do for it. Folded into the
-    generic handler it read as "the index is still warming", which is what sent
-    a hosted run into twelve probes and a two-minute wait before it blamed the
-    retriever for an auth failure.
-    """
-
-    def __init__(self, code: int, url: str):
-        self.code, self.url = code, url
-        super().__init__(f"{url} returned {code}")
-
-
 def probe_arguments(a: argparse.Namespace) -> dict[str, Any]:
     """The arguments of the one cheap `get_context` every probe makes.
 
@@ -1093,49 +1031,6 @@ def retrieval_probe(a: argparse.Namespace) -> tuple[str | None, str | None]:
     return retrieval_of(payload)
 
 
-def retrieval_of(payload: Any) -> tuple[str | None, str | None]:
-    """(mode, detail) out of a `get_context` payload, however it was fetched.
-
-    Mode is `retrieval` as the server sent it: "semantic", "indexing",
-    "error", "lexical", or None for a server with no embedding provider.
-    Detail depends on the mode: for "indexing" the progress as
-    "embedded/total"; for "error" and "lexical" the `retrieval_reason`;
-    otherwise None.
-
-    No embedding provider reads two ways. An older server left `retrieval`
-    out. A current one answers "lexical" with no reason, names its
-    `judge_model`, and names no `retrieval_model`, because there is no
-    embedding model to name. A bare "lexical" from a server that names
-    neither model stays "lexical": that is an old server that could answer
-    so while a configured provider was still warming, and the gate refuses
-    it.
-    A "lexical" answer whose reason is "vectors-rebuilding" (a key arrived
-    and the vectors are being built behind the index that answered) reads as
-    "indexing", so the gate waits for it.
-
-    Split from `retrieval_probe` so a payload that arrived through the CLI
-    reads the same fields by the same rule as one fetched over raw HTTP.
-    """
-    if not isinstance(payload, dict):
-        return None, "get_context returned no object"
-    mode = payload.get("retrieval")
-    if (mode == "lexical"
-            and payload.get("retrieval_reason") == "vectors-rebuilding"):
-        mode = "indexing"
-    if mode == "indexing":
-        prog = payload.get("retrieval_progress")
-        if isinstance(prog, dict):
-            return mode, f"{prog.get('embedded', '?')}/{prog.get('total', '?')}"
-        return mode, None
-    if (mode == "lexical" and not payload.get("retrieval_reason")
-            and payload.get("judge_model") is not None
-            and payload.get("retrieval_model") is None):
-        return None, None
-    if mode in ("error", "lexical"):
-        return mode, payload.get("retrieval_reason")
-    return mode, None
-
-
 def retrieval_models(payload: Any) -> dict[str, Any]:
     """The models a `get_context` answer says made it, as recorded per call.
 
@@ -1149,95 +1044,22 @@ def retrieval_models(payload: Any) -> dict[str, Any]:
             if payload.get(k) is not None}
 
 
-# How long the embedded count may stand still before the gate gives up. The
-# gate waits as long as the index keeps embedding, however long that is; only a
-# build that has stopped moving is a failure.
-STALL_WINDOW_SECONDS = 120.0
+# Pin's wait, from boxes/pin_rules.py; the name stays importable here.
+STALL_WINDOW_SECONDS = pin_rules.STALL_WINDOW_S
 
 
 def wait_retrieval_ready(a: argparse.Namespace,
-                         stall_window: float = STALL_WINDOW_SECONDS,
-                         pause: float = 10.0,
-                         confirmations: int = 2,
+                         stall_window: float = pin_rules.STALL_WINDOW_S,
+                         pause: float = pin_rules.PROBE_PAUSE_S,
+                         confirmations: int = pin_rules.CONFIRMATIONS,
                          clock: Any = None) -> tuple[bool, str]:
-    """Hold the arm until retrieval answers the way it will for the whole run.
-
-    A restart leaves the semantic index COLD even when its rows survived.
-    While an embedding provider is configured, the server does not answer
-    lexically in the meantime: a call returns `retrieval: "indexing"` with no
-    sources and a progress count, and works once the sync finishes. A run that
-    starts answering during that window would see empty results for its first
-    cases and real ones after, and nothing in the transcript says the arm was
-    measured across the changeover.
-
-    That is a measurement defect rather than a slow start, which is why it is
-    a gate and not a warning. Four runs came back inconclusive to it.
-
-    `confirmations` consecutive semantic reads, not one: a sync completing can
-    move the generation under a call that straddles it. One semantic read says
-    a call WAS semantic; two in a row say the next one will be. The run is the
-    expensive thing here, so a second probe is cheap insurance.
-
-    An `error` result stops the gate at once with the `retrieval_reason` and
-    what to do about it; it is never retried. So does a `lexical` result that
-    carries a reason: the Publisher's credential file says it has no key for
-    now, and waiting on this side does not give it one.
-
-    There is no fixed total wait. A large package can take many minutes to
-    embed, and a gate that gave up after twelve probes failed it while the
-    count was still rising. The gate waits while `retrieval_progress` moves
-    and fails only when nothing has moved for `stall_window` seconds: no new
-    embedded count, and no probe that answered differently.
-
-    Returns (ready, what it found). Ready is also TRUE for a server with no
-    embedding provider: lexical for every call is a consistent run and a
-    legitimate thing to measure.
-    """
-    now = clock or time.monotonic
-    last, seen = "no probe completed", 0
-    moved_at, progress = now(), None
-    i = 0
-    while True:
-        i += 1
-        try:
-            mode, detail = retrieval_probe(a)
-        except AuthRequired:
-            # Not a warming index and not a flaky server: waiting cannot change
-            # it, and every remaining try would spend 10s to be refused again.
-            raise
-        except Exception as exc:  # noqa: BLE001
-            seen = 0
-            last = f"probe failed: {exc}"
-        else:
-            if mode is None:
-                return True, ("no embedding provider configured, so every call "
-                              "is lexical; the run is consistent")
-            if mode == "semantic":
-                seen += 1
-                if seen >= confirmations:
-                    return True, (f"semantic retrieval ready "
-                                  f"({seen} consecutive probes"
-                                  + (f", {i} total)" if i != seen
-                                     else ")"))
-                last = f"semantic {seen}/{confirmations}"
-                continue          # no pause between confirmations
-            seen = 0
-            if mode == "error":
-                return False, retrieval_error_message(detail)
-            if mode == "lexical" and detail:
-                return False, withheld_key_message(detail)
-            if mode != RETRY_MODE:
-                return False, (f"unrecognised retrieval value {mode!r} "
-                               f"({detail or 'no detail'}); this runner "
-                               f"expects semantic, indexing or error")
-            last = (f"indexing ({detail} rows embedded)" if detail
-                    else "indexing")
-            if detail != progress:
-                progress, moved_at = detail, now()
-        if now() - moved_at >= stall_window:
-            return False, (f"no progress for {stall_window:.0f}s "
-                           f"({i} probes): {last}")
-        time.sleep(pause)
+    """Hold the arm until retrieval answers the way it will for the whole run:
+    `pin_rules.ready`, the one readiness check, probing with `retrieval_probe`.
+    Returns (ready, what it found). A refused sign-in is not ready, with the
+    reason, like any other answer waiting cannot change."""
+    ok, said, _ = pin_rules.ready(lambda: retrieval_probe(a), stall_window=stall_window,
+                                  pause=pause, confirmations=confirmations, clock=clock)
+    return ok, said
 
 
 def resolve_target_version(scope: str | None, target_version: str | None
@@ -1308,75 +1130,44 @@ def measure_coverage(a: argparse.Namespace) -> str | None:
 
 
 def run_retrieval_gate(a: argparse.Namespace) -> str:
-    """Hold the arm until retrieval is steady, and say what happened.
+    """Hold the arm until the server is ready to measure, and say what happened.
 
-    `wait_retrieval_ready` was defined and tested but never CALLED, and
-    `--no-retrieval-gate` was parsed and never read, so the suite stayed green
-    over a gate that never fired -- and an opt-OUT flag told every reader the
-    gate was on. That is the shape `check_judge.gate_exit` went after in this
-    same branch: a gate that passes without running is worse than one that
-    errors.
+    Ready is Pin's one check (`pin_rules.ready`): the model is not stale, and
+    search answers the way it will for the whole run. It aborts rather than
+    warns: an arm that straddles the cold-start changeover measures two
+    retrievers and reports one number, and four runs came back inconclusive to
+    exactly that. `--no-retrieval-gate` skips the search half and run.json says
+    so; nothing skips the stale half.
 
-    It aborts rather than warns, for the reason `wait_retrieval_ready`'s own
-    docstring gives: an arm that straddles the cold-start changeover measures
-    two retrievers and reports one number, and four runs came back inconclusive
-    to exactly that.
-
-    `serve.py --warm-retrieval` does not supersede this, so both stay. That
-    reads the SERVER's `embeddingIndex.status`, which says the index is built;
-    this probes what the answerer will actually observe, and a call that lands
-    while a sync moves the generation can still come back `indexing` against
-    a `ready` index.
+    On a platform run the reachability probe's own replies count first. They
+    came back through the CLI, which is the only client here that carries
+    credentials; the gate's own probe is a raw POST, and a hosted server that
+    refuses its sign-in refuses the run, like any other server that does.
 
     Returns the line for `run.json`. An opt-out reads differently from a gate
-    that passed, which is the whole point of recording it -- and so does a gate
-    that COULD NOT RUN. Against a credentialed endpoint this one cannot: its
-    probe is a raw urllib POST with no token, so it takes a 401 that no CLI
-    login can clear. That is now said in those words rather than retried twelve
-    times and reported as an index that would not warm up.
-
-    On a platform run it reads the reachability probe's own reply first, which
-    came back through the CLI and therefore WAS authenticated. That is one
-    confirmation where a local run gets two, so the note says which it got: a
-    weaker check must not read as the same check.
+    that passed, which is the whole point of recording it.
     """
     if a.rebuild or a.rejudge:
         # Nothing will be answered: the transcripts exist, and the retriever
         # that produced them is already recorded against them.
         return "not run (no answering phase)"
+    publisher = getattr(a, "publisher", None)
+    where = (publisher, getattr(a, "environment", None), getattr(a, "package", None))
+    model = (pin_rules.model_state(*where)
+             if getattr(a, "target", "local") != "platform" and publisher else None)
+    ok, said, _ = pin_rules.ready(None, model=model, where=where)
+    if not ok:
+        raise SystemExit(said)
     if a.no_retrieval_gate:
         note = "skipped by --no-retrieval-gate"
         print(f"  ! {note}: the first calls after a restart return "
               f"`retrieval: indexing` with no sources, so this arm may "
               f"measure empty results as well as real ones")
         return note
-    # The reachability probe already made this exact call through the CLI,
-    # which is the only client here that carries credentials. Reading its reply
-    # is a real confirmation and costs nothing; making a second one over raw
-    # HTTP cannot be authenticated at all.
-    probed = getattr(a, "probe_payload", None)
-    if probed is not None and retrieval_of(probed)[0] == "error":
-        raise SystemExit(
-            f"retrieval is in error, so no case could be answered "
-            f"semantically.\n  {retrieval_error_message(retrieval_of(probed)[1])}")
-    if probed is not None and retrieval_of(probed)[0] == "semantic":
-        note = ("ready: semantic, from the hosted reachability probe "
-                "(1 confirmation, not 2: the second probe cannot be "
-                "authenticated)")
-        print(f"  retrieval gate: {note}")
-        return note
-    try:
-        ready, said = wait_retrieval_ready(a)
-    except AuthRequired as e:
-        # Named rather than retried. This gate's probe is a raw urllib POST
-        # from this process; it presents no credentials and no CLI login
-        # reaches it, so twelve more tries buy twelve more 401s and then a
-        # message blaming the retriever for an auth failure.
-        note = (f"not run: {e.url} returned {e.code}. This probe presents no "
-                f"credentials, and authenticating the CLI does not reach it, "
-                f"so retrieval was NOT confirmed steady for this arm")
-        print(f"  ! retrieval gate: {note}")
-        return note
+    seen = [retrieval_of(p) for p in getattr(a, "probe_payloads", None) or []]
+    ready, said, _ = pin_rules.ready(lambda: retrieval_probe(a), seen=seen)
+    if seen:
+        said += f"; {len(seen)} of the answers came from the hosted reachability probe"
     print(f"  {'' if ready else '! '}retrieval gate: {said}")
     if not ready:
         raise SystemExit(
@@ -1443,6 +1234,23 @@ def probe_outcome(events: list[dict[str, Any]], tools: tuple[str, ...]
     return outcome, (said.strip()[:300] or "no reply"), payload
 
 
+def probe_payloads(events: list[dict[str, Any]], tools: tuple[str, ...]) -> list[Any]:
+    """Every get_context payload a probe transcript returned, in order. The
+    readiness check counts them as answers already read (`pin_rules.ready`'s
+    `seen`)."""
+    pending, out = {}, []
+    for e in events:
+        for c in (e.get("message") or {}).get("content") or []:
+            if e.get("type") == "assistant" and c.get("type") == "tool_use" and c.get("name") in tools:
+                pending[c.get("id")] = c["name"]
+            elif (e.get("type") == "user" and c.get("type") == "tool_result"
+                  and pending.pop(c.get("tool_use_id"), None) and not c.get("is_error")):
+                payload = resource_json(result_text(c))
+                if payload is not None:
+                    out.append(payload)
+    return out
+
+
 def hosted_tools_reachable(a: argparse.Namespace
                            ) -> tuple[str, str, Any]:
     """Spawn ONE cheap agent to prove the hosted tools are actually granted.
@@ -1471,15 +1279,19 @@ def hosted_tools_reachable(a: argparse.Namespace
         with open(mcp, "w") as fh:
             json.dump({"mcpServers": {a.hosted_mcp_server: {
                 "type": "http", "url": a.mcp_url}}}, fh)
+        # Twice, one call after the other: the readiness check wants
+        # pin_rules.CONFIRMATIONS semantic answers in a row, and these replies
+        # are the only ones that carry the CLI's sign-in.
         events = claude(
-            "Call get_context exactly once, with these arguments and no "
-            "others:\n\n"
+            "Call get_context exactly twice, one call after the other, each "
+            "time with these arguments and no others:\n\n"
             f"{json.dumps(probe_arguments(a), indent=2)}\n\n"
             "Do not call any other tool, and do not retry with different "
             "arguments if it fails. Then reply with one line saying what "
             "happened.",
-            work, "sonnet", mcp=mcp, tools=a.hosted_tools, turns=4,
+            work, "sonnet", mcp=mcp, tools=a.hosted_tools, turns=6,
             timeout=120, skills=False, retry=0)
+        a.probe_payloads = probe_payloads(events, a.hosted_tools)
         return probe_outcome(events, a.hosted_tools)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -1675,7 +1487,7 @@ def store_events(path: pathlib.Path, events: list[dict[str, Any]],
     Only the lines this script owns (OWN_EVENT_KINDS) for the cases it just
     derived are replaced. A case it did not derive keeps its lines, and another
     stage's lines are kept for every case: a full `--rebuild` used to write the
-    file from scratch and dropped the `issue` events eval-diagnose had added.
+    file from scratch and dropped the `candidate` events eval-improve had added.
     The write goes through a temporary file and a rename, so a crash mid-write
     leaves the old ledger whole.
     """
@@ -1729,7 +1541,7 @@ def models_of_run(attempts) -> dict[str, Any]:
     """`retrievalModel` and `retrievalJudgeModel` over the run's searches.
 
     Each is the one value every `get_context` call reported, a sorted list
-    when calls disagreed (a key or model changed mid-run, which flip_table
+    when calls disagreed (a golden or model changed mid-run, which flip_table
     then refuses), or None when no call reported one.
     """
     found: dict[str, set[str]] = {"retrieval_model": set(),
@@ -1844,7 +1656,7 @@ def evidence_lines(evidence: dict | None) -> list[str]:
     """What the pass rate rests on, or nothing when no ledger was read.
 
     A run has never said this. Every golden used to be raw-derived, so there was
-    one answer and it went without saying; once a key may instead rest on a
+    one answer and it went without saying; once a golden may instead rest on a
     validated definition, a score that does not name its evidence is claiming
     more than it has. Silent without a ledger rather than reassuring: absent is
     not the same fact as checked.
@@ -1872,23 +1684,23 @@ def evidence_lines(evidence: dict | None) -> list[str]:
 
 
 def tag_breakdown(cases: list[dict[str, Any]],
-                  scored: dict[str, dict[str, Any]]) -> dict[str, tuple[int, int]]:
-    """tag -> (passed, decided), over the same `scored` verdicts as the headline.
-
-    Decided means `match` or `no_match`, as in the headline, so the tag rows
-    add up to it wherever every case carries one tag. A case with several tags
-    counts under each.
-    """
-    out: dict[str, list[int]] = {}
+                  verdicts: dict[str, dict[str, Any]]) -> dict[str, tuple[int, int]]:
+    """tag -> (passed, decided), by score_rules: decided is passed plus
+    failed over the answers that count, as in the headline, so the tag rows
+    add up to it wherever every case carries one tag. A case with several
+    tags counts under each."""
+    out: dict[str, list[dict[str, Any]]] = {}
     for c in cases:
-        v = (scored.get(c["qid"]) or {}).get("verdict")
-        if v not in ("match", "no_match"):
-            continue
+        v = verdicts.get(c["qid"])
         for t in c.get("tags") or []:
-            row = out.setdefault(t, [0, 0])
-            row[0] += v == "match"
-            row[1] += 1
-    return {t: (p, d) for t, (p, d) in sorted(out.items())}
+            out.setdefault(t, []).append(v or {})
+    return {t: (n["passed"], n["decided"]) for t, rows in sorted(out.items())
+            for n in (score_rules.tally(rows),) if n["decided"]}
+
+
+def score_totals(verdicts: dict[str, dict[str, Any]]) -> dict[str, int]:
+    """The run summary's counts: score_rules.tally over every verdict."""
+    return score_rules.tally(verdicts.values())
 
 
 # Flags whose value run.json records as what the run measured. A `--rebuild`
@@ -1924,6 +1736,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   truncated: list[str] | None = None,
                   contaminated: list[str] | None = None,
                   aborted: bool = False,
+                  failed: list[str] | None = None,
                   left_out: bool = False,
                   recovered: list[str] | None = None,
                   contamination_reasons: dict[str, int] | None = None,
@@ -1967,27 +1780,32 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     # and the reported figure was 42% against a real 39%. So the suppression is
     # mechanical, and it names the command that finishes the arm.
     #
-    # Only the two HARNESS-owned exclusions suppress it. `unscorable` (no
+    # Only the HARNESS-owned exclusions (measure_rules.VOID_KINDS) suppress
+    # it. `unscorable` (no
     # established golden) and `unreadable` (the judge's reply) are reported
     # beside it and do not: the first is a dataset state that an arm cannot
     # fix, and the second already has a retry.
-    trunc, contam = list(truncated or []), list(contaminated or [])
+    trunc, contam, fail = list(truncated or []), list(contaminated or []), list(failed or [])
     # `left_out`: each voided case was answered a second time and at most half
     # are voided still. The rate is then over cases that have a verdict, with
     # the rest named, which is a number somebody earned. Without the second
     # attempt it is still withheld.
     incomplete = (0 if left_out and not aborted
-                  else len(trunc) + len(contam) + bool(aborted))
-    pct = f" ({100 * passed / decided:.0f}%)" if decided else ""
-    if left_out and (trunc or contam) and not aborted:
-        pct += (f"  -- {len(trunc) + len(contam)} voided after a second attempt, "
+                  else len(trunc) + len(contam) + len(fail) + bool(aborted))
+    rate, note = None, ""
+    if left_out and (trunc or contam or fail) and not aborted:
+        note = (f"  -- {len(trunc) + len(contam) + len(fail)} voided after a second attempt, "
                 f"left out of the rate")
     if incomplete:
         why = ", ".join(
             ["the arm ABORTED"] * bool(aborted)
             + [f"{len(trunc)} truncated"] * bool(trunc)
-            + [f"{len(contam)} contaminated"] * bool(contam))
-        pct = f"  -- INCOMPLETE: {why}; no pass rate until re-run"
+            + [f"{len(contam)} contaminated"] * bool(contam)
+            + [f"{len(fail)} failed"] * bool(fail))
+        rate, note = "no rate", f"  -- INCOMPLETE: {why}; no pass rate until re-run"
+    # Score's one line, the same words R check and the history app use.
+    score = score_rules.score_line(score_rules.score_parts(
+        {"passed": passed, "decided": decided, "near": near, "unsure": human}, attempted), rate)
     # Retrieval first: whether search found everything each answer needed,
     # then how many of those were right (score_retrieval.split_line). It
     # carries right and wrong counts, so it is withheld with the pass rate.
@@ -1996,10 +1814,9 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     lines = ["", "=" * 64,
              f"RESULTS  {out.name}  ({attempted} cases)",
              *found,
-             f"  passed        {passed} of {decided} decided{pct}",
-             f"  neither       {near} near_match, {human} needs_human",
+             f"  score         {score}{note}",
              # On its own line rather than folded into `neither`: an
-             # undecided case is a run result, and a case whose answer key
+             # undecided case is a run result, and a case whose golden
              # nobody has established is a DATASET state that no answerer can
              # change. A rate over the wrong denominator hid both.
              f"  unscorable    {unscorable} (no established golden)",
@@ -2036,6 +1853,15 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         for reason, n in sorted((contamination_reasons or {}).items(),
                                 key=lambda kv: (-kv[1], kv[0])):
             lines += [f"                {n}x {reason}"]
+    if fail:
+        lines += [f"  failed        {len(fail)} (the environment failed under the "
+                  f"answer: an error, or the server was not there; not judged, "
+                  f"and not evidence about the model)",
+                  f"                {', '.join(sorted(fail))}",
+                  *([f"                answer them again in place:",
+                     f"                  eval.py run --set {set_dir} --label "
+                     f"{out.name} --rebuild --recover"
+                     + (f" {rerun_flags}" if rerun_flags else "")] if not left_out else [])]
     if recovered:
         lines += [f"  recovered     {len(recovered)} answered a second time "
                   f"(first attempts kept under voided/)",
@@ -2054,14 +1880,14 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     if doubted:
         # "the judge does not believe" was true of every row until a status the
         # SET declared could reach this list. It can now, and a set-declared
-        # `verified_wrong` is a key somebody already settled, not an opinion the
+        # `verified_wrong` is a golden somebody already settled, not an opinion the
         # judge formed this run -- so each row says which, and the header no
         # longer attributes all of them to the judge.
         lines += ["", f"! {len(doubted)} golden(s) not believed. "
                       f"Dataset issues, NOT model failures:"]
-        # Status and qid only. The judge's `gold_note` describes the key it
-        # doubts (in one live run, the key's date window), and this console is
-        # the conductor's, which must never see a key. The note stays on the
+        # Status and qid only. The judge's `judge_doubt_note` describes the golden it
+        # doubts (in one live run, the golden's date window), and this console is
+        # the conductor's, which must never see a golden. The note stays on the
         # score event in events.jsonl, a key file, for the repair agent.
         for qid, status, declared_by in doubted:
             whose = ("the set declares" if declared_by == "set"
@@ -2181,7 +2007,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     # The register command and the two URLs are printed by the builder, the
     # one place that knows the package's path and which server it goes on.
     # A copy here drifted: it skipped diagnose, built into /tmp and named the
-    # model server, which the answerer can read, for a package holding the key.
+    # model server, which the answerer can read, for a package holding the golden.
     lines += ["", "DEEP DIVE",
               "  A run directory is JSONL, which is a record, not a report.",
               "  Diagnose the failures, then build the report: a Malloy",
@@ -2420,7 +2246,7 @@ PROVENANCE = "provenance"
 SERVER_DEAD = "server_dead"
 
 
-MAX_PRIOR = 3
+MAX_PRIOR = measure_rules.MAX_PRIOR
 
 
 def replay_prior(case: dict[str, Any], a: argparse.Namespace, work: str, mcp: str,
@@ -2558,10 +2384,20 @@ def prior_breaches_and_cost(turns: list[list[dict[str, Any]]], a: argparse.Names
     for n, ev in enumerate(turns, 1):
         out += [f"earlier turn {n}: {b}"
                 for b in isolation_breaches(ev, answer_tools(a))
-                + path_breaches(ev, a.set_dir, getattr(a, "package", None))]
+                + path_breaches(ev, a.set_dir, getattr(a, "package", None),
+                                 getattr(a, "model_path", None))]
         res = next((e for e in reversed(ev) if e.get("type") == "result"), {})
         cost += res.get("total_cost_usd") or 0.0
     return out, cost
+
+
+def prior_cut_off(turns: list[list[dict[str, Any]]]) -> list[int]:
+    """The earlier turns of a follow-up (1-based) that hit the turn cap. They
+    are not judged, so this voids nothing; it is flagged on the attempt, because
+    the judged turn resumed a session one of them left unfinished."""
+    return [n for n, ev in enumerate(turns, 1)
+            if next((e for e in reversed(ev) if e.get("type") == "result"), {}).get("subtype")
+            == measure_rules.TURN_CAP_ERROR]
 
 
 def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
@@ -2590,7 +2426,9 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
     host_log = bool(prov.get("host_log", True))
     # A follow-up's earlier turns, from beside the transcript (as --rebuild
     # reads it): checked and costed with the judged turn.
-    prior_breached, prior_cost = prior_breaches_and_cost(prior_turns(d), a)
+    turns = prior_turns(d)
+    prior_breached, prior_cost = prior_breaches_and_cost(turns, a)
+    prior_cut = prior_cut_off(turns)
 
     calls, answer, queries = [], [], []
     query_givens: list[dict[str, Any] | None] = []
@@ -2840,11 +2678,13 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
         # session where nothing was breached and nothing was checked.
         "breaches": ([] if not host_log else
                      isolation_breaches(events, answer_tools(a))
-                     + path_breaches(events, a.set_dir, getattr(a, "package", None))
+                     + path_breaches(events, a.set_dir, getattr(a, "package", None),
+                                     getattr(a, "model_path", None))
                      + [f"invoked a skill outside the manifest: {sk}"
                         for sk in sorted(set(foreign_skills))]
                      + prior_breached),
         "transcriptPath": str((d / "answerer.jsonl").relative_to(art.parent)),
+        **({"prior_truncated": prior_cut} if prior_cut else {}),
         # Facts about the SOURCE, not about the agent. Kept apart from
         # `answer_text` and `breaches` because an empty answer and an
         # unrecorded one are different claims, and so are a clean host log and
@@ -2859,8 +2699,10 @@ def progress_line(i: int, n: int, flag: str, qid: str, att: dict) -> str:
     missing), so the time is left out rather than printed as `Nones`."""
     secs = att.get("wall_seconds")
     took = f" {secs}s" if secs is not None else ""
+    cut = att.get("prior_truncated")
     return (f"  [{i}/{n}] {flag} {qid} "
-            f"({att.get('n_get_context', 0)}gc/{att.get('n_execute', 0)}eq{took})")
+            f"({att.get('n_get_context', 0)}gc/{att.get('n_execute', 0)}eq{took})"
+            + (f" ! earlier turn {', '.join(map(str, cut))} hit the turn cap" if cut else ""))
 
 
 def run_answerer(case: dict[str, Any], a: argparse.Namespace,
@@ -2884,22 +2726,10 @@ def run_answerer(case: dict[str, Any], a: argparse.Namespace,
 
 # ------------------------------------------------------------------ recovery
 
-def voided_reason(att: dict[str, Any]) -> str | None:
-    """Why this attempt can carry no verdict, or None when it can.
-
-    The harness-owned exclusions: an answer cut off at the turn cap, one
-    whose isolation broke, and one whose answerer errored (run_judge gives it
-    no verdict, `environment_failure`). None is evidence about the model,
-    which is the only reason answering it again is not answer-shopping. An
-    attempt that finished and was judged, however wrong, is never one.
-    """
-    if att.get("error") == "error_max_turns":
-        return "truncated"
-    if att.get("breaches"):
-        return "contaminated"
-    if att.get("error"):
-        return "failed"
-    return None
+# Why an attempt can carry no verdict is Measure's rule (boxes/measure_rules.py):
+# `truncated`, `contaminated` or `failed`, the error read before the breaches so
+# a dead server is never called contaminated. The old name stays importable.
+voided_reason = measure_rules.void_kind
 
 
 def recovery_marker(out: pathlib.Path, qid: str) -> dict[str, Any] | None:
@@ -2917,7 +2747,7 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
     A truncated case gets double the turn cap: the cap is a harness setting,
     and the same cap would cut it off at the same place. A contaminated or
     failed case gets the same settings: a server that dropped recovers, and a harness
-    fault (a tool the CLI added, a path into the key) breaches again and stays
+    fault (a tool the CLI added, a path into the golden) breaches again and stays
     voided, which is the right outcome.
 
     Once per case, ever. The first attempt moves to <run>/voided/<qid>/ with a
@@ -2925,15 +2755,15 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
     that already has one is not tried a third time. It is outside artifacts/
     because a rebuild walks that directory for cases.
 
-    Not when more than half the cases are voided. That is a broken harness, and
-    paying for every case again would measure the same fault.
+    Not when too many cases are voided (measure_rules.too_void). That is a
+    broken harness, and paying for every case again would measure the same fault.
     """
     todo = [(c, voided_reason(attempts[c["qid"]])) for c in cases]
     todo = [(c, why) for c, why in todo
             if why and not (a.out / "voided" / c["qid"]).exists()]
     if not todo:
         return []
-    if 2 * len(todo) > len(cases):
+    if measure_rules.too_void(len(todo), len(cases)):
         print(f"  ! {len(todo)} of {len(cases)} cases are voided. That is the harness, "
               f"not the cases, so none is answered again. Read the reasons below.",
               flush=True)
@@ -2945,7 +2775,7 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
         b = copy.copy(a)
         b.rebuild = b.rejudge = False
         if why == "truncated":
-            b.max_turns = (a.max_turns or 30) * 2
+            b.max_turns = (a.max_turns or measure_rules.MAX_TURNS) * measure_rules.RECOVERY_TURN_FACTOR
         kept = a.out / "voided" / qid
         kept.parent.mkdir(parents=True, exist_ok=True)
         if (art / qid).exists():
@@ -3014,10 +2844,11 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
     strikes or the cost cap. Returns the attempts, whether the run aborted, and
     why."""
     attempts: dict[str, dict[str, Any]] = {}
-    # Four strikes: four consecutive attempts that errored or found the
-    # server dead abort the run instead of spending the rest of the budget
-    # on attempts nobody will trust. eval-loop mandates this; the harness
-    # had no such check until 2026-09-02.
+    # Four strikes (measure_rules.ABORT_AFTER_IN_A_ROW): that many answers in
+    # a row that failed, were cut off at the turn cap, or found the server dead
+    # abort the run instead of spending the rest of the budget on attempts
+    # nobody will trust. A contaminated answer is not a strike: it is a fence,
+    # not the environment.
     strikes, aborted = 0, False
     spent, abort_reason = 0.0, None
     with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
@@ -3029,17 +2860,17 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
             except futures.CancelledError:
                 continue
             attempts[c["qid"]] = att
-            dead = att.get("error") == "server_dead" or any(
-                "mcp server" in b or "unreachable" in b for b in att.get("breaches") or [])
-            strikes = strikes + 1 if (att.get("error") or dead) else 0
+            strikes = (strikes + 1 if measure_rules.void_kind(att) in ("truncated", "failed")
+                       else 0)
             flag = "!" if att.get("error") else ("." if att["submitted"] else "?")
             print(progress_line(i, len(cases), flag, c["qid"], att), flush=True)
             spent += att.get("cost_usd") or 0
-            if strikes >= 4 and not aborted:
+            if strikes >= measure_rules.ABORT_AFTER_IN_A_ROW and not aborted:
                 aborted, abort_reason = True, "four_strikes"
                 ex.shutdown(wait=False, cancel_futures=True)
-                print("  !! four consecutive failed or dead attempts -- aborting "
-                      "the run; the remaining cases were not attempted",
+                print(f"  !! {strikes} answers in a row failed, were cut off at the "
+                      f"turn cap, or found the server dead -- aborting the run; "
+                      f"the remaining cases were not attempted",
                       flush=True)
                 break
             if over_cost_cap(spent, a.max_cost_usd, i, len(cases)) and not aborted:
@@ -3071,62 +2902,53 @@ def over_cost_cap(spent: float, cap: float | None, done: int, total: int) -> boo
 def may_leave_out(still: list[str], recovered: list[str], n_cases: int) -> bool:
     """May the cases still voided be left out of the rate, and the run recorded?
 
-    Only when every one of them has had its second attempt, and at most half
-    the cases are voided. More than half is the harness, and has no number.
-    Read off the attempts, not off `--recover`, so a later `--rebuild` or
-    `--rejudge` of a recovered run reaches the same answer without the flag.
+    Only when every one of them has had its second attempt, and not too many
+    are voided (measure_rules.too_void). Read off the attempts, not off
+    `--recover`, so a later `--rebuild` or `--rejudge` of a recovered run
+    reaches the same answer without the flag.
     """
-    return bool(still and 2 * len(still) <= n_cases
+    return bool(still and not measure_rules.too_void(len(still), n_cases)
                 and all(q in recovered for q in still))
 
 
 def run_status(aborted: bool, moved: Any, still: list[str], left_out: bool,
                judge_errors: list[str] = (), n_cases: int = 0) -> str:
-    """`complete`, `incomplete` or `aborted`, for run.json.
+    """`complete`, `incomplete` or `aborted`, for run.json: Measure's one rule
+    (measure_rules.run_status), with this run's void answers.
 
-    A run whose voided cases each had a second attempt is `complete` with
-    those cases named: its rate is over the cases that have a verdict, and a
-    comparison sets the named ones aside (flip_table reads both lists).
-    Leaving it `incomplete` meant one case that would not finish stopped the
-    record moving for good.
-
-    A case the judge could not judge (`judge_errors`) has no verdict either,
-    so it counts with the voided cases: when they are more than half the
-    cases, the run is `incomplete`. A run whose every judgement failed is
-    otherwise "complete" with a rate of 0 of 0.
-
-    The rule has no minimum case count on purpose. A small run is where one
-    failed judgement takes all the evidence: a one-case rerun with its one
-    judgement failed has no verdict, and calling it complete would pass a
-    0 of 0 to whoever reads it. Improve mode runs such a rerun once more
-    instead, and records the edit as inconclusive when it fails again.
+    `still` is every answer still void (truncated, contaminated or failed). A
+    run whose void answers each had a second attempt is `complete` with those
+    cases named: its rate is over the cases that have a verdict, and a
+    comparison sets the named ones aside (flip_table reads the lists). A case
+    the judge could not judge (`judge_errors`) has no verdict either, so it
+    counts with the void ones toward the share that makes a run `incomplete`.
+    A run whose every answer failed is incomplete, never "complete, 0 of 0".
+    `left_out` is `may_leave_out`'s answer: false means some void answer has
+    not had its second attempt, or too many are void.
     """
-    if aborted:
-        return "aborted"
-    if moved or (still and not left_out):
-        return "incomplete"
-    if judge_errors and 2 * (len(still) + len(judge_errors)) > n_cases:
-        return "incomplete"
-    return "complete"
+    unretried = 0 if left_out else len(still)
+    return measure_rules.run_status(stopped=aborted, moved=moved, items=n_cases,
+                                    void=len(still) + len(judge_errors),
+                                    unretried=unretried)
 
 
 JUDGE_PROMPT = """/eval-judge
 
 Follow `skill:eval-judge`. It defines every verdict, the anchors,
-the output shape and the `gold_status` judgement. Read it before you
+the output shape and the `judge_doubt` judgement. Read it before you
 emit anything; reach for the other skills in your workspace if a
 Malloy query needs understanding.
 
 ---
 
 You are judging ONE attempt. Return ONLY a JSON object, no prose around it,
-with the keys in exactly this order:
+with the goldens in exactly this order:
 
 {{"why": "one or two sentences of reasoning",
   "verdict": "match|near_match|no_match|needs_human",
   "confidence": 1-10, "column_pairing": null,
-  "gold_status": "verified|verified_benign|suspect|verified_wrong",
-  "gold_note": null, "depends_on": [], "model_gap": []}}
+  "judge_doubt": "verified|verified_benign|suspect|verified_wrong",
+  "judge_doubt_note": null, "depends_on": [], "model_gap": []}}
 
 `depends_on` lists the numbers of the EARLIER MESSAGES below that the question
 cannot be understood without, directly or through another earlier message.
@@ -3140,9 +2962,9 @@ orders"). Never a value from the golden. `[]` when there is none.
 emit `verdict`, re-read what you wrote in `why`: if it says the value and the
 filter agree with the golden, the verdict is `match`, not `no_match`.
 
-`gold_status` is a SEPARATE judgement from the verdict, and it does not soften
+`judge_doubt` is a SEPARATE judgement from the verdict, and it does not soften
 it: score against the golden as written, then say whether you believe the golden.
-It is `verified` unless you can point at something specific, and `gold_note` has
+It is `verified` unless you can point at something specific, and `judge_doubt_note` has
 to be concrete enough for someone else to check.
 
 QUESTION: {question}
@@ -3181,7 +3003,7 @@ a bar the answer has to clear.
 - Whether the answer must SAY that it derived the metric is the case rubric's
   call, not yours. Apply that only where the rubric asks for it.
 - Where the CASE RUBRIC quotes a figure that the GOLDEN contradicts, the GOLDEN
-  is the key and the rubric's figure is stale prose. Goldens get re-derived;
+  is the golden and the rubric's figure is stale prose. Goldens get re-derived;
   the sentences around them do not always follow. Score against the golden, and
   say in `why` that the rubric disagreed with it. Measured: an answer holding
   the golden's own two figures was failed against a rubric that still carried
@@ -3284,7 +3106,7 @@ def parse_verdict(text: str) -> dict[str, Any]:
     verdict, conf = v.get("verdict"), v.get("confidence")
     raw = verdict if verdict in ("match", "near_match", "no_match", "needs_human") else None
     reason = v.get("why", "")
-    if isinstance(conf, int) and conf <= 5:
+    if isinstance(conf, int) and conf <= score_rules.UNSURE_CONFIDENCE:
         verdict = "needs_human"
     # Against the raw verdict for the vote, and against the verdict after the
     # confidence floor for this vote's own answer, as before votes existed.
@@ -3297,11 +3119,11 @@ def parse_verdict(text: str) -> dict[str, Any]:
         # doing so invents work for whoever is told to fix it.
         verdict = "needs_human"
         reason = f"[verdict contradicted its own reasoning] {reason}"
-    # Only the four defined values survive. A judge inventing a fifth would
-    # otherwise write it straight into the ledger and nothing downstream would
-    # match on it.
-    gs = v.get("gold_status")
-    if gs not in ("verified", "verified_benign", "suspect", "verified_wrong"):
+    # Only the judge's four words survive in `judge_doubt`. Another word is
+    # kept apart as `judge_doubt_unknown`, so it is reported rather than lost.
+    gs = v.get("judge_doubt")
+    unknown = gs if gs not in (None, "") and gs not in score_rules.JUDGE_DOUBTS else None
+    if gs not in score_rules.JUDGE_DOUBTS:
         gs = None
     dep = v.get("depends_on")
     dep = sorted({d for d in dep if isinstance(d, int) and d > 0}) if isinstance(dep, list) else []
@@ -3311,13 +3133,14 @@ def parse_verdict(text: str) -> dict[str, Any]:
     return {"verdict": verdict, "reason": reason, "confidence": conf,
             "raw_verdict": raw, "contradicted": contradicted,
             "column_pairing": v.get("column_pairing"),
-            "gold_status": gs, "gold_note": v.get("gold_note"),
+            "judge_doubt": gs, "judge_doubt_note": v.get("judge_doubt_note"),
+            **({"judge_doubt_unknown": str(unknown)[:40]} if unknown else {}),
             **({"depends_on": dep} if dep else {}),
             **({"model_gap": gaps} if gaps else {})}
 
 
 # A gap names a term, never a value: diagnose files it as an issue the
-# conductor reads, and the conductor never reads a key. So short strings only,
+# conductor reads, and the conductor never reads a golden. So short strings only,
 # and a few of them.
 MODEL_GAP_MAX, MODEL_GAP_CHARS = 5, 80
 
@@ -3362,6 +3185,58 @@ def void_contaminated(verdict: dict[str, Any],
     verdict["verdict"] = None
     verdict["reason"] = "contaminated"
     return verdict
+
+
+def veto_hits(case: dict[str, Any], att: dict[str, Any]) -> list[str]:
+    """The `golden.mustNotUse` fields the final query uses. A hit makes the
+    answer `no_match`, decided by a script before any judge is asked."""
+    return list(must_not_use_check((case.get("golden") or {}).get("mustNotUse"),
+                                   att.get("final_query"))["hits"])
+
+
+def vetoed(hits: list[str]) -> dict[str, Any]:
+    """The verdict of an answer the `mustNotUse` veto decides. No judge was
+    asked, so `judge_verdict` is empty."""
+    return {"verdict": "no_match", "confidence": None, "scorer": "veto",
+            "reason": f"[must not use: {'; '.join(hits)}] the final query uses a field the golden forbids"[:500],
+            "judge_verdict": None, "judge_votes": None, "judge_agree": None}
+
+
+def settle_verdict(v: dict[str, Any], case: dict[str, Any], att: dict[str, Any]) -> list[str]:
+    """The verdict, settled as the run records it: the golden's own status
+    (`golden_status`) beside it, and the void of a contaminated attempt.
+    Mutates `v`; returns the veto's hits, which `run_judge` already applied
+    before any judge was asked.
+
+    One function, so the answer run and the boxes' Score (boxes/score_answer.py)
+    settle a verdict the same way.
+    """
+    hits = veto_hits(case, att)
+    # The golden's own status, in its own field. `judge_doubt` is the judge's
+    # word about the golden only: it used to take the set's status when the judge
+    # gave none, which mixed the two vocabularies in one field.
+    declared = (case.get("golden") or {}).get("status")
+    if declared:
+        v.setdefault("golden_status", declared)
+    # The schema: a score copies the attempt's contamination flag and
+    # a contaminated attempt carries no verdict. Written into the verdict, not
+    # only the ledger row, so the run summary reads what the ledger says.
+    #
+    # Which void it is, is Measure's (measure_rules.void_kind): the error is
+    # read before the breaches, so an answer whose server died is `failed`
+    # (environment_failure, as run_judge already said) and never contaminated.
+    kind = measure_rules.void_kind(att)
+    if kind == "contaminated":
+        void_contaminated(v, att.get("breaches"))
+    elif kind == "failed" and not str(v.get("reason") or "").startswith(
+            measure_rules.VOID_REASON["failed"]):
+        # A breach that only says the server was not there, with no error:
+        # the answerer ran without its tools. Voided as the environment's.
+        why = next(b for b in att.get("breaches") or [] if measure_rules.environment_breach(b))
+        v.setdefault("judge_verdict", v.get("verdict"))
+        v["verdict"] = None
+        v["reason"] = f"{measure_rules.VOID_REASON['failed']}: {why}"[:200]
+    return hits
 
 
 def prior_judge_cost(out: pathlib.Path) -> float | None:
@@ -3515,9 +3390,9 @@ def prediction_for(case: dict[str, Any], att: dict[str, Any],
     cache = art / case["qid"] / "prediction.json"
     if cache.exists():
         c = json.loads(cache.read_text())
-        # A file written before this key existed has no `query`, so it is not
+        # A file written before this golden existed has no `query`, so it is not
         # reusable for any query: re-execute rather than trust it.
-        # `givens` is part of the key for the same reason: rows cached from an
+        # `givens` is part of the golden for the same reason: rows cached from an
         # unscoped run are not the rows of the scoped query.
         if ("query" in c and c.get("query") == q
                 and (c.get("givens") or None) == givens):
@@ -3595,73 +3470,25 @@ def case_model_src(a, case: dict[str, Any], default: str) -> str:
     return _MODEL_SRC_CACHE[mp]
 
 
-# The statuses a set may stamp on a golden (eval-import's `STATUSES`). Only
-# `verified` is an answer key; the other three each say, in their own way, that
-# nobody has established what the right answer is.
-# `needs_review`: a key whose two derivations disagreed on the truth model, or
-# that no truth model checked; a person's accepting review makes it verified
-# (eval-loop's set_store.py). Until then it is not scored.
-GOLDEN_UNSCORABLE = ("provisional", "invalid", "ambiguous", "needs_review")
-
-# What `gold_status` is documented to hold (ledger-schema.md). The case file's
-# `golden.status` is a DIFFERENT vocabulary that happens to share two values;
-# only the shared ones may travel into this field.
-JUDGE_GOLD_STATUS = ("verified", "verified_benign", "suspect", "verified_wrong")
-
-
 def golden_refusal(golden: dict[str, Any] | None) -> str | None:
-    """The reason a verdict cannot be issued against this answer key, if any.
-
-    `skill:eval-answer` has always said a verdict is withheld "when the golden
-    is missing, provisional, invalid, or ambiguous". Only the attempt half of
-    that sentence was implemented: `golden.status` was read in exactly one
-    place and assigned into a COPY of the verdict, so the case file's standing
-    status never reached the aggregate. A key the set itself marks
-    `verified_wrong` was excluded only when the judge independently said so,
-    and a `provisional` one was scored in full and printed as a rate.
-
-    That matters most now that `skill:eval-import` writes `provisional` on
-    every imported golden and enforces it on write: the importer manufactures
-    exactly the sets this would have scored and published a number for.
-
-    A golden with NO status is unguarded, not unscorable. Existing sets do not
-    all stamp one, and refusing them would zero the pass rate of every set that
-    predates the field -- the same trap the questionSha prefix comparison
-    avoids. A golden holding no value is not refused either: that is how an
-    unanswerable case is written, and a `criteria` golden has clauses instead
-    of a value.
-    """
-    if not golden:
-        return "golden_missing"
-    status = golden.get("status")
-    if status in GOLDEN_UNSCORABLE:
-        return f"golden_{status}"
-    if status == "verified_wrong":
-        # Kept separate from the three above: this one is a key the set has
-        # established IS wrong, and `wrong_gold` drops it from the aggregates
-        # entirely rather than counting it as undecided.
-        return "golden_verified_wrong"
-    return None
+    """The reason a verdict cannot be issued against this golden, as
+    `golden_<status>`, or None. Golden decides which goldens can be scored
+    (golden_rules.scorable; a golden with no status reads as provisional), and Pin
+    asks it the same way to choose the items (pin_rules.unscorable_reason),
+    so this is that one question. A golden holding no value is not refused:
+    that is how an unanswerable case is written, and a `criteria` golden has
+    clauses instead of a value."""
+    return pin_rules.unscorable_reason({"golden": golden})
 
 
 def skip_unscorable(cases: list[dict[str, Any]]
                     ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """(the cases to answer, {qid: why} for the ones left out).
 
-    A case whose key cannot be scored takes no verdict whatever the answer
-    says, so answering it spends an answerer for nothing: one such question
-    was answered 13 times in a night. Why is `golden_refusal`'s word:
-    `golden_missing`, `golden_provisional`, `golden_needs_review`, ...
-
-    When EVERY case is unscorable none is left out. That is a set being
-    bootstrapped, which a run may answer to help derive its keys, or one
-    `unscorable_preflight` warns about; it is not a run with a few gaps.
+    Which items go in is Pin's rule (boxes/pin_rules.items), which asks Golden
+    whether each golden can be scored; the name stays here for its callers.
     """
-    why_not = {c["qid"]: golden_refusal(c.get("golden")) for c in cases}
-    unscorable = {q: why for q, why in why_not.items() if why}
-    if not unscorable or len(unscorable) == len(cases):
-        return cases, {}
-    return [c for c in cases if c["qid"] not in unscorable], unscorable
+    return pin_rules.items(cases)
 
 
 def rows_golden_problems(cases: list[dict[str, Any]],
@@ -3700,10 +3527,10 @@ def golden_for_judge(golden: dict[str, Any] | None,
                      qid: str = "?") -> str:
     """The GOLDEN line of the judge prompt, rendered BY KIND.
 
-    A golden holds its key in a different place depending on its kind, and one
+    A golden holds its golden in a different place depending on its kind, and one
     renderer read `value` for all of them: anything without a value printed as
     "(unanswerable: the model cannot answer this)". A `criteria` golden has no
-    value BY DESIGN -- its clauses are the key -- so the judge was handed
+    value BY DESIGN -- its clauses are the golden -- so the judge was handed
     `GOLDEN (criteria): (unanswerable ...)`, which is a contradiction, and a
     judge called it on cq-28 rather than scoring the case.
 
@@ -3712,7 +3539,7 @@ def golden_for_judge(golden: dict[str, Any] | None,
     check the answer against, and do not read the absence of a value as a
     missing golden: a `criteria` golden is complete."
 
-    The four kinds and where each keeps its key (reference/case-format.md, and
+    The four kinds and where each keeps its golden (reference/case-format.md, and
     `verify_goldens.check_value`, which dispatches the same way for the same
     reason):
 
@@ -3734,7 +3561,7 @@ def golden_for_judge(golden: dict[str, Any] | None,
         # CASE RUBRIC, and printing them twice invites a judge to read the two
         # slots as two separate requirements.
         return ("(criteria: this golden holds no value by design. The CASE "
-                "RUBRIC below IS the key -- grade its clauses, and do not look "
+                "RUBRIC below IS the golden -- grade its clauses, and do not look "
                 "for a number to contain.)")
     if kind == "unanswerable":
         return "(unanswerable: the model cannot answer this)"
@@ -3743,7 +3570,7 @@ def golden_for_judge(golden: dict[str, Any] | None,
         return json.dumps(value)
     if kind == "rows" and g.get("path"):
         # Rows kept in a file beside the set. Read here, and raised rather than
-        # swallowed: "(unanswerable)" for a key that exists makes the judge
+        # swallowed: "(unanswerable)" for a golden that exists makes the judge
         # mark a correct answer as one that should have declined.
         rows = golden_rows.load_rows(g, set_dir, qid)
         if rows is not None:
@@ -3755,12 +3582,12 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
                          ) -> tuple[list[str], list[str], str | None]:
     """(unscorable qids, of those the ones with no golden, warning or None).
 
-    A case with NO golden is not the same as a case whose key nobody has
+    A case with NO golden is not the same as a case whose golden nobody has
     derived, and only one of them makes a run pointless.
 
     `skill:eval-import` is explicit that a question with no golden is a case and
     not a reject: such a set "already measures whether the model can express an
-    answer at all, and the answers it produces are what the keys get derived
+    answer at all, and the answers it produces are what the goldens get derived
     from". Running it is how a set gets keys, so a run with any golden-less case
     proceeds and only says what will not be scored. Refusing to start on one
     broke the documented way to bootstrap a set.
@@ -3777,17 +3604,17 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
     if not cases or len(unscorable) != len(cases) or derivable:
         return unscorable, derivable, None
     return unscorable, derivable, (
-        f"every one of the {len(cases)} goldens in {set_name} holds a key "
+        f"every one of the {len(cases)} goldens in {set_name} holds a golden "
         "nobody has established (provisional, invalid or ambiguous), so no "
         "case can take a verdict and no answer this run produces can change "
         "that. Three ways forward, and they are different jobs:\n"
-        "  - Establish the keys: re-derive them through the truth package and "
+        "  - Establish the goldens: re-derive them through the truth package and "
         "promote what agrees --\n"
         "      python3 verify_goldens.py --set <set> --publisher <truth> "
         "--promote\n"
         "    (`--refresh` rewrites a drifted VALUE; it does not change a "
         "golden's status.)\n"
-        "  - No truth package? Validate the definitions the keys rest on "
+        "  - No truth package? Validate the definitions the goldens rest on "
         "instead --\n"
         "      python3 verify_definitions.py --model <model> --publisher "
         "<server> --out <ledger>\n"
@@ -3797,7 +3624,7 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
         "every definition\n"
         "    it tests is validated. Promotion still needs the golden's second "
         "derivation.\n"
-        "  - Measure what the model can express at all, which needs no keys "
+        "  - Measure what the model can express at all, which needs no goldens "
         "and no answerer --\n"
         "      python3 check_coverage.py --set <set> --model <package>\n"
         "    `skill:eval-import` names this as the honest day-one number for a "
@@ -3807,7 +3634,7 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
 def say_unscorable(cases: list[dict[str, Any]], set_name: str
                    ) -> tuple[list[str], list[str]]:
     """unscorable_preflight, with its finding printed as a warning: a run of
-    a set whose every key is underived goes ahead, and decides nothing."""
+    a set whose every golden is underived goes ahead, and decides nothing."""
     unscorable, derivable, warning = unscorable_preflight(cases, set_name)
     if warning:
         print(f"  ! warning: {warning}\n  The run goes ahead: its answers and "
@@ -3843,11 +3670,10 @@ def conversation_for_judge(case: dict[str, Any]) -> str:
 
 
 # The code scorer: a verdict no judge is paid for, on the cases where a script
-# can be sure. It only ever says `match`. A key value missing from the rows may
+# can be sure. It only ever says `match`. A golden value missing from the rows may
 # be a different column layout, so anything short of every value found goes to
 # the judge, which is where disagreement belongs.
 CODE_SCORE_MAX_ROWS = 500      # rows kept in prediction.json for it
-CODE_SCORE_MAX_VALUES = 12     # a key with more numbers than this is the judge's
 
 
 def _figure_of(n: float) -> "verify_goldens.Figure | None":
@@ -3875,11 +3701,11 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
       opts in with `"scorer": "code"`. A rubric can require a disclosure or a
       reading that only a judge can check, and the run's headline failures
       have turned on exactly that;
-    - the attempt's final query was re-executed and its rows hold every key
-      value, and the answer's prose states every key value.
+    - the attempt's final query was re-executed and its rows hold every golden
+      value, and the answer's prose states every golden value.
 
-    The key's values never go into the reason, so the stored reason carries no
-    more of the key than a verdict does.
+    The golden's values never go into the reason, so the stored reason carries no
+    more of the golden than a verdict does.
     """
     g = case.get("golden") or {}
     if g.get("kind") not in ("scalar", "rows") or rows is None:
@@ -3891,7 +3717,7 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
     except golden_rows.GoldenRowsError:
         return None
     numbers = verify_goldens.golden_numbers(key)
-    if not numbers or len(numbers) > CODE_SCORE_MAX_VALUES:
+    if not numbers or len(numbers) > score_rules.CODE_SCORE_MAX_VALUES:
         return None
     figures = [_figure_of(n) for n in numbers]
     if any(f is None for f in figures):
@@ -3901,38 +3727,30 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
     # 5,000), never looser: the rows already pin the exact value.
     prose = verify_goldens.quoted_figures(att.get("answer_text") or "")
     for n in numbers:
-        if not any(verify_goldens.close_enough(n, x, None) for x in cells):
+        if not any(score_rules.states_value(n, x) for x in cells):
             return None
         if not any(abs(p.value - n) <= p.tol for p in prose):
             return None
     return {"verdict": "match", "confidence": None, "scorer": "code",
             "reason": ("scored by code: the re-executed rows and the answer "
-                       "both state every value of the key"),
+                       "both state every value of the golden"),
             "judge_votes": None, "judge_agree": None}
 
 
-# Judge again when one verdict is not enough to trust, up to JUDGE_VOTES in
-# all: when the judge says it is unsure, or when this question's verdict
-# differs from the previous run's. Judging every answer three times triples
-# the judge's cost for the answers it was sure of; judging only the unsure ones
-# misses a sure verdict that flips, which the previous-run comparison catches.
-JUDGE_VOTES = 3
+# Judge again when one verdict is not enough to trust: score_rules.rejudge_reason
+# says when, and score_rules.JUDGE_VOTES how many votes in all. Judging every
+# answer three times triples the judge's cost for the answers it was sure of;
+# judging only the unsure ones misses a sure verdict that flips, which the
+# previous-run comparison catches.
+JUDGE_VOTES = score_rules.JUDGE_VOTES
+LOW_CONFIDENCE = score_rules.LOW_CONFIDENCE
 # Fields a parsed vote carries for `tally_votes` and nothing else.
 VOTE_ONLY_KEYS = ("raw_verdict", "contradicted")
-LOW_CONFIDENCE = 7   # a vote at or below this is "unsure" and earns a rejudge
 
 
 def wants_rejudge(first: dict[str, Any], previous: str | None) -> str | None:
-    """Why a first vote needs two more, or None. `previous` is the outcome
-    (`flip_table.outcome`) the previous run recorded for this question."""
-    conf = first.get("confidence")
-    if first.get("raw_verdict") is None:
-        return None     # unreadable: nothing to vote on, and retries are run_cli's
-    if isinstance(conf, int) and conf <= LOW_CONFIDENCE:
-        return "low_confidence"
-    if previous is not None and outcome(first.get("raw_verdict")) != previous:
-        return "verdict_changed"
-    return None
+    """score_rules.rejudge_reason: why a first vote needs two more, or None."""
+    return score_rules.rejudge_reason(first, previous)
 
 
 def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -3940,9 +3758,9 @@ def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
 
     A vote is its raw verdict, the one the judge wrote, except a verdict its own
     reasoning contradicts, which stays `needs_human`. With no majority, or a
-    majority whose every vote was at confidence 5 or lower (the floor a single
-    vote is held to), the answer is `needs_human`: the judge could not settle
-    it, which is judge noise and is reported as such."""
+    majority whose every vote was at score_rules.UNSURE_CONFIDENCE or lower
+    (the floor a single vote is held to), the answer is `needs_human`: the
+    judges were not sure. That is all a split does; it writes no other state."""
     def vote(v: dict[str, Any]) -> str | None:
         return "needs_human" if v.get("contradicted") else v.get("raw_verdict")
     seen = [vote(v) for v in votes]
@@ -3956,7 +3774,7 @@ def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
                "reason": f"[judge split: {','.join(map(str, seen))}] {votes[0].get('reason') or ''}"[:2000]}
     else:
         pick = next(v for v, s in zip(votes, seen) if s == best)
-        low = all(isinstance(v.get("confidence"), int) and v["confidence"] <= 5
+        low = all(isinstance(v.get("confidence"), int) and v["confidence"] <= score_rules.UNSURE_CONFIDENCE
                   for v, s in zip(votes, seen) if s == best)
         out = {**pick, "verdict": "needs_human" if low else best}
     out["judge_votes"] = ",".join(str(s) for s in seen)
@@ -4018,7 +3836,7 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
     # did not record it.
     #
     # Checked BEFORE the golden refusal because it is the more fundamental
-    # blocker: establishing the key would not make this attempt judgeable.
+    # blocker: establishing the golden would not make this attempt judgeable.
     # What such an attempt still supports is retrieval scoring, which reads
     # the tool calls alone and takes a null verdict without complaint
     # (`score_retrieval.UNSCORED`). What it does NOT support is a pass rate.
@@ -4037,18 +3855,22 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
         return {"verdict": None, "reason": "not_submitted", "confidence": None}
 
     # Before the judge is paid for, and before a saved verdict is reused: a
-    # verdict against a key nobody has established is not cheaper to keep than
-    # to refuse, it is just less honest. `gold_status` carries the set's own
+    # verdict against a golden nobody has established is not cheaper to keep than
+    # to refuse, it is just less honest. `judge_doubt` carries the set's own
     # word so the summary and the ledger row agree about why.
     refusal = golden_refusal(case.get("golden"))
     if refusal:
         declared = (case.get("golden") or {}).get("status")
         return {"verdict": None, "reason": refusal, "confidence": None,
-                # Same rule as the fallback below: the reason already says
-                # `golden_provisional`, so the status field stays in its own
-                # vocabulary rather than carrying a second one.
-                "gold_status": (declared if declared in JUDGE_GOLD_STATUS
-                                else None)}
+                **({"golden_status": declared} if declared else {})}
+
+    # The `mustNotUse` veto, before any judge is paid for and before a saved
+    # verdict is reused: using a forbidden field is a failure however good the
+    # number looks, and that is a question about query TEXT, so a script
+    # decides it. The judge's verdict field stays empty: no judge was asked.
+    hits = veto_hits(case, att)
+    if hits:
+        return vetoed(hits)
 
     if a.rebuild and not a.rejudge:
         saved = saved_votes(art / case["qid"])
@@ -4170,8 +3992,8 @@ def previous_run(a: argparse.Namespace) -> pathlib.Path | None:
 
 def previous_outcomes(a: argparse.Namespace,
                       cases: list[dict[str, Any]]) -> dict[str, str]:
-    """qid -> the outcome (`flip_table.outcome`) the previous run recorded,
-    for questions whose key has not changed since. A verdict against another
+    """qid -> the outcome (`score_rules.outcome`) the previous run recorded,
+    for questions whose golden has not changed since. A verdict against another
     key revision is not the same question's verdict."""
     run = previous_run(a)
     if run is None or not (run / "events.jsonl").is_file():
@@ -4183,7 +4005,7 @@ def previous_outcomes(a: argparse.Namespace,
         return {}
     rev = {c["qid"]: c.get("goldenRevision") for c in cases}
     return {q: r["outcome"] for q, r in prev.items()
-            if q in rev and r.get("outcome") in ("pass", "fail")
+            if q in rev and r.get("verdict") is not None
             and (r.get("golden_revision") is None or rev[q] is None
                  or str(r["golden_revision"]) == str(rev[q]))}
 
@@ -4443,7 +4265,9 @@ def attempt_event(c: dict[str, Any], att: dict[str, Any], phase: str | None,
         # exactly a transcript rebuilt from request logs: the server saw the
         # MCP calls and could not have seen a Read of a gold CSV. Writing
         # False there would claim a check that never ran.
-        contaminated=(bool(att.get("breaches"))
+        # A dead server is `failed`, not contaminated (measure_rules.void_kind);
+        # its breach is still listed in contamination_reasons.
+        contaminated=(measure_rules.void_kind(att) == "contaminated"
                       if att.get("host_log", True) else "unknown"),
         contamination_reasons=att.get("breaches") or [],
         answer_captured=att.get("answer_captured", True),
@@ -4460,11 +4284,14 @@ def attempt_event(c: dict[str, Any], att: dict[str, Any], phase: str | None,
         # Present only on a case answered a second time: why the first attempt
         # was voided, what it cost, and the turn cap this one ran under.
         **({"recovered_from": att["recovered_from"]} if att.get("recovered_from") else {}),
+        # A follow-up's earlier turns that hit the turn cap (prior_cut_off).
+        **({"prior_truncated": att["prior_truncated"]} if att.get("prior_truncated") else {}),
         transcriptPath=att["transcriptPath"])
 
 
 def answer_tools(a: argparse.Namespace) -> tuple[str, ...]:
-    """What the answerer is granted: the hosted tools, or Publisher's four."""
+    """What the answerer is granted: the hosted tools, or Publisher's
+    ANSWER_TOOLS (with TOOL_ARM_TOOLS on the --package-skills=tool arm)."""
     if a.target == "platform":
         return tuple(a.hosted_tools)
     return ANSWER_TOOLS + (TOOL_ARM_TOOLS if _tool_arm(a) else ())
@@ -4654,14 +4481,14 @@ def main(argv: list[str] | None = None) -> int:
                          "blank and no failure can be attributed to a model "
                          "gap, so a low score cannot be told from an "
                          "unanswerable set")
-    ap.add_argument("--parallel", type=int, default=4)
-    ap.add_argument("--max-turns", type=int, default=30)
-    ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--parallel", type=int, default=measure_rules.PARALLEL)
+    ap.add_argument("--max-turns", type=int, default=measure_rules.MAX_TURNS)
+    ap.add_argument("--timeout", type=int, default=measure_rules.ANSWER_TIMEOUT_S)
     ap.add_argument("--limit", type=int, default=None,
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--only", default=None, help="comma-separated qids")
     ap.add_argument("--include-unscorable", action="store_true",
-                    help="also answer the cases whose key cannot be scored (no golden, "
+                    help="also answer the cases whose golden cannot be scored (no golden, "
                          "or one that is provisional, invalid, ambiguous or waiting for "
                          "review). By default they are skipped and counted: no answer "
                          "to one can take a verdict, so answering it buys nothing")
@@ -4770,6 +4597,7 @@ def main(argv: list[str] | None = None) -> int:
     # retrieval gate reads it rather than making a second call it cannot
     # authenticate; None means no probe ran.
     a.probe_payload = None
+    a.probe_payloads = []
     if a.target == "platform" and not a.rebuild:
         outcome, said, a.probe_payload = hosted_tools_reachable(a)
         if outcome == "not_granted":
@@ -4858,10 +4686,15 @@ def main(argv: list[str] | None = None) -> int:
             for why in skipped_unscorable.values():
                 by_why[why] = by_why.get(why, 0) + 1
             ids = sorted(skipped_unscorable)
-            print(f"  skipped {len(ids)} case(s) whose key cannot be scored ("
+            print(f"  skipped {len(ids)} case(s) whose golden cannot be scored ("
                   + ", ".join(f"{n} {why.removeprefix('golden_')}" for why, n in sorted(by_why.items()))
                   + f"): {', '.join(ids[:8])}{' ...' if len(ids) > 8 else ''}. "
                   f"{len(cases)} case(s) will be answered. --include-unscorable answers them too.")
+            # Golden's fix for each kind, named once, on its first question.
+            from boxes import golden_rules
+            for why in sorted(set(skipped_unscorable.values()) - {"golden_missing"}):
+                first = min(q for q, w in skipped_unscorable.items() if w == why)
+                print(f"    {golden_rules.unscorable_message(first, why.removeprefix('golden_'))}")
     # `is not None`: see diagnose.py's select_cases. 0 means zero cases,
     # not every case -- this one spawns a fresh answerer per case, so the
     # fail-open reading was the most expensive of the three.
@@ -5074,12 +4907,12 @@ def main(argv: list[str] | None = None) -> int:
               "serves no model text)")
 
     # Before a dollar is spent -- but a case with NO golden is not the same as
-    # a case whose key nobody has derived, and only one of them makes a run
+    # a case whose golden nobody has derived, and only one of them makes a run
     # pointless.
     #
     # `skill:eval-import` is explicit that a question with no golden is a case
     # and not a reject: such a set "already measures whether the model can
-    # express an answer at all, and the answers it produces are what the keys
+    # express an answer at all, and the answers it produces are what the goldens
     # get derived from". Running it is how the set gets keys. Refusing to start
     # on one broke the documented way to bootstrap a set, so a run that has any
     # golden-less case proceeds and only says what will not be scored.
@@ -5094,7 +4927,7 @@ def main(argv: list[str] | None = None) -> int:
     if unreadable:
         raise SystemExit(
             "a rows golden names a file the run cannot read, so the judge "
-            "would be shown no key for it:\n  " + "\n  ".join(unreadable))
+            "would be shown no golden for it:\n  " + "\n  ".join(unreadable))
     if unscorable_goldens:
         print(f"  ! {len(unscorable_goldens)} of {len(cases)} cases will take "
               f"no verdict (no established golden): "
@@ -5143,7 +4976,9 @@ def main(argv: list[str] | None = None) -> int:
     version_block = ((prior_run_json(a.from_run or a.out).get("packageVersion")
                       if answers_exist else None)
                      or (None if answers_exist else version_pin(a)))
-    (a.out / "run.json").write_text(json.dumps(ledger.run_config(
+    # Through Pin's one writer, which refuses a run.json missing a pin every
+    # runner writes (pin_rules.PIN_KEYS).
+    pin_rules.write_pins(a.out, dict(
         retrievalGate=retrieval_gate,
         coverageReport=coverage_report,
         runId=a.out.name, label=label, target=a.target,
@@ -5164,6 +4999,9 @@ def main(argv: list[str] | None = None) -> int:
         # median completed-case cost of 17 turns, and nothing in the run said
         # what the cap had been.
         maxTurns=a.max_turns, answererTimeout=a.timeout,
+        # The run's cost cap and how many answered at once: both decide which
+        # cases got answered, so a run that cannot say them cannot be compared.
+        maxCostUsd=a.max_cost_usd, parallel=a.parallel,
         started=ledger.now(),
         judgeVersion=JUDGE_VERSION, rubricSha=RUBRIC_SHA,
         # The prompt the judge is actually SHOWN, hashed. `rubricSha` covers
@@ -5210,7 +5048,7 @@ def main(argv: list[str] | None = None) -> int:
         evalConfig=cfg.summary(),
         predictionsReExecuted=reexec,
         goldenCheck=golden_check,
-        # The cases this run did not answer because their key cannot be
+        # The cases this run did not answer because their golden cannot be
         # scored, with why: qid -> golden_<status>.
         skippedUnscorable=skipped_unscorable,
         # The names themselves, not only a count: each one depresses recall on
@@ -5219,7 +5057,7 @@ def main(argv: list[str] | None = None) -> int:
         # `null` when there was no model text to lint against, which is a
         # different fact from an empty list.
         staleEntityNames=stale,
-    ), indent=2))
+    ), indent=2)
 
     if a.rebuild:
         print(f"re-deriving {len(cases)} cases from saved transcripts")
@@ -5298,60 +5136,11 @@ def main(argv: list[str] | None = None) -> int:
                                        traceId=None))
         v = verdicts.get(qid)
         if v is not None:
-            # `golden.mustNotUse` names the similar-but-wrong field, and using
-            # one is a failure however good the number looks. That is a
-            # question about query TEXT, so a script decides it and the judge
-            # is never asked (eval-program.md: "a script checks this, not the
-            # judge"). Applied to the verdict itself, not only to the ledger
-            # row, so the run summary and the retrieval attribution see the
-            # same outcome a reader of events.jsonl does. The judge's own
-            # verdict is kept beside the override, which keeps a veto auditable
-            # and the judge's agreement rate measurable.
-            mnu = must_not_use_check((c.get("golden") or {}).get("mustNotUse"),
-                                     att.get("final_query"))
-            if mnu["hits"] and v.get("verdict") not in (None, "no_match"):
-                v["judge_verdict"] = v["verdict"]
-                v["reason"] = (f"[must not use: {'; '.join(mnu['hits'])}] "
-                               + (v.get("reason") or ""))[:500]
-                v["verdict"] = "no_match"
-            if mnu["hits"]:
-                vetoed.append((qid, mnu["hits"]))
-
-            # The judge's read when it has one, the case's standing status
-            # when it does not -- and written into the verdict, the way the
-            # `mustNotUse` override above is, so the run summary and the
-            # retrieval attribution see the same outcome a reader of
-            # events.jsonl does. Assigning it into the `sc` copy meant
-            # `wrong_gold` below, which reads `verdicts`, never saw a status
-            # the set had declared: a key marked `verified_wrong` in the case
-            # file stayed in the aggregates unless the judge said so too.
-            #
-            # Only a status in the JUDGE's vocabulary falls back, because that
-            # is the vocabulary this field is documented in. The case file's
-            # own vocabulary overlaps it on `verified` and `verified_wrong`
-            # and diverges on `provisional`/`invalid`/`ambiguous`, and letting
-            # those through wrote a value into `gold_status` that its schema
-            # row does not list and nothing downstream matches on. The refusal
-            # reason already carries them, spelled `golden_<status>`.
-            if not v.get("gold_status"):
-                declared = (c.get("golden") or {}).get("status")
-                if declared in JUDGE_GOLD_STATUS:
-                    v["gold_status"] = declared
-                    v["gold_status_from"] = "set"
-            # `gold_status_from` is for this run's own report and is not a
-            # ledger field: a score event's schema does not have it.
-            # The schema: a score copies the attempt's contamination flag and
-            # a contaminated attempt carries no verdict. This was hardcoded
-            # "false" until 2026-09-01, so a flagged attempt could still pass.
-            #
-            # Written into the verdict rather than the `sc` copy, for the same
-            # reason gold_status is: the run summary reads `verdicts`, so a
-            # nulling that only reached the ledger left a flagged attempt
-            # counting as a pass in the printed score. A fully contaminated
-            # 33-case run reported `12 of 21 decided (57%)` while every score
-            # event in its own ledger carried `verdict: null`.
-            tainted = bool(att.get("breaches"))
-            void_contaminated(v, att.get("breaches"))
+            hits = settle_verdict(v, c, att)
+            if hits:
+                vetoed.append((qid, hits))
+            mnu = {"hits": hits}
+            tainted = measure_rules.void_kind(att) == "contaminated"
             # `judge_cost_usd` rides onto the event now rather than being
             # stripped with `gold_status_from`. It was collected per case,
             # summed for the run total, and then discarded, so the ledger could
@@ -5360,8 +5149,7 @@ def main(argv: list[str] | None = None) -> int:
             # verdict is exactly the one worth finding. `gold_status_from` is
             # still stripped: it is for this run's own report and the score
             # schema has no row for it.
-            sc = {k: x for k, x in v.items()
-                  if k != "gold_status_from" and k not in VOTE_ONLY_KEYS}
+            sc = {k: x for k, x in v.items() if k not in VOTE_ONLY_KEYS}
             events.append(ledger.event("score", **base, **sc,
                           judge_version=JUDGE_VERSION,
                           rubric_sha=RUBRIC_SHA,
@@ -5372,35 +5160,32 @@ def main(argv: list[str] | None = None) -> int:
 
     store_events(a.out / "events.jsonl", events, {c["qid"] for c in cases})
 
-    # near_match is neither a pass nor a fail: see flip_table.py. Reported on
-    # its own line, because a set whose near_match count is climbing has rubrics
-    # going vague, and folding it into either column hides that.
-    # A demonstrably wrong key is not evidence about the model either way, so it
-    # leaves the aggregates entirely rather than counting as a failure.
-    # The rule lives in one place and three things read it: here, the
-    # `counts` column build_run_package.py writes, and the measures in
-    # eval_run.malloy that filter on that column. Restated in two of them, it
-    # drifted -- this printed 91.67% while the notebook's pass_rate read
-    # 92.31% off the same run, with nothing to say which was right.
-    wrong_gold = {q for q, v in verdicts.items()
-                  if not counts_toward_score(v.get("gold_status"))}
-    scored = {q: v for q, v in verdicts.items() if q not in wrong_gold}
-
-    ok = sum(1 for v in scored.values() if v.get("verdict") == "match")
-    near = sum(1 for v in scored.values() if v.get("verdict") == "near_match")
-    conf = sum(1 for v in scored.values() if v.get("verdict") in
-               ("match", "no_match"))
-    human = sum(1 for v in scored.values() if v.get("verdict") == "needs_human")
+    # The counts and the pass rate are score_rules': passes over passes plus
+    # fails, over the answers that count. A near match and "judges not sure"
+    # are neither, each on its own line; an answer whose golden the judge says is
+    # wrong is in no total.
+    totals = score_totals(verdicts)
+    ok, conf = totals["passed"], totals["decided"]
+    near, human = totals["near"], totals["unsure"]
     # A recovered case was paid for twice, and the run spent both.
     cost = sum((a.get("cost_usd") or 0)
                + ((a.get("recovered_from") or {}).get("cost_usd") or 0)
                for a in attempts.values())
-    # Printed rather than left in the ledger: a doubted answer key sends the
+    # Printed rather than left in the ledger: a doubted golden sends the
     # next agent to fix a model that is already right, and the whole point of
     # asking the judge was to catch that before anyone acts on the run.
-    doubted = sorted((q, v.get("gold_status"), v.get("gold_status_from") or "judge")
-                     for q, v in verdicts.items()
-                     if v.get("gold_status") in ("suspect", "verified_wrong"))
+    # The judge's doubts, and the goldens the set itself says are wrong.
+    doubted = sorted([(q, v.get("judge_doubt"), "judge") for q, v in verdicts.items()
+                      if v.get("judge_doubt") in score_rules.DOUBTED]
+                     + [(q, v.get("golden_status"), "set") for q, v in verdicts.items()
+                        if v.get("golden_status") == score_rules.WRONG_KEY
+                        and v.get("judge_doubt") not in score_rules.DOUBTED])
+    unknown_doubts = sorted((q, v["judge_doubt_unknown"]) for q, v in verdicts.items()
+                            if v.get("judge_doubt_unknown"))
+    if unknown_doubts:
+        print("! the judge wrote a judge_doubt outside its four words (verified, verified_benign, "
+              "suspect, verified_wrong), so none was recorded: "
+              + ", ".join(f"{q} ({w})" for q, w in unknown_doubts))
 
     # Retrieval was always recorded and never read: the entity IDs go onto every
     # tool_call event, but scoring them only happened in build_run_package, so a
@@ -5417,9 +5202,11 @@ def main(argv: list[str] | None = None) -> int:
             for c in cases]
     rs = summarise(retr)
     funnel = cascade(retr)
-    # The retrieval split, over the pass rate's own reading of each verdict
-    # (a near match is neither), so its counts add up to the `passed` line.
-    split = split_counts((r["recall"], verdict_passed(r["verdict"]), r.get("n_found"), r.get("n_required"))
+    # The search split (score_rules.search_group): every answer with a
+    # verdict, a near match and an unsure one in their own groups.
+    split = split_counts((r["recall"], score_rules.row_outcome(verdicts.get(r["qid"]) or {}),
+                          r.get("n_found"), r.get("n_required"),
+                          r.get("n_found_exact"))
                          for r in retr)
     skill_uses = {
         "attempts": len(attempts),
@@ -5459,16 +5246,18 @@ def main(argv: list[str] | None = None) -> int:
     unscorable = sum(1 for v in verdicts.values()
                      if (v.get("reason") or "").startswith("golden_"))
     # Read off `verdicts` rather than `scored`, because a case the judge could
-    # not be read on has no gold_status either and must not be filtered out by
+    # not be read on has no judge_doubt either and must not be filtered out by
     # the one thing that would have named it.
     unparseable = sorted(q for q, v in verdicts.items()
                          if v.get("reason") == "judge_unparseable")
-    # The two harness-owned exclusions, read off the same dict for the same
-    # reason. Both suppress the pass rate; see `summary_lines`.
-    truncated = sorted(q for q, v in verdicts.items()
-                       if v.get("reason") == "answerer_truncated")
-    contaminated = sorted(q for q, v in verdicts.items()
-                          if v.get("reason") == "contaminated")
+    # The answers with no verdict for a reason that is the harness's, not the
+    # model's: Measure's one rule (measure_rules.void_kind), read off the
+    # attempts, so a run judged or not names the same ones. All three suppress
+    # the pass rate; see `summary_lines`.
+    void = {c["qid"]: measure_rules.void_kind(attempts[c["qid"]]) for c in cases}
+    truncated = sorted(q for q, k in void.items() if k == "truncated")
+    contaminated = sorted(q for q, k in void.items() if k == "contaminated")
+    failed = sorted(q for q, k in void.items() if k == "failed")
     # Why isolation broke, counted. One breach repeated across every case is a
     # harness misconfiguration to fix once; one breach on one case is that
     # answerer going somewhere it should not have. The distinction is the whole
@@ -5482,7 +5271,7 @@ def main(argv: list[str] | None = None) -> int:
     # Every case answered twice, in this pass or an earlier one, and whether
     # what is still voided may be left out of the rate.
     recovered_all = sorted(q for q, x in attempts.items() if x.get("recovered_from"))
-    still = truncated + contaminated
+    still = truncated + contaminated + failed
     left_out = may_leave_out(still, recovered_all, len(cases))
     # The cases with no verdict because judging them failed: run_status
     # counts them with the voided ones.
@@ -5503,14 +5292,15 @@ def main(argv: list[str] | None = None) -> int:
             attempted=len(cases), decided=conf, passed=ok, near=near,
             human=human, doubted=doubted, vetoed=vetoed, alt_path=alt,
             unscorable=unscorable, unparseable=unparseable,
-            truncated=truncated, contaminated=contaminated, aborted=aborted,
+            truncated=truncated, contaminated=contaminated, failed=failed,
+            aborted=aborted,
             left_out=left_out, recovered=recovered_all,
             contamination_reasons=contamination_reasons,
             max_turns=a.max_turns, rerun_flags=a.rerun_flags,
             retrieval_mode=mode, tally=tally, rs=rs, evidence=evidence,
             coverage_report=coverage_report, cascade=funnel,
             skill_uses=skill_uses, source=source, queried=queried,
-            by_tag=tag_breakdown(cases, scored), split=split,
+            by_tag=tag_breakdown(cases, verdicts), split=split,
             answerer_cost=cost, judge_cost=judge_cost,
             targets=score_targets.summarise(score_targets.score(
                 events, {c["qid"]: c for c in cases})),
@@ -5518,7 +5308,7 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
 
     # Recorded, not only printed. The next command is usually diagnose, and a
-    # doubted key sends a modelling agent to fix a model that is already right,
+    # doubted golden sends a modelling agent to fix a model that is already right,
     # the most expensive wrong turn this loop can take. A warning that exists
     # only as console text is one scrollback away from being missed, so the run
     # itself carries the list and the conductor can read it from run.json.
@@ -5574,7 +5364,7 @@ def main(argv: list[str] | None = None) -> int:
                       judgeCostCopiedFrom=copied_from if judge_carried else None,
                       judgeCostUsd=round(judge_kept, 4),
                       retrievalMode=mode, retrievalCalls=tally,
-                      # Counts only: score_retrieval.SPLIT's four groups.
+                      # Counts only: score_retrieval.SPLIT's six groups.
                       retrievalSplit=split,
                       # The models get_context reported. `judgeModel` above
                       # is the eval's own judge, so the retrieval judge is
@@ -5582,13 +5372,13 @@ def main(argv: list[str] | None = None) -> int:
                       **models_of_run(attempts.values()),
                       reExecution=reexecution_summary(
                           art, [c["qid"] for c in cases], judged=judged_qids),
-                      # No `gold_note`: the conductor reads run.json, and
-                      # the note describes the key.
-                      doubtedGoldens=[{"qid": q, "gold_status": st,
+                      # No `judge_doubt_note`: the conductor reads run.json, and
+                      # the note describes the golden.
+                      doubtedGoldens=[{"qid": q, "judge_doubt": st,
                                        "declaredBy": src}
                                       for q, st, src in doubted],
                       truncated=truncated, contaminated=contaminated,
-                      recovered=recovered_all,
+                      failed=failed, recovered=recovered_all,
                       # `incomplete` beside `complete` and `aborted`: the arm
                       # ran to the end and still cannot report a rate, which is
                       # a different state from both. Recorded rather than only

@@ -115,7 +115,7 @@ three cases, and each case has its own owner:
 
 | Case | How you know | What to do |
 |---|---|---|
-| The key is wrong | flip triage says `key_wrong`, or the judge doubts the key | start the repair agent (`repair-agent.md`) |
+| The golden is wrong | flip triage says `key_wrong`, or the judge doubts the golden | start the repair agent (`repair-agent.md`) |
 | The judge grades it inconsistently | the judge check split on it: the same answer got different verdicts across its 3 judgements | fix the rubric with evidence (`repair-agent.md`, "The rubric") |
 | The model is ambiguous | the two answers took different readings: two measures both fit, an undocumented convention, an open period or population | a quality problem: diagnose it and make it a target |
 
@@ -139,22 +139,23 @@ The order `R` applies, first match wins:
 
 1. A holdout or test question: never diagnosed. Go to "Held-out questions"
    below.
-2. `key_wrong`: the key is wrong. Repair it.
+2. `key_wrong`: the golden is wrong. Repair it.
 3. The judge check split on it: the rubric is graded inconsistently. Fix the
    rubric, then `R judge-check --again`.
 4. `run_failed`: a timeout or an error. It says nothing about the model;
    "Voided answers" below says how it is answered again.
-5. `model_ambiguous` or `question_or_rubric`, or any class whose reading is
-   period, population, measure or grain: the model is ambiguous. Hand it to
-   diagnose as a target.
-6. `answerer_slip` on another reading (rounding, tie order, unit): diagnose
-   both runs (`eval.py diagnose --both-arms`) before you call it noise.
+5. Any other class: diagnose both runs (`eval.py diagnose --both-arms`). The
+   class says where to look first, and names an owner from diagnose's one
+   list (`model_ambiguous`: model; `question_or_rubric`: dataset;
+   `answerer_slip`: agent-skill). The owner the diagnosis finds decides
+   whether the question is a target, not the class and not its reading.
 
 Triage often says `answerer_slip` when the two answers took different
 populations or measures. The FeederWatch baseline of 2026-12-10 had two:
 a site count that could use either of two measures, and a species count that
 counted an empty species level as a species. Both were the model's to settle,
-so rule 5 sends a slip on a reading to diagnose.
+and diagnose, reading both answers and the model, found that: a doc line would
+have prevented the wrong query, so the owner is `model`.
 
 ### The judge grades it inconsistently
 
@@ -162,9 +163,9 @@ A split judge check means the rubric, not the answer, is the problem: the
 judge read one answer three times and could not agree with itself. Fix the
 rubric the way `repair-agent.md` says, with evidence:
 
-- read the answer the judge split on, the rubric and the key;
+- read the answer the judge split on, the rubric and the golden;
 - name the clause the judge read two ways;
-- rewrite that clause so one reading is plainly right, keeping the key's
+- rewrite that clause so one reading is plainly right, keeping the golden's
   value;
 - name the wrong answers the new rubric must still fail (`--still-wrong`).
 
@@ -181,7 +182,7 @@ or a measure that settles the convention.
 ### Held-out questions
 
 A holdout or test question that changes result is never diagnosed: the loop
-must not read its answer, its key or why it failed. Its coverage is still
+must not read its answer, its golden or why it failed. Its coverage is still
 checked, from tags only. After every check, `R check` prints, for each
 holdout or test question that failed on either run:
 
@@ -199,10 +200,12 @@ before the next run (`sizing-a-set.md`, "The set audit").
 A voided answer has no verdict because the harness, not the model, stopped
 it. There are three kinds:
 
-- **failed**: the answering agent errored, or found the server down;
+- **failed**: the answering agent errored, found the server down, or its
+  MCP server did not connect. A dead server is never called contaminated
+  (`scripts/boxes/measure_rules.py`, `void_kind`, reads the error first);
 - **out of turns**: it hit the turn limit in the middle of its answer;
 - **contaminated**: it had something it should not have, such as an extra
-  tool or a path into the answer key.
+  tool or a path into the golden.
 
 An answer that finished and was judged is never voided, however wrong it
 is. Flip triage reads `run_failed` from the run's own record, never from its
@@ -229,7 +232,9 @@ Voided answers are answered again, never written off:
 
 **What a run may spend.** `R measure` caps each run at its number of
 questions times the measured cost of one answer (the mean over the set's
-earlier runs, or $0.25 before any), times 1.5, and at least $2. A flag
+earlier runs, or a default before any), times a margin, with a floor; the
+three numbers and their reasons are in `scripts/boxes/measure_rules.py`
+(`cost_cap`). A flag
 after `--` (`R measure -- --max-cost-usd 30`) still sets it by hand. When
 `R begin` or `eval.py optimize` set a budget for the whole run, `R measure`
 refuses a run whose estimate would pass what is left, and says to end the
@@ -238,6 +243,13 @@ measure` does it itself, and `R check --recover`) is not checked against
 the cap or the budget first. It is bounded: each voided answer is answered
 once more, and a run with more than half its answers voided is not
 recovered. Its cost counts toward the run's spend afterwards.
+
+`R judge-check` and `eval.py diagnose` take `--max-cost-usd` too. With none
+given, each caps itself at `measure_rules.calls_cap`: each judgement, or each
+diagnosing agent and the grouping agent, priced as one answer. At the cap
+neither starts new work: it names what it did not judge or diagnose, stores
+no judge check and no findings, and exits 1. What it spent counts toward the
+run.
 
 `R check --recover` reads nothing in the set. The harness scores each answer
 it gives again, a holdout answer included, the same way it scored the first.
@@ -293,7 +305,7 @@ not carry a number over from another configuration or from another set.
 
 Retrieval is part of the configuration, and locally it changes without being
 asked to: with no embedding key the server is lexical, **silently**, and with a
-key a provider that fails partway leaves some calls returning `error` or
+golden a provider that fails partway leaves some calls returning `error` or
 `indexing` (no sources) while others rank semantically. Compared across that,
 the flips read as a model change.
 
@@ -325,8 +337,9 @@ than safe. It is not evidence that the arms matched.
 A query replay (`query-performance.md`) times queries rather than scoring
 answers, and timings move with nothing changed: a warm cache, a busy warehouse,
 another tenant. Two replays of one version, back to back, measure how far. Set
-`[performance] latency_band` in `eval.toml` from that, not from the 20% default,
-before you call a 25% speedup real. The floor (`--min-delta-ms`) keeps a 2 ms
+`[performance] latency_band` in `eval.toml` from that, not from the default
+(`latency-concepts.md`), before you call a 25% speedup real. The floor
+(`[performance] min_delta_ms`) keeps a 2 ms
 query that took 4 ms out of the count. Changed rows are never noise: they block,
 whatever the band.
 

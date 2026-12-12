@@ -1,0 +1,168 @@
+"""The search loop's accounting and its report. Pure: values in, plain values out.
+
+The owner's decisions (the search-first design, "Decided"):
+
+- Stop on a budget, not a target share: up to `max_candidates` candidates
+  tried, and stop early when `dropped_in_a_row` in a row are dropped.
+- An item is found when its status is `ready` or `shaky` (FOUND).
+- Go on to the paid answer check as soon as there is a real gain: the share
+  of working items search finds rose by at least `gain_points` points and at
+  least `gain_items` items, with no item found on the base lost. It does not
+  run on to the end of its budget first.
+- What is still missed is reported for a person, not chased.
+
+The numbers and the stop rules are the loop's (boxes/loop_rules.py).
+
+`account` reads the Decisions made on one base, in the order they were
+made, and the Scorecards they compared. A candidate kept becomes the base the
+next ones are compared with; the found share is always the first base's
+against the latest kept one's. It decides nothing about a candidate: that
+is Decide's job. An undecided Decision counts as tried and is neither a keep
+nor a drop.
+
+`report` adds the Findings of the latest kept Scorecard: what is still
+missed, and which candidates were aimed at it.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from boxes import loop_rules, values
+
+import ledger  # noqa: E402
+
+FOUND = ("ready", "shaky")
+SETTINGS: dict[str, Any] = dict(loop_rules.SEARCH)
+NEXT_WORDS = {"go_on": "go on", "stop": "stop", "answer_check": "go to the answer check"}
+
+
+def working(w: values.Workload) -> set[str]:
+    """The workload's working items: every item not held out (ledger.HELD_OUT_SPLITS)."""
+    return {it["qid"] for it in w.items if it.get("split") not in ledger.HELD_OUT_SPLITS}
+
+
+def found(sc: values.Scorecard, work: set[str]) -> list[str]:
+    return [v["qid"] for v in sc.items if v["qid"] in work and v["status"] in FOUND]
+
+
+def share(sc: values.Scorecard, work: set[str]) -> dict[str, Any]:
+    n = len([v for v in sc.items if v["qid"] in work])
+    f = len(found(sc, work))
+    return {"scorecard_id": sc.id, "found": f, "items": n, "share": f / n if n else None,
+            "recall_exact": sc.totals.get("recall_exact")}
+
+
+def pct(x: float | None) -> str:
+    return "-" if x is None else f"{100 * x:.1f}%"
+
+
+def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Comparison]],
+            scorecards: dict[str, values.Scorecard], work: set[str],
+            settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Where the loop on `base` stands. `steps` are (Decision, Comparison) in the order decided; one
+    whose comparison's base is not this base or a candidate kept on it is left out."""
+    cfg = {**SETTINGS, **(settings or {})}
+    chain, current = {base.id}, base
+    tried, run = [], {"kept": 0, "dropped": 0, "undecided": 0}
+    for d, c in steps:
+        if c.base_scorecard_id not in chain or c.instrument != base.instrument:
+            continue
+        tried.append({"candidate_id": d.candidate_id, "decision_id": d.id, "result": d.result, "reason": d.reason,
+                      "aims": list(d.aims), "candidate_scorecard_id": c.candidate_scorecard_id})
+        run[d.result] += 1
+        if d.result == "kept":
+            current = scorecards[c.candidate_scorecard_id]
+            chain.add(current.id)
+    streak = loop_rules.dropped_in_a_row(s["result"] for s in tried)
+    before, after = share(base, work), share(current, work)
+    was, now = set(found(base, work)), set(found(current, work))
+    gained, lost = sorted(now - was), sorted(was - now)
+    # Rounded so 5 points read as 5.0, not 4.999...: the bar is compared on it.
+    rise = None if before["share"] is None or after["share"] is None \
+        else round(100 * (after["share"] - before["share"]), 9)
+    reached = (rise is not None and rise >= cfg["gain_points"] and after["found"] - before["found"] >= cfg["gain_items"]
+               and not lost)
+    codes = loop_rules.stops(tried=len(tried), results=[s["result"] for s in tried],
+                             max_candidates=cfg["max_candidates"], max_dropped=cfg["dropped_in_a_row"])
+    ends = [{"candidates": f"{len(tried)} candidates tried, the budget",
+             "dropped": f"{streak} dropped in a row"}[k] for k in codes]
+    if after["items"] and after["found"] == after["items"]:
+        ends.append("search finds every working item")
+    gain_words = (f"found share {'+' if (rise or 0) >= 0 else ''}{rise or 0:.1f} points, "
+                  f"{after['found'] - before['found']:+d} items, {len(lost)} lost; the bar is "
+                  f"+{cfg['gain_points']:g} points and +{cfg['gain_items']} items with none lost")
+    if reached:
+        nxt, why = "answer_check", "; ".join([*ends, f"the gain reached the bar ({gain_words})"])
+    elif not ends:
+        nxt = "go_on"
+        why = (f"try candidate {len(tried) + 1} of up to {cfg['max_candidates']}; {streak} dropped in a row "
+               f"(stop at {cfg['dropped_in_a_row']})")
+    else:
+        nxt, why = "stop", "; ".join(ends) + f"; the gain did not reach the bar ({gain_words}), so report what is " \
+                                             "still missed for a person"
+    return {"base_scorecard_id": base.id, "current_scorecard_id": current.id, "round": len(tried) + 1,
+            "tried": len(tried), **run, "dropped_in_a_row": streak, "before": before, "after": after,
+            "gained": gained, "lost": lost, "rise_points": rise, "gain_reached": reached, "next": nxt, "why": why,
+            "settings": cfg, "steps": tried}
+
+
+def account_lines(a: dict[str, Any]) -> list[str]:
+    b, f = a["before"], a["after"]
+    return [
+        f"search loop on {a['base_scorecard_id']}: {a['tried']} candidate(s) tried of up to "
+        f"{a['settings']['max_candidates']} ({a['kept']} kept, {a['dropped']} dropped, {a['undecided']} undecided); "
+        f"{a['dropped_in_a_row']} dropped in a row (stop at {a['settings']['dropped_in_a_row']})",
+        f"found {b['found']} of {b['items']} working items ({pct(b['share'])}) before, {f['found']} of {f['items']} "
+        f"({pct(f['share'])}) now on {a['current_scorecard_id']}; gained {len(a['gained'])}"
+        + (f" ({', '.join(a['gained'])})" if a["gained"] else "") + f", lost {len(a['lost'])}"
+        + (f" ({', '.join(a['lost'])})" if a["lost"] else ""),
+        f"gain {'reached' if a['gain_reached'] else 'not reached'}",
+        f"next: {NEXT_WORDS[a['next']]}: {a['why']}"]
+
+
+def report(a: dict[str, Any], final: values.Scorecard, findings: list[values.Finding],
+           candidates: dict[str, values.Candidate]) -> dict[str, Any]:
+    """The loop's record as one plain value: what `recommendations.json` holds. One recommendation per
+    Finding of the final Scorecard; a candidate whose aims include one of its items addressed it."""
+    tried = [{**s, "title": candidates[s["candidate_id"]].title if s["candidate_id"] in candidates else ""}
+             for s in a["steps"]]
+    recs = []
+    for f in findings:
+        qids = [i["qid"] for i in f.items]
+        recs.append({
+            "finding_id": f.id, "need": f.need, "cause": f.cause, "code": f.code, "owner": f.owner, "items": qids,
+            "evidence": f.items, "model": f.model,
+            "candidates": [{"candidate_id": s["candidate_id"], "title": s["title"], "decision": s["result"],
+                            "decision_id": s["decision_id"]} for s in tried if set(s["aims"]) & set(qids)]})
+    return {"base_scorecard_id": a["base_scorecard_id"], "final_scorecard_id": final.id,
+            "subject_id": final.subject_id, "workload_id": final.workload_id, "search_mode": final.search_mode,
+            "found_before": a["before"], "found_after": a["after"], "gained": a["gained"], "lost": a["lost"],
+            "loop": {"next": a["next"], "why": a["why"], "settings": a["settings"]},
+            "candidates": tried,
+            "still_missed": [v["qid"] for v in final.items if v["status"] not in FOUND],
+            "recommendations": recs}
+
+
+def report_lines(r: dict[str, Any]) -> list[str]:
+    b, f = r["found_before"], r["found_after"]
+    out = [f"Search loop report: base {r['base_scorecard_id']}, final {r['final_scorecard_id']} "
+           f"(subject {r['subject_id']}, search {r['search_mode']})",
+           f"Found: {b['found']} of {b['items']} working items ({pct(b['share'])}) before, {f['found']} of "
+           f"{f['items']} ({pct(f['share'])}) after. Exact recall {b['recall_exact']:.3f} -> {f['recall_exact']:.3f}."
+           if b["recall_exact"] is not None and f["recall_exact"] is not None else
+           f"Found: {b['found']} of {b['items']} before, {f['found']} of {f['items']} after.",
+           f"Candidates tried ({len(r['candidates'])}):"]
+    for n, s in enumerate(r["candidates"], 1):
+        out.append(f"  {n}. {s['candidate_id']} {s['title'] or ''}".rstrip()
+                   + f", aimed at {', '.join(s['aims']) or 'nothing named'}")
+        out.append(f"     {s['reason']}")
+    out.append(f"Loop: {NEXT_WORDS[r['loop']['next']]}: {r['loop']['why']}")
+    out.append(f"Still missed ({len(r['still_missed'])}): {', '.join(r['still_missed']) or 'none'}")
+    out.append(f"Findings on the final scorecard ({len(r['recommendations'])}):")
+    for x in r["recommendations"]:
+        tried = "; ".join(f"{c['candidate_id']} {c['decision']}" for c in x["candidates"])
+        out.append(f"  {x['finding_id']}: {x['cause']}: {x['need']} ({len(x['items'])} item(s); "
+                   + (f"{x['code']}, " if x["code"] else "") + f"owner {x['owner']})"
+                   + (f"; tried by {tried}" if tried else "; no candidate aimed at it"))
+        out.append(f"     items: {', '.join(x['items'])}")
+    return out

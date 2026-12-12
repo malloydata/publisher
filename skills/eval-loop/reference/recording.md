@@ -58,7 +58,7 @@ Storage holds two kinds of rows:
   measurement's `set_sha`, and its questions by split), a `set_member` row
   per question (`case_sha`, `golden_sha`, split, state), and any `case` or
   `golden` row storage lacked. Each answer names the question it answered
-  (`case_sha`) and the key it was scored against (`golden_sha`). A latency
+  (`case_sha`) and the golden it was scored against (`golden_sha`). A latency
   replay names its workload file's hash (`workload_sha`) instead.
 - **What each run did:** ids, verdicts, timings, classes, numbers and
   versions, and the text below, which a person needs to see why an answer
@@ -90,7 +90,7 @@ Storage holds two kinds of rows:
     search target, kept when nothing came back (`search_target`); each entity
     returned, under the target it came back for, with its source's place in
     the response and its rank in that source (`search_hit`; target 0 is what
-    matched no target); and each need of the key, whether search delivered
+    matched no target); and each need of the golden, whether search delivered
     it and, if not, why (`retrieval_need`: `never_asked`, no search of its
     kind was sent; `undecided`, one was and it did not come back). Ranks are
     positions: search sends no score.
@@ -98,10 +98,17 @@ Storage holds two kinds of rows:
     `scripts/message_rows.py`): one row per block (what it wrote, reasoned,
     called and got back), a long block in pieces of 32,000 characters to
     join in order. Nothing is cut off.
-  - Per diagnosed issue: its kind (`code`, one of eval-diagnose's codes, or
-    `OTHER`) and `issue_key`, which names the same gap in every run.
-  - Per keep-rule round: its decision, gains and losses, each question's
-    tallies, and `--explain` (2,000) (`decision`, `decision_question`).
+  - Per diagnosed issue (the run's `findings.jsonl`): its cause (`code`, one
+    of eval-diagnose's codes, or `OTHER`), what it is about (`subject`: the
+    field, term or source), its `kind` (quality or performance), its latest
+    `status`, and `issue_key`, which names the same gap in every run: a hash
+    of its target, its cause (code and component) and its subject, so two
+    gaps of one code about different fields get two goldens.
+  - Per keep-rule round: its `result` (kept, dropped or undecided) and
+    `reason` (the first rule that failed, or why it is undecided), every rule
+    that failed, gains and losses, each question's tallies, and `--explain`
+    (2,000) (`decision`, `decision_question`). A candidate's outcome events
+    say the same three words with the reason (`candidate_event`).
   - Per candidate: `R candidate`'s `--title` (200) and `--what` (2,000).
     Write `--what` for the person who reviews the pull request: what the
     edit is and why, with no golden value in it.
@@ -123,14 +130,14 @@ Storage holds two kinds of rows:
   reason can quote one, so these rows are as private as the goldens. They
   hold every split's answers, so you do not read them: not the `answer` CSVs
   in `<out>`, and not the history package's `answers` source
-  (`../workflows/concepts.md`, "Who reads which key").
+  (`../workflows/concepts.md`, "Who reads which golden").
 
 **A caveat on a run.** When a reader must know something about a run
 before trusting it, say it with `R begin --caveat "..."`, or `R caveat
 --text "..."` while the run is open. For example: the flaw this run fixes
 was planted on purpose for a demo. The history app shows it on the run's
 page, on each of its candidates' pages, and beside their marks on the
-charts. Write it in plain words, and never put a key in it.
+charts. Write it in plain words, and never put a golden in it.
 
 **A change stored by hand.** `R model-edit` stores one change from the
 model repo (`--base` to `--commit`) or from a diff file (`--diff`). Use it
@@ -142,7 +149,7 @@ shows that change beside its own.
 
 **Blanking stored text.** `R redact --target T --qid Q` (or `--run R`)
 stores those answers again with their text blank (the final query, the
-answer, the judge's reason and the model gaps) under the same keys, so a load
+answer, the judge's reason and the model gaps) under the same goldens, so a load
 replaces the stored rows; verdicts and numbers stay. It reads local storage
 by itself; with a loader command, pass `--rows` with the rows to blank.
 
@@ -150,7 +157,7 @@ by itself; with a loader command, pass `--rows` with the rows to blank.
 target's replays and quality runs again from its run folder, for the columns
 and tables added since it was recorded (`timing`'s path-report columns,
 `timing_call`, and host builds from a `host_builds.json`; a quality run's search tables, scored against the set's cases
-as they are now, and its transcripts). Each keeps its workflow run and its keys, so a load
+as they are now, and its transcripts). Each keeps its workflow run and its goldens, so a load
 replaces the stored rows. A run whose folder is not on this machine is named
 and left as it was. An answer `R redact` blanked keeps its text blank: the
 run folder still holds it, and backfill does not put it back. It
@@ -159,19 +166,19 @@ and `--runs`.
 
 **A person corrects a verdict** with `R override --run R --qid Q --outcome
 pass|fail --reviewer P --why "..."`. Only the person runs it, after reading
-the answer and its key in the app; you never do. The judge's row stays, and
+the answer and its golden in the app; you never do. The judge's row stays, and
 the history reads the person's outcome, with `scorer` read as `person`. Each
 workflow row names the skills commit it ran with (`harness_commit`, and
 `harness_dirty` when the skills differed from it), so a run can be run again.
 
 **Who sees a golden.** The history app shows goldens to the person: a
-question's page and an answer's page show the key's value (or, for a
+question's page and an answer's page show the golden's value (or, for a
 question the data cannot answer, the refusal that is right), its canonical
 and verify queries and each revision. The app is for the people optimizing,
 and only modelers can read the history package. You are not one of its readers:
-it holds the holdout and test keys beside the dev ones, so the scripts never
+it holds the holdout and test goldens beside the dev ones, so the scripts never
 print a golden to you, and you never query the sources that hold one. You
-read the dev keys in the set's working copy.
+read the dev goldens in the set's working copy.
 
 **Ending a step early.** When a step cannot go on, end it with why:
 `R end --status stopped --reason <code>` (or `--status skipped`). The code
@@ -187,12 +194,12 @@ recorded", which tells the person nothing: always end it.
 Only the history package's model may read these tables, and only modelers can read
 the history package. The target's own model never names a stored table, and is
 the only model package served to an answerer: `R measure` refuses otherwise.
-Your notes on a candidate (why it was rejected, what you learned) go in
+Your notes on a candidate (why it was dropped, what you learned) go in
 `<out>/notes/`, and into the pull request.
 
 **Going on from another machine.** `R begin --resume <W> --rows <folder>`
 rebuilds the run's state from its own stored rows: its steps, checks,
-measurements, candidates and their events, and the keys it repaired or held.
+measurements, candidates and their events, and the goldens it repaired or held.
 The folder is R's out folder, a local store's rows folder, or one
 `<table>.jsonl` per table that you save from the history package's history model:
 `R begin --resume <W> --print-queries` prints the query for each. A resume
@@ -223,13 +230,13 @@ already had, and never edit `state.json` to void one.
 
 `python3 record.py --help` lists every verb and flag.
 
-**The key audit.** `R end` and `R decide` run `scripts/key_audit.py` over the
+**The golden audit.** `R end` and `R decide` run `scripts/golden_audit.py` over the
 conductor's own transcript since the run began, and write what it found to
-`<out>/audit/<workflow>.json`. It looks for a read of a holdout or test key:
-the conductor may read the dev keys. A hit writes a `key_read` event for each
-candidate of the run, which voids it; `R decide` then refuses. `R end` refuses
-too (exit 1) and ends the step as stopped with reason `key_read`, so a run
-with no candidate, such as a measurement, still records the key read.
+`<out>/audit/<workflow>.json`. It looks for a read of a holdout or test golden:
+the conductor may read the dev goldens. A hit writes an `undecided` event with
+the reason `golden_read` for each candidate of the run, which voids it; `R decide` then refuses. `R end` refuses
+too (exit 1) and ends the step as stopped with reason `golden_read`, so a run
+with no candidate, such as a measurement, still records the golden read.
 
 - **Whose transcript.** Only the conductor's: the agent that ran `R begin`.
   Every `R begin` prints a mark as its last line (`# key audit mark
@@ -245,38 +252,38 @@ with no candidate, such as a measurement, still records the key read.
   `$R_TRANSCRIPT` (paths split by `:`).
 - **Could not audit.** When no transcript searched holds the newest mark,
   `R decide` refuses and decides nothing, and `R end` refuses and ends the
-  step as stopped with reason `key_audit_failed`. It never audits another
+  step as stopped with reason `golden_audit_failed`. It never audits another
   agent's transcript instead. Fix: run `R begin --mark` in the agent
   conducting the run, with its output shown (no `2>/dev/null`), then run the
   command again. With no transcript at all (no Claude Code session and no
   `--transcript`, as under another agent CLI or a hosted conductor), `R`
   refuses nothing: it prints that the run was not audited, ends the step
-  with reason `key_audit_skipped` when no other reason was given, and
+  with reason `golden_audit_skipped` when no other reason was given, and
   writes `{"skipped": true, "why": ...}` to the audit file.
 - **A sub-agent's calls are its own.** A sub-agent's tool calls are not
   audited, the repair agent's included, and what it replies is not scanned.
-  The repair agent's reply must not carry a held-out key; that is its rule,
+  The repair agent's reply must not carry a held-out golden; that is its rule,
   and nothing checks it.
-- **A key read voids the session, not only the run.** The read stays in the
+- **A golden read voids the session, not only the run.** The read stays in the
   conductor's transcript, so a new run in the same agent is void too. Start
-  again from a fresh session that has never read a held-out key.
+  again from a fresh session that has never read a held-out golden.
 - **What it checks.** One thing: a call to a tool that reads (`Read`, a
   search's path, a shell command, an MCP query) naming a place a held-out
-  key lives. That is the set's sealed folder, `held-out/`, where `pull_set.py`
-  and `R begin` keep the holdout and test keys and their derivation records;
-  the set's `cases.jsonl`, only while it still holds a held-out key (a set
+  golden lives. That is the set's sealed folder, `held-out/`, where `pull_set.py`
+  and `R begin` keep the holdout and test goldens and their derivation records;
+  the set's `cases.jsonl`, only while it still holds a held-out golden (a set
   that was never sealed); and the places that hold every split's keys
   together, as `../workflows/concepts.md` lists them (`as-received/`,
   `new_cases.jsonl`, `judge-regressions.jsonl`, a run's `artifacts/` and
   `events.jsonl`, the stored `golden` and `answer` rows, the `answer_text`
   and `judge_reason` columns, the history package's `goldens` and
-  `key_history` sources), and `--show-values`. Reading the working copy's
-  dev keys, the truth model or the target model is not a hit. What the
+  `golden_history` sources), and `--show-values`. Reading the working copy's
+  dev goldens, the truth model or the target model is not a hit. What the
   conductor receives is not scanned: a brief that lists the same columns as
-  a key's rubric is not a read.
+  a golden's rubric is not a read.
 - **What it cannot catch.** A command that reads the sealed folder without
   naming it, such as a recursive search of the whole set folder; a script
-  that reads a key and prints only something derived from it. On a laptop
+  that reads a golden and prints only something derived from it. On a laptop
   the conductor and the scripts run as one user, so the seal is a separate
   folder plus this check, not a file permission.
 - **A shell line is split.** A shell command is checked one command at a

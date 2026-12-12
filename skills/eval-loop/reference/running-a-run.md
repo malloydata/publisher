@@ -104,25 +104,26 @@ eval.py check --set <set>
 #    exit cannot take it down, and returns only once it answers a query. The
 #    script writes each server's publisher.config.json from eval.toml, and
 #    refuses a truth server on the model server's ports.
-#    --warm-retrieval also waits for the embedding index to settle and exits 3
-#    if it does not reach `ready`: while the index builds, get_context returns
+#    --warm-retrieval also waits for the embedding index to settle, by the
+#    same readiness check every runner uses (scripts/boxes/pin_rules.py), and
+#    exits 3 if it is not ready: while the index builds, get_context returns
 #    `retrieval: "indexing"` with no sources, so without the wait the first
 #    cases would record empty answers as retrieval misses. run_baseline.py's
 #    own gate waits too, for as long as `retrieval_progress.embedded` rises,
 #    and fails only after two minutes with no progress. It stops at once on
-#    `retrieval_reason: "no-credential"` (the Publisher has no key) and on a
+#    `retrieval_reason: "no-credential"` (the Publisher has no golden) and on a
 #    `lexical` answer with a reason: `credential-withheld` (its credential
-#    file has no key for now) or `vectors-rebuild-failed` (building the
-#    vectors with a new key failed). A `lexical` answer with
+#    file has no golden for now) or `vectors-rebuild-failed` (building the
+#    vectors with a new golden failed). A `lexical` answer with
 #    `vectors-rebuilding` is waited on, as `indexing` is.
 #    Semantic retrieval needs PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's environment
 #    (the Publisher does not read OPENAI_API_KEY). The script warns when it is
 #    unset; without it the status is `lexical` with no `reason`, and every
 #    ranking is lexical. A `lexical` with a `reason` is not that: the
 #    server has a provider and the key is the problem. `credential-withheld`
-#    means its credential file holds no key for now. `cooldown` means
-#    building the vectors with a new key failed, and is tried again at
-#    `lastError.retryAt`. A key the provider rejects on a first build shows
+#    means its credential file holds no golden for now. `cooldown` means
+#    building the vectors with a new golden failed, and is tried again at
+#    `lastError.retryAt`. A golden the provider rejects on a first build shows
 #    as status `error`. The warm-up prints the `reason` and
 #    `lastError.message` in every case.
 eval.py serve model --set <set> --warm-retrieval \
@@ -143,7 +144,7 @@ eval.py serve truth --set <set> [--allow-proxy]
 #     column a source exposes implicitly reads as missing.
 eval.py verify --set <set> [--model <package>]
 
-# 2b. ONLY on a set whose keys are still provisional -- an imported one is,
+# 2b. ONLY on a set whose goldens are still provisional -- an imported one is,
 #     throughout, by design. Nothing else in this toolchain writes
 #     golden.status, so without this the set scores 0 of 0 forever (run_baseline
 #     warns, and runs). It promotes only what re-derived cleanly
@@ -200,7 +201,9 @@ eval.py package --set <set> --label <label>
 
 Three layers, in this order, and the order is what makes it readable:
 
-1. **RESULTS.** Passed of decided, the near_match/needs_human remainder, cost.
+1. **RESULTS.** One `score` line, the same words `R check` and the history app
+   use: "8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0
+   unsure" (`boxes/score_rules.py` `score_line`). Then cost.
 2. **Alarms, if any.** A golden the judge does not believe, or an answer that
    used a forbidden field. Both are DATASET problems: acting on them as model
    failures sends a modelling agent at a model that is already right.
@@ -216,7 +219,7 @@ Three layers, in this order, and the order is what makes it readable:
    the case matrix and its per-case drawer), registered on a Publisher that
    is already running, with no restart. `eval.py package` builds it,
    registers it on the TRUTH server, and prints both URLs; the package holds
-   the answer key, and that is the server the answerer has no route to. The
+   the golden, and that is the server the answerer has no route to. The
    registration command is also written into the package's README.md, for
    serving it again later; `--no-register` builds without registering.
 
@@ -241,8 +244,8 @@ being handed rows from the previous query. Narrowing a rebuild in place
 (`--only`, a slice or tag, `--limit`) names the cases to re-judge: every case
 with a transcript is still re-derived, the others keep their saved verdicts,
 and run.json's status, voided lists and costs still describe the whole run.
-Another stage's events in the ledger, such as eval-diagnose's `issue` events,
-are kept. `--from <run>
+Another stage's events in the ledger, such as eval-improve's `candidate` events,
+are kept, and Diagnose's `findings.jsonl` is never touched. `--from <run>
 --out <new>` does the same into a NEW run directory -- the answers copied, the
 judge fresh, the old verdicts untouched -- which is what a golden repair or a
 rubric change calls for. Use them after a scoring or schema change; re-running

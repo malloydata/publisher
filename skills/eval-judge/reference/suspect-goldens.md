@@ -1,13 +1,13 @@
-<!-- How to set gold_status. Read this when the golden itself looks wrong. -->
+<!-- How to set judge_doubt. Read this when the golden itself looks wrong. -->
 
-# When the answer key looks wrong
+# When the golden looks wrong
 
 Score against the golden as written. Then say, separately, whether you believe
-it. Those are two different jobs and `gold_status` is the second one.
+it. Those are two different jobs and `judge_doubt` is the second one.
 
 **The verdict never bends.** If the prediction does not contain the golden, that
 is `no_match`, whatever you think of the golden. An answer does not pass because
-you suspect the key. Doubt goes in `gold_status`, and something downstream
+you suspect the golden. Doubt goes in `judge_doubt`, and something downstream
 adjudicates it; a judge that quietly graded against its own better answer would
 be the only record of having done so.
 
@@ -16,7 +16,7 @@ be the only record of having done so.
 | `verified` | No reason to doubt it. The default, and the honest answer nearly always. |
 | `verified_benign` | Reachable defect that cannot change this verdict -- e.g. join fanout under an `AVG`, `MIN`, `MAX` or `STDDEV`, which uniform duplication does not move. |
 | `suspect` | Something does not add up and you cannot settle it from what you were given. |
-| `verified_wrong` | You can demonstrate the key is wrong, and say how. Excludes the case from run aggregates, so the bar is demonstration, not suspicion. |
+| `verified_wrong` | You can demonstrate the golden is wrong, and say how. Excludes the case from run aggregates, so the bar is demonstration, not suspicion. |
 
 What earns more than `verified`:
 
@@ -32,8 +32,8 @@ What earns more than `verified`:
 - **Fanout you can identify**, benign or otherwise, per the classification above.
 
 What does not: the answer being more useful, better presented, or more recent
-than the key. Disagreeing with the question's premise is not a defect in the
+than the golden. Disagreeing with the question's premise is not a defect in the
 answer to it.
 
-`gold_note` says what you saw, concretely enough to check -- the two values, or
+`judge_doubt_note` says what you saw, concretely enough to check -- the two values, or
 the model line against the rubric sentence. "Golden looks off" routes nothing.

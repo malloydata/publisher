@@ -35,7 +35,8 @@ upload step that reads `manifest.json`.
 The tables are also the run itself. `eval_runs.run_json`, `eval_events.event`
 and `eval_files.text` hold run.json, each line of events.jsonl and each record
 file exactly as written, so `import_run.py` rebuilds the run directory from
-them, byte for byte, wherever the tables were loaded. `eval_improve_attempts`
+them, byte for byte, wherever the tables were loaded. Diagnose's findings.jsonl
+is a record file like any other, so it travels in eval_files. `eval_improve_attempts`
 is not part of the run directory and is not imported back: it is the record
 of what was tried, kept beside the run so a team can query it.
 
@@ -268,7 +269,7 @@ def rows_cases(run_id: str, dataset_sha: str | None, cases: list[dict]) -> list[
 
 
 # What the summary leaves out of the eval_runs row, and why: run.json carries
-# the judge's notes on doubted keys, and a slice's qids name cases.
+# the judge's notes on doubted goldens, and a slice's qids name cases.
 NOT_IN_SUMMARY = ("run_json", "slice_qids")
 SUMMARY_EXTRA = ("dev_passed", "dev_decided", "holdout_passed", "holdout_decided",
                  "test_passed", "test_decided", "diagnose_cost_usd", "weighted_ms")
@@ -289,7 +290,7 @@ def rows_summary(run: pathlib.Path, meta: dict[str, Any], index_row: dict[str, A
     for split in ("dev", "holdout", "test"):
         p, d = by.get(split, (None, None))
         row[f"{split}_passed"], row[f"{split}_decided"] = p, d
-    row["diagnose_cost_usd"] = meta.get("diagnoseCostUsd")
+    row["diagnose_cost_usd"] = ledger.diagnoser(run).get("cost_usd")
     try:
         row["weighted_ms"] = json.loads((run / "summary.json").read_text()).get("weighted_ms")
     except (OSError, ValueError):
@@ -517,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
     for t, info in m["tables"].items():
         print(f"{info['rows']:>6} rows  {info['bytes']:>9} bytes  {out / info['file']}  -> {info['name']}")
     print(f"manifest: {out / 'manifest.json'}")
-    print("These files hold the answer key and the transcripts. Load them only where the "
+    print("These files hold the golden and the transcripts. Load them only where the "
           "agent under test cannot read them (reference/sharing-runs.md).")
     return 0
 

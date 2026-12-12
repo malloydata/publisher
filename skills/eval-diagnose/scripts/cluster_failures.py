@@ -80,8 +80,8 @@ WHERE_BY_OWNER = {
     "package-skill": "package guidance",
 }
 # Which artifact the edit lands in. An owner nobody has named yet -- eval-
-# diagnose has not run, or it ran and declined (`undecided` for a
-# delivered-wrong or an unreturned entity, `unknown` for unmeasured coverage)
+# diagnose has not run, or it ran and declined (the empty owner, for a
+# delivered-wrong, an unreturned entity or unmeasured coverage)
 # -- yields no lever rather than a guessed one, because a guess here is the
 # default blame this taxonomy exists to remove.
 LEVER_BY_OWNER = {
@@ -163,8 +163,8 @@ def main(argv: list[str] | None = None) -> int:
             "owner": r["owner"], "lever": LEVER_BY_OWNER.get(r["owner"]),
             "qids": [], "evidence": [], "proposedEdit": "", "confidence": None})
         g["qids"].append(r["qid"])
-        # No rubric: it is the key's text, and this file and the --json print
-        # are read by the conductor, which must never see a key.
+        # No rubric: it is the golden's text, and this file and the --json print
+        # are read by the conductor, which must never see a golden.
         g["evidence"].append({
             "qid": r["qid"], "question": c.get("question"),
             "verdict": r["verdict"], "missing": r.get("missing") or [],

@@ -1,0 +1,155 @@
+"""Measure, search instrument: one get_context per item, as written. Stdlib only.
+
+In: the workload's items, which carry no golden, and a Subject. Out: a
+Measurement holding, per item, the request sent, the `tool_call` event it
+became (what came back, in order) and how long it took. It never reads a golden
+and never scores.
+
+The request, the call and the event are the search-only run's own
+(`retrieval_replay.py`): they were lifted here, and that script now calls
+this module, so the two cannot drift.
+"""
+from __future__ import annotations
+
+import time
+import urllib.error
+from typing import Any, Callable
+
+from boxes import measure_rules, values
+
+import ledger  # noqa: E402
+from mcp_payload import (doc_tokens, entity_hits, entity_ids,  # noqa: E402
+                         search_targets, search_terms, target_shapes)
+
+PHASE = "replay"
+INSTRUMENT = "search"
+
+
+def request_for(case: dict[str, Any], scope: dict[str, str]) -> dict[str, Any]:
+    """The get_context arguments for one case. The question goes along as
+    `user_prompt`, which the server records and does not match on."""
+    sent = []
+    for t in case["searchTargets"]:
+        target = {"target_type": t["target_type"]}
+        if t.get("search_text"):
+            target["search_text"] = t["search_text"]
+        sent.append(target)
+    # A case's own scope replaces the set's: a set built from real requests
+    # spans packages, model files and pinned sources.
+    args: dict[str, Any] = {"search_targets": sent}
+    # `"scopes": []` on a case is a call that names no scope at all: the host
+    # searches everything the caller can read. It is sent with no `scopes` field.
+    if case.get("scopes") != []:
+        args["scopes"] = list(case.get("scopes") or [case.get("scope") or scope])
+    if isinstance(case.get("question"), str) and case["question"].strip():
+        args["user_prompt"] = case["question"]
+    # Values a host needs to read a source's rows: a model that scopes its data
+    # by a given returns no stored values without it.
+    for key in ("givens", "filter_params"):
+        if case.get(key):
+            args[key] = case[key]
+    return args
+
+
+def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None) -> dict[str, Any]:
+    """The `tool_call` ledger event for one replayed request, shaped as an answer run writes it."""
+    ranked = None
+    if error is None:
+        ids = entity_ids(payload or {})
+        ranked = {"entityIds": ids, "hits": entity_hits(payload or {}), "resultCount": len(ids),
+                  "docTokens": doc_tokens(payload or {}), "cards": cards_of(payload or {})}
+    mode = payload.get("retrieval") if isinstance(payload, dict) else None
+    warnings = payload.get("warnings") if isinstance(payload, dict) else None
+    extra: dict[str, Any] = {}
+    if isinstance(warnings, list):
+        extra["warnings"] = [str(w) for w in warnings]
+    if args.get("givens"):
+        extra["givens"] = args["givens"]
+    if isinstance(payload, dict) and isinstance(payload.get("returned"), int) and isinstance(payload.get("total_available"), int):
+        extra["paging"] = {"returned": payload["returned"], "total_available": payload["total_available"]}
+    return ledger.event("tool_call", qid=qid, sample=None, phase=PHASE, tool="get_context",
+                        targets=search_terms(args), target_shapes=target_shapes(args),
+                        search_targets=search_targets(args),
+                        scopes=args.get("scopes") or [], retrieval_mode=mode, rankedSummary=ranked,
+                        error=error, **extra)
+
+
+def cards_of(payload: Any) -> list[list[Any]]:
+    """Each source card of the response as [source, package, model path], in order. Kept because the entity
+    ids are deduplicated: the same source returned on two cards shows only here."""
+    out = []
+    for node in (payload.get("sources") if isinstance(payload, dict) else None) or []:
+        rid = ((node.get("source_info") or {}).get("resource_id") or {}) if isinstance(node, dict) else {}
+        if rid.get("source"):
+            out.append([rid["source"], rid.get("package"), rid.get("model_path")])
+    return out
+
+
+def ask(args: dict[str, Any], send: Callable[[dict[str, Any]], Any]) -> tuple[Any, str | None, float]:
+    """Send one request: (payload, error, seconds). A response that says the
+    index is still building or failed is an error: no ranking happened, so
+    there is nothing to score, and a zero here would read as a miss."""
+    payload, error = None, None
+    t0 = time.time()
+    try:
+        payload = send(args)
+        state = payload.get("retrieval") if isinstance(payload, dict) else None
+        if state in ("indexing", "error"):
+            error = f"retrieval {state} mid-run ({payload.get('retrieval_reason') or 'no reason given'})"
+    except (OSError, ValueError, urllib.error.URLError) as e:
+        error = f"{type(e).__name__}: {str(e)[:300]}"
+    # Timed around the request alone, so it is the server's latency as a caller sees it.
+    return payload, error, round(time.time() - t0, 3)
+
+
+def key_fields_in(item: dict[str, Any]) -> list[str]:
+    """Every field of an item, or of one of its targets, that is not a
+    workload field: a golden that leaked in. Empty for a proper item."""
+    out = [k for k in item if k not in values.ITEM_FIELDS and k != "searchTargets"]
+    out += [f"context.{k}" for k in (item.get("context") or {}) if k not in values.CONTEXT_FIELDS]
+    for i, t in enumerate(item.get("searchTargets") or [], 1):
+        out += [f"searchTargets[{i}].{k}" for k in t if k not in values.TARGET_FIELDS]
+    return out
+
+
+def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str,
+            send: Callable[[dict[str, Any]], Any], progress: Callable[[int, int], None] | None = None,
+            settings: dict[str, Any] | None = None) -> values.Measurement:
+    """Run every item once. An item with no search targets is recorded with
+    an error and nothing sent, so Score still sees it. Refuses an item that
+    carries a key field: the workload is built without them. The
+    Measurement's settings are the scope an item without its own is sent
+    with, and what the caller adds (`settings`, the timeout)."""
+    leaked = {it.get("qid"): key_fields_in(it) for it in items if key_fields_in(it)}
+    if leaked:
+        qid, fields = next(iter(leaked.items()))
+        raise ValueError(f"Refused: Measure was handed a golden. Item {qid} carries {', '.join(fields)}. "
+                         "Fix: build the items with pin.workload, which keeps only workload fields.")
+    scope = {"environment": subject.environment, "package": subject.package}
+    if subject.model_path:
+        scope["model_path"] = subject.model_path
+    started = ledger.now()
+    out = []
+    for n, it in enumerate(items, 1):
+        if not it.get("searchTargets"):
+            out.append({"qid": it["qid"], "request": None, "event": None, "latency_s": None,
+                        "error": measure_rules.NO_SEARCH_TARGETS})
+            continue
+        args = request_for(it, scope)
+        payload, error, latency = ask(args, send)
+        out.append({"qid": it["qid"], "request": args, "event": call_event(it["qid"], args, payload, error),
+                    "latency_s": latency, "error": error})
+        if progress:
+            progress(n, len(items))
+    return values.Measurement(
+        instrument=INSTRUMENT, workload_id=workload_id, subject_id=subject.id,
+        search_mode=subject.search_mode, started_at=started, ended_at=ledger.now(),
+        finished=all(i["error"] is None or measure_rules.skipped(i) for i in out), items=out,
+        settings={"scope": scope, **(settings or {})})
+
+
+def said(items: list[dict[str, Any]]) -> str:
+    """"80 measured, 8 skipped (no search targets), 0 errors": a skipped item is not an error."""
+    skip = sum(1 for i in items if measure_rules.skipped(i))
+    err = sum(1 for i in items if i.get("error") and not measure_rules.skipped(i))
+    return f"{len(items) - skip - err} measured, {skip} skipped ({measure_rules.NO_SEARCH_TARGETS}), {err} errors"

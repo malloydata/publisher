@@ -22,6 +22,7 @@ from unittest import mock
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import diagnose  # noqa: E402
+from boxes import diagnose_rules  # noqa: E402
 
 CLUSTER_REPLY = {
     "clusters": [{
@@ -60,9 +61,10 @@ class SalvageClusterShape(unittest.TestCase):
         out = diagnose.salvage_cluster_shape(CLUSTER_REPLY)
         self.assertEqual(out["sufficiency"], "unknown")
 
-    def test_a_salvaged_object_still_fails_validation_on_probes(self):
-        # Salvage must not launder a diagnosis into looking probed. The
-        # vocabulary checks pass; "no probes recorded" must still fire.
+    def test_a_salvaged_object_is_valid_and_unprobed(self):
+        # Salvage must not launder a diagnosis into looking probed. Its
+        # vocabulary passes, so it is grouped; with no probe, its sufficiency
+        # is `unknown` whatever it said.
         #
         # The codes come from the skill's own table rather than being typed
         # here. A typed code made a rename fail this test for the wrong reason,
@@ -72,11 +74,8 @@ class SalvageClusterShape(unittest.TestCase):
         reply = {**CLUSTER_REPLY, "clusters": [
             {**CLUSTER_REPLY["clusters"][0], "codes": [primary, contributing]}]}
         out = diagnose.salvage_cluster_shape(reply)
-        bad = diagnose.validate(out, codes)
-        self.assertEqual(bad, ["no probes recorded"],
-                         "the vocabulary fields should all pass after salvage, "
-                         "and the missing probe record should be the only "
-                         "finding left")
+        self.assertEqual(diagnose.validate(out), [])
+        self.assertEqual(diagnose_rules.unprobed({**out, "sufficiency": "sufficient"})["sufficiency"], "unknown")
 
     def test_says_it_was_salvaged(self):
         out = diagnose.salvage_cluster_shape(CLUSTER_REPLY)
@@ -705,6 +704,66 @@ class NothingToDiagnose(unittest.TestCase):
                          '{"clusterId": "c1"}\n')
 
 
+class CostCap(unittest.TestCase):
+    """--max-cost-usd: no new diagnosing agent starts once the spend reaches
+    it, the questions not diagnosed are named, and the command exits 1."""
+
+    def setUp(self):
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.set_dir, self.run = root / "set", root / "run"
+        self.set_dir.mkdir()
+        self.run.mkdir()
+        (self.set_dir / "set.json").write_text('{"name": "s"}')
+        (self.set_dir / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "question": "?", "split": "dev"}) + "\n" for q in ("q1", "q2", "q3")))
+        (self.set_dir / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\n')
+        (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for q in ("q1", "q2", "q3") for e in (
+            {"kind": "attempt", "qid": q, "answer_text": "a"},
+            {"kind": "score", "qid": q, "verdict": "no_match", "reason": "r"})))
+
+    def test_it_stops_starting_agents_at_the_cap(self):
+        import contextlib
+        import io
+        started = []
+
+        def one(q, *a, **k):   # a fake diagnosing agent that reports what it cost
+            started.append(q)
+            return {"qid": q, "cost_usd": 0.3, "component": "get_context/model", "primary_code": "OTHER",
+                    "owner": "model"}
+        said = io.StringIO()
+        with mock.patch.object(diagnose, "diagnose_one", one), \
+                mock.patch.object(diagnose, "cluster", lambda *a, **k: self.fail("clustered past the cap")), \
+                contextlib.redirect_stdout(said):
+            rc = diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
+                                "--parallel", "1", "--max-cost-usd", "0.5"])
+        self.assertEqual((rc, started), (1, ["q1", "q2"]))
+        # Its spend is recorded; no finding or cluster is written from a part of a diagnosis.
+        self.assertEqual([json.loads(l)["kind"] for l in (self.run / "findings.jsonl").read_text().splitlines()],
+                         ["diagnoser"])
+        self.assertFalse((self.run / "clusters.jsonl").exists())
+        self.assertIn("stopped at the cost cap: the diagnosing agents have cost $0.60, at or over "
+                      "--max-cost-usd 0.5, so 1 question(s) were not diagnosed (q3) and the diagnoses were not "
+                      "grouped. Fix: eval.py diagnose again with a larger --max-cost-usd; a question already "
+                      "diagnosed is read back, not paid for again", said.getvalue())
+
+    def test_its_default_cap_is_measure_rules(self):
+        from boxes import measure_rules
+        self.assertEqual(diagnose.default_cap(3), measure_rules.calls_cap(4))
+
+
+class Help(unittest.TestCase):
+    def test_the_help_names_the_label_the_readmes_pass(self):
+        # The storefront tour's README runs `eval.py diagnose --label baseline-01`; --help named only --run.
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            diagnose.main(["--help"])
+        self.assertIn("eval.py diagnose takes --label L instead, for <workdir>/runs/L",
+                      " ".join(out.getvalue().split()))
+
+
 class ModelGaps(unittest.TestCase):
     """A term the judge named in `model_gap` becomes one issue for the model,
     whatever the verdict, with no agent and nothing from the golden."""
@@ -745,9 +804,11 @@ class ModelGaps(unittest.TestCase):
         with mock.patch("builtins.print"):
             self.assertEqual(diagnose.main(["--run", str(run), "--set", str(set_dir),
                                             "--no-role-skills"]), 0)
-        kinds = [json.loads(l)["kind"] for l in (run / "events.jsonl").read_text().splitlines()]
-        self.assertEqual(kinds.count("issue"), 1)
-        self.assertEqual(kinds.count("issue_status"), 1)
+        kinds = [json.loads(l)["kind"] for l in (run / "findings.jsonl").read_text().splitlines()]
+        self.assertEqual(kinds, ["issue", "issue_status"])
+        # The run's own ledger keeps only what Measure and Score wrote.
+        self.assertEqual([json.loads(l)["kind"] for l in (run / "events.jsonl").read_text().splitlines()],
+                         ["score"])
 
 
 class Effort(unittest.TestCase):
@@ -798,7 +859,7 @@ class GoldenValuesAreRedacted(unittest.TestCase):
         self.assertEqual(set(got), set(diag))  # keys are kept
 
     def test_tool_names_and_components_are_not_rewritten(self):
-        # A key that holds tool names as values, as a key over agent logs can.
+        # A golden that holds tool names as values, as a golden over agent logs can.
         cases = [{"qid": "q3", "golden": {"kind": "rows", "value": [
             {"tool": "get_context", "calls": 4120}, {"tool": "model", "calls": 880}]}}]
         diag = {"component": "get_context/model",

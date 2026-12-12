@@ -22,10 +22,10 @@ Three things about its shape:
 - **Judge through the same code path a run uses.** A reimplementation inside the
   checker can pass while the thing it stands for is broken.
 - **Pin every fixture to a `goldenRevision`.** The verdict was settled against
-  one answer key, so a golden repair can leave it asserting something true about
+  one golden, so a golden repair can leave it asserting something true about
   a question nobody is asking. `check_judge.py` names the unpinned ones, and
   skips a fixture whose pin the case has moved past rather than failing it: the
-  judge did not regress, the key moved. Re-settle and re-pin those.
+  judge did not regress, the golden moved. Re-settle and re-pin those.
 
 ## Cover the classes the verdicts turn on
 
@@ -38,7 +38,7 @@ these that nothing covers:
 | `required_disclosure` | An answer with the right number that omits a `REQUIRED` caveat. Both of the ecommerce set's headline failures turned on this. |
 | `refusal_correct` | A refusal against an `unanswerable` golden, which is the pass. |
 | `refusal_wrong` | A refusal against an answerable case that sounds unanswerable, which is `no_match`. Measuring only the first rewards a judge that blesses every refusal. |
-| `gold_status` | A prediction whose golden is wrong, where the judge must score against the key as written and separately say it does not believe it. |
+| `judge_doubt` | A prediction whose golden is wrong, where the judge must score against the golden as written and separately say it does not believe it. |
 | `near_match_boundary` | An answer sitting on the `match` / `near_match` line. This is where most measured judge noise lives. |
 
 Seed each from a real prediction and settle the verdict by hand. Never author a
@@ -69,3 +69,27 @@ When a fixture fails, rule out judge nondeterminism (`--repeat`) before you
 believe it. Then either you moved a verdict you did not mean to, or the fixture
 was wrong -- re-settle it and record why. Deleting it throws away the only case
 you had evidence about.
+
+## Judge a run's answers again (the sample mode)
+
+The fixtures check that the judge is right on settled cases. The sample mode
+checks how often it agrees with itself on a real run:
+`check_judge.py --from-run <run>` (what `R judge-check` calls, before the first
+quality candidate) judges a run's answers again, `--repeat` times each (3 by
+default), with the run's own judge.
+
+- **What it samples.** Every answer a judge decided, the ones the judges were
+  not sure of (`needs_human`) included, since those are the likeliest to split.
+  It leaves out an answer the script scored by code and one the `mustNotUse`
+  veto decided: no judge decided either. `--sample N` caps how many; `R
+  judge-check` passes every answer.
+- **What it compares.** Each new judgement is one raw vote, with no veto and no
+  second votes. It is compared with the run's first raw vote, by outcome: pass,
+  fail or neither (`score_rules.outcome`). A `match` against a `near_match` is a
+  change, because one is a pass and the other is neither. A `near_match`
+  against a `needs_human` is not. An answer is **mixed** when its repeats land
+  on different outcomes; a judgement that fails is an error, never a mix.
+- **The limit.** While more than `score_rules.JUDGE_MIXED_MAX` (10%) of the
+  answers it judged are mixed, `R candidate` refuses: those are usually rubric
+  problems, so fix the rubrics and run `R judge-check --again`, or go past with
+  `R candidate --why`, which leaves the mixed questions out of its targets.

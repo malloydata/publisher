@@ -1,6 +1,6 @@
 ---
 name: eval-judge
-description: 'Decide whether ONE answer matches its golden, and say whether you believe the golden. Read this before emitting any verdict. Covers containment, column pairing, near_match, refusals, and the gold_status judgement. Use when scoring an attempt in an evaluation run; never to conduct a run (eval-loop), diagnose a failure (eval-diagnose) or edit a model (eval-improve).'
+description: 'Decide whether ONE answer matches its golden, and say whether you believe the golden. Read this before emitting any verdict. Covers containment, column pairing, near_match, refusals, and the judge_doubt judgement. Use when scoring an attempt in an evaluation run; never to conduct a run (eval-loop), diagnose a failure (eval-diagnose) or edit a model (eval-improve).'
 ---
 
 # The judge
@@ -50,11 +50,11 @@ containment when `golden.kind` is `unanswerable`; against a golden that holds a
 value, an answer containing none of it is `no_match` however well it reasons.
 `reference/refusal.md` is the whole rule.
 
-A third kind holds no value: `criteria`, where the case's rubric IS the key
+A third kind holds no value: `criteria`, where the case's rubric IS the golden
 and there is no number to contain. Grade the clauses and nothing else. Do not
 manufacture a figure to check the answer against, and do not read the absence
 of a value as a missing golden: a `criteria` golden is complete. Report
-`gold_status` on it the same way, on the criteria rather than on a number, so
+`judge_doubt` on it the same way, on the criteria rather than on a number, so
 a clause that contradicts the model still surfaces.
 
 ## Answer judge
@@ -82,12 +82,12 @@ Output, exactly this shape:
 
 ```json
 {
-  "verdict": "match | near_match | no_match",
+  "verdict": "match | near_match | no_match | needs_human",
   "confidence": 7,
   "why": "one short paragraph",
   "column_pairing": { "gold_col": "pred_col", ... },
-  "gold_status": "verified | verified_benign | suspect | verified_wrong",
-  "gold_note": "why, when not verified",
+  "judge_doubt": "verified | verified_benign | suspect | verified_wrong",
+  "judge_doubt_note": "why, when not verified",
   "depends_on": [],
   "model_gap": []
 }
@@ -111,12 +111,19 @@ Output, exactly this shape:
    right and every returned row legitimately qualifies. When the question does
    not specify a tie-break, any order consistent with the ties is a `match`,
    even if the golden pinned another.
-5. **Tolerances.** Numeric equality within small rounding (relative 1e-6, or
-   the display precision the golden uses). A percentage and its fraction
+5. **Tolerances.** A number matches the golden's when they differ by at most a
+   relative 1e-6 of the larger, plus half of the last decimal place the golden
+   states: a golden of 75.7 matches 75.74, and a golden of 0.005 does not match
+   0.016. There is no absolute floor. This is the comparison the script that
+   scores by code uses (`close_enough` in eval-loop's
+   `scripts/boxes/golden_rules.py`). A value the answer rounds for display (1.83M) still matches when
+   the rows hold the exact value. A percentage and its fraction
    (50 and 0.5) are the same value in different units when the pairing says
    the column is a rate.
 6. **Confidence 1 to 10.** 5 or lower means the case needs a human:
    the conductor records `needs_human`, which is neither a pass nor a fail.
+   Write `needs_human` yourself when you cannot decide at all; it reads the
+   same.
    Do not inflate confidence to be helpful; a wrong confident verdict is worse
    than an abstention.
 7. **`near_match` is not a soft pass, and it is not a soft fail.** It is a
@@ -205,8 +212,8 @@ Output, exactly this shape:
    to pick a sensible definition and say both what it used and that the model
    lacks one.
    - It says both, and its figures are right at its definition: `match`, even
-     when the golden used another definition. Then also set `gold_status`
-     `suspect`, with a `gold_note` saying the key uses a definition neither the
+     when the golden used another definition. Then also set `judge_doubt`
+     `suspect`, with a `judge_doubt_note` saying the golden uses a definition neither the
      question nor the model states. The set or the model must fix that, not the
      answerer.
    - It picks a definition silently: `near_match` when its figures equal the
@@ -289,16 +296,25 @@ than a guess.
 
 ## Confidence, and being asked again
 
-Your confidence decides whether the run asks again. A score of 7 or lower, or
-a verdict that differs from this question's verdict in the previous run, sends
-the same answer to two more judges, who see exactly what you saw; the majority
-verdict counts, and every vote is stored. So say how sure you are, not how sure
-you would like to be: a 9 that should have been a 6 is never checked again. A
-split among the three is recorded as the judge's noise, apart from the
-answer's, and sends the question's rubric or key for review, not the model.
+Your confidence decides whether the run asks again. This is the one place the
+rule is written; `score_rules.rejudge_reason` is the code. Two more judges, who
+see exactly what you saw, judge the same answer when your confidence is 7 or
+lower, or when your verdict's outcome (a pass, a fail, or neither) differs
+from the outcome the last judged run gave this question on the same golden
+revision. The majority verdict counts, and every vote is stored. So say how
+sure you are, not how sure you would like to be: a 9 that should have been a
+6 is never checked again. With no majority, or a majority all at 5 or lower,
+the verdict is `needs_human`: neither a pass nor a fail, counted on its own.
+That is all a split does. It is the judge's noise, not the answer's, and the
+conductor's judge check (eval-loop `reference/checking-the-judge.md`) is
+where a rubric that splits often is found.
 
-Some answers never reach you: where the key is a value and the re-executed
-rows and the answer both state it exactly, a script scores the match.
+Some answers never reach you. A script scores a `match` where the golden is a
+value, every value of it is in the re-executed rows by the tolerance in rule
+5, and the answer states each at the precision it writes it. A script also
+decides `no_match` when the final query uses a `mustNotUse` field (rule 9).
+Neither asks for a `judge_doubt`: no judge read the answer, so nothing is
+said about the golden.
 
 ## Versioning and regressions
 

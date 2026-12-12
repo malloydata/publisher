@@ -51,7 +51,7 @@ source: judgments is duckdb.sql("""
     question is turn.question
     #(doc) Tool calls the agent made for this turn: get_context plus execute_query.
     tool_calls is turn.n_get_context + turn.n_execute
-    #(doc) The key says the model cannot answer this question, so the right answer is a refusal.
+    #(doc) The golden says the model cannot answer this question, so the right answer is a refusal.
     unanswerable is key_kind = 'unanswerable'
     #(doc) The question with case and spacing evened out, so the same question asked in two versions lines up.
     question_text is lower(trim(turn.question))
@@ -68,11 +68,11 @@ source: judgments is duckdb.sql("""
     wrong_count is count() { where: `right` = false }
     #(doc) Production quality: right answers over decided turns, each question weighed by how often it was asked. Read within one metric_version and one basis.
     quality_rate is right_count / nullif(decided, 0)
-    #(doc) Coverage: the share of decided turns the model can answer at all (the key is not a refusal).
+    #(doc) Coverage: the share of decided turns the model can answer at all (the golden is not a refusal).
     coverage is count() { where: `right` is not null and not unanswerable } / nullif(decided, 0)
     #(doc) Correct refusals: of the decided turns the model cannot answer, the share where the agent said so instead of guessing.
     refusal_rate is count() { where: unanswerable and `right` = true } / nullif(count() { where: unanswerable and `right` is not null }, 0)
-    #(doc) Retrieval quality: mean recall of the entities the key's query used, among those get_context returned. Judged turns only, not carried ones.
+    #(doc) Retrieval quality: mean recall of the entities the golden's query used, among those get_context returned. Judged turns only, not carried ones.
     retrieval_recall_mean is retrieval_recall.avg() { where: sampled_because != 'carried' }
     #(doc) Judged turns with a retrieval score.
     retrieval_scored is count() { where: retrieval_recall is not null and sampled_because != 'carried' }

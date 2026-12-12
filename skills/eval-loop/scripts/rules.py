@@ -1,7 +1,8 @@
 """One definition of each rule the loop's steps would otherwise each restate.
 
 - answered_by_*: what answered a query (live, a table, or unknown).
-- percentile / weighted_percentile: one method for every latency summary.
+- percentile / weighted_percentile: one method for every latency summary
+  (weighted_percentile lives in boxes/measure_rules.py).
 - table_annotations / check_annotations: the table annotations in model text,
   what each sits on, and which ones an edit may not add.
 
@@ -84,20 +85,8 @@ def percentile(xs: list[float | None], p: float) -> float | None:
     return xs[lo] + (xs[hi] - xs[lo]) * (k - lo)
 
 
-def weighted_percentile(pairs: list[tuple[float, int]], p: float) -> float | None:
-    """The p-th percentile (0..1) of values each counted as often as its
-    weight (a query's time and how often it ran): the smallest value whose
-    running weight reaches p of the total. None for no weight."""
-    xs = sorted(pairs)
-    total = sum(c for _, c in xs)
-    if not total:
-        return None
-    seen = 0
-    for v, c in xs:
-        seen += c
-        if seen >= p * total:
-            return v
-    return xs[-1][0]
+# Measure's typical-time rule (boxes/measure_rules.py); the name stays here.
+from boxes.measure_rules import weighted_percentile  # noqa: E402,F401
 
 
 # The surface of a workload run that named none (`surface` on a workload line).
@@ -248,18 +237,18 @@ def route_of(text: str) -> tuple[str | None, str]:
 
 
 def _blank_strings(payload: str) -> str:
-    """`payload` with each quoted string emptied, so a word inside one is no key."""
+    """`payload` with each quoted string emptied, so a word inside one is no golden."""
     return re.sub(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', '""', payload)
 
 
 def _directives(payload: str, word: str) -> list[str]:
-    """Each `word` or `-word` a `#@` payload writes as a key, in order."""
+    """Each `word` or `-word` a `#@` payload writes as a golden, in order."""
     return [sign for sign, _ in re.findall(rf"(?:^|[\s{{,])(-?)({word})\b(?!\s*[=.])",
                                            _blank_strings(payload))]
 
 
 def _directive(payload: str, word: str) -> bool:
-    """Whether a `#@` payload sets `word` as a key, after any `-word` that deletes it."""
+    """Whether a `#@` payload sets `word` as a golden, after any `-word` that deletes it."""
     found = _directives(payload, word)
     return bool(found) and found[-1] == ""
 
@@ -271,11 +260,11 @@ def _deletes(payload: str, word: str) -> bool:
 
 
 def _writes_retired_preaggregate(payload: str) -> bool:
-    """Whether a `#@` payload writes `preaggregate` as a key, at any depth and
+    """Whether a `#@` payload writes `preaggregate` as a golden, at any depth and
     in any form (`preaggregate`, `x.preaggregate=`, `-preaggregate`,
     `- preaggregate`): Publisher fails every one at load as the retired
     rollup spelling (retired_preaggregate.ts), so none clears a line above
-    it. A value (`name=preaggregate`, a list item) is no key."""
+    it. A value (`name=preaggregate`, a list item) is no golden."""
     text = _blank_strings(payload)
     for m in re.finditer(r"(?<!\w)preaggregate(?!\w)", text, re.I):
         before = text[:m.start()]
@@ -448,7 +437,7 @@ def check_annotations(before: str, after: str) -> dict[str, list[Any]]:
     held, to report and never to refuse.
     """
     def key(a: dict[str, Any]) -> tuple[Any, ...]:
-        # The whole payload, so a key added on a block note's body line counts.
+        # The whole payload, so a golden added on a block note's body line counts.
         return (" ".join(a["text"].split()), " ".join(a["payload"].split()),
                 a.get("on"), a.get("name"))
     old = Counter(key(a) for a in table_annotations(before))

@@ -274,7 +274,7 @@ class TheAnswer(unittest.TestCase):
                    "phase": "baseline"},
                   {"kind": "score", "qid": "q", "sample": None,
                    "phase": "baseline", "verdict": "match",
-                   "gold_status": "verified_wrong"}]
+                   "judge_doubt": "verified_wrong"}]
         self.assertEqual(summarise(score(events, {"q": g}))["decided"], 0)
 
     def test_near_match_is_not_decided(self):
@@ -308,8 +308,8 @@ class EndToEnd(unittest.TestCase):
                     ["--events", ev, "--cases", cs]), 0)
         text = out.getvalue()
         self.assertIn("1. asked?     1 of 1 golden targets asked for", text)
-        self.assertIn("2. returned?  over the 1 asked targets with a key: "
-                      "recall 100%, precision 100%", text)
+        self.assertIn("2. returned?  over the 1 asked targets with a golden: "
+                      "recall 100% exact (100% credited), precision 100%", text)
         self.assertIn("3. correct?   1 of 1 decided", text)
 
 

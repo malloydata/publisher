@@ -506,13 +506,13 @@ class HandTables(unittest.TestCase):
                                       "answers": ["by_brand"]}])
         _, preds = sim.score(ROWS, elsewhere, OBJ, "x")
         self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {q: "no table in this option reads order_items"
+                         {q: "NO_TABLE_ON_SOURCE: no table in this option reads order_items"
                           for q in ("by_category", "by_cat_region", "returned")})
         here = sim.hand_tables([{"kind": "materialized", "source": "order_items", "rows": 2000,
                                  "answers": ["by_brand"]}])
         _, preds = sim.score(ROWS, here, OBJ, "x")
         self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {q: "not among the queries its tables answer"
+                         {q: "NOT_LISTED: not among the queries its tables answer"
                           for q in ("by_category", "by_cat_region", "returned")})
         _, preds = sim.score(ROWS, [], OBJ, "baseline")
         self.assertEqual({p["why_not"] for p in preds}, {None})
@@ -694,8 +694,8 @@ class Simulation(unittest.TestCase):
         sim.served_coverage([t], [self.served("by_category", "rollup"), self.served("returned", "rollup")])
         _, preds = sim.score(ROWS, [t], OBJ, "candidate")
         self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {"by_cat_region": "not among the queries its tables answer",
-                          "by_brand": "not among the queries its tables answer"})
+                         {"by_cat_region": "NOT_LISTED: not among the queries its tables answer",
+                          "by_brand": "NOT_LISTED: not among the queries its tables answer"})
 
     def test_two_candidates_on_one_source_keep_the_predicted_rule(self):
         ts = [{"name": "a", "kind": "rollup", "source": "order_items", "grain": ["category"],

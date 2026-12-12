@@ -134,7 +134,7 @@ class LoadRows(unittest.TestCase):
 
 
 class KeyValue(unittest.TestCase):
-    """What diagnose, improve and the rubric audit show as the key."""
+    """What diagnose, improve and the rubric audit show as the golden."""
 
     def setUp(self):
         self.set_dir = pathlib.Path(tempfile.mkdtemp())

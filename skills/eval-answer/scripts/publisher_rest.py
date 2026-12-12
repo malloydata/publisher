@@ -13,7 +13,7 @@ WHY THIS FILE EXISTS
 one operation -- POST a Malloy query, uncell the result. Publisher answers with
 Malloy's typed cell envelope, which nests: a `record_cell` holds cells and an
 `array_cell` holds cells. verify_goldens walked that recursively; run_baseline
-took the first key ending `_value` at the top level and stopped.
+took the first golden ending `_value` at the top level and stopped.
 
 Measured, on the three shapes a query actually returns: they agree on flat
 scalars and on nulls (`null_cell` has no `_value` key, so the shallow version's
@@ -58,7 +58,7 @@ from typing import Any
 
 # The scalar cell kinds, in the order Publisher may emit them. Checked by key
 # presence rather than by `kind`, because older servers omitted `kind` on
-# scalars while always naming the value key.
+# scalars while always naming the value golden.
 SCALAR_KEYS = ("number_value", "string_value", "boolean_value", "date_value",
                "timestamp_value", "json_value")
 
@@ -169,7 +169,7 @@ def query(base: str, environment: str, package: str, model: str, malloy: str,
     unfiltered rows, so a caller re-running someone else's query passes theirs.
 
     A result the server's default row limit cut off raises RowCapped: a
-    truncated result compared with a key or a hash would pass or fail on
+    truncated result compared with a golden or a hash would pass or fail on
     rows nobody saw.
     """
     body: dict[str, Any] = {"query": malloy, "compactJson": True}
@@ -199,7 +199,7 @@ def try_query(base: str, environment: str, package: str, model: str,
 
     The error string is for a human and a judge to read, so it carries the
     server's own words rather than a class name. A result the default row
-    limit cut off is an error here: a key or a check needs every row.
+    limit cut off is an error here: a golden or a check needs every row.
     """
     rows, err, cap = try_query_cut(base, environment, package, model, malloy, timeout=timeout,
                                    givens=givens, version=version)
@@ -315,7 +315,7 @@ def materialization_state(base: str, environment: str, package: str,
     ones it refuses), `GET …/status` (`manifestBindingStatus`,
     `manifestEntryCount`, `storageServeBindings`) and the newest
     `GET …/materializations` entry, whose manifest gives `builds`: what each
-    built table cost (`build_costs`). A key the server could not answer is absent.
+    built table cost (`build_costs`). A golden the server could not answer is absent.
 
     `persistSources` with `bound` false is the state to warn about: the model
     declares persisted tables, and queries still compute live, because no build

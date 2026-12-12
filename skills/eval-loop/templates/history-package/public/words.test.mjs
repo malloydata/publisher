@@ -1,7 +1,11 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
+import { readFileSync } from 'node:fs'
+import { setRules, rule } from './words.js'
+// The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
+setRules(JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')))
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown } from './words.js'
@@ -48,7 +52,7 @@ test('a candidate effect says whether it was measured or predicted', () => {
   assert.equal(effectText({ effect_kind: 'measured', effect_from: 'confirm', effect_unit: 'questions', effect_before: 9, effect_before_of: 10, effect_after: 10, effect_after_of: 10 }), '9 of 10 → 10 of 10 on the published version')
   assert.equal(effectText({ effect_kind: 'predicted', effect_unit: 'ms', effect_before: 600, effect_after: 240 }), 'predicted 600 ms → 240 ms')
 })
-test('an answer key splits into its measurement and question', () => {
+test('a golden splits into its measurement and question', () => {
   assert.deepEqual(answerKey('q-w-1a|some-question|0'), { run: 'q-w-1a', qid: 'some-question', attempt: '0' })
 })
 test('every verdict has words', () => {
@@ -111,14 +115,18 @@ test('the histogram counts each query as often as it runs, and skips a query wit
   assert.equal(h[2].share, 0.6)
 })
 test('a question that is not scored says why, and what to do', () => {
-  assert.equal(notScored({ key_status: 'verified' }), null)
-  assert.match(notScored({ key_status: 'provisional' }, { agree: false }).why, /disagreed/)
-  assert.match(notScored({ key_status: 'needs_review' }, { agree: null }).todo, /R review --accept/)
-  const held = notScored({ key_status: 'needs_review' }, { golden_json: JSON.stringify({ repair: { held: true, reason: 'two fair readings' } }) })
-  assert.match(held.why, /could not settle it/)
+  assert.equal(notScored({ effective_status: 'verified' }), null)
+  assert.match(notScored({ effective_status: 'provisional' }, { agree: false }).why, /disagreed/)
+  // Why a golden needs a review is what Key stored with it, in Golden's words from rules.json.
+  const disagreed = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'disagreed' })
+  assert.equal(disagreed.why, 'the two derivations disagreed on the truth model')
+  assert.match(disagreed.todo, /R review --accept/)
+  assert.equal(notScored({ effective_status: 'needs_review' }, { needs_review_because: 'unchecked' }).why, 'no truth model checked it')
+  const held = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'held', golden_json: JSON.stringify({ repair: { reason: 'two fair readings' } }) })
+  assert.equal(held.why, 'the repair agent could not settle it during a run')
   assert.match(held.todo, /R repair --decide/)
   assert.match(held.todo, /two fair readings/)
-  assert.match(notScored({ key_status: 'no_key' }).why, /no key/)
+  assert.match(notScored({ effective_status: 'no_golden' }).why, /no golden/)
 })
 test('a measurement says which questions it answered, and why focus fell back', () => {
   assert.equal(selectionText({ selection: 'all', selection_label: 'every question in the set', selection_members: 40 }), 'Every question in the set (40 questions)')
@@ -181,10 +189,17 @@ test('what a run was asked is one line: the workflow, the target and its limits'
   assert.equal(requestSummary({ target: 't', title: 'Measure latency', request: 'Time the workload.' }), 'Measure latency on t. It named no limit.')
   assert.equal(requestSummary({ target: 't', request: '' }), null)
 })
-test('what a run found is one plain sentence', () => {
+test('what a run found is one plain sentence', async () => {
   const kinds = (...ks) => ks.map(([kind, status, reason_label]) => ({ kind, kind_label: kind.replace('_', ' '), status, status_label: status, reason_label }))
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1,
-    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'rejected' }] }), 'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); one change not kept.')
+    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'dropped' }] }), 'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); one change tried, not kept.')
+  // A change not kept says why, from its decision's reason; two with the same reason are one count.
+  assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 3, latency_p50_ms: 26, latency_p95_ms: 823,
+    candidates: [{ candidate_id: 'c1', kind: 'latency', status: 'dropped', reason: 'slower' }, { candidate_id: 'c2', kind: 'latency', status: 'kept' }] }),
+    'Typical query 26 ms, slowest 5% 823 ms; one change kept; one change tried, not kept: a call was slower with its tables by more than the band.')
+  assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1,
+    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'dropped', reason: 'score_rises' }, { candidate_id: 'c2', kind: 'quality', status: 'dropped', reason: 'score_rises' }, { candidate_id: 'c3', kind: 'quality', status: 'dropped' }] }),
+    'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); 2 changes tried, not kept: the working questions did not pass more often with it: net was 0 or less; one change tried, not kept.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 0, candidates: [] }),
     'Nothing kept: typical query 1.08 s, slowest 5% 4.17 s; none of the 6 sets of tables scored was predicted to make a query faster.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 3,
@@ -197,24 +212,24 @@ test('what a run found is one plain sentence', () => {
     'Nothing kept: before its change: 19 of 20 right; no change was tried. Then it was cut off: improve quality never recorded an end.')
   assert.equal(stoppedEarly(lost), true)
   assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'stopped', 'the logs could not be read']), candidates: [] }), 'Stopped early: the logs could not be read.')
+  // A quick measurement (one try, so its check is unverified) is no number over time. Live FeederWatch run: the page
+  // said "Measure quality. ." with nothing between.
+  const quick = { kinds: kinds(['measure_quality', 'done']), checks_total: 1, checks_unverified: 1, measurements_taken: 1, candidates: [] }
+  assert.equal(runOutcome(quick), 'Its only check is unverified (one try, or part of the set), so it gives no number over time.')
+  const { measuredOnce } = await import('./words.js')
+  const ms = [{ kind: 'quality', check_n: 1, passed: 11, decided: 12, near: 0, unsure: 0, questions: 12 }]
+  assert.equal(measuredOnce(ms), 'one measurement, not a check of two tries, so no number over time: 11 right of 12 asked; 11 of 12 decided (92%); neither: 0 near match, 0 unsure')
+  assert.equal(runOutcome(quick, { quality: measuredOnce(ms) }), 'One measurement, not a check of two tries, so no number over time: 11 right of 12 asked; 11 of 12 decided (92%); neither: 0 near match, 0 unsure.')
+  assert.equal(measuredOnce([{ kind: 'latency' }]), null)
   assert.equal(stoppedEarly({ kinds: kinds(['report', 'done']), workflows_done: 1, candidates: [] }), false)   // it rebuilt the app
   assert.equal(stoppedEarly({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, candidates: [] }), false)   // it measured first
 })
-test('why a candidate was rejected is said from the keep rule’s evidence', () => {
-  const c = { rejected_because: 'targets_fixed', rejected_because_words: 'its targets did not pass more often with it' }
-  // Failed 1 of 8 before and 1 of 8 with it: the keep rule needs the targets to pass more often.
-  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 8, cf: 1, ca: 8 }, regressions: [] }), 'Not kept: its target passed no more often with it than before (1 of 8 tries failed before and 1 of 8 with it).')
-  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 2, cf: 2, ca: 2 }, regressions: [] }), 'Not kept: its target failed every try with it (1 of 2 tries failed before, and 2 of 2 with it).')
-  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 2, ba: 2, cf: 2, ca: 2 }, regressions: [] }), 'Not kept: its target failed every try with it, as it did before (2 of 2 tries failed before, and 2 of 2 with it).')
-  assert.equal(rejectedWhy({ rejected_because: 'no_regression', rejected_because_words: 'a question that passed on the base failed on the candidate' }, { targets: null, regressions: [{ qid: 'q1', question: 'How many?' }] }),
-    'Not kept: 1 question that passed every try before failed with it: How many?.')
-  // A reason with no stored evidence takes the model's words; two reasons are both said.
-  assert.equal(rejectedWhy({ rejected_because: 'targets_fixed,one_change', rejected_because_words: 'a target still failed on the candidate; something besides the model changed between the runs' }, { targets: null, regressions: [] }),
-    'Not kept: a target still failed on the candidate. Also, something besides the model changed between the runs.')
-  // The rule that rejected it leads; a doubted key is said after it, whatever order they were stored in.
-  assert.equal(rejectedWhy({ rejected_because: 'doubted_golden,targets_fixed', rejected_because_words: 'the judge doubted a key; a target still failed on the candidate' }, { targets: null, regressions: [] }),
-    'Not kept: a target still failed on the candidate. Also, the judge doubted a key.')
-  assert.equal(rejectedWhy({}, null), 'Not kept; no reason was recorded.')
+test('why a candidate was dropped is said from its reason', () => {
+  // A reason with no stored evidence takes the model's words.
+  assert.equal(droppedWhy({ reason: 'one_change', reason_words: 'something besides the model changed between the runs' }, null),
+    'Not kept: something besides the model changed between the runs.')
+  assert.equal(droppedWhy({ reason: 'holdout_held' }, null), 'Not kept: holdout held.')
+  assert.equal(droppedWhy({}, null), 'Not kept; no reason was recorded.')
 })
 test('a try measured in parts is one measurement, with its parts inside', () => {
   const m = (run_id, check_n, side, part, parts, extra = {}) => ({ run_id, check_n, side, part, parts, ...extra })
@@ -247,6 +262,9 @@ test('what search found leads, in the words of score_retrieval.split_line', () =
     'Search returned 3 of the 3 things the answers to 2 cases needed (100%). It found every one for 2 cases; 1 of those was answered right.')
   assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
     .endsWith('1 question could not be checked: the right answer names nothing in the model, or a search response was not recorded.'))
+  // A near match whose search missed something is one of the other ones: search does not depend on the verdict.
+  assert.equal(searchLine({ found_right: 1, found_wrong: 0, found_neither: 0, missed_right: 0, missed_wrong: 0, missed_neither: 1, not_checkable: 0, checked: 2, found: 1, entities_needed: 3, entities_found: 2 }, 'case'),
+    'Search returned 2 of the 3 things the answers to 2 cases needed (67%). It found every one for 1 case; 1 of those was answered right. For the other 1 it missed something; 0 of those were right anyway.')
   assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'Search was not checked: for the 1 question scored, the right answer names nothing in the model or no search response was recorded.')
   assert.equal(searchLine({ checked: 0, not_checkable: 0 }), 'Search was not checked: no answer was scored.')
   assert.equal(searchLine(null), null)
@@ -255,9 +273,10 @@ test('what search found leads, in the words of score_retrieval.split_line', () =
   assert.equal(entitiesFound(1, 1), '1 of 1 thing found')
   assert.equal(entitiesFound(0, 0), null)
 })
-test('every group of the split has words, and the four are score_retrieval.SPLIT', () => {
+test('every group of the split has words, and the six are score_rules.SEARCH_SPLIT', () => {
   assert.ok(!SEARCH_GROUPS.some((g) => /luck/i.test(g.who)))
-  assert.deepEqual(SEARCH_GROUPS.map((g) => g.key), ['found_right', 'found_wrong', 'missed_right', 'missed_wrong'])
+  assert.deepEqual(SEARCH_GROUPS.map((g) => g.key), ['found_right', 'found_wrong', 'found_neither', 'missed_right', 'missed_wrong', 'missed_neither'])
+  assert.equal(SEARCH_WORDS.missed_neither, 'Neither right nor wrong, and search missed something')
   for (const g of SEARCH_GROUPS) assert.match(g.who, /\.$/, g.key)
   for (const k of ['not_checkable', 'not_scored']) assert.ok(SEARCH_WORDS[k], k)
 })
@@ -280,7 +299,7 @@ test('a table the router passed over says its kind, its codes and the server’s
 })
 
 test('a search target reads as its type, its text and what came back', () => {
-  assert.equal(targetLine({ target_type: 'measure', search_text: 'revenue', entities_returned: 2, required_returned: 1 }), 'measure: “revenue” · 2 results back, 1 the key needs')
+  assert.equal(targetLine({ target_type: 'measure', search_text: 'revenue', entities_returned: 2, required_returned: 1 }), 'measure: “revenue” · 2 results back, 1 the golden needs')
   assert.equal(targetLine({ target_type: 'dimension', search_text: 'region', entities_returned: 0, required_returned: 0 }), 'dimension: “region” · nothing came back')
   assert.equal(targetLine({ target_type: 'measure', search_text: null, entities_returned: null }), 'measure: (no text: every one of the type)')
   assert.ok(MISS_REASON.never_asked.startsWith('Never asked'))
@@ -300,12 +319,12 @@ test('a kept candidate names what it gained and lost, and the explanation when t
     'Kept by the keep rule: its 5 targets were wrong in 11 of 25 tries before and 3 of 25 with it. One question got worse: “How many states?”.')
 })
 
-test('a candidate rejected on the score says what it gained and lost', () => {
-  assert.equal(rejectedWhy({ rejected_because: 'score_rises', rejected_because_words: 'x' }, { targets: null, regressions: [], score: { gained: 2, lost: 4, net: -2 } }),
-    'Not kept: the dev questions did not pass more often with it: it gained 2, lost 4, net -2.')
+test('a candidate dropped on the score says what it gained and lost', () => {
+  assert.equal(droppedWhy({ reason: 'score_rises', reason_words: 'x' }, { score: { gained: 2, lost: 4, net: -2 } }),
+    'Not kept: the working questions did not pass more often with it: it gained 2, lost 4, net -2.')
 })
 test('the gates a candidate went past read as words', () => {
-  assert.equal(gateWords('max_tries,doubted_target'), 'More than 3 candidates in one run; a target whose key the judge doubted')
+  assert.equal(gateWords('max_tries,doubted_target'), 'More than 3 candidates in one workflow run; a target whose golden the judge doubted in the baseline check')
   assert.equal(gateWords(''), 'A gate')
 })
 test('a list cut to its newest rows says so, with the total', () => {
@@ -325,22 +344,23 @@ test('the Overview tells traffic, then quality, then latency, each in one senten
   assert.equal(trafficLine({ queries: 18, runs: 104, sources: 3, asks: 0 }), 'People ran 18 different queries 104 times a day, on 3 sources.')
   assert.equal(trafficLine({ queries: 1, runs: 1, sources: 1, asks: 12 }), 'People ran 1 different query once a day, on 1 source, and asked 12 questions.')
   assert.equal(trafficLine({}), null)
-  assert.equal(qualityNow({ passed: 18, scored: 20, entities_needed: 50, entities_found: 42 }), '18 of 20 answers right (90%). Search found 84% of what they needed.')
-  assert.equal(qualityNow({ passed: 18, scored: 20, entities_needed: 0 }), '18 of 20 answers right (90%).')
+  // Score's one line, as R prints it: the count right of all asked, the rate over decided, and what was neither.
+  assert.equal(qualityNow({ answers: 22, passed: 18, scored: 20, near: 2, unsure: 0, entities_needed: 50, entities_found: 42 }), '18 right of 22 asked; 18 of 20 decided (90%); neither: 2 near match, 0 unsure. Search found 84% of what they needed.')
+  assert.equal(qualityNow({ answers: 20, passed: 18, scored: 20, entities_needed: 0 }), '18 right of 20 asked; 18 of 20 decided (90%); neither: 0 near match, 0 unsure.')
   assert.equal(qualityNow({ scored: 0 }), null)
   assert.equal(latencyNow({ p50_ms: 840, p95_ms: 3200, share_instant: 0.78 }), 'Typical query 840 ms, slowest 5% 3.20 s; 22% of runs take over 1 second.')
   assert.equal(latencyNow({ p50_ms: null }), null)
 })
 test('a candidate is marked by what was tried and whether it was kept, never by a stored state name', () => {
   assert.equal(markWords({ kind: 'quality', status: 'kept' }), 'Change kept')
-  assert.equal(markWords({ kind: 'quality', status: 'rejected' }), 'Change tried, not kept')
-  assert.equal(markWords({ kind: 'quality', status: 'key_read' }), 'Change not measured: its run was voided')
-  assert.equal(markWords({ kind: 'latency', status: 'confirmed' }), 'Faster tables kept: same answers, faster')
-  assert.equal(markWords({ kind: 'latency', status: 'answers_changed' }), 'Faster tables tried, not kept: with them a query failed, or an answer changed or could not be checked')
-  assert.equal(markWords({ kind: 'latency', status: 'slower' }), 'Faster tables tried, not kept: a query was slower with them')
+  assert.equal(markWords({ kind: 'quality', status: 'dropped' }), 'Change tried, not kept')
+  assert.equal(markWords({ kind: 'quality', status: 'undecided', reason: 'golden_read' }), 'Change not measured: its run was voided')
+  assert.equal(markWords({ kind: 'latency', status: 'kept' }), 'Faster tables kept: same answers, faster')
+  assert.equal(markWords({ kind: 'latency', status: 'dropped', reason: 'rows_changed' }), 'Faster tables tried, not kept: with them a query failed or an answer changed')
+  assert.equal(markWords({ kind: 'latency', status: 'dropped', reason: 'slower' }), 'Faster tables tried, not kept: a query was slower with them')
   assert.equal(PLANTED_MARK, 'Flaw planted (demo)')
-  for (const status of ['kept', 'rejected', 'key_read', 'inconclusive', 'open', 'confirmed', 'answers_changed', 'predicted']) {
-    for (const kind of ['quality', 'latency']) assert.doesNotMatch(markWords({ kind, status }), /refused,|confirmed|void\b|rejected/i)
+  for (const [status, reason] of [['kept'], ['dropped'], ['undecided', 'golden_read'], ['undecided'], ['open'], ['dropped', 'rows_changed'], ['predicted']]) {
+    for (const kind of ['quality', 'latency']) assert.doesNotMatch(markWords({ kind, status, reason }), /refused,|confirmed|void\b|rejected/i)
   }
 })
 test('every mark is placed, two on one point included; a planted flaw marks the first point after it', () => {
@@ -361,8 +381,8 @@ test('the trend names each point by its time, with seconds only where two share 
 })
 test('the Overview says what each loop is measured on, where it is now, and what was kept', () => {
   assert.equal(measuredOnQuality({ live: 40, scorable: 40, splits: [{ split: 'dev', n: 26, scorable: 26 }, { split: 'holdout', n: 7, scorable: 7 }, { split: 'test', n: 7, scorable: 7 }] }),
-    '40 questions with answer keys (26 to improve on, 7 holdout, 7 test)')
-  assert.equal(measuredOnQuality({ live: 41, scorable: 40, splits: [{ split: 'dev', n: 27, scorable: 26 }] }), '40 questions with answer keys (26 to improve on); 1 more has no usable key yet')
+    '40 questions with goldens (26 to improve on, 7 holdout, 7 test)')
+  assert.equal(measuredOnQuality({ live: 41, scorable: 40, splits: [{ split: 'dev', n: 27, scorable: 26 }] }), '40 questions with goldens (26 to improve on); 1 more has no usable golden yet')
   assert.equal(measuredOnQuality({ live: 0 }), null)
   assert.equal(measuredOnLatency({ queries: 18, runs: 104, sources: 3 }), 'the 18 queries people ran, 104 times a day, on 3 sources')
   assert.equal(measuredOnLatency({ runs: 0 }), null)
@@ -396,6 +416,9 @@ test('a missed question says what went wrong, who owns the fix, and whether the 
   const docs = missWords({ split: 'dev', judge_reason: '' , outcome: 'wrong' }, [{ owner: 'model' }])
   assert.deepEqual([docs.owner, docs.act, docs.what], ['The model’s docs', 'Yes: a change to the model can aim at it.', 'The judge marked it wrong and gave no reason.'])
   assert.equal(missWords({ split: 'test', judge_reason: 'x.' }).act, 'No: test questions are never targeted, by design.')
+  // A package-skill finding is fixed in the model's repository, as Diagnose says: never "not by a change to the model".
+  const guide = missWords({ split: 'dev', judge_reason: 'x.' }, [{ owner: 'package-skill' }])
+  assert.deepEqual([guide.owner, guide.act], ['The package’s guide', 'Yes: a change to the guide the package ships, in the model’s repository, can aim at it.'])
 })
 // The source of app.js or words.js, less the RETIRED_WORDS list itself: that list names every retired word, and is the
 // only place one may appear. Taking out its text, not every string equal to an entry, leaves a retired word used
@@ -447,8 +470,10 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
   const labels = [...block.matchAll(/"([a-z_]+)": "([^"]*)"/g)].map((m) => [m[1], m[2]])
   assert.ok(labels.length > 10)
   for (const [code, label] of labels) assert.doesNotMatch(label, banned, `STATUS_LABEL["${code}"] = "${label}"`)
-  assert.deepEqual(Object.fromEntries(labels.filter(([c]) => ['kept', 'rejected', 'key_read'].includes(c))),
-    { kept: 'kept', rejected: 'tried, not kept', key_read: 'not measured: the run was voided, because an agent of it read a held-out answer key' })
+  // A decision's three results, in Decide's words (decide_rules.OUTCOME_WORDS), which STATUS_LABEL takes whole.
+  assert.match(block, /\*\*decide_rules\.OUTCOME_WORDS/)
+  const outcomes = read('../../../scripts/boxes/decide_rules.py').match(/^OUTCOME_WORDS = (\{.*\})$/m)?.[1]
+  assert.equal(outcomes, '{"kept": "kept", "dropped": "tried, not kept", "undecided": "undecided"}')
   // history_model.py's run timeline: "Quality change 1 tried, not kept".
   const timeline = read('../../../scripts/history_model.py').match(/coalesce\(cn\.name, 'A change'\) \|\|[\s\S]*?else e\.event end\)/)?.[0]
   assert.ok(timeline, 'history_model.py writes a candidate line into the run timeline')
@@ -459,8 +484,8 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
     const hit = shown.find((t) => /\b(Rejected|Void|Voided|Refused)\b/.test(t))
     assert.equal(hit, undefined, `${file} shows "${hit}"`)
   }
-  assert.equal(markWords({ kind: 'quality', status: 'rejected' }), 'Change tried, not kept')
-  assert.equal(markWords({ kind: 'quality', status: 'key_read' }), 'Change not measured: its run was voided')
+  assert.equal(markWords({ kind: 'quality', status: 'dropped' }), 'Change tried, not kept')
+  assert.equal(markWords({ kind: 'quality', status: 'undecided', reason: 'golden_read' }), 'Change not measured: its run was voided')
 })
 test('a latency candidate is read with the noise allowance its replay recorded, else the defaults', async () => {
   const { movedBy, latencyRules } = await import('./words.js')
@@ -470,12 +495,11 @@ test('a latency candidate is read with the noise allowance its replay recorded, 
   assert.equal(movedBy(100, 125, { latency_band: null, min_delta_ms: '' }), 'slower') // an old row: the defaults
   assert.match(latencyRules(null, [], { latency_band: 0.3, min_delta_ms: 50 })[2], /slower by more than 30% and 50 ms/)
 })
-test('a search hit matched no target by its stored flag, else by target 0', async () => {
+test('a search hit matched no target by its stored flag', async () => {
   const { hitUnmatched } = await import('./words.js')
   assert.equal(hitUnmatched({ target_index: 2, matched: 'false' }), true)
   assert.equal(hitUnmatched({ target_index: 0, matched: true }), false)
-  assert.equal(hitUnmatched({ target_index: 0, matched: null }), true)
-  assert.equal(hitUnmatched({ target_index: 1 }), false)
+  assert.equal(hitUnmatched({ target_index: 1, matched: 'true' }), false)
 })
 test('a voided measurement says why it does not count, and who set it aside', async () => {
   const { voidedWords } = await import('./words.js')
@@ -567,12 +591,12 @@ test('a run caveat reads as its first sentence, and a long one is cut', () => {
   assert.ok(long.length <= 90 && long.endsWith('…'))
 })
 
-test('a key an agent repaired is scored, and the line says a person still reviews it', () => {
-  assert.equal(isScored({ key_status: 'verified' }), true)
-  assert.equal(isScored({ key_status: 'repaired' }), true)
-  assert.equal(isScored({ key_status: 'needs_review' }), false)
+test('a golden an agent repaired is scored, and the line says a person still reviews it', () => {
+  assert.equal(isScored({ effective_status: 'verified' }), true)
+  assert.equal(isScored({ effective_status: 'repaired' }), true)
+  assert.equal(isScored({ effective_status: 'needs_review' }), false)
   assert.equal(isScored(null), false)
-  assert.equal(notScored({ key_status: 'repaired' }), null)
+  assert.equal(notScored({ effective_status: 'repaired' }), null)
   assert.equal(repairedLine(0), null)
   assert.equal(repairedLine(1), '1 question’s right answer was corrected by an agent during a run. Its answers are scored, and count in the numbers here. A person still reviews the correction, in the run’s pull request; until then, the run’s check also prints each number without it.')
   assert.match(repairedLine(2), /^2 questions’ right answers were corrected by an agent during a run\. Their answers are scored.*without them\.$/)
@@ -583,15 +607,15 @@ test('"Show them" presses the chip of the named table and scrolls to that table,
   const block = { scrollIntoView: (o) => did.push(['scroll', 'block', o.block]) }
   const chip = (key) => ({ click: () => did.push(['click', key]) })
   const bar = (table, keys) => ({ dataset: { table }, closest: () => block, querySelector: (sel) => { const k = sel.match(/data-key="([^"]+)"/)[1]; return keys.includes(k) ? chip(k) : null } })
-  const root = { querySelectorAll: () => [bar('Every candidate', ['undecided']), bar('Every question and its key', ['all', 'unusable'])] }
-  assert.equal(showInTable(root, 'Every question and its key', 'unusable'), true)
+  const root = { querySelectorAll: () => [bar('Every candidate', ['undecided']), bar('Every question and its golden', ['all', 'unusable'])] }
+  assert.equal(showInTable(root, 'Every question and its golden', 'unusable'), true)
   assert.deepEqual(did, [['click', 'unusable'], ['scroll', 'block', 'start']])
   assert.equal(showInTable(root, 'No such table', 'unusable'), false)
 })
 
 test('the Latency page leads with the newest confirmed change, and a refused one never shows its error in a list', () => {
-  const refused = { kind: 'latency', candidate_id: 'w2_c1', status: 'answers_changed', last_event_at: '2026-12-09T16:10:00Z' }
-  const confirmed = { kind: 'latency', candidate_id: 'w3_c1', status: 'confirmed', last_event_at: '2026-12-09T19:10:00Z' }
+  const refused = { kind: 'latency', candidate_id: 'w2_c1', status: 'dropped', reason: 'rows_changed', last_event_at: '2026-12-09T16:10:00Z' }
+  const confirmed = { kind: 'latency', candidate_id: 'w3_c1', status: 'kept', last_event_at: '2026-12-09T19:10:00Z' }
   const newerTry = { kind: 'latency', candidate_id: 'w4_c1', status: 'predicted', last_event_at: '2026-12-09T20:00:00Z' }
   const edit = { kind: 'quality', candidate_id: 'q_c1', status: 'kept', last_event_at: '2026-12-09T21:00:00Z' }
   assert.equal(leadChange([refused, confirmed, newerTry, edit]).candidate_id, 'w3_c1')
@@ -604,12 +628,12 @@ test('the Latency page leads with the newest confirmed change, and a refused one
 
 test('a kept or confirmed change leads the headline only when it came after the newest measurement', () => {
   const q = { kind: 'quality', candidate_id: 'w_c2', title: 'Candidate 2', status: 'kept', last_event_at: '2026-12-09T19:46:36Z', base_a: 35, base_b: 33, cand_a: 37, cand_b: 37, out_of: 40 }
-  const rejected = { ...q, candidate_id: 'w_c1', status: 'rejected', last_event_at: '2026-12-09T19:50:00Z' }
+  const rejected = { ...q, candidate_id: 'w_c1', status: 'dropped', last_event_at: '2026-12-09T19:50:00Z' }
   assert.equal(keptAfter([q, rejected], 'quality', '2026-12-09T19:16:03Z'), q)
   assert.equal(keptAfter([q], 'quality', '2026-12-09T20:00:00Z'), null)
   assert.equal(keptQualityLine(q), 'Kept Candidate 2: 33 to 35 of 40 answers right before it, 37 of 40 with it (two tries each).')
   assert.equal(keptQualityLine({ ...q, cand_a: null }), null)
-  const l = { kind: 'latency', candidate_id: 'w_l1', title: 'Candidate 1', status: 'confirmed', last_event_at: '2026-12-09T19:10:09Z', baseline_p50_ms: 98, baseline_p95_ms: 1849, confirm_p50_ms: 11, confirm_p95_ms: 400 }
+  const l = { kind: 'latency', candidate_id: 'w_l1', title: 'Candidate 1', status: 'kept', last_event_at: '2026-12-09T19:10:09Z', baseline_p50_ms: 98, baseline_p95_ms: 1849, confirm_p50_ms: 11, confirm_p95_ms: 400 }
   assert.equal(keptAfter([l], 'latency', '2026-12-09T19:05:00Z'), l)
   assert.equal(keptLatencyLine(l), 'Kept: Candidate 1, built and checked: typical query 98 ms → 11 ms, slowest 5% 1.85 s → 400 ms, each against a replay without it on the same server.')
   assert.equal(keptLatencyLine({ ...l, confirm_p50_ms: null }), null)
@@ -701,9 +725,9 @@ test('a built table is said in words, matched to the annotation in the diff, and
 
 // The latency chart is one before-and-after pair per candidate, never a line through replays of an unchanged model.
 test('latency is a before-and-after pair per candidate, in order, and a replay no pair holds is set apart', () => {
-  const refused = { kind: 'latency', candidate_id: 'c1', title: 'Candidate 1', status: 'answers_changed', last_event_at: '2026-12-09T16:05:29Z', baseline_basis: 'same_run',
+  const refused = { kind: 'latency', candidate_id: 'c1', title: 'Candidate 1', status: 'dropped', reason: 'rows_changed', last_event_at: '2026-12-09T16:05:29Z', baseline_basis: 'same_run',
     baseline_p50_ms: 63, baseline_p95_ms: 844, confirm_p50_ms: 13, confirm_p95_ms: 333, confirm_run_id: 'l-2', side_baseline_run_id: 'l-3' }
-  const kept = { kind: 'latency', candidate_id: 'c2', title: 'Candidate 2', status: 'confirmed', last_event_at: '2026-12-09T19:10:09Z', baseline_basis: 'same_run',
+  const kept = { kind: 'latency', candidate_id: 'c2', title: 'Candidate 2', status: 'kept', last_event_at: '2026-12-09T19:10:09Z', baseline_basis: 'same_run',
     baseline_p50_ms: '98', baseline_p95_ms: '1849', confirm_p50_ms: '11', confirm_p95_ms: '400', confirm_run_id: 'l-4', side_baseline_run_id: 'l-5' }
   const waiting = { kind: 'latency', candidate_id: 'c3', status: 'predicted', last_event_at: '2026-12-09T20:00:00Z' }
   const pairs = [{ candidate_id: 'c1', candidate_run_id: 'l-2', query_text: 'run: x -> by_state', base_ms: 86, candidate_error: 'HTTP 403: Access denied' },
@@ -793,7 +817,7 @@ test('each page leads with one plain sentence of at most about 25 words', async 
   const q = (more) => ({ kind: 'quality', base_a: 35, base_b: 33, cand_a: 37, cand_b: 37, out_of: 40, ...more })
   const pair = (more) => ({ kept: true, label: 'kept: same answers, faster', before: { p50: 98, p95: 1849 }, after: { p50: 11, p95: 400 }, ...more })
   assert.equal(qualitySentence(q({ status: 'kept' }), 'a fix to one field’s description'), 'A fix to one field’s description took answers right from 33–35 to 37 of 40.')
-  assert.equal(qualitySentence(q({ status: 'rejected', screened_on_focus: true, base_a: 12, base_b: 13, cand_a: 13, cand_b: 13, out_of: 15 })), 'Not kept: answers right went from 12–13 to 13 of 15 focus questions.')
+  assert.equal(qualitySentence(q({ status: 'dropped', screened_on_focus: true, base_a: 12, base_b: 13, cand_a: 13, cand_b: 13, out_of: 15 })), 'Not kept: answers right went from 12–13 to 13 of 15 focus questions.')
   assert.equal(latencySentence(pair()), 'Stored tables made queries faster: typical 98 ms to 11 ms, slowest 5% 1.85 s to 400 ms.')
   assert.equal(latencySentence(pair({ kept: false, label: 'not kept: a query was refused' })), 'Not kept because a query was refused, though the typical query went from 98 ms to 11 ms.')
   assert.equal(overviewSentence(q({ status: 'kept' }), pair()), 'Answers right went from 33–35 to 37 of 40, and the typical query from 98 ms to 11 ms.')
@@ -801,7 +825,7 @@ test('each page leads with one plain sentence of at most about 25 words', async 
   assert.equal(overviewSentence(null, null), 'No candidate has been kept yet.')
   // Every shape a lead takes, at its longest: one sentence, short.
   const leads = [
-    ...['kept', 'rejected', 'key_read', 'open', 'inconclusive'].map((status) => qualitySentence(q({ status, screened_on_focus: true }), 'a change to two sources’ descriptions')),
+    ...[['kept'], ['dropped'], ['undecided', 'golden_read'], ['open'], ['undecided']].map(([status, reason]) => qualitySentence(q({ status, reason, screened_on_focus: true }), 'a change to two sources’ descriptions')),
     qualitySentence(q({ status: 'kept', base_a: null })),
     ...['not kept: a query was refused', 'not kept: an answer changed', 'not kept: an answer could not be checked', 'tried, not decided yet'].map((label) => latencySentence(pair({ kept: false, label, before: { p50: 12345, p95: 123456 } }))),
     latencySentence(pair({ before: { p50: 12345, p95: 123456 } })),
@@ -982,10 +1006,15 @@ test('the glossary goes back where it came from, else to the Overview', () => {
   assert.equal(backFromGlossary('#/glossary'), '#/')
   assert.equal(backFromGlossary(''), '#/')
 })
-test('the Latency cards say two or three numbers and one sentence', () => {
+test('the Latency cards say two or three numbers and one sentence', async () => {
+  // Beside a listed replay, a page with no before-and-after pair says that, never "no replay yet".
+  const { NO_PAIR } = await import('./words.js')
+  assert.equal(NO_PAIR, 'No change has been built and replayed yet, so there is no before and after. A replay of the model on its own is on the Replays page.')
   const w = workloadCard(32, 444, 444)
   assert.deepEqual(w.numbers, [['Queries', '32'], ['Runs a day', '444'], ['Optimized for', '444 runs a day']])
   assert.match(workloadCard(32, 500, 444).say, /differs from the 444 runs a day/)
+  // A workload may be written by hand, so the card never says it came from the server's logs.
+  assert.equal(workloadCard(10, 10).say, 'The workload’s queries and how often each runs a day; the tables were chosen for this same traffic.')
   assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, { p50_ms: 26, p95_ms: 2020 }).numbers, [['First replay', '709 ms typical, 11.6 s slowest 5%'], ['Latest replay', '26 ms typical, 2.02 s slowest 5%']])
   assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, null).numbers, [['First replay', '709 ms typical, 11.6 s slowest 5%']])
   const o = optionsCard({ option: 'fastest', p50_before_ms: 709, p50_after_ms: 103.6 }, 21, '709 ms → 26 ms')
@@ -1002,11 +1031,15 @@ test('the Latency cards say two or three numbers and one sentence', () => {
   assert.deepEqual(slowCard(r, slowReasons(r.live, new Map([['b', 'NOT_MERGEABLE: avg']]))).numbers, [['Still live', '2'], ['Over 1 s', '1']])
   for (const c of [workloadCard(0), replaysCard(null, null), optionsCard(null), tablesCard([]), queriesCard(null), slowCard(null)]) assert.deepEqual(c.numbers, [])
 })
-test('the Quality cards say two numbers and one sentence', () => {
+test('the Quality cards say two numbers and one sentence', async () => {
   assert.deepEqual(questionsCard(40, 38).numbers, [['Questions', '40'], ['Can be scored', '38']])
   assert.deepEqual(scoreCard(3, '37 of 40').numbers, [['Measurements', '3'], ['Latest', '37 of 40']])
-  assert.deepEqual(failuresCard(2, 1).numbers, [['Not right', '2'], ['Search missed a field', '1']])
+  assert.deepEqual(failuresCard(2, 1).numbers, [['Not right', '2'], ['Of those, search missed a field', '1']])
   assert.deepEqual(candidatesCard(4, 1).numbers, [['Tried', '4'], ['Kept', '1']])
+  // A quick measurement is listed beside these words, so they say "no full measurement", never "none yet".
+  assert.equal(scoreCard(0).say, 'No full measurement yet: a quick one (one try) is not a point over time.')
+  const { NO_QUALITY } = await import('./words.js')
+  assert.equal(NO_QUALITY, 'No full measurement yet. A point over time is a valid check of two tries over every question; a quick measurement (one try) is listed, but is not one. A measure-quality run records a check.')
   for (const c of [questionsCard(0), scoreCard(0), failuresCard(null), candidatesCard(0)]) { assert.deepEqual(c.numbers, []); assert.match(c.say, /\.$/) }
 })
 
@@ -1017,7 +1050,7 @@ test('a set of tables is never "set of tabless"', () => {
 
 test('a repair is marked at its own run, and never on the first point, which every score already used', () => {
   const pts = [{ at: '2026-12-10T05:46:00Z', workflow_run_id: 'r1' }, { at: '2026-12-10T07:00:00Z', workflow_run_id: 'r1' }, { at: '2026-12-10T15:29:00Z', workflow_run_id: 'r2' }, { at: '2026-12-10T16:00:00Z', workflow_run_id: 'r2' }]
-  const m = repairMarks([{ what: 'key_revised', on_day: '2026-12-10', workflow_run_id: 'r2', n: 2 }, { what: 'key_revised', on_day: '2026-12-10', workflow_run_id: 'r1', n: 1 }, { what: 'key_revised', on_day: '2026-12-09', n: 1 }])
+  const m = repairMarks([{ what: 'golden_revised', on_day: '2026-12-10', workflow_run_id: 'r2', n: 2 }, { what: 'golden_revised', on_day: '2026-12-10', workflow_run_id: 'r1', n: 1 }, { what: 'golden_revised', on_day: '2026-12-09', n: 1 }])
   assert.deepEqual(placeRepairs(pts, m).map((x) => [x.index, x.text]), [[2, '2 right answers corrected']])
 })
 
@@ -1033,16 +1066,16 @@ test('a latency line says faster only of a measure that moved', async () => {
 // ---- Fixes from review (issue 2450) ----
 test('a latency candidate that was slower, or not kept, is never said to be undecided', async () => {
   const { latencySentence } = await import('./words.js')
-  const cand = (status) => ({ kind: 'latency', candidate_id: `c-${status}`, status, last_event_at: '2026-12-10T16:23:00Z', baseline_p50_ms: 1000, confirm_p50_ms: 2000 })
-  const said = (status) => latencySentence(latencyPairs([cand(status)]).list[0])
-  assert.equal(said('slower'), 'Not kept because a query was slower, though the typical query went from 1.00 s to 2.00 s.')
-  assert.equal(said('rejected'), 'Not kept, though the typical query went from 1.00 s to 2.00 s.')
+  const cand = (status, reason) => ({ kind: 'latency', candidate_id: `c-${status}`, status, reason, last_event_at: '2026-12-10T16:23:00Z', baseline_p50_ms: 1000, confirm_p50_ms: 2000 })
+  const said = (status, reason) => latencySentence(latencyPairs([cand(status, reason)]).list[0])
+  assert.equal(said('dropped', 'slower'), 'Not kept because a query was slower, though the typical query went from 1.00 s to 2.00 s.')
+  assert.equal(said('dropped'), 'Not kept, though the typical query went from 1.00 s to 2.00 s.')
   assert.equal(said('undecided'), 'Not kept because it is not decided yet, though the typical query went from 1.00 s to 2.00 s.')
 })
 test('repairs with no run on the chart each go on the first point on or after their own day', () => {
   const pts = [{ at: '2026-12-10T12:00:00Z' }, { at: '2026-12-12T12:00:00Z' }, { at: '2026-12-14T12:00:00Z' }]
   // Newest first, the order set_events.by_day gives them.
-  const m = repairMarks([{ what: 'key_revised', on_day: '2026-12-20', n: 1 }, { what: 'key_revised', on_day: '2026-12-13', n: 1 }, { what: 'key_revised', on_day: '2026-12-11', n: 2 }])
+  const m = repairMarks([{ what: 'golden_revised', on_day: '2026-12-20', n: 1 }, { what: 'golden_revised', on_day: '2026-12-13', n: 1 }, { what: 'golden_revised', on_day: '2026-12-11', n: 2 }])
   assert.deepEqual(placeRepairs(pts, m).map((x) => [x.index, x.text]), [[2, '1 right answer corrected'], [1, '2 right answers corrected']])
 })
 test('two rollups: each built table is said from its own annotation', () => {
@@ -1097,7 +1130,7 @@ test('a try measured in parts reads every part, and rows without run_ids read th
 test('every word a page defines on first use has a plain meaning, and each jargon word is caught', () => {
   for (const t of TERMS) assert.ok(plainOf(t.term), `TERMS names "${t.term}", which GLOSSARY does not define`)
   const caught = (text) => TERMS.find((t) => t.re.test(text))?.term ?? null
-  for (const [text, term] of [['the holdout questions', 'Holdout'], ['held-out keys', 'Holdout'], ['the keep rule', 'Keep rule'], ['its golden', 'Right answer'], ['answer key', 'Right answer'],
+  for (const [text, term] of [['the holdout questions', 'Holdout'], ['held-out goldens', 'Holdout'], ['the keep rule', 'Keep rule'], ['its golden', 'Right answer'], ['golden', 'Right answer'],
     ['a candidate', 'Change'], ['a near match', 'Near match'], ['After: built and replayed', 'After'], ['(After)', 'After'], ['the After replay', 'After'], ['p50', 'Typical query'], ['p95', 'Slowest 5%'],
     ['a rollup', 'Stored table'], ['#@ persist', 'Persist'], ['#(materialize)', 'Materialize'], ['the baseline', 'Baseline'], ['voided', 'A voided run']]) assert.equal(caught(text), term, text)
   // "After" only where it names the measurement, never a sentence that starts with it.
@@ -1122,7 +1155,7 @@ test('a ring shows the pointed step, else the picked one', () => {
   assert.equal(ringShown(3, undefined), 3)
   assert.match(RING_HINT, /^Point at a step, or tap it/)
 })
-// The four answer groups' colours: text at least 4.5:1 on the page and the surface, in both modes (app.css).
+// The six answer groups' colours: text at least 4.5:1 on the page and the surface, in both modes (app.css).
 test('each answer group has its own colour, readable in light and dark', async () => {
   const { readFileSync } = await import('node:fs')
   const css = readFileSync(new URL('app.css', import.meta.url), 'utf8')
@@ -1133,7 +1166,7 @@ test('each answer group has its own colour, readable in light and dark', async (
   // The terminal theme's page and surface (kit/themes.css), light then dark.
   for (const [block, grounds, on] of [[light, ['#fbfbfa', '#ffffff'], '#ffffff'], [dark, ['#0d0d0c', '#191918'], '#111110']]) {
     const colours = SEARCH_GROUPS.map((g) => block.match(new RegExp(`--grp-${g.key}: (#[0-9a-f]{6})`, 'i'))?.[1])
-    assert.equal(new Set(colours).size, 4, 'one colour per group')
+    assert.equal(new Set(colours).size, SEARCH_GROUPS.length, 'one colour per group')
     for (const c of colours) {
       for (const g of grounds) assert.ok(ratio(c, g) >= 4.5, `${c} on ${g}: ${ratio(c, g).toFixed(2)}`)
       assert.ok(ratio(c, on) >= 4.5, `a count in the bar, ${on} on ${c}: ${ratio(c, on).toFixed(2)}`)
@@ -1155,9 +1188,9 @@ test('a measurement is titled from its label, and its answers add up', async () 
   const h = verdictParts([{ outcome: 'right' }, { outcome: 'near match', verdict: 'needs_human' }, { outcome: 'near match', verdict: 'near_match' }])
   assert.equal(addsUpLine(h), '1 right + 1 near match + 1 left for a person = 3')
   // Votes that agreed but were not sure are not a disagreement.
-  assert.equal(verdictText({ outcome: 'judges disagreed', verdict: 'needs_human', judge_agree: false }), '? Left for a person to decide, because the judges disagreed (not counted as right)')
-  assert.equal(verdictText({ outcome: 'judges not sure', verdict: 'needs_human', judge_agree: true }), '? Left for a person to decide, because the judges agreed but were not sure (not counted as right)')
-  assert.equal(verdictText({ outcome: 'left for a person', verdict: 'needs_human' }), '? Left for a person to decide, because the judges disagreed, or were not sure (not counted as right)')
+  assert.equal(verdictText({ outcome: 'judges disagreed', verdict: 'needs_human', judge_agree: false }), '? Left for a person to decide, because the judges disagreed (neither right nor wrong)')
+  assert.equal(verdictText({ outcome: 'judges not sure', verdict: 'needs_human', judge_agree: true }), '? Left for a person to decide, because the judges agreed but were not sure (neither right nor wrong)')
+  assert.equal(verdictText({ outcome: 'left for a person', verdict: 'needs_human' }), '? Left for a person to decide, because the judges disagreed, or were not sure (neither right nor wrong)')
   // A person's override wins over the judges' verdict.
   assert.equal(verdictKey({ outcome: 'right', verdict: 'needs_human' }), 'right')
   assert.equal(verdictText({ outcome: 'wrong', no_golden: true }), '– Not scored: no right answer to compare with')
@@ -1199,9 +1232,9 @@ test('a run is said in a sentence, a measurement of two tries as their average',
   assert.equal(rightOnAverage(81, null, 88), '81 of 88 right')
   const q = [{ candidate_id: 'c1', kind: 'quality', status: 'kept', base_a: 81, base_b: 74, cand_a: 84, cand_b: 83, out_of: 88 }]
   assert.equal(runLead(q, () => 'Quality change 1'), 'Before its change the model got 77.5 of 88 right on average (two tries: 81 and 74). It tried 1 change and kept it: Quality change 1, which got 83.5 of 88 right on average (two tries: 84 and 83).')
-  const l = [{ candidate_id: 'a', kind: 'latency', status: 'slower', baseline_p50_ms: 25 }, { candidate_id: 'b', kind: 'latency', status: 'confirmed', baseline_p50_ms: 25, confirm_p50_ms: 26 }]
+  const l = [{ candidate_id: 'a', kind: 'latency', status: 'dropped', reason: 'slower', baseline_p50_ms: 25 }, { candidate_id: 'b', kind: 'latency', status: 'kept', baseline_p50_ms: 25, confirm_p50_ms: 26 }]
   assert.equal(runLead(l, (c) => c.candidate_id), 'Before its change the typical query took 25 ms. It tried 2 changes and kept one: b. The typical query stayed about the same (25 ms → 26 ms).')
-  assert.equal(runLead([{ candidate_id: 'x', kind: 'quality', status: 'rejected' }]), 'It tried 1 change and kept none.')
+  assert.equal(runLead([{ candidate_id: 'x', kind: 'quality', status: 'dropped' }]), 'It tried 1 change and kept none.')
   assert.equal(runLead([]), null)
 })
 
@@ -1219,15 +1252,14 @@ test('a change is said in one sentence, and a query inside the noise is about th
   const { changeLead, storedWords } = await import('./words.js')
   assert.equal(changeLead({ kind: 'quality', base_a: 84, base_b: 83, cand_a: 87, cand_b: 86, out_of: 88 }, { edit: { files: 'a,b,c,d', added: 22, removed: 3 } }),
     'It changed 4 files (22 lines added, 3 removed) and took answers right from 83.5 to 86.5 of 88.')
-  assert.equal(changeLead({ kind: 'latency', status: 'confirmed', baseline_p50_ms: 709, confirm_p50_ms: 26 }, { built: 12 }), 'With it, the typical query went from 709 ms to 26 ms.')
-  assert.equal(changeLead({ kind: 'latency', status: 'slower' }, { r: { total: { of: 'tiles', n: 10, before: 1480, after: 15000 }, lost: [1, 2, 3, 4, 5] } }),
+  assert.equal(changeLead({ kind: 'latency', status: 'kept', baseline_p50_ms: 709, confirm_p50_ms: 26 }, { built: 12 }), 'With it, the typical query went from 709 ms to 26 ms.')
+  assert.equal(changeLead({ kind: 'latency', status: 'dropped', reason: 'slower' }, { r: { total: { of: 'tiles', n: 10, before: 1480, after: 15000 }, lost: [1, 2, 3, 4, 5] } }),
     'It was not kept: with its tables, at least one query got slower by more than the noise allowance. In total, the dashboard’s 10 tiles went 1.48 s → 15.0 s, because 5 queries that a stored table answered before ran live with it.')
   // Slower is about one query: a total that went down is said as it is, and no total is left out, not guessed.
-  assert.equal(changeLead({ kind: 'latency', status: 'slower' }, { r: { total: { of: 'queries', n: 4, before: 900, after: 400 } } }),
+  assert.equal(changeLead({ kind: 'latency', status: 'dropped', reason: 'slower' }, { r: { total: { of: 'queries', n: 4, before: 900, after: 400 } } }),
     'It was not kept: with its tables, at least one query got slower by more than the noise allowance. In total, the workload went 900 ms → 400 ms.')
-  assert.equal(changeLead({ kind: 'latency', status: 'slower' }), 'It was not kept: with its tables, at least one query got slower by more than the noise allowance.')
-  // answers_changed covers more than a changed row: a missing query, a cut-off result, or nothing compared.
-  assert.match(changeLead({ kind: 'latency', status: 'answers_changed' }), /a query failed or returned different rows, or the replay could not check an answer \(a query missing, a result cut off, or nothing compared\)/)
+  assert.equal(changeLead({ kind: 'latency', status: 'dropped', reason: 'slower' }), 'It was not kept: with its tables, at least one query got slower by more than the noise allowance.')
+  assert.match(changeLead({ kind: 'latency', status: 'dropped', reason: 'rows_changed' }), /a query failed or returned different rows, or the replay could not check an answer/)
   assert.equal(storedWords({ before: 16, after: 18, saved: -2, base_min_ms: 15, base_max_ms: 19, candidate_min_ms: 17, candidate_max_ms: 20 }), '16 ms → 18 ms, about the same (inside the noise)')
   assert.match(storedWords({ before: 4080, after: 20, saved: 4060, base_min_ms: 4000, base_max_ms: 4200, candidate_min_ms: 19, candidate_max_ms: 22 }), /saved$/)
 })
@@ -1238,7 +1270,7 @@ test('a set of tables is named by its change, and its reasons lose their codes',
   assert.equal(plainReason(null), '')
   assert.equal(optionTitle({ option: 'fastest' }, 'Latency change 1'), 'The tables Latency change 1 chose')
   assert.equal(optionTitle({ option: 'all' }), 'A set of tables the simulator scored: Every table it could build')
-  assert.deepEqual(leftLive([{ why_not: 'AB: x' }, { why_not: 'AB: x' }, { why_not: null }]), [{ reason: 'X', n: 2 }, { reason: 'No reason was recorded', n: 1 }])
+  assert.deepEqual(leftLive([{ missed_because: 'AB: x' }, { missed_because: 'AB: x' }, { missed_because: null }]), [{ reason: 'X', n: 2 }, { reason: 'No reason was recorded', n: 1 }])
 })
 
 // ---- First and latest (history.malloy quality_history / latency_history), said one way on every page ----
@@ -1450,22 +1482,48 @@ test('a measurement is all its tries, and a link to it opens its first try', asy
   assert.equal(tryPlace(m).join(''), 'This is try 2 of 2 of one measurement. Try 1 got 87 of 88 right; the measurement’s number is the average of its tries, 86.5 of 88.')
   assert.equal(tryPlace(measurementOfTry([{ open_run_id: 'x' }], 'x')), null)
   assert.equal(measurementOfTry(rows, 'nope'), null)
-  assert.deepEqual(failuresCard('1.5', '0.5', 2).numbers, [['Not right, on average', '1.5'], ['Search missed a field', '0.5']])
+  // Whole answers over the tries, never half a one.
+  assert.deepEqual(failuresCard(3, 1, 2).numbers, [['Not right, over two tries', '3'], ['Of those, search missed a field', '1']])
+})
+
+test('each group of questions counts right of all it asked, and always shows', async () => {
+  const { groupsLine } = await import('./words.js')
+  // The first measurement's try 1: one working question was unsure, so 62 were decided; the count is of the 63 asked.
+  assert.equal(groupsLine([{ split: 'dev', passed: 57, scored: 62, questions: 63 }, { split: 'holdout', passed: 24, scored: 25, questions: 25 }]),
+    'Working questions: 57 of 63 right + Holdout questions: 24 of 25 right.')
+  // A small rerun with no answer decided in a group still says it.
+  assert.equal(groupsLine([{ split: 'holdout', passed: 0, scored: 0, questions: 1 }, { split: 'dev', passed: 0, scored: 5, questions: 5 }]),
+    'Working questions: 0 of 5 right + Holdout questions: 0 of 1 right.')
+  assert.equal(groupsLine([{ split: 'dev', passed: 3, scored: 3, questions: 3 }, { split: 'all', passed: 3, scored: 3, questions: 3 }]), null)
+})
+
+test('the answers not right are every one but the right ones, each kind named', async () => {
+  const { notRightWords, searchNotRightLine } = await import('./words.js')
+  // The tour's latest measurement: 87 and 86 right of 88; one wrong in try 1, one wrong and one near match in try 2.
+  const tries = [{ answers: 88, passed: 87, scored: 88, near: 0, unsure: 0, found_wrong: 1, missed_wrong: 0, found_neither: 0, missed_neither: 0 },
+    { answers: 88, passed: 86, scored: 87, near: 1, unsure: 0, found_wrong: 0, missed_wrong: 0, found_neither: 0, missed_neither: 1 }]
+  assert.deepEqual(notRightWords(tries), { n: 3, text: '2 wrong, 1 near match' })
+  assert.deepEqual(notRightWords([{ answers: 6, passed: 0, scored: 3, near: 1, unsure: 1 }]), { n: 6, text: '3 wrong, 1 near match, 1 left for a person, 1 not scored' })
+  assert.deepEqual(notRightWords([{ answers: 2, passed: 2, scored: 2, near: 0, unsure: 0 }]), { n: 0, text: '' })
+  const sum = { found_wrong: 1, missed_wrong: 0, found_neither: 0, missed_neither: 1 }
+  assert.equal(searchNotRightLine(sum, 2), '2 answers not right at the latest measurement, over its two tries: 1 where search missed something, 1 where it found everything.')
+  assert.equal(searchNotRightLine({ found_wrong: 1 }, 1), '1 answer not right at the latest measurement: 0 where search missed something, 1 where it found everything.')
 })
 
 test('a kept latency change leads with what got better, then what stayed the same; the keep rule is the loop’s', async () => {
-  const { latencyMoves, movedBy, LATENCY_KEEP_RULE, latencyResult } = await import('./words.js')
+  const { latencyMoves, movedBy, latencyKeepRule, latencyResult } = await import('./words.js')
+  const LATENCY_KEEP_RULE = latencyKeepRule()
   // Latency change 3 of the recording: typical 25 → 26 ms, slowest 5% 2.02 s → 823 ms.
-  const c = { kind: 'latency', status: 'confirmed', baseline_p50_ms: 25, confirm_p50_ms: 26, baseline_p95_ms: 2020, confirm_p95_ms: 823 }
+  const c = { kind: 'latency', status: 'kept', baseline_p50_ms: 25, confirm_p50_ms: 26, baseline_p95_ms: 2020, confirm_p95_ms: 823 }
   const r = latencyResult([{ query_id: 'a', base_ms: 4940, candidate_ms: 15 }, { query_id: 'b', base_ms: 19, candidate_ms: 19 }], new Set(['a', 'b']), new Set(), new Set(['b']))
   assert.equal(latencyMoves(c, r), 'With it, the slowest 5% went from 2.02 s to 823 ms and a query that ran live now reads a stored table (4.94 s → 15 ms). The typical query stayed about the same (25 ms → 26 ms).')
   assert.equal(movedBy(25, 30), 'same')   // 5 ms: under the 10 ms floor
   assert.equal(movedBy(100, 115), 'same') // 15%: inside the band
   assert.equal(movedBy(100, 125), 'slower')
   assert.equal(movedBy(2020, 823), 'faster')
-  assert.match(LATENCY_KEEP_RULE, /more than 20% and by more than 10 ms/)
-  assert.match(LATENCY_KEEP_RULE, /^A latency change is kept unless an answer changes, a query gets slower with it, or the replay could not compare the two sides\./)
-  assert.match(LATENCY_KEEP_RULE, /Nothing requires a query to get faster\./)
+  assert.match(LATENCY_KEEP_RULE, /slower by more than 20% and 10 ms/)
+  assert.match(LATENCY_KEEP_RULE, /^A latency change is kept only when a stored table answered the queries it was aimed at/)
+  assert.match(LATENCY_KEEP_RULE, /nothing requires a query to get faster\./)
   assert.doesNotMatch(LATENCY_KEEP_RULE, /written reason/)
 })
 
@@ -1510,7 +1568,7 @@ test('a latency change refused as slower is said as slower first, its worst quer
     { query_id: 'sp', query_text: 'run: observations -> state_profile', base_ms: 16300, candidate_ms: 16200, same_rows: false },
     { query_id: 'n', query_text: 'run: x -> y', base_ms: 25, candidate_ms: 30, same_rows: true }]
   assert.equal(notKeptSentence(pairs, null, 'slower'), 'Not kept: with its tables one query was slower: ‘run: observations -> busiest_map_cells’, 19 ms → 5.63 s.')
-  assert.match(notKeptSentence(pairs, null, 'answers_changed'), /returned different rows/)
+  assert.match(notKeptSentence(pairs, null, 'rows_changed'), /returned different rows/)
 })
 
 test('mdBlocks always ends, whatever a code fence looks like', async () => {
@@ -1525,4 +1583,50 @@ test('mdBlocks always ends, whatever a code fence looks like', async () => {
   assert.deepEqual(mdBlocks('~~~ a b\nx\n~~~').map((x) => x.t), ['code'])
   // Inline triple backticks on one line are text, not a fence, and still end.
   assert.deepEqual(mdBlocks('```code``` then words').map((x) => x.t), ['p'])
+})
+
+test('the app retypes no rule number: each comes from rules.json', async () => {
+  // A number the keep rule owns is read through rule(), never written into words.js again.
+  const src = readFileSync(new URL('./words.js', import.meta.url), 'utf8')
+  for (const [name, re] of [['the band', /\b0\.2\b|\b20%/], ['the floor', /\b10 ms\b/], ['timed repeats', /\bTIMED_RUNS\b|three timed|timed 3 times/],
+    ['the judge-check limit', /\b10%/], ['the band constant', /\bLATENCY_BAND\b|\bMIN_DELTA_MS\b|\bMOVED_RATIO\b/]]) {
+    assert.doesNotMatch(src, re, `words.js retypes ${name}`)
+  }
+  assert.equal(rule('latency_band'), 0.2)
+  const { GLOSSARY } = await import('./words.js')
+  const band = GLOSSARY.find((g) => g.term === 'Noise band').plain
+  assert.match(band, new RegExp(`${Math.round(rule('latency_band') * 100)}% of its old time and by more than ${rule('min_delta_ms')} ms`))
+  // Changing the data changes the words: nothing is retyped.
+  setRules({ ...JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')), numbers: { ...JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')).numbers, latency_band: 0.3 } })
+  assert.match(GLOSSARY.find((g) => g.term === 'Noise band').plain, /30% of its old time/)
+  setRules(JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')))
+  // Owner words and gate words are data too: Diagnose's and R's, through rules.json.
+  const { OWNER, GATE_WORDS } = await import('./words.js')
+  const rules = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
+  assert.equal(OWNER['package-skill'], rules.owners['package-skill'])
+  assert.equal(GATE_WORDS.max_tries, rules.gates.max_tries)
+  assert.doesNotMatch(src, /The search tool|states a working question/, 'words.js retypes an owner or gate word')
+})
+
+// ---- Score's one line (eval-loop/scripts/boxes/score_rules.py score_line), the words R prints ----
+test('the app says a measurement the way R does, and names what is neither right nor wrong', async () => {
+  const { scoreLine, qualityScoreLine, measurementScoreLine, runChange } = await import('./words.js')
+  // The live storefront run's first try: 8 right, 2 near matches, 2 wrong, of 12.
+  assert.equal(scoreLine({ right: 8, asked: 12, decided: 10, near: 2, unsure: 0 }), '8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure')
+  assert.equal(scoreLine({ right: 0, asked: 1, decided: 0, near: 0, unsure: 1 }), '0 right of 1 asked; none decided, so no rate; neither: 0 near match, 1 unsure')
+  // From its answers, as the measurement page has them: a person's override wins, as verdictKey says.
+  const ans = [...Array(8)].map(() => ({ outcome: 'right' })).concat([{ outcome: 'near match' }, { outcome: 'near match' }, { outcome: 'wrong' }, { outcome: 'wrong' }])
+  assert.equal(measurementScoreLine(ans), 'As R prints it: 8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure.')
+  // A check of two tries: the headline keeps "8 of 12" on average; beside it, the rest in whole answers over the tries,
+  // in R check's words. Nobody can have half a near match.
+  const pt = { answers: 12, tries: 2, right_avg: 8, decided_avg: 10.5, near_avg: 1.5, unsure_avg: 0, near_total: 3, unsure_total: 0, is_latest: true }
+  assert.equal(scoreLine({ near: 3, unsure: 0 }, 0, 2), 'over its two tries, 3 near match and 0 unsure were left out of the rate')
+  assert.equal(qualityScoreLine([pt]), 'At the latest measurement, over its two tries, 3 near match and 0 unsure were left out of the rate.')
+  assert.equal(qualityScoreLine([{ answers: 12, right_avg: 8 }]), null)
+  assert.equal(runChange([{ ...pt, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12; over its two tries, 3 near match and 0 unsure were left out of the rate')
+  assert.equal(runChange([{ answers: 12, right_avg: 6, workflow_run_id: 'w' }, { ...pt, workflow_run_id: 'w' }], 'w', 'quality'),
+    'answers right 6 → 8 of 12; at the latest, over its two tries, 3 near match and 0 unsure were left out of the rate')
+  // A measurement of one try keeps the whole line, in whole answers already.
+  const one = { answers: 12, tries: 1, right_avg: 8, decided_avg: 10, near_avg: 2, unsure_avg: 0, near_total: 2, unsure_total: 0, is_latest: true }
+  assert.equal(qualityScoreLine([one]), 'At the latest measurement: 8 of 10 decided (80%); neither: 2 near match, 0 unsure.')
 })

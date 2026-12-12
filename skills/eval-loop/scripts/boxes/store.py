@@ -1,0 +1,401 @@
+"""The record under the boxes: each value written as rows, and read back by id. Stdlib only.
+
+The rows are record.py's: its SCHEMA, its writer (`record.write`, one CSV
+batch per value, named by the value's id) and its reader (`record.read_rows`).
+Where an existing table already holds a value it is used: a Measurement is a
+`measurement` row and its `tool_call`, `search_target` and `search_hit`
+rows; a Scorecard's verdicts are `verdict` rows, one table for every
+instrument, and the search check's needs are `search_need` rows too; a Candidate is a
+`candidate` row, its aims `candidate_target` rows and its diff a
+`model_edit` row; a Decision is a `decision` row. What no table held has its
+own table, appended to SCHEMA. Every row names the ids it came from.
+
+Reading back returns a value equal to the one written (the tests check it).
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import pathlib
+from typing import Any
+
+from boxes import instruments, values
+from boxes.compare import POOLED_FIELDS
+
+import record  # noqa: E402
+import search_rows  # noqa: E402
+
+# A verdict's flags: each a field that is True on it (the answer run's doubted golden).
+FLAGS = ("doubted",)
+# A verdict's fields with a column of their own; the rest is its `detail_json`.
+VERDICT_COLUMNS = ("qid", "status", "score", "item_sha", "golden_sha")
+# Where the record names what each value came from: per table, the column of
+# its own id, the columns that name a parent, and the columns that hold a JSON
+# list of parents. `lineage` reads these; values.Value.parents() is the same
+# list, made from the value itself.
+PARENT_COLUMNS = {
+    "measurement": ("run_id", ("workload_id", "subject_id", "finishes"), ()),
+    "scorecard": ("scorecard_id", ("measurement_id", "golden_id", "candidate_id", "scorer_id"), ()),
+    "candidate": ("candidate_id", ("base_subject_id",), ()),
+    "comparison": ("comparison_id", ("base_scorecard_id", "candidate_scorecard_id"),
+                   ("base_scorecard_ids_json", "candidate_scorecard_ids_json")),
+    "decision": ("decision_id", ("comparison_id",), ()),
+    "finding": ("finding_id", ("scorecard_id", "measurement_id"), ()),
+    "agreement": ("agreement_id", ("a_scorecard_id", "b_scorecard_id"), ()),
+}
+
+
+def j(x: Any) -> str:
+    return json.dumps(x, sort_keys=True, ensure_ascii=False)
+
+
+def typed(table: str, row: dict[str, str]) -> dict[str, Any]:
+    """A row as read back (all text) in its SCHEMA types. An empty integer,
+    double or boolean is None; an empty text stays ""."""
+    types = {c: t for c, t, _ in record.SCHEMA[table][1]}
+    out: dict[str, Any] = {}
+    for k, v in row.items():
+        t = types.get(k)
+        if t in ("integer", "double", "boolean") and v == "":
+            out[k] = None
+        elif t == "integer":
+            out[k] = int(v)
+        elif t == "double":
+            out[k] = float(v)
+        elif t == "boolean":
+            out[k] = v == "true"
+        else:
+            out[k] = v
+    return out
+
+
+def decision_reason(d: values.Decision) -> str:
+    """The first condition that failed (dropped) or could not be read (undecided); "" when kept."""
+    want = {"dropped": False, "undecided": None}.get(d.result, "")
+    return next((x["name"] for x in d.conditions if x.get("held") is want), "") if want != "" else ""
+
+
+class Store:
+    def __init__(self, out: pathlib.Path, target: str):
+        self.out = pathlib.Path(out)
+        self.target = target
+
+    # ------------------------------------------------------------ write
+    def put(self, table: str, batch: str, rows: list[dict[str, Any]]) -> None:
+        # record.write prints a load line per batch for R's hosted loads; the
+        # boxes print their own line, so it is kept off the terminal.
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, table, batch, rows, strict=False)
+
+    def rows(self, table: str, **where: str) -> list[dict[str, Any]]:
+        got = [typed(table, r) for r in record.read_rows(self.out, table, **where)] \
+            if self.out.is_dir() else []
+        return sorted(got, key=lambda r: r.get("seq") or 0) if got and "seq" in got[0] else got
+
+    def one(self, table: str, what: str, **where: str) -> dict[str, Any]:
+        got = self.rows(table, **where)
+        if not got:
+            k, v = next(iter(where.items()))
+            raise SystemExit(f"Refused: no {what} {v} in {self.out} (table {table}).\n"
+                             f"Fix: pass an id an earlier step printed, with the same --record.")
+        return got[-1]
+
+    def write_workload(self, w: values.Workload) -> str:
+        """One batch per items and keys version: a Workload pinned again after a golden repair keeps its id
+        and adds a second batch beside the first."""
+        batch = f"{w.id}_{w.goldens_version[:8]}" if w.goldens_version else w.id
+        shas = {x["qid"]: x for x in w.shas}
+        self.put("workload", batch, [{"workload_id": w.id, "target": self.target, "set_sha": w.version,
+                                      "set_name": w.set_name, "set_dir": w.set_dir, "items": len(w.items),
+                                      "at": record.now(), "items_version": w.items_version,
+                                      "goldens_version": w.goldens_version}])
+        self.put("workload_item", batch, [{"workload_id": w.id, "target": self.target, "qid": it["qid"], "seq": n,
+                                           "item_json": j(it), "goldens_version": w.goldens_version,
+                                           "set_sha": w.version,
+                                           "item_sha": shas.get(it["qid"], {}).get("item_sha"),
+                                           "golden_sha": shas.get(it["qid"], {}).get("golden_sha")}
+                                          for n, it in enumerate(w.items, 1)])
+        return w.id
+
+    def write_subject(self, s: values.Subject) -> str:
+        self.put("subject", s.id, [{"subject_id": s.id, "target": self.target, "content_hash": s.content_hash,
+                                    "environment": s.environment, "package": s.package,
+                                    "model_path": s.model_path, "mcp_url": s.mcp_url, "publisher": s.publisher,
+                                    "search_mode": s.search_mode, "gate": s.gate, "version_id": s.version_id,
+                                    "at": record.now(), "model_repo": s.model_repo, "model_commit": s.model_commit,
+                                    "model_diff": s.model_diff, "model_diff_sha": s.model_diff_sha,
+                                    "model_untracked_json": j(s.model_untracked) if s.model_untracked else ""}])
+        return s.id
+
+    def write_subject_fields(self, subject_id: str, fields: list[dict[str, Any]]) -> None:
+        """The served model's fields as Pin read them, one batch named by the Subject."""
+        self.put("subject_field", subject_id, [{"subject_id": subject_id, "target": self.target, **f}
+                                               for f in fields])
+
+    def subject_fields(self, subject_id: str) -> list[dict[str, Any]] | None:
+        """The fields Pin stored for a Subject, or None when it stored none."""
+        return [{k: r[k] for k in ("model_path", "source", "name", "kind", "described", "indexed")}
+                for r in self.rows("subject_field", subject_id=subject_id)] or None
+
+    def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload) -> str:
+        self.put("measurement", m.id, [{
+            "run_id": m.id, "target": self.target,
+            "kind": instruments.get(m.instrument).loop, "content_hash": s.content_hash,
+            "set_sha": w.version, "retrieval_mode": m.search_mode, "started_at": m.started_at,
+            "ended_at": m.ended_at, "status": "complete" if m.finished else "incomplete",
+            "package": s.package, "environment": s.environment, "host": record.host_of(s.publisher),
+            "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
+            "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else "",
+            "finishes": m.finishes}])
+        self.put("measurement_item", m.id, [{
+            "run_id": m.id, "target": self.target, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
+            "error": it["error"], "request_json": j(it["request"]), "event_json": j(it["event"])}
+            for n, it in enumerate(m.items, 1)])
+        # The rows an answer run writes for what each search returned, with
+        # the two columns that read a golden (is_required, required_returned)
+        # left empty: Measure has no golden. Score writes the needs.
+        events = [it["event"] for it in m.items if it["event"]]
+        tables = search_rows.rows(events, {})
+        for r in tables["search_target"]:
+            r["required_returned"] = None
+            r["search_text"] = record.clip("search_target", "search_text", r["search_text"])
+        for r in tables["search_hit"]:
+            r["is_required"] = None
+        for r in tables["tool_call"]:
+            r["arguments"] = record.clip("tool_call", "arguments", r["arguments"])
+            r["error"] = record.clip("tool_call", "error", r["error"])
+        for t in ("tool_call", "search_target", "search_hit"):
+            self.put(t, m.id, [{"run_id": m.id, "target": self.target, **r} for r in tables[t]])
+        return m.id
+
+    def write_scorecard(self, sc: values.Scorecard) -> str:
+        inst = instruments.get(sc.instrument)
+        t = sc.totals
+        self.put("scorecard", sc.id, [{
+            "scorecard_id": sc.id, "target": self.target, "measurement_id": sc.measurement_id,
+            "golden_id": sc.golden_id, "candidate_id": sc.candidate_id, "workload_id": sc.workload_id,
+            "workload_version": sc.workload_version,
+            "subject_id": sc.subject_id, "instrument": sc.instrument, "search_mode": sc.search_mode,
+            "statuses_json": j(sc.statuses), "totals_json": j(t), "items": t.get("items"),
+            "ready": t.get("ready"), "shaky": t.get("shaky"), "miss": t.get("miss"),
+            "undecided": t.get("undecided"), "recall_exact": t.get("recall_exact"), "at": sc.at,
+            "scorer_id": sc.scorer_id, "items_version": sc.items_version, "goldens_version": sc.goldens_version}])
+        self.put("verdict", sc.id, [{
+            "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
+            "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
+            "flags": ",".join(f for f in FLAGS if v.get(f)), "item_sha": v.get("item_sha"),
+            "golden_sha": v.get("golden_sha"),
+            "detail_json": j({k: x for k, x in inst.detail_out(v).items() if k not in VERDICT_COLUMNS})}
+            for n, v in enumerate(sc.items, 1)])
+        for table, rows in inst.extra_rows(sc).items():
+            self.put(table, sc.id, [{**r, "target": self.target} for r in rows])
+        return sc.id
+
+    def write_scorer(self, s: values.Scorer) -> str:
+        self.put("scorer", s.id, [{
+            "scorer_id": s.id, "target": self.target, "instrument": s.instrument,
+            "judge_model": s.settings.get("judgeModel"), "method": s.settings.get("method"),
+            "credits": ",".join(s.settings.get("credits") or []), "settings_json": j(s.settings),
+            "at": record.now()}])
+        return s.id
+
+    def scorer(self, sid: str) -> values.Scorer:
+        r = self.one("scorer", "scorer", scorer_id=sid)
+        return values.Scorer(instrument=r["instrument"], settings=json.loads(r["settings_json"]))
+
+    def write_candidate(self, c: values.Candidate) -> str:
+        diff = c.diff
+        self.put("candidate", c.id, [{"candidate_id": c.id, "target": self.target,
+                                      "kind": "latency" if c.tables else "quality", "title": c.title,
+                                      "base_subject_id": c.base_subject_id,
+                                      "tables_json": j(c.tables) if c.tables else ""}])
+        self.put("candidate_target", c.id, [{"candidate_id": c.id, "target": self.target, "qid": q}
+                                            for q in c.aims])
+        self.put("model_edit", c.id, [{
+            "edit_id": c.id, "candidate_id": c.id, "target": self.target, "kind": "candidate",
+            "at": record.now(), "diff": diff, "diff_bytes": len(diff.encode()), "truncated": False,
+            "added": sum(1 for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")),
+            "removed": sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))}])
+        return c.id
+
+    def write_comparison(self, c: values.Comparison) -> str:
+        count = {w: sum(1 for i in c.items if i["moved"] == w)
+                 for w in ("gained", "lost", "same", "undecided", "set_aside")}
+        self.put("comparison", c.id, [{
+            "comparison_id": c.id, "target": self.target, "base_scorecard_id": c.base_scorecard_id,
+            "candidate_scorecard_id": c.candidate_scorecard_id, "base_subject_id": c.base_subject_id,
+            "candidate_subject_id": c.candidate_subject_id, "instrument": c.instrument,
+            "workload_version": c.workload_version, "search_mode": c.search_mode, **count,
+            "base_totals_json": j(c.base_totals), "candidate_totals_json": j(c.candidate_totals),
+            "at": record.now(),
+            "base_scorecard_ids_json": j(c.base_scorecard_ids) if c.base_scorecard_ids else "",
+            "candidate_scorecard_ids_json": j(c.candidate_scorecard_ids) if c.candidate_scorecard_ids else ""}])
+        self.put("comparison_item", c.id, [{"comparison_id": c.id, "target": self.target, "seq": n,
+                                            **{k: j(v) if isinstance(v, list) else v for k, v in i.items()}}
+                                           for n, i in enumerate(c.items, 1)])
+        return c.id
+
+    def write_decision(self, d: values.Decision, c: values.Comparison) -> str:
+        """A boxes Decision as a decision row. Its `reason` is the name of
+        the first condition that failed (dropped) or could not be read
+        (undecided), the boxes' code for why."""
+        if not d.candidate_id:
+            raise SystemExit("Refused: a decision is stored under the candidate it decides, and none was named.\n"
+                             "Fix: record the change with `box.py candidate` and pass --candidate.")
+        earlier = [r for r in self.rows("decision", candidate_id=d.candidate_id) if r["decision_id"] != d.id]
+        self.put("decision", d.id, [{
+            "candidate_id": d.candidate_id, "target": self.target, "round": len(earlier) + 1, "at": d.at,
+            "rule": d.rule["name"], "result": d.result, "reason": decision_reason(d),
+            "failed_rules": ",".join(x["name"] for x in d.conditions if x["held"] is False),
+            "gained": sum(1 for i in c.items if i["moved"] == "gained"), "lost": len(d.lost),
+            "net": sum(1 for i in c.items if i["moved"] == "gained") - len(d.lost),
+            "regressions": ",".join(d.lost), "explanation": d.reason, "decision_id": d.id,
+            "comparison_id": d.comparison_id, "instrument": c.instrument, "rule_json": j(d.rule),
+            "conditions_json": j(d.conditions), "aims_json": j(d.aims)}])
+        return d.id
+
+    def write_agreement(self, g: values.Agreement) -> str:
+        self.put("agreement", g.id, [{
+            "agreement_id": g.id, "target": self.target, "a_scorecard_id": g.a_scorecard_id,
+            "b_scorecard_id": g.b_scorecard_id, "a_instrument": g.a_instrument, "b_instrument": g.b_instrument,
+            "a_reading": g.a_reading, "b_reading": g.b_reading, **g.counts, "agree_share": g.agree_share,
+            "at": record.now()}])
+        self.put("agreement_item", g.id, [{"agreement_id": g.id, "target": self.target, "seq": n, **i}
+                                          for n, i in enumerate(g.items, 1)])
+        return g.id
+
+    def agreement(self, aid: str) -> values.Agreement:
+        r = self.one("agreement", "agreement", agreement_id=aid)
+        items = [{"qid": i["qid"], "a_status": i["a_status"] or None, "b_status": i["b_status"] or None,
+                  "a": i["a"], "b": i["b"]} for i in self.rows("agreement_item", agreement_id=aid)]
+        return values.Agreement(
+            a_scorecard_id=r["a_scorecard_id"], b_scorecard_id=r["b_scorecard_id"], a_instrument=r["a_instrument"],
+            b_instrument=r["b_instrument"], a_reading=r["a_reading"], b_reading=r["b_reading"], items=items,
+            counts={k: r[k] for k in ("both_pass", "both_fail", "only_a", "only_b", "undecided_a", "undecided_b")},
+            agree_share=r["agree_share"])
+
+    def write_findings(self, sc_id: str, findings: list[values.Finding]) -> list[str]:
+        """Every Finding of one Scorecard, as one batch named by the Scorecard."""
+        self.put("finding", sc_id, [{
+            "finding_id": f.id, "target": self.target, "scorecard_id": f.scorecard_id,
+            "measurement_id": f.measurement_id, "instrument": f.instrument, "need": f.need, "cause": f.cause,
+            "code": f.code, "owner": f.owner, "items": len(f.items), "qids": ",".join(i["qid"] for i in f.items),
+            "items_json": j(f.items), "model_json": j(f.model), "at": f.at} for f in findings])
+        return [f.id for f in findings]
+
+    # ------------------------------------------------------------ lineage
+    def children(self, vid: str) -> list[tuple[str, str]]:
+        """The values made directly from `vid`: (table, id), in the order the record holds them."""
+        out: list[tuple[str, str]] = []
+        for table, (own, cols, lists) in PARENT_COLUMNS.items():
+            for r in self.rows(table):
+                named = [r.get(c) for c in cols] + [x for c in lists if r.get(c) for x in json.loads(r[c])]
+                if vid in named and r.get(own) and (table, r[own]) not in out:
+                    out.append((table, r[own]))
+        return out
+
+    def lineage(self, vid: str) -> list[tuple[str, str]]:
+        """Every value made from `vid`, directly or through others: (table, id), each once, nearest first."""
+        out: list[tuple[str, str]] = []
+        todo = [vid]
+        while todo:
+            for x in self.children(todo.pop(0)):
+                if x not in out:
+                    out.append(x)
+                    todo.append(x[1])
+        return out
+
+    # ------------------------------------------------------------ read
+    def workload(self, wid: str, goldens_version: str | None = None) -> values.Workload:
+        """The Workload as last pinned, or as pinned with `goldens_version`."""
+        self.one("workload", "workload", workload_id=wid)
+        rows = sorted(self.rows("workload", workload_id=wid), key=lambda x: x.get("at") or "")
+        r = next((x for x in reversed(rows) if goldens_version is None or x.get("goldens_version") == goldens_version), None)
+        if r is None:
+            raise SystemExit(f"Refused: workload {wid} was never pinned with keys version {goldens_version}.")
+        got = [x for x in self.rows("workload_item", workload_id=wid)
+               if (x.get("set_sha") or r["set_sha"]) == r["set_sha"]]
+        return values.Workload(set_name=r["set_name"], version=r["set_sha"], items=[json.loads(x["item_json"]) for x in got],
+                               set_dir=r["set_dir"], items_version=r.get("items_version") or "",
+                               goldens_version=r.get("goldens_version") or "",
+                               shas=[{"qid": x["qid"], "item_sha": x["item_sha"], "golden_sha": x["golden_sha"]}
+                                     for x in got if x.get("item_sha")])
+
+    def subject(self, sid: str) -> values.Subject:
+        r = self.one("subject", "subject", subject_id=sid)
+        return values.Subject(content_hash=r["content_hash"], environment=r["environment"], package=r["package"],
+                              model_path=r["model_path"], mcp_url=r["mcp_url"], publisher=r["publisher"],
+                              search_mode=r["search_mode"], gate=r["gate"], version_id=r["version_id"] or None,
+                              model_repo=r.get("model_repo") or "", model_commit=r.get("model_commit") or "",
+                              model_diff=r.get("model_diff") or "", model_diff_sha=r.get("model_diff_sha") or "",
+                              model_untracked=json.loads(r["model_untracked_json"]) if r.get("model_untracked_json")
+                              else [])
+
+    def measurement(self, mid: str) -> values.Measurement:
+        r = self.one("measurement", "measurement", run_id=mid)
+        items = [{"qid": x["qid"], "request": json.loads(x["request_json"]), "event": json.loads(x["event_json"]),
+                  "latency_s": x["latency_s"], "error": x["error"] or None}
+                 for x in self.rows("measurement_item", run_id=mid)]
+        return values.Measurement(instrument=r["instrument"], workload_id=r["workload_id"],
+                                  subject_id=r["subject_id"], search_mode=r["retrieval_mode"],
+                                  started_at=r["started_at"], ended_at=r["ended_at"],
+                                  finished=r["status"] == "complete", items=items,
+                                  settings=json.loads(r["settings_json"]) if r.get("settings_json") else {},
+                                  finishes=r.get("finishes") or "")
+
+    def scorecard(self, sid: str) -> values.Scorecard:
+        r = self.one("scorecard", "scorecard", scorecard_id=sid)
+        inst = instruments.get(r["instrument"])
+        items = [{"qid": v["qid"], "status": v["status"], "score": v["score"],
+                  **inst.detail_in(json.loads(v["detail_json"])),
+                  **({"item_sha": v["item_sha"], "golden_sha": v["golden_sha"]} if v.get("item_sha") else {})}
+                 for v in self.rows("verdict", scorecard_id=sid)]
+        return values.Scorecard(
+            instrument=r["instrument"], measurement_id=r["measurement_id"], golden_id=r["golden_id"],
+            workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
+            search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
+            totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
+            scorer_id=r.get("scorer_id") or "", items_version=r.get("items_version") or "",
+            goldens_version=r.get("goldens_version") or "")
+
+    def candidate(self, cid: str) -> values.Candidate:
+        r = self.one("candidate", "candidate", candidate_id=cid)
+        e = self.one("model_edit", "candidate diff", edit_id=cid)
+        aims = [x["qid"] for x in self.rows("candidate_target", candidate_id=cid)]
+        return values.Candidate(base_subject_id=r["base_subject_id"], diff=e["diff"], aims=aims, title=r["title"],
+                                tables=json.loads(r["tables_json"]) if r.get("tables_json") else [])
+
+    def comparison(self, cid: str) -> values.Comparison:
+        r = self.one("comparison", "comparison", comparison_id=cid)
+        items = [{"qid": i["qid"], "base_status": i["base_status"] or None,
+                  "candidate_status": i["candidate_status"] or None, "base_score": i["base_score"],
+                  "candidate_score": i["candidate_score"], "moved": i["moved"],
+                  **({"why": i["why"]} if i.get("why") else {}),
+                  # A pooled comparison's fields (compare.POOLED_FIELDS); a pair has none.
+                  **({k: json.loads(i[k]) if k == "tags" else (i[k] if i[k] != "" else None)
+                      for k in POOLED_FIELDS} if i.get("base_tries") is not None else {})}
+                 for i in self.rows("comparison_item", comparison_id=cid)]
+        return values.Comparison(
+            instrument=r["instrument"], workload_version=r["workload_version"], search_mode=r["search_mode"],
+            base_scorecard_id=r["base_scorecard_id"], candidate_scorecard_id=r["candidate_scorecard_id"],
+            base_subject_id=r["base_subject_id"], candidate_subject_id=r["candidate_subject_id"], items=items,
+            base_totals=json.loads(r["base_totals_json"]), candidate_totals=json.loads(r["candidate_totals_json"]),
+            **{f: json.loads(r[f + "_json"]) for f in ("base_scorecard_ids", "candidate_scorecard_ids")
+               if r.get(f + "_json")})
+
+    def decision(self, did: str) -> values.Decision:
+        r = self.one("decision", "decision", decision_id=did)
+        return values.Decision(
+            comparison_id=r["comparison_id"], candidate_id=r["candidate_id"], result=r["result"],
+            rule=json.loads(r["rule_json"]), aims=json.loads(r["aims_json"]),
+            conditions=json.loads(r["conditions_json"]),
+            lost=[q for q in r["regressions"].split(",") if q], reason=r["explanation"], at=r["at"])
+
+    def findings(self, scorecard_id: str) -> list[values.Finding]:
+        """The Findings Diagnose stored for a Scorecard, in the order it wrote them. Empty when it has not run."""
+        return [values.Finding(instrument=r["instrument"], scorecard_id=r["scorecard_id"],
+                               measurement_id=r["measurement_id"], need=r["need"], cause=r["cause"], code=r["code"],
+                               owner=r["owner"], items=json.loads(r["items_json"]), model=json.loads(r["model_json"]),
+                               at=r["at"])
+                for r in self.rows("finding", scorecard_id=scorecard_id)]

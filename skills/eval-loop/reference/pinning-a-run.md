@@ -30,13 +30,13 @@ carry each cluster. Most of those arms need not be the whole set:
 retrieval replay or a targeted run on a slice is enough, and when only a
 full run will do.
 
-The instrument is the other axis: the answer key, the judge and its prompt,
+The instrument is the other axis: the golden, the judge and its prompt,
 the answerer model, the skills. Move one of those together with the model
 and there is nothing left holding still, so the result measures neither. On
-the run this comes from, nine model commits and a re-derived answer key
+the run this comes from, nine model commits and a re-derived golden
 landed between two arms, and the move from 20% to 39% belongs to no one --
 not because two model edits were batched, but because the ruler changed at
-the same time as the thing being measured. A key repair mid-improve is not
+the same time as the thing being measured. A golden repair mid-improve is not
 forbidden; it ends that comparison, so re-baseline rather than quoting a
 delta across it.
 

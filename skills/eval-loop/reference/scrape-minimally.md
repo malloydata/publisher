@@ -12,10 +12,11 @@ questions came from outside, which is most of the time. While importing:
   nothing in the acceptance check, so its pass rate is the one number the loop
   was not tuned on: quote that one. Holdout is read by every acceptance check,
   so over many edits it stops being unseen. Diagnose and improve read
-  dev cases only; the acceptance check runs dev and holdout. A set that is all dev cannot defend an
-  accept. On a small set a holdout is too few cases to mean anything (three
-  dev and seven holdout from ten cases says nothing); there, say the set is
-  all dev, accept nothing on it alone, and grow it.
+  working cases only; the acceptance check runs working and holdout. On a
+  small set a holdout is too few cases to mean anything (three working and
+  seven holdout from ten cases says nothing); there, keep one working group,
+  which the keep rule guards by other means (`sizing-a-set.md`), and grow
+  the set.
 - Tag each case with what it tests: the behaviour (`near-twin-sources`,
   `ambiguous-doc`, `dimensional-value`) and, once diagnosed, the layer that
   failed. Tags are the set's own vocabulary; no list is prescribed. A tag is

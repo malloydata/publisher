@@ -5,17 +5,20 @@
 
 `reference/sizing-a-set.md` is the guide; this is its check. It reads each
 case's `qid`, `split`, `state`, `patterns`, `family`, question text and its
-key's query text, from the working copy only (a sealed key is not there). It
-prints question ids and pattern names, never a key.
+golden's query text, from the working copy only (a sealed golden is not there). It
+prints question ids and pattern names, never a golden.
 
 The checks, each `ok`, `gap` or `not_run`:
 
 - tagged: every measured case has a `patterns` list, and a `family` when the
-  set has more than one group.
-- groups: the group sizes fit the set's tier (`tier()`): under 100 questions,
-  one group (every question working, the default) or working and holdout
-  about 70/30 (to show that an edit carries over, as in a demo); from 300,
-  working, holdout and test, about 30/20/50; between, two or three groups.
+  set has more than one group. A case from the logs (tag `from_logs`) is not
+  asked for patterns, and its id is its family (collect_rules).
+- groups: the group sizes fit the set's tier (collect_rules.tier and its
+  shares): under 100 questions, one group (every question working, the
+  default) or working and holdout about 70/30 (to show that an edit carries
+  over, as in a demo); from 100, two groups or three; from 300, working,
+  holdout and test, about 30/20/50. A holdout under collect_rules.MIN_HOLDOUT
+  questions is a gap.
 - coverage: with one group, every pattern has at least 2 questions. With
   more, every pattern a holdout or test question has also has at least 2
   working questions: a held-out failure on a pattern with no working
@@ -24,10 +27,10 @@ The checks, each `ok`, `gap` or `not_run`:
   in a holdout or test question also appear together in at least one
   working question. A held-out failure on a combination the loop never saw
   is one it could not learn from, even when each pattern alone is covered.
-- duplicates: no two questions share a key query, and no two ask nearly the
-  same thing (their words at least 95% alike: a question that changes one
-  slot value, such as the season, is a new instance, not a duplicate). A
-  duplicate counts one question twice.
+- duplicates: no two questions share a golden query, and no two ask one
+  question (collect_rules.near_duplicate, the rule sample_logs.py merges
+  wordings by: a question that changes a number, such as the season, is a
+  new instance, not a duplicate). A duplicate counts one question twice.
 - families: no family has questions in two groups. A paraphrase in working
   and its original in holdout makes the holdout a copy of working.
 - parity: the baseline's first-try pass rate does not differ between working
@@ -37,16 +40,19 @@ The checks, each `ok`, `gap` or `not_run`:
   and an optional `weight`, for real questions tagged the same way), every
   pattern of 1% or more of traffic is in the set, and the set's mix is near
   traffic's.
-- needs: every question with a value answer key lists the fields its answer
+- needs: every question with a value golden lists the fields its answer
   needs (`expectedEntities`, `kind:source:field`), or its search is never
   scored. With `--publisher`, `--environment` and `--package`, each need
   must also name a field the compiled model has (check_findable's rule).
   This check only notes: a note is printed, never a gap, so it does not
   stop a run. R stores the check's status (`note`), not the note's text.
 
-Every threshold below is ours, not a source's (sizing-a-set.md says where
-each comes from). Exit 0 when nothing is a gap, 1 when something is, 2 when
-the set cannot be read. A note does not change the exit code.
+Every threshold here and in collect_rules is ours, not a source's
+(sizing-a-set.md says where each comes from). A fix never moves a working
+question out of working: a question moves only from a held-out group to
+working (collect_rules.may_move). Exit 0 when nothing is a gap, 1 when
+something is, 2 when the set cannot be read (a line that is not a case
+included). A note does not change the exit code.
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
@@ -63,20 +69,13 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 GUIDE = "skills/eval-loop/reference/sizing-a-set.md"
-GROUPS = ("dev", "holdout", "test")
-# What the app and this script call each split. The split values stay
-# `dev`, `holdout` and `test`; "working" is the word a person reads.
-GROUP_NAME = {"dev": "working", "holdout": "holdout", "test": "test"}
+# The groups, their tiers and shares, and which questions are one question,
+# are Collect's rules (boxes/collect_rules.py); this file asks them.
+from boxes.collect_rules import (GROUP_NAME, GROUPS, MIN_HOLDOUT, RELIABILITY_FROM,  # noqa: E402
+                                 THREE_GROUP_SHARES, TWO_GROUP_SHARES, family_of, near_duplicate,
+                                 needs_patterns, tier)
 
-# Tiers, by questions measured (ours, from the research's split table and
-# James's rule of two groups at this size).
-TWO_GROUPS_BELOW = 100
-RELIABILITY_FROM = 300
-# Group shares: (low, high) fraction of the set (ours).
-TWO_GROUP_SHARES = {"dev": (0.6, 0.8), "holdout": (0.2, 0.4)}
-THREE_GROUP_SHARES = {"dev": (0.25, 0.35), "holdout": (0.15, 0.25), "test": (0.45, 0.55)}
 MIN_WORKING_PER_PATTERN = 2
-NEAR_SAME_TEXT = 0.95    # two questions whose words are this alike are one question asked twice (ours)
 PARITY_P = 0.10          # below this, the groups differ (ours)
 TRAFFIC_SHARE_FLOOR = 0.01   # a pattern this share of traffic must be in the set (ours)
 TRAFFIC_TVD = 0.2        # above this, the set's mix is far from traffic's (ours)
@@ -144,30 +143,27 @@ def questions_needed(failures: int, rate: float = CLAIM_RATE, confidence: float 
 
 # ---------------------------------------------------------------- the set
 
-def tier(n: int) -> str:
-    if n < TWO_GROUPS_BELOW:
-        return "regression"
-    return "reliability" if n >= RELIABILITY_FROM else "growing"
-
-
 def measured(cases: list[dict]) -> list[dict]:
     return [c for c in cases if c.get("qid") and (c.get("state") or "selected") == "selected"]
 
 
 def read_cases(set_dir: pathlib.Path) -> list[dict]:
     """The cases' tags and splits. Reads the working copy only, so a sealed
-    key is never opened; the fields read are not keys."""
+    golden is never opened; the fields read are not keys. A line that does not
+    parse, or is not an object, raises ValueError: the audit is refused, never
+    run on part of the set."""
     f = set_dir / "cases.jsonl"
     out = []
     for n, line in enumerate(f.read_text().splitlines(), 1):
         if line.strip():
             c = json.loads(line)
             if not isinstance(c, dict):
-                skipped(f, n, c)
-                continue
+                # The audit's verdict would not cover it: refuse, never skip.
+                raise ValueError(f"{f} line {n} is not a case (a JSON {type(c).__name__}). Fix: make it "
+                                 f"an object, or remove it (check_set.py names it too)")
             g = c.get("golden") if isinstance(c.get("golden"), dict) else {}
             out.append({**{k: c.get(k) for k in ("qid", "split", "state", "patterns", "family", "question",
-                                                 "expectedEntities", "searchTargets")},
+                                                 "expectedEntities", "searchTargets", "tags")},
                         "key_query": g.get("canonicalQuery"), "value_key": value_key(c)})
     return out
 
@@ -175,7 +171,7 @@ def read_cases(set_dir: pathlib.Path) -> list[dict]:
 def value_key(c: dict) -> bool:
     """Whether the case's key holds a value an answer is scored against: a
     golden that is not `criteria` or `unanswerable` (verify_goldens'
-    rule). Its kind, not its value, so a sealed key is never read."""
+    rule). Its kind, not its value, so a sealed golden is never read."""
     import verify_goldens
     return isinstance(c.get("golden"), dict) and verify_goldens.needs_value_check(c)
 
@@ -190,7 +186,7 @@ def skipped(f: pathlib.Path, n: int, c) -> None:
 
 def read_tags(set_dir: pathlib.Path) -> list[dict]:
     """Each case's id, group, state, family and patterns, and nothing else:
-    no question text, no key, no answer. What the after-run report reads."""
+    no question text, no golden, no answer. What the after-run report reads."""
     out = []
     f = set_dir / "cases.jsonl"
     for n, line in enumerate(f.read_text().splitlines(), 1):
@@ -199,7 +195,7 @@ def read_tags(set_dir: pathlib.Path) -> list[dict]:
             if not isinstance(c, dict):
                 skipped(f, n, c)
                 continue
-            out.append({k: c.get(k) for k in ("qid", "split", "state", "family", "patterns")})
+            out.append({k: c.get(k) for k in ("qid", "split", "state", "family", "patterns", "tags")})
     return out
 
 
@@ -269,9 +265,11 @@ def _gap(check: str, what: str, fix: str, **extra: Any) -> dict:
 
 
 def check_tagged(cases: list[dict], need_family: bool = True) -> list[dict]:
-    no_patterns = [c["qid"] for c in cases if not (isinstance(c.get("patterns"), list) and c["patterns"])]
-    no_family = [c["qid"] for c in cases if need_family
-                 and not (isinstance(c.get("family"), str) and c["family"].strip())]
+    """A case from the logs is not asked for patterns, and its family is its
+    id (collect_rules.needs_patterns, family_of)."""
+    no_patterns = [c["qid"] for c in cases if needs_patterns(c)
+                   and not (isinstance(c.get("patterns"), list) and c["patterns"])]
+    no_family = [c["qid"] for c in cases if need_family and not family_of(c)]
     out = []
     if no_patterns:
         out.append(_gap("tagged", f"{len(no_patterns)} question(s) have no `patterns`: {', '.join(no_patterns[:5])}"
@@ -293,30 +291,47 @@ def check_groups(counts: dict[str, int]) -> list[dict]:
     out = [_gap("groups", f"{counts[s]} question(s) have split `{s}`", "give each dev, holdout or test")
            for s in other]
     three = bool(counts.get("test"))
+    # A question moves only from a held-out group to working (collect_rules.
+    # may_move), so a fix never moves a working question out: it adds new
+    # questions, which split_for places by their hash.
     if one_group(counts):
         if t != "regression":
-            out.append(_gap("groups", f"{n} questions in one group", "split off a holdout of about 30%, by family "
-                            "and balanced by pattern; from about 300 questions, a test group too"))
+            out.append(_gap("groups", f"{n} questions in one group", "grow the set: from about 100 questions "
+                            "new questions are split into working and holdout by their hash, and from about "
+                            "300 into test too. A working question stays working"))
         return out
     if t == "regression" and three:
         out.append(_gap("groups", f"{n} questions in three groups: a test group of {counts['test']} is too small "
-                        f"to measure anything", f"fold the test questions into working and holdout, by family, "
-                        f"until there are about {RELIABILITY_FROM} questions"))
+                        f"to measure anything", f"move the test questions into working, whole families, as a new "
+                        f"revision of the set; grow the set to about {RELIABILITY_FROM} questions before a test "
+                        f"group"))
         return out
     if t == "reliability" and not three:
         out.append(_gap("groups", f"{n} questions and no test group",
-                        "move whole families into a test group of about half the set"))
+                        "grow the set: from about 300 questions new questions also go to test, by their hash"))
         return out
+    if counts.get("holdout") and counts["holdout"] < MIN_HOLDOUT:
+        out.append(_gap("groups", f"the holdout holds {counts['holdout']} questions, under {MIN_HOLDOUT}, too few "
+                        f"to show whether an edit carries over",
+                        f"grow the set until the holdout has {MIN_HOLDOUT}, or move the holdout into working, "
+                        f"whole families, as a new revision of the set"))
     shares = THREE_GROUP_SHARES if three else TWO_GROUP_SHARES
     for g, (lo, hi) in shares.items():
         share = counts.get(g, 0) / n
         if not lo <= share <= hi:
             want = round((lo + hi) / 2 * n)
             have = counts.get(g, 0)
+            if want > have:
+                fix = (f"move about {want - have} held-out questions into working, whole families, as a new "
+                       f"revision of the set" if g == "dev" else
+                       f"add about {want - have} new questions; they are split by their hash")
+            else:
+                fix = (f"move about {have - want} {GROUP_NAME[g]} questions into working, whole families, as a "
+                       f"new revision of the set" if g != "dev" else
+                       f"add about {math.ceil((have - hi * n) / (hi - (lo + hi) / 2))} new questions; they "
+                       f"are split by their hash, and a working question stays working")
             out.append(_gap("groups", f"{GROUP_NAME[g]} holds {have} of {n} ({share:.0%}); this tier wants "
-                            f"{lo:.0%} to {hi:.0%}",
-                            f"{'add' if want > have else 'move out'} about {abs(want - have)} "
-                            f"{GROUP_NAME[g]} questions, whole families at a time"))
+                            f"{lo:.0%} to {hi:.0%}", fix))
     return out
 
 
@@ -385,23 +400,14 @@ QUOTED = r"""('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
 
 
 def same_query_text(q: str) -> str:
-    """A key query with its layout ignored: whitespace runs collapse, except
+    """A golden query with its layout ignored: whitespace runs collapse, except
     inside a quoted literal, where 'A  B' and 'A B' are different values."""
     import re
     parts = re.split(QUOTED, q)
     return "".join(x if i % 2 else re.sub(r"\s+", " ", x) for i, x in enumerate(parts)).strip()
 
 
-def slot_change_only(ta: list[str], tb: list[str]) -> bool:
-    """True when two questions' words differ only in numbers (a year, a
-    count): one changed slot, a new instance, not a duplicate."""
-    import difflib
-    ops = [o for o in difflib.SequenceMatcher(None, ta, tb).get_opcodes() if o[0] != "equal"]
-    return bool(ops) and all(w.isdigit() for tag, i1, i2, j1, j2 in ops for w in ta[i1:i2] + tb[j1:j2])
-
-
 def check_duplicates(cases: list[dict]) -> list[dict]:
-    import difflib
     out = []
     by_query: dict[str, list[str]] = {}
     for c in cases:
@@ -410,14 +416,12 @@ def check_duplicates(cases: list[dict]) -> list[dict]:
             by_query.setdefault(q, []).append(c["qid"])
     for qids in by_query.values():
         if len(qids) > 1:
-            out.append(_gap("duplicates", f"{' and '.join(qids)} have the same key query",
+            out.append(_gap("duplicates", f"{' and '.join(qids)} have the same golden query",
                             "keep one, or change the others so each asks something the rest do not"))
-    import re
-    texts = [(c["qid"], re.findall(r"[a-z0-9]+", str(c.get("question") or "").lower())) for c in cases]
+    texts = [(c["qid"], str(c.get("question") or "")) for c in cases]
     for i, (qa, ta) in enumerate(texts):
         for qb, tb in texts[i + 1:]:
-            if ta and tb and difflib.SequenceMatcher(None, ta, tb).ratio() >= NEAR_SAME_TEXT \
-                    and not slot_change_only(ta, tb):
+            if ta.strip() and tb.strip() and near_duplicate(ta, tb):
                 out.append(_gap("duplicates", f"{qa} and {qb} ask nearly the same question",
                                 f"keep one, or list the other as a paraphrase of it"))
     return out
@@ -426,16 +430,16 @@ def check_duplicates(cases: list[dict]) -> list[dict]:
 def check_families(cases: list[dict]) -> list[dict]:
     where: dict[str, set[str]] = {}
     for c in cases:
-        if c.get("family"):
-            where.setdefault(c["family"], set()).add(c.get("split") or "")
+        if family_of(c):
+            where.setdefault(family_of(c), set()).add(c.get("split") or "")
     return [_gap("families", f"family {f} is in {' and '.join(GROUP_NAME.get(s, s) for s in sorted(s))}",
-                 f"move every question of family {f} into one group", family=f)
+                 f"move every question of family {f} into working, as a new revision of the set", family=f)
             for f, s in sorted(where.items()) if len(s) > 1]
 
 
 def check_needs(cases: list[dict], declared: dict[str, set[str]] | None) -> list[dict]:
     """The fields each answer needs (`expectedEntities`). A question with a
-    value key and none has a search nobody scores. With the compiled model's
+    value golden and none has a search nobody scores. With the compiled model's
     entities (check_findable.compiled_entities), each need that names
     nothing it has is listed, by check_findable's own rule, so the audit and
     the run's lint never disagree."""
@@ -443,10 +447,10 @@ def check_needs(cases: list[dict], declared: dict[str, set[str]] | None) -> list
     out = []
     bare = [c["qid"] for c in cases if c.get("value_key") and not check_findable.required_ids([c])]
     if bare:
-        out.append(_gap("needs", f"{len(bare)} question(s) with a value answer key list no fields the answer "
+        out.append(_gap("needs", f"{len(bare)} question(s) with a value golden list no fields the answer "
                         f"needs (`expectedEntities`), so their search is never scored: {', '.join(bare[:5])}"
                         + (" and more" if len(bare) > 5 else ""),
-                        "list the fields each key's query reads, as kind:source:field, in "
+                        "list the fields each golden's query reads, as kind:source:field, in "
                         "`expectedEntities.required`"))
     for f in check_findable.declared_findings(cases, declared) if declared else []:
         out.append(_gap("needs", f"a need names something the model does not have: {f}",
@@ -484,8 +488,8 @@ def check_parity(cases: list[dict], first: dict[str, bool]) -> tuple[list[dict],
         if p < PARITY_P:
             out.append(_gap("parity", f"on the baseline's first try working passed {dp} of {dn} and {GROUP_NAME[g]} "
                             f"{gp} of {gn} (Fisher p = {p:.3f})",
-                            f"re-split by family so both groups hold the same mix of patterns; then measure "
-                            f"a baseline again"))
+                            f"move whole families from {GROUP_NAME[g]} into working, or grow the set, until "
+                            f"both groups hold the same mix of patterns; then measure a baseline again"))
     return out, detail
 
 

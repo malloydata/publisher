@@ -43,8 +43,9 @@ work even after the answer run has been superseded: fresh answers word their
 queries differently, and a replay of a new run's queries compared only 5 of 18
 with the record it followed. `eval.py routine --kind speed` replays the last
 record replay's queries for this reason, and `--baseline record` names that
-replay. A replay in which every query errored is marked `aborted`: it timed
-nothing, so it is never the record and is not shared. Nor is a replay of part
+replay. A replay in which more than half the queries errored is marked `incomplete`
+(`scripts/boxes/measure_rules.py`, the same line for every runner): it timed
+the harness, not the model, so it is never the record and is not shared. Nor is a replay of part
 of the queries (`--only`, `--slice`, `--tag`), one of a workload file
 (`--queries`), or one in which a stored answer changed rows or broke against
 its `--baseline`: it would become the next replay's baseline, and the change
@@ -152,8 +153,9 @@ Set it in `eval.toml`. It is not part of the set, so it does not move
 ```toml
 [performance]
 budget_ms    = 2000   # a query slower than this is marked slow; unset, nothing is
-repeats      = 5      # timed calls per query, after one warm-up
+repeats      = 3      # timed calls per query, after one warm-up (scripts/boxes/measure_rules.py reads it)
 latency_band = 0.2    # a change under 20% is noise
+min_delta_ms = 10     # and so is a change under 10 ms
 serving      = "lake"       # where stored tables live: "lake" or "warehouse"
 freshness_hours = 24  # how old any domain's data may be
 tail_ms      = 1000   # how slow any domain's slowest runs, tiles and reports may be
@@ -192,7 +194,8 @@ never from the settings.
 
 `simulate`'s default objective, `targets`, picks the cheapest option that
 meets every domain's targets. An option that misses one is not feasible, and
-its `why_not` names the domain and the tile, report or query. When no option
+its `why_not` (stored as `infeasible_because`) names the domain and the tile,
+report or query. When no option
 meets them, `closest` is the one that misses by least. Each option's result
 per domain is in the simulation's `domains.csv`, which `R options` stores as
 `domain_result` (reference/latency-data.md). `domains.py` holds the rules.
@@ -226,8 +229,9 @@ python3 skills/eval-loop/scripts/flip_table.py --a <runs>/perf-01 --b <runs>/per
 
 Rows first. A query whose rows changed, or that ran before and now errors,
 **blocks**: the exit status is 1, and each one goes to the judge against its
-golden before anything is accepted. Two floats within a relative 1e-9 are the
-same answer, checked on the rows each replay kept. A query the baseline ran and
+golden before anything is accepted. Two floats within Score's tolerance are the
+same answer, checked on the rows each replay kept (`score_rules.rows_close`; its
+digits and tolerance are defined there). A query the baseline ran and
 this replay did not also blocks, unless `--only` or a slice left it out on
 purpose. A query whose rows already moved between calls of one replay is marked
 unstable (a tie under a limit, say), and a changed hash on it is listed but does
@@ -237,8 +241,10 @@ the difference would be the setting, not the edit.
 Then speed, only over queries whose rows held. A query no call timed is listed
 as not timed, never faster or slower: one the result cache answered on every
 call, on either side, or a table timed on live under simulation. A query is faster or slower when
-its median moved by more than the band AND by more than `--min-delta-ms`
-(default 10 ms). Below that floor, a 2 ms query doubling is jitter.
+its median moved by more than the band AND by more than the floor
+(`min_delta_ms`, `--min-delta-ms`). Below that floor, a 2 ms query doubling is
+jitter. A query whose source's data moved between the two replays is set aside:
+not compared and not timed.
 
 **Measure the band before trusting a small speedup.** Two replays of one
 version, with nothing changed, show how far timings move on their own. The same
@@ -255,7 +261,8 @@ queries got faster or slower and how many changed rows.
 `performance` component turns slow queries into findings, grouped by the source
 they read, so one materialization fixes one group.
 
-With no `budget_ms` nothing is slow, and one finding is still made:
+With no `budget_ms` no query is over a budget, so there is no `SLOW-QUERY`;
+the other speed findings are still made. Among them,
 `HOT-SOURCE` names the source with no stored table that takes at least 30% of the
 replay's time still answered live, counted by how often each query ran. Time a
 table already saves does not count. It carries each query's shape and the skip
@@ -444,15 +451,11 @@ Acceptance for a speed edit (`acceptance-check.md`):
    confirm the build it reports made the source and did not refuse it.
 2. Query replay, `--from` the stored replay, over **every** stored query that
    reads the changed source, not only the slow ones. Every row stays the same.
-3. No query is slower by more than the band (and 10 ms): one that is refuses
-   the edit (`slower`). `R` keeps an edit unless a query got slower that
-   way, an answer changed, or the comparison could not be made (the
-   outcomes in `concepts.md`, "Candidate states"). Nothing requires a query
-   to get faster: check that the queries it was made for did, before you
-   propose it.
-4. The path report shows each targeted query answered by the new table, in
-   every replay. Faster on the clock is not proof: the band can pass a change
-   whose table never answered.
+3. The latency keep rule decides it (`latency-concepts.md`, "The keep
+   rule"): kept only when a stored table answered the queries it was aimed
+   at, no answer changed, every answer was checked, and no query got slower
+   beyond the band and the floor. Nothing requires a query to get faster:
+   check that the queries it was made for did, before you propose it.
 
 A `#(rollup)`, a `#(materialize)`, a `#@ persist` on a view or query, and an
 `#(extract)` on a view or named query change no name and no doc, so what the
@@ -480,15 +483,16 @@ or a look at the server, not an edit.
 2. The edit is committed on a new branch, `eval/<label>`, then served and
    built as an experiment beside the main package.
 3. The night's own replay is replayed against it twice.
-4. It is accepted only if both replays say the same: no stored answer's rows
-   changed, none now errors, no query is slower, at least one is faster, and
-   the total is faster by more than the band, and every targeted query is
-   answered by a table. Two replays, because one replay's total moves by
-   itself. When the first replay shows no targeted query answered by a table,
-   the second is not run, and the server's reason is recorded: the table's
-   serve verdict, or the skip that kept it from the first targeted query.
-5. An accepted edit stays on the branch, with the time saved and the build it
-   costs on each refresh in its commit message. A rejected one is taken off.
+4. The latency keep rule (`latency-concepts.md`, "The keep rule") decides
+   each replay, the same rule `R` uses. The edit is kept only when both
+   replays keep it, dropped when either drops it, and undecided otherwise.
+   Two replays, because one replay's total moves by itself. When the first
+   replay shows no targeted query answered by a table, the second is not
+   run, the edit is undecided, and the server's reason is recorded: the
+   table's serve verdict, or the skip that kept it from the first targeted
+   query.
+5. A kept edit stays on the branch, with the time saved and the build it
+   costs on each refresh in its commit message. A dropped or undecided one is taken off.
    Either way the attempt is a line in `attempts.jsonl` on that branch.
 
 The approval the attended flow asks for up front still happens. It is the

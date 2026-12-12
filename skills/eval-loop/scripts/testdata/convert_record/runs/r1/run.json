@@ -1,0 +1,8 @@
+{
+  "runId": "set-baseline-01",
+  "target": "local",
+  "answererModel": "m",
+  "phase": "baseline",
+  "started": "2026-09-03T00:00:00Z",
+  "diagnoseCostUsd": 1.8
+}

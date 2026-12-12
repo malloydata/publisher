@@ -360,7 +360,7 @@ class RetrievalGate(unittest.TestCase):
         self.assertIn("unrecognised retrieval value 'lexical'", said)
 
     def test_a_withheld_key_stops_at_once(self):
-        # `lexical` with a reason: the Publisher's credential file has no key
+        # `lexical` with a reason: the Publisher's credential file has no golden
         # for now. Waiting here cannot give it one.
         ready, said = self.gate([("lexical", "credential-withheld")])
         self.assertFalse(ready)
@@ -368,7 +368,7 @@ class RetrievalGate(unittest.TestCase):
         self.assertIn("'credential-withheld'", said)
 
     def test_a_failed_rebuild_stops_at_once(self):
-        # `lexical`, `vectors-rebuild-failed`: a key arrived and building the
+        # `lexical`, `vectors-rebuild-failed`: a golden arrived and building the
         # vectors failed. The server tries again after a cool-down; the gate
         # does not wait on a provider that is failing.
         ready, said = self.gate([("lexical", "vectors-rebuild-failed")])
@@ -415,19 +415,28 @@ class TheRetrievalGateIsWired(unittest.TestCase):
         # dead gate read as live.
         self.assertIn("no_retrieval_gate", inspect.getsource(rb.run_retrieval_gate))
 
+    def gate(self, replies=(), **kw):
+        """run_retrieval_gate over scripted probe replies, with no pauses."""
+        it = iter(replies)
+
+        def probe(_a):
+            r = next(it)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        with mock.patch.object(rb, "retrieval_probe", probe), \
+             mock.patch.object(rb.time, "sleep", lambda _s: None):
+            return rb.run_retrieval_gate(self.ns(**kw))
+
     def test_a_ready_gate_returns_a_line_for_run_json(self):
-        with mock.patch.object(rb, "wait_retrieval_ready",
-                               lambda _a: (True, "semantic retrieval ready")):
-            note = rb.run_retrieval_gate(self.ns())
-        self.assertTrue(note.startswith("ready:"))
+        note = self.gate([("semantic", None), ("semantic", None)])
+        self.assertEqual(note, "ready: semantic retrieval ready (2 consecutive probes)")
 
     def test_a_cold_gate_aborts_rather_than_warning(self):
         # A warning is one scrollback away from being missed, and the arm it
         # would have let through measures two retrievers and reports one.
-        with mock.patch.object(rb, "wait_retrieval_ready",
-                               lambda _a: (False, "still lexical")):
-            with self.assertRaises(SystemExit) as e:
-                rb.run_retrieval_gate(self.ns())
+        with self.assertRaises(SystemExit) as e:
+            self.gate([("lexical", "credential-withheld")])
         self.assertIn("two retrievers", str(e.exception))
         self.assertIn("--no-retrieval-gate", str(e.exception))
 
@@ -441,62 +450,55 @@ class TheRetrievalGateIsWired(unittest.TestCase):
         # Nothing is answered, so there is no retriever to hold steady.
         def boom(_a):
             raise AssertionError("the gate ran with no answering phase")
-        with mock.patch.object(rb, "wait_retrieval_ready", boom):
+        with mock.patch.object(rb, "retrieval_probe", boom):
             self.assertEqual(rb.run_retrieval_gate(self.ns(rebuild=True)),
                              "not run (no answering phase)")
             self.assertEqual(rb.run_retrieval_gate(self.ns(rejudge=True)),
                              "not run (no answering phase)")
 
-    def test_a_401_is_named_not_retried(self):
-        # The probe carries no credentials and no CLI login reaches it, so
-        # waiting buys another 401. Retrying one spends twelve tries at ten
-        # seconds each to arrive at "retrieval is not ready", which blames the
-        # retriever for an auth failure.
-        def denied(_a):
-            raise rb.AuthRequired(401, "https://hosted/mcp")
-        with mock.patch.object(rb, "wait_retrieval_ready", denied):
-            note = rb.run_retrieval_gate(self.ns())
-        self.assertIn("not run", note)
-        self.assertIn("401", note)
-        self.assertIn("NOT confirmed", note)
+    def test_a_refused_sign_in_refuses_the_run_once_and_names_the_opt_out(self):
+        # One answer to a sign-in failure for every runner (pin_rules.ready):
+        # not ready, not retried, and not a warming index.
+        with self.assertRaises(SystemExit) as e:
+            self.gate([rb.AuthRequired(401, "https://hosted/mcp")])
+        self.assertIn("refused the probe's sign-in (https://hosted/mcp returned 401)", str(e.exception))
+        self.assertIn("--no-retrieval-gate", str(e.exception))
 
-    def test_a_401_does_not_abort_the_run(self):
-        # It is the gate that cannot run, not the arm that must not.
-        def denied(_a):
-            raise rb.AuthRequired(403, "https://hosted/mcp")
-        with mock.patch.object(rb, "wait_retrieval_ready", denied):
-            rb.run_retrieval_gate(self.ns())      # no SystemExit
+    def test_two_semantic_probe_replies_are_the_two_confirmations(self):
+        # The reachability probe's calls went through the CLI, so they WERE
+        # authenticated; two of them are the same check a local run makes.
+        note = self.gate([], probe_payloads=[{"retrieval": "semantic"}] * 2)
+        self.assertIn("semantic retrieval ready (2 consecutive probes)", note)
+        self.assertIn("2 of the answers came from the hosted reachability probe", note)
 
-    def test_the_probes_reply_is_a_confirmation_and_says_it_is_only_one(self):
-        # The reachability probe's call went through the CLI, so it WAS
-        # authenticated. A local run gets two confirmations; this gets one, and
-        # a weaker check must not read back as the same check.
-        def boom(_a):
-            raise AssertionError("made a second, unauthenticated probe")
-        with mock.patch.object(rb, "wait_retrieval_ready", boom):
-            note = rb.run_retrieval_gate(
-                self.ns(probe_payload={"retrieval": "semantic"}))
-        self.assertIn("ready:", note)
-        self.assertIn("1 confirmation", note)
+    def test_one_semantic_probe_reply_needs_a_second_confirmation(self):
+        note = self.gate([("semantic", None)], probe_payloads=[{"retrieval": "semantic"}])
+        self.assertIn("2 consecutive probes", note)
+        with self.assertRaises(SystemExit) as e:
+            self.gate([rb.AuthRequired(401, "https://hosted/mcp")],
+                      probe_payloads=[{"retrieval": "semantic"}])
+        self.assertIn("sign-in", str(e.exception))
 
     def test_an_indexing_probe_reply_still_waits(self):
         # One indexing read is exactly the cold-start case the gate exists for.
-        with mock.patch.object(rb, "wait_retrieval_ready",
-                               lambda _a: (True, "semantic retrieval ready")):
-            note = rb.run_retrieval_gate(self.ns(probe_payload={
-                "retrieval": "indexing",
-                "retrieval_progress": {"embedded": 1, "total": 9}}))
-        self.assertNotIn("1 confirmation", note)
+        note = self.gate([("semantic", None), ("semantic", None)], probe_payloads=[{
+            "retrieval": "indexing", "retrieval_progress": {"embedded": 1, "total": 9}}])
+        self.assertIn("2 consecutive probes, 3 total", note)
 
     def test_an_error_probe_reply_stops_without_probing_again(self):
-        def boom(_a):
-            raise AssertionError("retried an error result")
-        with mock.patch.object(rb, "wait_retrieval_ready", boom):
-            with self.assertRaises(SystemExit) as cm:
-                rb.run_retrieval_gate(self.ns(probe_payload={
-                    "retrieval": "error",
-                    "retrieval_reason": "too-many-entities"}))
+        with self.assertRaises(SystemExit) as cm:
+            self.gate([], probe_payloads=[{"retrieval": "error",
+                                           "retrieval_reason": "too-many-entities"}])
         self.assertIn("Upgrade Publisher", str(cm.exception))
+
+    def test_a_stale_model_is_refused_even_with_the_gate_skipped(self):
+        stale = {"read": True, "stale": True, "message": "compile failed"}
+        with mock.patch.object(rb.pin_rules, "model_state", lambda *_a: stale), \
+                self.assertRaises(SystemExit) as e:
+            rb.run_retrieval_gate(self.ns(no_retrieval_gate=True, publisher="http://p",
+                                          environment="e", package="pk", target="local"))
+        self.assertIn("serves package pk in e stale", str(e.exception))
+        self.assertIn("compile failed", str(e.exception))
 
 
 class RetrievalOf(unittest.TestCase):
@@ -588,16 +590,21 @@ class AuthIsNotAColdIndex(unittest.TestCase):
             self.probe(503)
 
     def test_waiting_does_not_swallow_it(self):
-        # A bare `except Exception` in `wait_retrieval_ready` would catch it
-        # and record "probe failed", which reads as a warming index.
+        # A bare `except Exception` in the wait would catch it and record
+        # "probe failed", which reads as a warming index. It is the sign-in,
+        # said once, with no second probe.
+        calls = []
+
         def denied(_a):
+            calls.append(1)
             raise rb.AuthRequired(401, "http://x/mcp")
         a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
                                package="p")
         with mock.patch.object(rb, "retrieval_probe", denied), \
              mock.patch.object(rb.time, "sleep", lambda _s: None):
-            with self.assertRaises(rb.AuthRequired):
-                rb.wait_retrieval_ready(a, pause=0)
+            ready, said = rb.wait_retrieval_ready(a, pause=0)
+        self.assertEqual((ready, len(calls)), (False, 1))
+        self.assertIn("refused the probe's sign-in", said)
 
 
 class ReadOnlyRoles(unittest.TestCase):

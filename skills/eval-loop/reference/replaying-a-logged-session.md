@@ -146,9 +146,9 @@ organization through the same MCP while preparing a set produces exactly these
 rows, under their own email. Filter your own address out of a pull, or the set
 measures your session.
 
-## Number keys against a hosted truth package
+## Number goldens against a hosted truth package
 
-A key holding a number is verified when it re-derives through a truth package,
+A golden holding a number is verified when it re-derives through a truth package,
 a package of raw tables with no modelling that the answerer cannot reach. That
 rule holds on a hosted target too; only where the truth package is served
 changes. Publish it on the host, outside the workspace the answerer is scoped

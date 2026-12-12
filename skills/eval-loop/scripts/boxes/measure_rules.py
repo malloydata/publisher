@@ -1,0 +1,234 @@
+"""Measure's rules, in one place. Stdlib only.
+
+Measure runs the workload against a subject with one instrument and records
+what happened (reference/boxes.md). These are the rules it owns, so every
+runner and every reader asks here instead of keeping a copy:
+
+- the answerer's limits (turns, time, how many at once, earlier questions of
+  a follow-up, the cost cap);
+- how a query is timed (how many repeats, the typical time);
+- when one item's result is void, and which kind of void it is;
+- whether a measurement finished (`run_status`).
+
+It never reads a golden and never says right or wrong.
+"""
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+# ---------------------------------------------------------------- the answerer's limits
+
+# Turns one answer may take. Chosen by judgement, not measured. The one arm
+# that recorded it: completed answers took a median of 17 turns, and four of
+# 29 hit 30 (run_baseline.py, the run.json pins).
+MAX_TURNS = 30
+# Seconds one answer may run before it is stopped. Chosen by judgement, not
+# measured: about two minutes a turn at the turn cap's median, with room.
+ANSWER_TIMEOUT_S = 900
+# Answers run at once. Chosen by judgement, not measured: a laptop Publisher
+# and one account's rate limit both stayed responsive at four.
+PARALLEL = 4
+# Earlier questions of a follow-up put to the same answerer before it.
+# Chosen by judgement, not measured: enough to give the answerer the context a
+# person had, few enough that one item does not cost four answers.
+MAX_PRIOR = 3
+# How far a second attempt raises the turn cap for an answer cut off at it.
+# The cap is a harness setting, and the same cap would cut the same answer off
+# at the same place; doubling gave every recovered case room in the runs that
+# used it. Chosen by judgement, not measured.
+RECOVERY_TURN_FACTOR = 2
+# Answers in a row that failed, were cut off at the turn cap, or found the
+# server dead, before the run stops spending. Chosen by judgement, not
+# measured: one or two is bad luck, four is the environment.
+ABORT_AFTER_IN_A_ROW = 4
+
+# The cost cap for a run: its questions times the measured cost of one answer,
+# times CAP_MARGIN, and never under CAP_FLOOR_USD. DEFAULT_ANSWER_USD is the
+# cost of one answer before any run of the set measured it. All three are
+# chosen by judgement, not measured; the cap replaced a fixed $15 that an
+# 88-question run sat right at.
+DEFAULT_ANSWER_USD = 0.25
+CAP_MARGIN = 1.5
+CAP_FLOOR_USD = 2.0
+
+
+def cost_cap(questions: int, answer_usd: float) -> float:
+    """A run's cost cap in dollars, for `questions` answers at `answer_usd` each."""
+    return round(max(CAP_FLOOR_USD, questions * answer_usd * CAP_MARGIN), 2)
+
+
+# A search item with no search targets sends nothing. It is stored with this
+# in its error column and read as skipped, not failed: a measurement is
+# finished without it, and Score leaves it undecided.
+NO_SEARCH_TARGETS = "no search targets"
+
+
+def skipped(item: dict) -> bool:
+    """An item Measure had nothing to send for (NO_SEARCH_TARGETS)."""
+    return item.get("error") == NO_SEARCH_TARGETS
+
+
+def calls_cap(calls: int) -> float:
+    """The default cost cap for paid work that is not an answer run: a judge
+    check's judgements, a diagnosis's agents. Each call is priced as one answer
+    before any run measured it (DEFAULT_ANSWER_USD), with cost_cap's margin and
+    floor. A judge call or a diagnosing agent has cost less than that so far."""
+    return cost_cap(calls, DEFAULT_ANSWER_USD)
+
+
+# Seconds one get_context call of a search check may take. Chosen by
+# judgement, not measured: a cold semantic search on a laptop answers in a few
+# seconds, and two minutes leaves room for an index still loading.
+SEARCH_TIMEOUT_S = 120
+# Seconds one query of a latency replay may take. Chosen by judgement, not
+# measured: long enough for a cold warehouse scan the workload really runs.
+QUERY_TIMEOUT_S = 300
+# Rows of a replayed query kept to compare answers with. Chosen by judgement,
+# not measured: a dashboard tile rarely shows more, and the hash covers all.
+ROWS_KEPT = 500
+
+# ---------------------------------------------------------------- timing
+
+
+def repeats(cfg: Any = None) -> int:
+    """Timed calls per query after one warm-up: `[performance] repeats` from
+    the set's eval.toml, else its built-in (config.BUILTIN). The one place a
+    runner or the recorder reads it, so none of them keeps its own number."""
+    import config  # noqa: E402 (eval-answer/scripts, on the path through boxes/__init__)
+    value = cfg.get("performance", "repeats") if cfg is not None else None
+    return int(value or config.BUILTIN[("performance", "repeats")])
+
+
+def weighted_percentile(pairs: list[tuple[float, int]], p: float) -> float | None:
+    """The p-th percentile (0..1) of values each counted as often as its
+    weight (a query's time and how often it ran): the smallest value whose
+    running weight reaches p of the total. None for no weight."""
+    xs = sorted(pairs)
+    total = sum(c for _, c in xs)
+    if not total:
+        return None
+    seen = 0
+    for v, c in xs:
+        seen += c
+        if seen >= p * total:
+            return v
+    return xs[-1][0]
+
+
+def typical_ms(rows: Iterable[dict[str, Any]], p: float = 0.5) -> float | None:
+    """The typical time of a replay: the p-th percentile (the median by default)
+    of each timed query's `median_ms`, each counted as often as it ran
+    (`count`, 1 when the workload does not say). The figure the history app
+    shows, so the console and the app print one number for one replay."""
+    pairs = [(r["median_ms"], r.get("count") or 1) for r in rows
+             if not r.get("error") and r.get("median_ms") is not None]
+    v = weighted_percentile(pairs, p)
+    return None if v is None else round(v, 1)
+
+
+# ---------------------------------------------------------------- void items
+
+# The three ways one answer's result can carry no verdict for a reason that is
+# not about the model: cut off at the turn cap, may have read the golden, or the
+# environment failed under it.
+VOID_KINDS = ("truncated", "contaminated", "failed")
+
+# The answerer CLI's error for an answer cut off at the turn cap.
+TURN_CAP_ERROR = "error_max_turns"
+
+# The score `reason` each kind is recorded under, and back again. A failed
+# answer's reason carries the error after a colon.
+VOID_REASON = {"truncated": "answerer_truncated", "contaminated": "contaminated",
+               "failed": "environment_failure"}
+
+# A breach that says the server was not there, not that the answerer reached
+# past its fence: "mcp server 'publisher' failed" (run_baseline.isolation_breaches)
+# and "server unreachable before the attempt" (run_baseline.run_answerer).
+_ENVIRONMENT_BREACH = ("mcp server ", "server unreachable")
+
+
+def environment_breach(breach: str) -> bool:
+    """Is this breach the environment failing rather than a way to the golden?"""
+    text = breach.split(": ", 1)[1] if breach.startswith("earlier turn ") else breach
+    return text.startswith(_ENVIRONMENT_BREACH)
+
+
+def void_kind(attempt: dict[str, Any]) -> str | None:
+    """Why this answer can carry no verdict, or None when it can.
+
+    The error first, then the breaches, so a dead server is never called
+    contaminated: an answer whose server died has a breach that says so, and
+    it is the environment that failed, not a fence. A breach that only says the
+    server was not there is `failed` for the same reason. An answer that
+    finished and was judged, however wrong, is never void.
+    """
+    if attempt.get("error") == TURN_CAP_ERROR:
+        return "truncated"
+    if attempt.get("error"):
+        return "failed"
+    breaches = attempt.get("breaches") or []
+    if any(not environment_breach(b) for b in breaches):
+        return "contaminated"
+    if breaches:
+        return "failed"
+    return None
+
+
+def void_kind_of_score(reason: str | None) -> str | None:
+    """The void kind of a recorded score, from its `reason`, or None."""
+    why = str(reason or "")
+    for kind, word in VOID_REASON.items():
+        if why == word or why.startswith(word + ":"):
+            return kind
+    return None
+
+
+def voided_in_run(meta: dict[str, Any]) -> dict[str, str]:
+    """{qid: kind} for every void item a run.json names (its `truncated`,
+    `contaminated` and `failed` lists). A run written before `failed` was
+    recorded names none failed."""
+    return {q: kind for kind in VOID_KINDS for q in meta.get(kind) or []}
+
+
+# ---------------------------------------------------------------- did it finish
+
+# More than this share of a measurement's items void, and it measured the
+# harness, not the subject: its number is withheld and the run is incomplete.
+# The same line for the answer run, the search check and the latency replay.
+# Half, because past it the void items outnumber the measured ones, so whatever
+# is left is a smaller sample than what was lost. Chosen by judgement, not
+# measured.
+VOID_SHARE_LIMIT = 0.5
+
+# What a run's `status` can be. `aborted`: the runner stopped before it tried
+# every item (four in a row failed, the cost cap, a refused sign-in).
+# `incomplete`: every item was tried and the result still cannot be used (the
+# package version moved during it; too many items void; a void answer not yet
+# given its second attempt). `complete`: otherwise.
+STATUSES = ("complete", "incomplete", "aborted")
+
+
+def too_void(void: int, items: int) -> bool:
+    """Are more than VOID_SHARE_LIMIT of a measurement's items void?"""
+    return items > 0 and void > VOID_SHARE_LIMIT * items
+
+
+def run_status(*, stopped: bool, moved: Any, items: int, void: int,
+               unretried: int = 0) -> str:
+    """`complete`, `incomplete` or `aborted` (STATUSES), for every runner.
+
+    `stopped`: the runner gave up before trying every item. `moved`: the
+    package version changed during the run. `items`: how many were tried.
+    `void`: how many of those have no usable result (an answer run counts the
+    answers the judge could not judge here too). `unretried`: void answers that
+    have not had their second attempt (only an answer run retries).
+
+    There is no minimum item count on purpose: a one-question rerun whose one
+    answer failed has nothing to report, and calling it complete would pass a
+    0 of 0 to whoever reads it.
+    """
+    if stopped:
+        return "aborted"
+    if moved or unretried or too_void(void, items):
+        return "incomplete"
+    return "complete"

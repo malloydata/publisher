@@ -17,9 +17,9 @@ Nothing here needs production. Two starting points, and where each goes:
 
 - **Questions only** ("these 20 questions, nothing launched"). Import them with
   no golden (step 2). A run already says something: the routine reports how
-  many the agent answered with a query that ran. To score them, derive each key
+  many the agent answered with a query that ran. To score them, derive each golden
   from the raw tables, twice by different routes (`skill:eval-import`,
-  "Deriving a key yourself"), then step 6 promotes them.
+  "Deriving a golden yourself"), then step 6 promotes them.
 - **Answers a person checked** ("hill climb on these"). Import each number as a
   `provisional` value with the person's rubric. Then write the query over the
   truth package that reproduces each number, and promote with `--attest` naming
@@ -53,7 +53,7 @@ package it may sit. It holds:
 | File | What it is | Written by |
 |---|---|---|
 | `set.json` | the set's name, the package and model under test, the truth package | you |
-| `cases.jsonl` | one case per question: text, split, golden | `skill:eval-import` |
+| `cases.jsonl` | one case per question: text, split, key | `skill:eval-import` |
 | `as-received/` | the questions exactly as they arrived | you, untouched |
 | `eval.toml` | where each step finds its servers | you |
 | `gold/<qid>.json` | a golden's second derivation | you, when you derive one |
@@ -79,8 +79,9 @@ python3 skills/eval-import/scripts/import_cases.py --set <set> --stamp
 
 Tag each case with `patterns` and a `family`. Under about 100 questions, put
 every case in one working group (`split: dev`), or split off a holdout of
-about a third to show that edits carry over; from about 100, split by
-family into working and holdout, about 70/30 (`reference/sizing-a-set.md`,
+about 30%, at least 20 questions, to show that edits carry over; from about
+100, split by family into working and holdout, about 70/30
+(`reference/sizing-a-set.md`,
 which also says how to grow the set). Then
 `python3 skills/eval-loop/scripts/set_audit.py --set <set>` names any gap in
 the split; `R begin` refuses a quality run until each is fixed or a reason is
@@ -88,8 +89,8 @@ given.
 
 It refuses what later steps would fail on, with the fix: no `split`, a value
 claiming `verified` on arrival, a `scalar` value that is a bare number rather
-than `{"<column>": <value>}`. A set of bare questions is valid. It runs and
-measures coverage, and cannot score accuracy until keys exist.
+than `{"<column>": <value>}`. A set of bare questions is valid, and a run
+answers none of them until keys exist: each is counted as not scorable.
 
 ## 3. Build the truth package, if any case holds a value
 
@@ -137,7 +138,7 @@ It also says what it could not carry:
   package or above it) says the connection is Snowflake. A parse written
   any other way is not seen.
 
-A set of criteria goldens or bare questions needs no truth package; `check`
+A set of criteria keys or bare questions needs no truth package; `check`
 notes its absence and moves on.
 
 On a hosted target, the truth model goes into the environment's history
@@ -148,7 +149,7 @@ own `<target>-opt` package still names that package: `pull_set.py` reads
 `truthPackage` `<target>-opt` and `truthModel` `truth/<file>` as
 `optimization` and `truth/<target>/<file>`. The truth model stays outside the
 answerer's workspace; verify with `--truth-mcp-url`
-(`reference/replaying-a-logged-session.md`, "Number keys against a hosted truth
+(`reference/replaying-a-logged-session.md`, "Number goldens against a hosted truth
 package").
 
 ## 4. Write eval.toml
@@ -210,8 +211,8 @@ publisher   = "http://localhost:4950"      # a second local server, for the trut
 ```
 
 Where no second server can run, leave `[truth]` out. A quality routine then
-scores against the keys as stored and says in its result that they were not
-re-derived (`keysVerified: false`), so a key that drifted with the data goes
+scores against the goldens as stored and says in its result that they were not
+re-derived (`keysVerified: false`), so a golden that drifted with the data goes
 uncaught until a run that has a truth server.
 
 Start both servers before a run. `check` notes a role named by address and does
@@ -236,7 +237,7 @@ eval.py verify --set <set>                 # free: re-derives every golden
 could not check (no truth package, or no truth server). Read 3 as "not run",
 never as a pass.
 
-## 6. Turn provisional keys into scorable ones
+## 6. Turn provisional goldens into scorable ones
 
 An imported value is `provisional`, and a provisional golden takes no verdict.
 `--promote` marks one `verified` only when it re-derived cleanly through the
@@ -312,11 +313,11 @@ case. A warehouse over a proxy costs several times more per case.
 ## Reuse a set before you author one
 
 Two sessions fourteen minutes apart built the
-same 29-case answer key from scratch, because the first had committed
+same 29-case key from scratch, because the first had committed
 nothing before it was deleted and the second had no way to know it existed.
 Roughly a working day was spent twice, and three specific things were
 rediscovered at cost: the MCP login flow, the retrieval gate's 401, and a
-judge-rendering bug that had already cost $17 of arm once. The two keys,
+judge-rendering bug that had already cost $17 of arm once. The two goldens,
 independently authored from the same questions, differ by about ten points
-on comparable answers -- which is the available measure of how much a key
+on comparable answers -- which is the available measure of how much a golden
 depends on its author, and a reason to reuse one rather than rebuild it.

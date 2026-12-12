@@ -1,0 +1,65 @@
+"""Measure is handed no golden, and sends none."""
+import json
+import pathlib
+import tempfile
+import unittest
+
+import boxes  # noqa: F401
+from boxes import fixtures, measure_search, pin
+
+
+def keys_in(x) -> list[str]:
+    if isinstance(x, dict):
+        return [k for k in x if k in ("expectedEntities", "coverage")] + [y for v in x.values() for y in keys_in(v)]
+    if isinstance(x, list):
+        return [y for v in x for y in keys_in(v)]
+    return []
+
+
+class NoKeys(unittest.TestCase):
+    def test_the_workload_items_and_every_request_sent_carry_no_key(self):
+        with tempfile.TemporaryDirectory() as t:
+            w = pin.workload(fixtures.write_set(pathlib.Path(t)))
+            self.assertTrue(keys_in(fixtures.CASES))  # the set itself has keys
+            self.assertEqual(keys_in(w.items), [])
+            fixtures.SENT.clear()
+            m = measure_search.measure(w.items, fixtures.SUBJECT, w.id, fixtures.send)
+            self.assertEqual(len(fixtures.SENT), 4)
+            self.assertEqual(keys_in(fixtures.SENT), [])
+            self.assertEqual(keys_in(json.loads(json.dumps(m.items))), [])
+            self.assertEqual([i["error"] for i in m.items], [None, None, None, "OSError: connection refused"])
+            self.assertFalse(m.finished)
+
+    def test_an_item_with_no_search_targets_is_skipped_not_an_error(self):
+        # Live: a set whose questions carry no search targets was recorded as "88 errors (not finished)".
+        from boxes import measure_rules, score_search
+        item = {"qid": "q1", "question": "how many?"}
+        m = measure_search.measure([item], fixtures.SUBJECT, "wl-1", fixtures.send)
+        self.assertEqual(([i["error"] for i in m.items], m.finished), ([measure_rules.NO_SEARCH_TARGETS], True))
+        self.assertEqual(measure_rules.NO_SEARCH_TARGETS, "no search targets")
+        v = score_search.verdict(m.items[0], {"qid": "q1", "targets": []})
+        self.assertEqual((v["status"], v["why"], v["error"]), ("undecided", "the question has no search targets", None))
+        self.assertEqual(measure_search.said(m.items), "0 measured, 1 skipped (no search targets), 0 errors")
+
+    def test_an_item_carrying_a_key_is_refused(self):
+        item = {**fixtures.CASES[0]}
+        with self.assertRaises(ValueError) as e:
+            measure_search.measure([item], fixtures.SUBJECT, "wl-1", fixtures.send)
+        self.assertEqual(str(e.exception),
+                         "Refused: Measure was handed a golden. Item found carries expectedEntities, coverage, "
+                         "searchTargets[1].expectedEntities. Fix: build the items with pin.workload, which "
+                         "keeps only workload fields.")
+
+    def test_a_follow_up_keeps_its_earlier_questions_and_nothing_else_of_its_context(self):
+        case = {"qid": "f", "question": "and last year?", "expectedEntities": [],
+                "context": {"priorQuestions": ["sales this year?"], "nextMessage": "that is wrong"}}
+        item = pin.item_of(case)
+        self.assertEqual(item, {"qid": "f", "question": "and last year?",
+                                "context": {"priorQuestions": ["sales this year?"]}})
+        self.assertEqual(measure_search.key_fields_in(item), [])
+        self.assertEqual(pin.item_of({"qid": "g", "context": {"nextMessage": "no"}}), {"qid": "g"})
+        self.assertEqual(measure_search.key_fields_in({**item, "context": case["context"]}), ["context.nextMessage"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,7 @@ Read `concepts.md` first, and `../reference/set-states.md`.
 review, or that an agent repaired (`repaired`), they accept or reject, and which questions to stop or start
 measuring. The person decides. You store what they said. You may read a
 dev question's key in the set's working copy to explain it to them; you
-never read a holdout or test key (`concepts.md`, "Who reads which key"):
+never read a holdout or test golden (`concepts.md`, "Who reads which golden"):
 the person opens those in the history app.
 
 Before step 1, your host's setup has pulled the set into `<set>`
@@ -14,7 +14,7 @@ Before step 1, your host's setup has pulled the set into `<set>`
 
 1. `R begin --task review-set --target <target>`.
 2. **Get the decisions from the instruction**, each by its question id. The
-   app's "Keys to review" page in the history package lists the goldens that
+   app's questions page, filtered to "Right answer needs review", lists the goldens that
    wait, without their values. The person reads a golden's value themselves,
    in the history package's `goldens` source. If the instruction names a question
    by its text and not its id, or a decision is not clear, ask: the app

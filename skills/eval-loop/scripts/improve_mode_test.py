@@ -15,12 +15,19 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
 import attempts  # noqa: E402
 import config  # noqa: E402
 import improve_mode as im  # noqa: E402
+from boxes import decide_rules  # noqa: E402
 import rules  # noqa: E402
 
 
 def sh(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
                           check=True).stdout.strip()
+
+
+def ledger_qids(set_dir):
+    """Every non-test question of the set: what the night's run answered."""
+    return [json.loads(x)["qid"] for x in (set_dir / "cases.jsonl").read_text().splitlines()
+            if x.strip() and json.loads(x).get("split") != "test"]
 
 
 class FakeRoutine:
@@ -75,7 +82,7 @@ class Mode(unittest.TestCase):
             ev += [{"kind": "issue", "issue_id": i["id"], "qids": i["qids"], "owner": i["owner"],
                     "component": i.get("component")},
                    {"kind": "issue_status", "issue_id": i["id"], "status": i.get("status", "open")}]
-        (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        (self.run / "findings.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
 
     def steps(self, accepted=True, edit=True, improve_exit=0):
         """What each step would have done: the agent's edit, and accept's record."""
@@ -83,7 +90,7 @@ class Mode(unittest.TestCase):
             d = self.run / "artifacts" / "clusters" / "night:c1"
             d.mkdir(parents=True, exist_ok=True)
             (d / "result.json").write_text(json.dumps(
-                {"edit": "say what net sales excludes"} if edit else {"disagreement": "the key is wrong"}))
+                {"edit": "say what net sales excludes"} if edit else {"disagreement": "the golden is wrong"}))
             (d / "edit.patch").write_text("+  #(doc) net\n")
             if edit:
                 (self.repo / "pkg" / "m.malloy").write_text("#(doc) net\nsource: orders is t\n")
@@ -93,15 +100,23 @@ class Mode(unittest.TestCase):
             out = self.root / "w" / "acceptances"
             out.mkdir(parents=True, exist_ok=True)
             (out / "1.json").write_text(json.dumps({
-                "accepted": accepted, "baseline": "night", "candidates": ["a", "b"],
+                "accepted": accepted, "result": "kept" if accepted else "dropped",
+                "reason": None if accepted else "score_rises",
+                "baseline": "night", "candidates": ["a", "b"],
                 "replay": None, "targets": ["fix"],
-                "rules": {"no regression": {"ok": accepted, "detail": "none" if accepted else "far in a"}}}))
+                "rules": {"score rises": {"ok": accepted, "detail": "net +1" if accepted else "net -1"}}}))
             attempts.append(self.cfg.set_dir, attempts.row(
-                what="say what net sales excludes", outcome="accepted" if accepted else "rejected",
+                what="say what net sales excludes", outcome="kept" if accepted else "dropped",
                 baseline="night", candidates=["a", "b"], targets=["fix"],
-                failed={} if accepted else {"no regression": "far in a"}, effect={}))
+                failed={} if accepted else {"score rises": "net -1"}, effect={}))
             return 0 if accepted else 1
-        return {"improve": improve, "accept": accept}
+
+        def run(*args):
+            d = self.root / "w" / "runs" / args[args.index("--label") + 1]
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "run.json").write_text(json.dumps({"status": "complete"}))
+        (self.run / "run.json").write_text(json.dumps({"status": "complete"}))
+        return {"improve": improve, "accept": accept, "run": run}
 
     def go(self, cap=None, spent=None, **kw):
         R = FakeRoutine(self.cfg, "night", self.steps(**kw))
@@ -201,18 +216,20 @@ class Mode(unittest.TestCase):
         kept = rules.check_annotations(lake_text, lake_text)
         self.assertEqual((kept["refused"], len(kept["legacy"])), ([], 1))
 
-    def test_after_k_edits_in_a_row_not_accepted_it_stops_and_says_so(self):
+    def test_after_k_edits_in_a_row_rejected_it_stops_and_says_so_and_undecided_is_no_drop(self):
         self.issue([{"id": f"night:c{i}", "qids": ["fix"], "owner": "model"} for i in range(5)])
         R = FakeRoutine(self.cfg, "night", {})
         R.a.max_edits, R.a.max_rejected = 5, 2
         tried = []
+        outcomes = ["dropped", "undecided", "skipped", "dropped", "dropped"]
 
         def one(R, repo, issue, k, base):
             tried.append(k)
-            return {"issue": issue["issue_id"], "outcome": "rejected", "targets": ["fix"]}
+            return {"issue": issue["issue_id"], "outcome": outcomes[k - 1], "targets": ["fix"]}
         r = im.on_a_branch(R, im.open_issues(self.run), one, "nothing")
-        self.assertEqual(tried, [1, 2])
-        self.assertIn("the last 2 edits were not accepted (--max-rejected 2)", r["capped"])
+        # The undecided and the unmeasured edits count as tried, not as drops.
+        self.assertEqual(tried, [1, 2, 3, 4])
+        self.assertIn("stopped before edit 5 of 5: the last 2 edits were dropped (--max-rejected 2)", r["capped"])
 
     def test_the_pr_body_names_the_set_version_the_failures_the_evidence_and_the_human_list(self):
         (self.repo / "evals" / "set.json").write_text('{"name": "s", "version": "prod-20261126"}')
@@ -227,7 +244,7 @@ class Mode(unittest.TestCase):
             {"kind": "score", "qid": "ok", "verdict": "needs_human", "reason": "two readings"}) + "\n")
         R = FakeRoutine(config.load(self.repo / "evals"), "night", {})
         R.result = {"number": {"passed": 1, "decided": 2, "costUsd": {"answerer": 1.0}}}
-        imp = {"edits": [{"issue": "night:c1", "outcome": "accepted", "what": "say what net sales excludes",
+        imp = {"edits": [{"issue": "night:c1", "outcome": "kept", "what": "say what net sales excludes",
                           "targets": ["fix"], "runs": ["night-c1-1", "night-c1-2"], "costUsd": 2.0,
                           "acceptance": {"targetsFixed": ["fix"], "regressions": [],
                                          "rules": {"twice": True, "no regression": True}}}],
@@ -242,9 +259,9 @@ class Mode(unittest.TestCase):
         self.assertNotIn(str(self.repo), body)
         self.assertIn("text is in the optimization package, in set version `prod-20261126`", body)
         self.assertIn("targets fixed: 1 of 1; regressions: 0; controls re-asked: 1", body)
-        self.assertIn("`ok`: the key is `provisional`, not verified", body)
+        self.assertIn("`ok`: the golden is `provisional`, not verified", body)
         self.assertIn("`ok`: the judge would not decide", body)
-        # The judge's reason describes the key; the body names where it is.
+        # The judge's reason describes the golden; the body names where it is.
         self.assertNotIn("two readings", body)
         self.assertIn("events.jsonl", body)
 
@@ -254,7 +271,7 @@ class Mode(unittest.TestCase):
              "golden": {"status": "verified"}}) + "\n")
         R = FakeRoutine(config.load(self.repo / "evals"), "night", {})
         R.result = {"number": {"passed": 8, "decided": 11, "costUsd": {}}}
-        imp = {"edits": [{"issue": "night:c1", "outcome": "accepted", "what": "say what best means",
+        imp = {"edits": [{"issue": "night:c1", "outcome": "kept", "what": "say what best means",
                           "targets": ["fix"], "runs": ["a", "b"],
                           "acceptance": {"targetsFixed": ["fix"], "regressions": [],
                                          "failedAnotherWay": ["x in b (SYNTAX, not RULE)"]}}]}
@@ -270,8 +287,8 @@ class Mode(unittest.TestCase):
 
     def test_an_accepted_edit_is_one_commit_on_the_branch_with_its_attempt(self):
         r, R = self.go(accepted=True)
-        self.assertEqual((r["branch"], r["accepted"], r["edits"][0]["outcome"]),
-                         ("eval/night", 1, "accepted"))
+        self.assertEqual((r["branch"], r["kept"], r["edits"][0]["outcome"]),
+                         ("eval/night", 1, "kept"))
         self.assertEqual(sh(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
         self.assertEqual(sh(self.repo, "log", "--format=%s", "main..eval/night"),
                          "checkpoint: say what net sales excludes")
@@ -287,7 +304,7 @@ class Mode(unittest.TestCase):
         self.assertEqual([n.split()[0] for n, _ in R.ran],
                          ["improve", "experiment", "run", "run", "accept", "stop"])
 
-    def real_accept(self, judge_fails=None, cost=None, fails=()):
+    def real_accept(self, judge_fails=None, cost=None, fails=(), answer=None, doubted=()):
         """Steps whose runs are written to disk and whose acceptance check is
         accept.py itself. The edit fixes `fix` every time it is asked.
 
@@ -296,7 +313,8 @@ class Mode(unittest.TestCase):
         when it named none), and the main package serves the working tree, as
         a watched package does. `judge_fails(label)` says whether that run's
         judge failed; `cost` puts a cost in every run.json; a label in `fails`
-        does not finish."""
+        does not finish. `answer(qid, edited)` gives a verdict, in place of
+        the edit fixing `fix` alone."""
         import accept
         import contextlib
         import hashlib
@@ -320,7 +338,8 @@ class Mode(unittest.TestCase):
                 f.write("".join(json.dumps(e) + "\n" for q, v in verdicts.items()
                                 for e in ({"kind": "attempt", "qid": q, "question_sha": "s"},
                                           {"kind": "score", "qid": q, "verdict": v})))
-        write(self.run, {"fix": "no_match", "near": "match", "held": "match"}, tree("HEAD")[1])
+        verdict = answer or (lambda q, edited: "match" if edited or q != "fix" else "no_match")
+        write(self.run, {q: verdict(q, False) for q in ledger_qids(self.cfg.set_dir)}, tree("HEAD")[1])
 
         def experiment(*args):
             if args[1] == "start":   # args[0] is eval.py's command
@@ -332,10 +351,12 @@ class Mode(unittest.TestCase):
             exp = args[args.index("--experiment") + 1] if "--experiment" in args else None
             text, model = served[exp] if exp else tree()
             qids = args[args.index("--only") + 1].split(",")
-            got = {q: ("match" if "#(doc) net" in text or q != "fix" else "no_match") for q in qids}
+            got = {q: verdict(q, "#(doc) net" in text) for q in qids}
             bad = bool(judge_fails and judge_fails(label))
             write(runs / label, {} if bad else got, model, "incomplete" if bad else "complete",
                   {"judgeErrors": qids if bad else [],
+                   **({"doubtedGoldens": [{"qid": q} for q in doubted if q in qids]}
+                      if doubted and "#(doc) net" in text else {}),
                    **({"answererCostUsd": cost, "judgeCostUsd": 0} if cost else {})})
             return 1 if label in fails else 0
 
@@ -348,17 +369,76 @@ class Mode(unittest.TestCase):
         R = FakeRoutine(self.cfg, "night", self.real_accept())
         r = im.improve_quality(R)
         e = r["edits"][0]
-        self.assertEqual((e["outcome"], r["accepted"]), ("accepted", 1))
+        self.assertEqual((e["outcome"], r["kept"]), ("kept", 1))
         steps = [n.split()[0] for n, _ in R.ran]
-        self.assertEqual(steps.count("accept"), 2)
+        # One target needs 5 tries a side: 4 more on the baseline, 3 on the
+        # edit. A round runs at most 3 a side (decide_rules.rerun_plan, as R
+        # decide does), so the base's fourth is in a second round.
+        self.assertEqual(steps.count("accept"), 3)
         self.assertEqual(steps[-1], "stop")
-        # One target needs 5 tries a side: 4 more on the baseline, 3 on the edit.
         self.assertEqual(len(e["baselineRuns"]), 5)
         self.assertEqual(len(e["runs"]), 5)
         last = [a for n, a in R.ran if n.startswith("accept")][-1]
         self.assertIn("--aa", last)
         on_branch = sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()
-        self.assertEqual(json.loads(on_branch[-1])["outcome"], "accepted")
+        self.assertEqual(json.loads(on_branch[-1])["outcome"], "kept")
+
+    def test_an_edit_a_trigger_asks_a_reason_for_is_left_undecided_with_nobody_to_write_it(self):
+        # The edit gains fix and fix2 and loses near, a question that passed
+        # every try before: net +1, with a lot of movement and a lost stable
+        # pass. R decide refuses to keep it without a written reason; with
+        # nobody there to write one, improve mode leaves it undecided, never
+        # kept.
+        def answer(q, edited):
+            if q == "near":
+                return "no_match" if edited else "match"
+            return "match" if edited or q not in ("fix", "fix2") else "no_match"
+        (self.cfg.set_dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+            {"qid": "fix", "split": "dev", "tags": ["returns"]},
+            {"qid": "fix2", "split": "dev", "tags": ["returns"]},
+            {"qid": "near", "split": "dev", "tags": ["returns", "dates"]},
+            {"qid": "held", "split": "holdout", "tags": ["geo"]})))
+        sh(self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "cases")
+        R = FakeRoutine(self.cfg, "night", self.real_accept(answer=answer))
+        e = im.improve_quality(R)["edits"][0]
+        self.assertEqual(e["outcome"], "undecided", e.get("why"))
+        self.assertIn("needs a written reason", e["why"])
+        line = json.loads(sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()[-1])
+        self.assertEqual(line["outcome"], "undecided")
+
+    def four_cases(self):
+        (self.cfg.set_dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+            {"qid": "fix", "split": "dev", "tags": ["returns"]},
+            {"qid": "fix2", "split": "dev", "tags": ["returns"]},
+            {"qid": "near", "split": "dev", "tags": ["returns", "dates"]},
+            {"qid": "held", "split": "holdout", "tags": ["geo"]})))
+        sh(self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "cases")
+
+    def test_a_doubted_key_that_decides_the_edit_leaves_it_undecided_unattended(self):
+        # The edit fixes fix and loses near, whose golden the judge doubts only
+        # with the edit: net 0 counted as a loss, +1 without it. The doubt
+        # decides, so the edit is undecided (doubted_golden), never dropped.
+        def answer(q, edited):
+            if q == "near":
+                return "no_match" if edited else "match"
+            return "match" if edited or q != "fix" else "no_match"
+        self.four_cases()
+        R = FakeRoutine(self.cfg, "night", self.real_accept(answer=answer, doubted=("near",)))
+        e = im.improve_quality(R)["edits"][0]
+        self.assertEqual((e["outcome"], e["acceptance"]["reason"]), ("undecided", "doubted_golden"), e.get("why"))
+
+    def test_an_edit_that_has_already_lost_is_dropped_at_the_first_check_unattended(self):
+        # The edit fixes nothing and loses near: no rerun can raise the score.
+        def answer(q, edited):
+            if q == "near":
+                return "no_match" if edited else "match"
+            return "match" if q not in ("fix", "fix2") else "no_match"
+        self.four_cases()
+        R = FakeRoutine(self.cfg, "night", self.real_accept(answer=answer))
+        e = im.improve_quality(R)["edits"][0]
+        self.assertEqual(e["outcome"], "dropped")
+        self.assertIn("already lost", e["why"])
+        self.assertEqual([n.split()[0] for n, _ in R.ran].count("accept"), 1)
 
     def test_reruns_are_bounded_and_the_last_check_is_final_and_recorded(self):
         R = FakeRoutine(self.cfg, "night", self.real_accept())
@@ -372,11 +452,12 @@ class Mode(unittest.TestCase):
         acc = [a for n, a in R.ran if n.startswith("accept")]
         self.assertEqual(len(acc), 1)
         self.assertIn("--final", acc[0])
-        self.assertEqual((e["outcome"], e["acceptance"]["decision"]), ("rejected", "inconclusive"))
-        # The inconclusive check is in attempts.jsonl, committed on the branch,
+        # Undecided, not dropped: an undecided check is recorded as such.
+        self.assertEqual((e["outcome"], e["acceptance"]["result"]), ("undecided", "undecided"))
+        # The undecided check is in attempts.jsonl, committed on the branch,
         # so the next night does not propose the same edit blind.
         on_branch = sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()
-        self.assertEqual(json.loads(on_branch[-1])["outcome"], "inconclusive")
+        self.assertEqual(json.loads(on_branch[-1])["outcome"], "undecided")
 
     def test_the_baseline_is_rerun_on_the_commit_the_night_measured_not_the_main_package(self):
         # The main package serves the working tree, which holds the candidate
@@ -385,7 +466,7 @@ class Mode(unittest.TestCase):
         R = FakeRoutine(self.cfg, "night", self.real_accept())
         r = im.improve_quality(R)
         e = r["edits"][0]
-        self.assertEqual(e["outcome"], "accepted")
+        self.assertEqual(e["outcome"], "kept")
         base_runs = [a for n, a in R.ran if n.startswith("run night-c1-b")]
         self.assertTrue(base_runs)
         for a in base_runs:
@@ -403,10 +484,10 @@ class Mode(unittest.TestCase):
                                                        "packageVersion": {"contentHash": "other"}}))
         R = FakeRoutine(self.cfg, "night", on)
         e = im.improve_quality(R)["edits"][0]
-        self.assertEqual(e["outcome"], "inconclusive")
+        self.assertEqual(e["outcome"], "undecided")
         self.assertIn("not runs of the baseline's model", e["why"])
         line = json.loads(sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()[-1])
-        self.assertEqual(line["outcome"], "inconclusive")
+        self.assertEqual(line["outcome"], "undecided")
         self.assertIn("not runs of the baseline's model", line["failedRules"]["measured"])
 
     def test_an_edit_the_check_cannot_check_is_recorded_as_inconclusive_in_its_words(self):
@@ -416,18 +497,18 @@ class Mode(unittest.TestCase):
         (self.run / "run.json").write_text(json.dumps({**meta, "status": "incomplete"}))
         R = FakeRoutine(self.cfg, "night", on)
         e = im.improve_quality(R)["edits"][0]
-        self.assertEqual(e["outcome"], "inconclusive")
+        self.assertEqual(e["outcome"], "undecided")
         self.assertIn("could not check: night is 'incomplete', not complete", e["why"])
         self.assertEqual(sh(self.repo, "show", "eval/night:pkg/m.malloy"), "source: orders is t")
         line = json.loads(sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()[-1])
-        self.assertEqual(line["outcome"], "inconclusive")
+        self.assertEqual(line["outcome"], "undecided")
         self.assertIn("night is 'incomplete', not complete", line["failedRules"]["measured"])
 
     def test_a_rerun_whose_judge_failed_is_run_once_more(self):
         R = FakeRoutine(self.cfg, "night", self.real_accept(
             judge_fails=lambda lab: lab == "night-c1-b1-1"))
         e = im.improve_quality(R)["edits"][0]
-        self.assertEqual(e["outcome"], "accepted")
+        self.assertEqual(e["outcome"], "kept")
         self.assertIn("night-c1-b1-1-retry", e["baselineRuns"])
         self.assertNotIn("night-c1-b1-1", e["baselineRuns"])
 
@@ -436,14 +517,14 @@ class Mode(unittest.TestCase):
             judge_fails=lambda lab: lab.startswith("night-c1-b1-1")))
         r = im.improve_quality(R)
         e = r["edits"][0]
-        self.assertEqual(e["outcome"], "inconclusive")
+        self.assertEqual(e["outcome"], "undecided")
         self.assertIn("the judge failed on 1 case(s) of night-c1-b1-1-retry: fix, and again on its retry",
                       e["why"])
         self.assertEqual(r["measured"], 1)
         # Taken off the branch, and its attempt kept there for the next night.
         self.assertEqual(sh(self.repo, "show", "eval/night:pkg/m.malloy"), "source: orders is t")
         line = json.loads(sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()[-1])
-        self.assertEqual((line["outcome"], line["issueIds"]), ("inconclusive", ["night:c1"]))
+        self.assertEqual((line["outcome"], line["issueIds"]), ("undecided", ["night:c1"]))
         self.assertIn("again on its retry", line["failedRules"]["measured"])
 
     def test_an_edit_costs_every_run_it_started_baseline_reruns_and_failed_runs_too(self):
@@ -466,8 +547,8 @@ class Mode(unittest.TestCase):
 
     def test_a_rejected_edit_is_taken_off_and_its_attempt_is_kept(self):
         r, _ = self.go(accepted=False)
-        self.assertEqual((r["accepted"], r["edits"][0]["outcome"]), (0, "rejected"))
-        self.assertIn("no regression: far in a", r["edits"][0]["why"])
+        self.assertEqual((r["kept"], r["edits"][0]["outcome"]), (0, "dropped"))
+        self.assertIn("score rises: net -1", r["edits"][0]["why"])
         self.assertEqual(sh(self.repo, "diff", "--name-only", "main", "eval/night"),
                          "evals/attempts.jsonl")
         self.assertEqual(sh(self.repo, "show", "eval/night:pkg/m.malloy"), "source: orders is t")
@@ -476,7 +557,7 @@ class Mode(unittest.TestCase):
     def test_no_edit_leaves_no_branch(self):
         r, R = self.go(edit=False)
         self.assertEqual((r["branch"], r["edits"][0]["outcome"]), (None, "skipped"))
-        self.assertIn("the key is wrong", r["edits"][0]["why"])
+        self.assertIn("the golden is wrong", r["edits"][0]["why"])
         self.assertEqual(sh(self.repo, "branch", "--list", "eval/night"), "")
         self.assertEqual([n.split()[0] for n, _ in R.ran], ["improve"])
         # Declining is marked, so the routine does not page anyone over it.
@@ -486,18 +567,30 @@ class Mode(unittest.TestCase):
         r, R = self.go(improve_exit=2)
         self.assertNotIn("noEdit", r["edits"][0])
         self.assertEqual(r["edits"][0]["outcome"], "skipped")
-        self.assertIn("check of the answer key failed", r["edits"][0]["why"])
+        self.assertIn("check of the golden failed", r["edits"][0]["why"])
         self.assertEqual(sh(self.repo, "status", "--porcelain"), "")
         self.assertEqual(sh(self.repo, "show", "HEAD:pkg/m.malloy"), "source: orders is t")
         self.assertNotIn("run", [n.split()[0] for n, _ in R.ran])
 
+    def test_propose_s_checks_stop_an_edit_aimed_at_a_held_out_question_before_it_is_measured(self):
+        # Improve mode runs propose_rules.check_candidate on the finished
+        # edit, as R candidate and R decide do: a target that is not a
+        # working question is refused, and nothing is measured.
+        self.issue([{"id": "night:c1", "qids": ["fix", "held"], "owner": "model"}])
+        r, R = self.go()
+        e = r["edits"][0]
+        self.assertEqual(e["outcome"], "skipped")
+        self.assertEqual(e["why"], "held is not a working question, so it is never a target.")
+        self.assertNotIn("run", [n.split()[0] for n, _ in R.ran])
+        self.assertEqual(sh(self.repo, "show", "HEAD:pkg/m.malloy"), "source: orders is t")
+
     def test_why_an_edit_was_not_measured_names_the_most_specific_reason(self):
         f = im.stopped_because
         self.assertIsNone(f(0, {}, True))
-        self.assertIn("doubts the answer key on q1, so it made no edit",
+        self.assertIn("doubts the golden on q1, so it made no edit",
                       f(2, {"goldenSuspect": [{"qid": "q1"}], "disagreement": "both bases"}, False))
         self.assertIn("states a case's answer (q2)", f(2, {"goldenLeak": [{"qid": "q2"}]}, True))
-        self.assertIn("same as one rejected on 2026-11-01",
+        self.assertIn("same as one dropped on 2026-11-01",
                       f(2, {"duplicateOf": {"at": "2026-11-01"}}, True))
         self.assertIn("made no edit: not a model fault", f(0, {"disagreement": "not a model fault"}, False))
         self.assertIn("failed (exit 1)", f(1, {}, False))
@@ -532,7 +625,8 @@ class Speed(Base):
               {"kind": "issue", "issue_id": "perf-events", "qids": ["c"], "owner": "model",
                "component": "performance", "primary_code": "TABLE-NOT-BUILT",
                "evidence": {"source": "events"}}]
-        (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        ev += [{"kind": "issue_status", "issue_id": e["issue_id"], "status": "open"} for e in list(ev)]
+        (self.run / "findings.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         (self.run / "summary.json").write_text(json.dumps({"by_source": {
             "orders": {"weighted_ms": 400.0, "total_ms": 10.0},
             "items": {"weighted_ms": 90.0, "total_ms": 90.0},
@@ -544,7 +638,7 @@ class Speed(Base):
         return [json.loads(x) for x in text.splitlines()]
 
     def compare(self, **kw):
-        return {"compare": {"rows_changed": [], "broke": [], "slower": [],
+        return {"compare": {"rows_changed": [], "broke": [], "slower": [], "compared": 3,
                             "faster": [{"qid": "a"}], "total_ratio": 0.4,
                             "total_before_ms": 400.0, "total_after_ms": 160.0, **kw},
                 "build": {"tables": 1, "build_ms": 30}}
@@ -554,22 +648,26 @@ class Speed(Base):
         self.assertEqual([i["issue_id"] for i in im.speed_issues(self.run)],
                          ["perf-hot-orders", "perf-items"])
 
-    def test_a_speed_up_is_two_replays_that_agree(self):
-        ok = self.compare()
-        self.assertEqual(im.speed_verdict([ok, ok], 0.2), (True, {}))
-        self.assertIn("twice", im.speed_verdict([ok], 0.2)[1])
-        # Targets were named and no replay timed one of them: not a speed-up.
-        accepted, failed = im.speed_verdict([ok, ok], 0.2, [{}, {}])
-        self.assertFalse(accepted)
-        self.assertIn("timed none of the targeted queries", failed["answered by a table (replay 1)"])
-        for bad, rule in ((self.compare(rows_changed=["a"]), "rows held (replay 2)"),
-                          (self.compare(slower=[{"qid": "b"}]), "nothing slower (replay 2)"),
-                          (self.compare(total_ratio=0.9), "faster (replay 2)"),
-                          (self.compare(faster=[]), "faster (replay 2)"),
-                          ({"build": None}, "compared (replay 2)")):
-            accepted, failed = im.speed_verdict([ok, bad], 0.2)
-            self.assertFalse(accepted)
-            self.assertIn(rule, failed)
+    def test_a_speed_edit_is_decided_by_the_one_latency_rule_on_both_replays(self):
+        # decide_rules.latency_keep on each replay: kept only when both keep it.
+        ok, table = self.compare(), {"a": {"kind": "rollup", "skipped": []}}
+        self.assertEqual(im.speed_verdict([ok, ok], [table, table], ["a"]), ("kept", {}))
+        self.assertEqual(im.speed_verdict([ok], [table], ["a"]),
+                         ("undecided", {"twice": "1 replay(s) of the edit"}))
+        # Nothing has to get faster.
+        self.assertEqual(im.speed_verdict([ok, self.compare(faster=[], total_ratio=1.0)], [table, table], ["a"]),
+                         ("kept", {}))
+        # No replay timed the target: whether a table answered it is unknown.
+        result, why = im.speed_verdict([ok, ok], [{}, {}], ["a"])
+        self.assertEqual((result, why["replay 1"]), ("undecided", decide_rules.REASON_WORDS["answerer_unknown"]))
+        for bad, result, reason in ((self.compare(rows_changed=["a"]), "dropped", "rows_changed"),
+                                    (self.compare(broke=["a"]), "dropped", "query_failed"),
+                                    (self.compare(slower=[{"qid": "b"}]), "dropped", "slower"),
+                                    (self.compare(missing=["c"]), "undecided", "answers_unchecked"),
+                                    (self.compare(compared=0), "undecided", "nothing_compared"),
+                                    ({"build": None}, "undecided", "compare_unreadable")):
+            self.assertEqual(im.speed_verdict([ok, bad], [table, table], ["a"]),
+                             (result, {"replay 2": decide_rules.REASON_WORDS[reason]}), reason)
 
     def go(self, summary, kinds=None, mat=None, model="#(materialize)\nsource: orders is t\n"):
         """`kinds`: what answered target `a` in each replay, in order; None
@@ -602,7 +700,7 @@ class Speed(Base):
 
     def test_an_accepted_speed_edit_is_built_replayed_twice_and_kept_with_its_cost(self):
         r, R = self.go(self.compare(), kinds=["materialized", "materialized"])
-        self.assertEqual((r["accepted"], r["branch"]), (1, "eval/night"))
+        self.assertEqual((r["kept"], r["branch"]), (1, "eval/night"))
         self.assertEqual([n.split()[0] for n, _ in R.ran],
                          ["improve", "experiment", "query-replay", "query-replay", "stop"])
         self.assertIn("--unattended", R.ran[0][1])
@@ -616,7 +714,7 @@ class Speed(Base):
         self.assertIn("It builds 1 table(s) in 30 ms on each refresh", body)
         row = self.recorded()[-1]
         self.assertEqual((row["outcome"], row["issueIds"], row["effect"]["totalAfterMs"]),
-                         ("accepted", ["perf-hot-orders"], 160.0))
+                         ("kept", ["perf-hot-orders"], 160.0))
 
     def test_an_edit_that_adds_persist_on_a_source_is_refused_before_it_is_built(self):
         r, R = self.go(self.compare(), model="#@ persist\nsource: orders is t\n")
@@ -637,7 +735,7 @@ class Speed(Base):
 
     def test_a_speed_edit_whose_table_answers_the_target_in_both_replays_is_kept(self):
         r, _ = self.go(self.compare(), kinds=["rollup", "rollup"])
-        self.assertEqual(r["accepted"], 1)
+        self.assertEqual(r["kept"], 1)
 
     def test_a_built_table_that_answers_no_target_stops_after_one_replay(self):
         mat = {"serveVerdicts": [{"source": "orders_by_month", "verdict": "live",
@@ -646,7 +744,8 @@ class Speed(Base):
         self.assertEqual([n.split()[0] for n, _ in R.ran],
                          ["improve", "experiment", "query-replay", "stop"])
         e = r["edits"][0]
-        self.assertEqual(e["outcome"], "rejected")
+        # Undecided, not dropped: the replay measured the model as it was.
+        self.assertEqual(e["outcome"], "undecided")
         self.assertIn("orders_by_month does not serve: fields_not_carried", e["why"])
         self.assertEqual(self.recorded()[-1]["candidates"], ["night-c1-1"])
 
@@ -654,8 +753,8 @@ class Speed(Base):
         # The second replay answered the target live: the noise band passed it,
         # the path report does not.
         r, _ = self.go(self.compare(), kinds=["rollup", "live"])
-        self.assertEqual(r["edits"][0]["outcome"], "rejected")
-        self.assertIn("answered by a table (replay 2)", r["edits"][0]["why"])
+        self.assertEqual(r["edits"][0]["outcome"], "undecided")
+        self.assertIn("replay 2: no stored table answered the calls it was aimed at", r["edits"][0]["why"])
         self.assertIn("GRAIN_TOO_COARSE", r["edits"][0]["why"])
 
     def test_a_target_no_table_can_answer_may_stay_live_when_it_is_not_counted_faster(self):
@@ -664,27 +763,28 @@ class Speed(Base):
         answers = {"a": {"kind": "rollup", "skipped": []},
                    "b": {"kind": "live", "skipped": [{"reason": "NOT_MERGEABLE"}]}}
         ok = self.compare()
-        self.assertEqual(im.speed_verdict([ok, ok], 0.2, [answers, answers]), (True, {}))
-        # Counted faster while live: the gain is noise.
-        noisy = self.compare(faster=[{"qid": "a"}, {"qid": "b"}])
-        accepted, failed = im.speed_verdict([noisy, noisy], 0.2, [answers, answers])
-        self.assertFalse(accepted)
-        self.assertIn("b counted faster but still answered live", failed["answered by a table (replay 1)"])
+        self.assertEqual(im.speed_verdict([ok, ok], [answers, answers], ["a", "b"]), ("kept", {}))
 
     def test_no_path_report_fails_the_table_rule(self):
         # A server that sends no path report: kind is None on every query.
         answers = {"a": {"kind": None, "skipped": []}, "b": {"kind": None, "skipped": []}}
         ok = self.compare()
-        accepted, failed = im.speed_verdict([ok, ok], 0.2, [answers, answers])
-        self.assertFalse(accepted)
-        self.assertIn("the server sent no path report for a, b", failed["answered by a table (replay 1)"])
+        self.assertEqual(im.speed_verdict([ok, ok], [answers, answers], ["a", "b"]),
+                         ("undecided", {f"replay {n}": decide_rules.REASON_WORDS["answerer_unknown"] for n in (1, 2)}))
+
+    def test_moved_data_under_the_aimed_query_leaves_a_speed_edit_undecided(self):
+        # The source of the query it was made for moved between the replays:
+        # that query is set aside, so nothing shows the edit held.
+        r, _ = self.go(self.compare(set_aside=["a"], data_moved=["a"]), kinds=["rollup", "rollup"])
+        self.assertEqual(r["edits"][0]["outcome"], "undecided")
+        self.assertIn(decide_rules.REASON_WORDS["data_moved"], r["edits"][0]["why"])
 
     def test_a_speed_edit_that_changes_rows_is_taken_off_and_recorded(self):
         r, _ = self.go(self.compare(rows_changed=["a"]))
-        self.assertEqual(r["edits"][0]["outcome"], "rejected")
-        self.assertIn("rows held", r["edits"][0]["why"])
+        self.assertEqual(r["edits"][0]["outcome"], "dropped")
+        self.assertIn("a call returned other rows with its tables", r["edits"][0]["why"])
         self.assertEqual(sh(self.repo, "show", "eval/night:pkg/m.malloy"), "source: orders is t")
-        self.assertEqual(self.recorded()[-1]["outcome"], "rejected")
+        self.assertEqual(self.recorded()[-1]["outcome"], "dropped")
         self.assertEqual(sh(self.repo, "status", "--porcelain"), "")
         # the line is on the branch, for the pull request, and not left behind here
         self.assertEqual(attempts.read(self.cfg.set_dir), [])

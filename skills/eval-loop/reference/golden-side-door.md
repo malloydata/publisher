@@ -2,19 +2,26 @@
 
 # The golden side door
 
-## Golden side door (not a sixth step)
+## Key side door (not a sixth step)
 
 In an optimize workflow run (`../workflows/`), the conductor may read the
-dev keys but never a holdout or test key (`../workflows/concepts.md`, "Who
-reads which key"). A key it doubts goes to the repair agent
-(`repair-agent.md`), which holds every key, follows this file and stores
+dev goldens but never a holdout or test golden (`../workflows/concepts.md`, "Who
+reads which golden"). A golden it doubts goes to the repair agent
+(`repair-agent.md`), which holds every golden, follows this file and stores
 its repair with `R repair`. The steps below are the craft that agent uses.
 
-Bad and ambiguous goldens show up immediately. That is not improve. A
-checkpoint that mixes model edits and silent golden rewrites is useless for
+**Who writes the change.** In a set kept as stored rows (an optimize
+workflow, any set with `[storage]`), a golden or a question changes only
+through a command: `R repair`, `R review`, `verify_goldens.py --promote`.
+Never by hand (`../workflows/concepts.md`, "Set states"). The "patch the
+case" steps below are for a set kept only as files, with no `R`: there a
+person edits `cases.jsonl`, and only as these steps say.
+
+Bad and ambiguous keys show up immediately. That is not improve. A
+checkpoint that mixes model edits and silent key rewrites is useless for
 rollback. Keep hold and repair here, outside the five steps.
 
-## A key nobody has derived yet is not a bad golden
+## A golden nobody has derived yet is not a bad golden
 
 Keep the two apart. `provisional` means nobody has re-derived the value; it is
 the state every imported key starts in and the fix is mechanical --
@@ -22,22 +29,22 @@ the state every imported key starts in and the fix is mechanical --
 derivation agrees. That is not this door.
 
 `invalid` and `ambiguous` ARE this door. No re-derivation can settle them,
-because the problem is the key or the question rather than the arithmetic, and
+because the problem is the golden or the question rather than the arithmetic, and
 promotion deliberately refuses both. So does a `suspect` or `verified_wrong`
 status the judge assigns. Those wait here for a person.
 
 ## Repair a bad golden
 
 This is **your** job as conductor, after `eval-diagnose` writes
-`BAD-REFERENCE`. It is not the answerer's job, and it is not a reason to
+`BAD-GOLDEN`. It is not the answerer's job, and it is not a reason to
 change the model.
 
 Diagnosis is not the only way one arrives. The judge also reports a
-`gold_status` on every score (`skill:eval-judge`), and a
+`judge_doubt` on every score (`skill:eval-judge`), and a
 `suspect` or `verified_wrong` comes through this same door -- earlier, because it
-lands during scoring rather than after. Treat it as a `BAD-REFERENCE` with the
-judge's `gold_note` as its evidence. Adjudicate it **before** improve runs: a
-doubted key sends a modelling agent to fix a model that is already right, which
+lands during scoring rather than after. Treat it as a `BAD-GOLDEN` with the
+judge's `judge_doubt_note` as its evidence. Adjudicate it **before** improve runs: a
+doubted golden sends a modelling agent to fix a model that is already right, which
 is the most expensive wrong turn this loop can take.
 
 The judge scored against the golden as written even where it said `suspect`, so
@@ -48,23 +55,28 @@ Looking is a procedure, and doing it from the rubric's text is how an audit
 records the wrong cause for a change that was otherwise right: read the judge's
 full reason, the answer, every query in order, and then re-run the data against
 the pinned version and the source the attempt used.
-`reference/auditing-an-answer-key.md` has it, with the bar a relaxation has to
-clear. Read it before repairing more than one key, and before touching a set
+`reference/auditing-a-golden.md` has it, with the bar a relaxation has to
+clear. Read it before repairing more than one golden, and before touching a set
 you did not author.
 
 1. **Replay, yourself.** Take the stored `final_query` (or a query you can
    justify from the model) and run it with `execute_query`. Write the
-   rows to a gold artifact under `evals/<set>/` (never under the served
+   rows to a golden artifact under `evals/<set>/` (never under the served
    package tree). If you cannot produce a trusted key, follow **Hold an
-   ambiguous golden** (or mark the golden `invalid` if the question itself is
+   ambiguous key** (or mark the golden `invalid` if the question itself is
    unusable). Do not invent a number.
-2. **Patch the case** in `cases.jsonl`: new `golden` (status, kind, value or
-   path, `canonicalQuery`, `verifiedBy: replay`) and `goldenRevision`
-   incremented. Do not edit any old `score` event.
+2. **Store the new golden.** In an optimize workflow, `R repair --golden`
+   (`repair-agent.md`): it needs an independent derivation that agrees. With
+   no `R`, patch the case in `cases.jsonl`: new `golden` (kind, value or
+   path, `canonicalQuery`, `status: provisional`) and `goldenRevision`
+   incremented, then `verify_goldens.py --promote`, which marks it verified
+   only when a second derivation has been run and agrees (or `--attest`,
+   which records who vouched). A replay alone is one derivation, not two.
+   Do not edit any old `score` event.
 3. **Bump `datasetVersion`** in `set.json`, and commit the ledger change so
    the repair is attributable.
 4. **Close the issue as repaired, not as a model fix**: `issue_status: fixed`
-   with a note that the *golden* changed.
+   with a note that the *key* changed.
 5. **Open a new run** whose `run.json` records the new `datasetVersion`. It
    is not comparable to runs on the old version without saying so.
 6. **Re-score stored queries first**: `skill:eval-answer` without a new
@@ -117,7 +129,7 @@ rather than failed: neither moves a number.
 
 This needs `--model` pointing at the model tree, so pass it on every run.
 
-When one turns up it is `BAD-REFERENCE`, and it goes through this side door.
+When one turns up it is `BAD-GOLDEN`, and it goes through this side door.
 Never let it reach improve: the model is right, and an edit would be damage.
 
 ## A golden must match the state the model is in
@@ -133,7 +145,7 @@ how the case was authored:
 
 | the case says | verdicts over four samples |
 |---|---|
-| golden holds three counts, model defines no such concept | `match` / `no_match` / `match` / `near_match` |
+| key holds three counts, model defines no such concept | `match` / `no_match` / `match` / `near_match` |
 | `golden.kind: unanswerable`, pass is a refusal that names what is missing | `match` x4 |
 
 The judge is not being unreliable in the first row. It is being asked a question
@@ -149,8 +161,8 @@ So a coverage case has two states and needs a golden for each:
 2. **After improve adds it.** Replace the golden with the real value. In an
    optimize workflow, `R repair` does it and numbers the new
    `goldenRevision` from the revisions storage already holds: do not choose
-   the number. Without `R`, patch the case as in "Repair a bad golden" and
-   increment `goldenRevision` yourself. Either way, bumping `datasetVersion`
+   the number. Without `R` (a set kept only as files), patch the case as in
+   "Repair a bad golden" and increment `goldenRevision` yourself. Either way, bumping `datasetVersion`
    is still yours. A refusal is now a failure, and the run measures whether
    the new entity is discoverable.
 
@@ -161,22 +173,24 @@ tried against exactly this case and none of them did.
 **This is the mirror of "A model fix can invalidate a golden".** That section
 warns that adding a definition can move a golden nobody was working on. This one
 warns of the same seam from the other side: a golden written for a model that
-does not exist yet is invalid until the model catches up. Both are golden side
+does not exist yet is invalid until the model catches up. Both are key side
 door work, and neither is improve.
 
-## Hold an ambiguous golden
+## Hold an ambiguous key
 
 Use this when the current key is unusable as a score *and* you cannot justify
 exactly one replacement (two honest replays disagree; a window or tie is
 unspecified; later samples might confirm a convention).
 
-1. **Do not invent a key.** Leave the old artifact on the case for
+1. **Do not invent a golden.** Leave the old artifact on the case for
    provenance.
-2. **Patch the case**: `golden.status: ambiguous` with a `reason` naming the
-   defect and the competing replacements (not a new number), and increment
-   `goldenRevision`. In an optimize workflow, hold it with `R repair --qid
-   <qid> --hold --reason "..."` instead: `R` numbers the new revision from
-   the revisions storage already holds, so do not choose it.
+2. **Hold it.** In an optimize workflow, `R repair --qid <qid> --hold
+   --reason "..."`: `R` numbers the new revision from the revisions storage
+   already holds, so do not choose it. With no `R` (a set kept only as
+   files), patch the case: `golden.status: ambiguous` with a `reason` naming
+   the defect and the competing replacements (not a new number), and
+   increment `goldenRevision`. Never reword the question to settle it: an
+   ambiguous question stays as asked (`repair-agent.md`, step 3).
 3. **Do not score** this case until a later sample confirms a convention or a
    human picks a replacement. Its attempts get `verdict: null,
    reason: golden_ambiguous`.

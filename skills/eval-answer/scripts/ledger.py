@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterable
 
 # --- field specs -------------------------------------------------------------
 #
-# required: the key must be PRESENT (None is a legal value where the schema
+# required: the golden must be PRESENT (None is a legal value where the schema
 # says "null when unknown" -- absence and null are different claims).
 # optional: may be present. Anything else is a write error.
 
@@ -47,19 +47,16 @@ _CASE = {"qid", "sample", "phase"}
 def is_contaminated(event: dict) -> bool:
     """Whether an `attempt` or `score` event is contaminated.
 
-    The contract is `bool or "unknown"`, but runs written before 2026-09-03
-    carry the STRINGS "true"/"false". Both are read here so one definition
-    serves every consumer, because the naive read of a bool field is its
-    truthiness and `bool("false")` is True -- which reports every clean attempt
-    as contaminated, and since contamination nulls the verdict, voids the run.
-
-    "unknown" (no host log, so contamination could not be determined) is not
-    clean: it is treated as contaminated, the same as a positive.
+    The contract is `bool or "unknown"` (eval-loop's convert_record.py turns
+    an old run's "true"/"false" strings into bools). "unknown" (no host log,
+    so contamination could not be determined) is not clean: it is treated as
+    contaminated, the same as a positive.
     """
     v = event.get("contaminated")
-    if isinstance(v, str):
-        return v != "false"
-    return bool(v)
+    if v not in (True, False, None, "unknown"):
+        raise ValueError(f"Invalid contaminated on {event.get('kind')} {event.get('qid')!r}: expected a bool or "
+                         f"\"unknown\", got {v!r}. Fix: convert the run with eval-loop's convert_record.py.")
+    return v in (True, "unknown")
 
 
 EVENTS: dict[str, dict[str, set[str]]] = {
@@ -75,6 +72,10 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "cache_write_tokens", "skills_invoked",
                      "cost_usd", "num_turns", "wall_seconds", "run_error",
                      "recovered_from",
+                     # The earlier turns of a follow-up (1-based) that hit the
+                     # turn cap. They are never judged, but the judged turn
+                     # resumed a session one of them left unfinished.
+                     "prior_truncated",
                      # False when the SOURCE of this attempt could not carry
                      # the agent's prose at all -- a transcript rebuilt from a
                      # host's request logs, where only the tool calls were
@@ -148,7 +149,7 @@ EVENTS: dict[str, dict[str, set[str]]] = {
         # judge's own agreement rate stays measurable.
         "optional": {"judge_version", "rubric_sha", "golden_revision",
                      "artifactPath", "confidence", "column_pairing",
-                     "contaminated", "gold_status", "gold_note",
+                     "contaminated", "judge_doubt", "judge_doubt_note",
                      "must_not_use_hits", "judge_verdict",
                      # What this case's judge call cost. Collected per case and
                      # discarded on the write path until now, so the run could
@@ -167,7 +168,12 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # Who scored it (`llm` or `code`), every judge vote in
                      # order, whether they agreed, and why the judge was asked
                      # again (`low_confidence` or `verdict_changed`).
-                     "scorer", "judge_votes", "judge_agree", "rejudge_reason"},
+                     "scorer", "judge_votes", "judge_agree", "rejudge_reason",
+                     # The golden's own status as the set states it, apart from
+                     # the judge's word about the golden (`judge_doubt`); and a
+                     # `judge_doubt` word outside the judge's four, dropped
+                     # from `judge_doubt` and kept here so it is reported.
+                     "golden_status", "judge_doubt_unknown"},
     },
     "retrieval_score": {
         "required": {"intentId", "term"},
@@ -188,11 +194,17 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "owner", "diagnosis"},
         "optional": {"contributing_codes", "severity", "confidence",
                      "sufficiency", "traceIds", "evidence", "diagnosedBy",
-                     "clusteredBy", "at"},
+                     "clusteredBy", "subject", "at"},
     },
     "issue_status": {
         "required": {"issue_id", "status"},
         "optional": {"at"},
+    },
+    # One per diagnosis pass of a run, in its findings.jsonl: the model that
+    # diagnosed it, the skills it held, and what the pass cost.
+    "diagnoser": {
+        "required": {"model"},
+        "optional": {"manifest", "cost_usd", "at"},
     },
     "candidate": {
         "required": {"issue_ids", "files", "diffSummary", "probes", "edit"},
@@ -238,7 +250,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # The eval.toml the servers and names were read from, and what
                 # it said, so a run shows where its settings came from.
                 "evalConfig",
-                "serverVersion", "diagnoserModel", "improverModel",
+                "serverVersion", "improverModel",
                 # The cases judging failed on (a judge error or an unreadable
                 # reply): no verdict, counted with the voided cases.
                 "judgeErrors",
@@ -261,14 +273,20 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # before this, and is not the same field: it was never
                 # populated by this harness.
                 "maxTurns", "answererTimeout",
-                # The questions left out because their key cannot be scored.
+                # The questions left out because their golden cannot be scored.
                 "skippedUnscorable",
                 # How many attempts never reached a verdict for a reason that
                 # is the HARNESS's, not the model's. Both leave the denominator
                 # and both suppress the pass rate (`incomplete` below).
                 "truncated", "contaminated",
+                # Answers whose environment failed under them (an error, or
+                # the server not there): void like the two above, never
+                # called contaminated (eval-loop's boxes/measure_rules.py).
+                "failed",
+                # An answer run's cost cap and how many answered at once.
+                "maxCostUsd", "parallel",
                 # The cases answered a second time because the first attempt
-                # was truncated or contaminated (`run --recover`). A run that
+                # was truncated, contaminated or failed (`run --recover`). A run that
                 # still lists a case above after that is `complete` with the
                 # case left out of its rate, when at most half are voided.
                 "recovered",
@@ -276,10 +294,6 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # consecutive attempts errored or found the server dead) or
                 # `max_cost` (answerers reached --max-cost-usd).
                 "abortReason",
-                # What diagnosing this run cost: every per-case agent and the
-                # clustering call. Written by diagnose.py, so a run's whole
-                # model spend can be read off its run.json.
-                "diagnoseCostUsd",
                 # Where this run's attempts CAME FROM. `spawned` is an
                 # answerer this harness ran; `logs` is a transcript rebuilt
                 # from a host's request logs for a session that ran elsewhere.
@@ -311,7 +325,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # is the ORIGINAL judging spend rather than this run's zero.
                 "judgeCostCopiedFrom",
                 "skillsRoot", "harnessVersion",
-                "judgeSkills", "diagnoserManifest",
+                "judgeSkills",
                 "improverManifest", "doubtedGoldens",
                 "packageSha", "servedRevision", "datasetSha",
                 # A latency replay's workload file, hashed: what it timed.
@@ -345,7 +359,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
 
 def dataset_sha(set_dir: pathlib.Path) -> str | None:
     """Content hash of the set: `cases.jsonl` plus `set.json`, with the sealed
-    held-out keys read back in (`cases_bytes`).
+    held-out goldens read back in (`cases_bytes`).
 
     Separate from the model's sha ON PURPOSE. A golden repair is not a model
     change, and one pin covering both would make every answer-key fix read as an
@@ -370,19 +384,7 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-# `acceptance_check` was called `gate` until 2026-09-03. Run directories written
-# before the rename still validate: the old kind is read as the new one, and
-# nothing rewrites them. Only the name changed -- "gate" meant a CI gate, a
-# feature gate and this, and the word carried none of what the step does.
-LEGACY_KINDS = {"gate": "acceptance_check"}
-
-
-def canonical_kind(kind: str) -> str:
-    return LEGACY_KINDS.get(kind, kind)
-
-
 def _check(kind: str, fields: dict[str, Any]) -> list[str]:
-    kind = canonical_kind(kind)
     spec = EVENTS.get(kind)
     if spec is None:
         return [f"unknown event kind {kind!r}"]
@@ -395,19 +397,12 @@ def _check(kind: str, fields: dict[str, Any]) -> list[str]:
         problems.append(f"issue_status: bad status {fields.get('status')!r}")
     if kind == "score" and fields.get("verdict") not in VERDICTS:
         problems.append(f"score: bad verdict {fields.get('verdict')!r}")
-    # `contaminated` is `bool or "unknown"`. run_baseline wrote the STRINGS
-    # "true"/"false" until 2026-09-03, and only diagnose.py's `== "true"`
-    # happened to compensate. Any consumer reading the documented type the
-    # obvious way gets `bool("false") is True`, marks every clean attempt
-    # contaminated, and since contamination nulls the verdict, voids the run.
-    # Rejected on write, where the drift starts; grandfathered to a warning on
-    # read, because the ledger is append-only (see validate_run).
+    # `contaminated` is `bool or "unknown"`: a string "false" read as a bool
+    # is True, which voids a clean answer.
     if "contaminated" in fields:
         v = fields["contaminated"]
         if not isinstance(v, bool) and v != "unknown":
-            legacy = "legacy shape, " if isinstance(v, str) else ""
-            problems.append(f'{kind}: {legacy}contaminated={v!r}; '
-                            f'expected bool or "unknown"')
+            problems.append(f'{kind}: contaminated={v!r}; expected bool or "unknown"')
     return problems
 
 
@@ -436,19 +431,19 @@ def read_jsonl(p: pathlib.Path) -> list[dict[str, Any]]:
     return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
 
 
-# --- the sealed held-out keys -------------------------------------------------
+# --- the sealed held-out goldens -------------------------------------------------
 #
 # A set's working copy (`cases.jsonl`, `gold/`) holds every question, and the
-# keys of its dev questions only. The keys of the holdout and test questions
+# keys of its dev questions only. The goldens of the holdout and test questions
 # are kept in `<set>/held-out/`: its `cases.jsonl` holds each question's key
 # fields and nothing else, and its `gold/` the derivation records. The
 # conductor may read the working copy and never the sealed folder
-# (eval-loop's concepts.md, "Who reads which key"). Every script that scores or
-# checks a key reads the set through `read_cases` and `gold_record`, which put
-# the sealed keys back.
+# (eval-loop's concepts.md, "Who reads which golden"). Every script that scores or
+# checks a golden reads the set through `read_cases` and `gold_record`, which put
+# the sealed goldens back.
 #
-# A working line that carries a key wins over the seal: a writer that read the
-# set through `read_cases` and wrote it back whole puts held-out keys in the
+# A working line that carries a golden wins over the seal: a writer that read the
+# set through `read_cases` and wrote it back whole puts held-out goldens in the
 # working file again, and `seal_set` moves them out the next time it runs.
 
 SEALED = "held-out"
@@ -477,7 +472,7 @@ def unseal(case: dict[str, Any], sealed: dict[str, dict[str, Any]]) -> dict[str,
 
 
 def read_cases(set_dir: pathlib.Path) -> list[dict[str, Any]]:
-    """The set's cases with every key in place, the sealed ones included. For
+    """The set's cases with every golden in place, the sealed ones included. For
     scripts only: what a script prints about a held-out case is a status."""
     f = set_dir / "cases.jsonl"
     if not f.is_file():
@@ -542,8 +537,8 @@ def unsealed_line(line: str, c: dict[str, Any], sealed: dict[str, dict[str, Any]
 
 def cases_bytes(set_dir: pathlib.Path) -> bytes:
     """The bytes `dataset_sha` hashes for `cases.jsonl`: the file as it reads
-    with every sealed key back in place. Sealing does not change a set's
-    version, whatever the layout of its lines, and a held-out key repair
+    with every sealed golden back in place. Sealing does not change a set's
+    version, whatever the layout of its lines, and a held-out golden repair
     does. A set sealed before the sealed record kept each original line
     hashes as it did then."""
     f = set_dir / "cases.jsonl"
@@ -563,13 +558,13 @@ def cases_bytes(set_dir: pathlib.Path) -> bytes:
 
 
 def seal_set(set_dir: pathlib.Path) -> int:
-    """Move the keys of the holdout and test questions out of the working
+    """Move the goldens of the holdout and test questions out of the working
     copy into `<set>/held-out/`. Idempotent; a line it does not change keeps
-    its bytes. Returns how many keys and records it moved; prints nothing.
+    its bytes. Returns how many goldens and records it moved; prints nothing.
 
-    A question whose split moved from held out to dev gets its key back: the
-    sealed key returns to its working line, and its derivation record and
-    rows file return to `gold/` and their path. A sealed key a working line
+    A question whose split moved from held out to dev gets its golden back: the
+    sealed golden returns to its working line, and its derivation record and
+    rows file return to `gold/` and their path. A sealed golden a working line
     still points to is never dropped."""
     work = set_dir / "cases.jsonl"
     if not work.is_file():
@@ -593,7 +588,7 @@ def seal_set(set_dir: pathlib.Path) -> int:
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     src.replace(dst)
             else:
-                # Nothing to put back: keep the line, and any sealed key it
+                # Nothing to put back: keep the line, and any sealed golden it
                 # names, as they are.
                 lines.append(line)
                 if qid in old:
@@ -626,7 +621,7 @@ def seal_set(set_dir: pathlib.Path) -> int:
                 lines.append(line)
                 continue
         else:
-            lines.append(line)  # a held-out question with no key: nothing to seal
+            lines.append(line)  # a held-out question with no golden: nothing to seal
             continue
         rest = {k: v for k, v in c.items() if k not in KEY_FIELDS and k != "keySealed"}
         new = json.dumps({**rest, "keySealed": True}, ensure_ascii=False) + "\n"
@@ -688,10 +683,54 @@ def replace_events(path: pathlib.Path,
     write_events(path, list(fresh) + list(new))
 
 
+# --- findings -------------------------------------------------------------------
+#
+# What Diagnose wrote about a run lives in the run's own findings.jsonl: its
+# `issue` and `issue_status` events and one `diagnoser` event per pass.
+# events.jsonl holds only what Measure and Score wrote, and run.json nothing
+# Diagnose wrote. Every writer and reader of findings goes through these.
+
+FINDINGS = "findings.jsonl"
+FINDING_KINDS = ("issue", "issue_status", "diagnoser")
+
+
+def findings_path(run_dir: pathlib.Path) -> pathlib.Path:
+    return pathlib.Path(run_dir) / FINDINGS
+
+
+def _findings_only(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    wrong = sorted({str(e.get("kind")) for e in events} - set(FINDING_KINDS))
+    if wrong:
+        raise ValueError(f"findings.jsonl holds only {', '.join(FINDING_KINDS)} events, "
+                         f"not {', '.join(wrong)}")
+    return events
+
+
+def read_findings(run_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """A run's findings, in the order written; empty when it has none."""
+    p = findings_path(run_dir)
+    return read_jsonl(p) if p.is_file() else []
+
+
+def append_findings(run_dir: pathlib.Path, events: Iterable[dict[str, Any]]) -> None:
+    append_events(findings_path(run_dir), _findings_only(list(events)))
+
+
+def replace_findings(run_dir: pathlib.Path, keep: Callable[[dict[str, Any]], bool],
+                     new: Iterable[dict[str, Any]]) -> None:
+    """A diagnosis pass replacing its own earlier findings (replace_events)."""
+    replace_events(findings_path(run_dir), keep, _findings_only(list(new)))
+
+
+def diagnoser(run_dir: pathlib.Path) -> dict[str, Any]:
+    """The run's latest `diagnoser` event, or {} when nobody diagnosed it."""
+    got = [e for e in read_findings(run_dir) if e.get("kind") == "diagnoser"]
+    return got[-1] if got else {}
+
+
 def update_run(run_dir: pathlib.Path, **pins: Any) -> dict[str, Any]:
-    """Merge pins into run.json -- the one mutable file. Later stages record
-    their own model here (diagnoserModel, improverModel) so the run names
-    every LLM that touched it."""
+    """Merge pins into run.json -- the one mutable file. Measure and Score
+    write it; Diagnose never does (its model and cost go in findings.jsonl)."""
     unknown = sorted(pins.keys() - RUN_REQUIRED - RUN_OPTIONAL)
     if unknown:
         raise ValueError(f"run.json unknown fields {unknown}")
@@ -791,12 +830,9 @@ def validate_run(run_dir: pathlib.Path) -> tuple[list[str], list[str]]:
             continue
         kind = e.get("kind")
         for p in _check(kind, {k: v for k, v in e.items() if k != "kind"}):
-            # Unknown fields and legacy shapes on EXISTING files are warnings:
-            # old runs carry fields that predate the spec, and grandfathering
-            # them beats rewriting an append-only ledger. Missing required
-            # stays an error.
-            (warnings if ("unknown field" in p or "legacy shape" in p)
-             else errors).append(
+            # An unknown field on an existing file is a warning; a missing
+            # required field or a wrong value is an error.
+            (warnings if "unknown field" in p else errors).append(
                 f"events.jsonl:{n}: {p}")
         # The under-report floor from skill:eval-answer's contamination
         # checklist: the answerer cannot have made more MCP calls than the host
@@ -826,6 +862,22 @@ def validate_run(run_dir: pathlib.Path) -> tuple[list[str], list[str]]:
                 errors.append(f"events.jsonl:{n}: second score for {key} -- "
                               f"every attempt gets exactly one")
             seen_scores.add(key)
+        if kind in FINDING_KINDS:
+            errors.append(f"events.jsonl:{n}: a {kind} event belongs in {FINDINGS} "
+                          f"(eval-loop's convert_record.py moves it)")
+    fp = findings_path(run_dir)
+    for n, line in enumerate(fp.read_text().splitlines() if fp.is_file() else [], 1):
+        if not line.strip():
+            continue
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            errors.append(f"{FINDINGS}:{n}: unparseable line")
+            continue
+        if e.get("kind") not in FINDING_KINDS:
+            errors.append(f"{FINDINGS}:{n}: a {e.get('kind')} event does not belong here")
+            continue
+        errors += [f"{FINDINGS}:{n}: {p}" for p in _check(e["kind"], {k: v for k, v in e.items() if k != "kind"})]
     return errors, warnings
 
 

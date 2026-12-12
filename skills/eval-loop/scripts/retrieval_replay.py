@@ -54,7 +54,6 @@ import hashlib
 import json
 import pathlib
 import sys
-import time
 import urllib.error
 from typing import Any
 
@@ -69,12 +68,15 @@ import rules  # noqa: E402
 import slices  # noqa: E402
 import run_baseline as rb  # noqa: E402
 from import_cases import search_target_findings  # noqa: E402
-from mcp_payload import (doc_tokens, entity_hits, entity_ids,  # noqa: E402
-                         search_targets, search_terms, target_shapes)
+# The request, the call and its event are the Measure box's (boxes/measure_search.py),
+# lifted from here; the names stay importable from this module.
+from boxes.measure_search import PHASE, ask, call_event, cards_of, request_for  # noqa: E402,F401
 from score_retrieval import groups, score_case  # noqa: E402
+# Ready and not stale, which questions go in, and the pins are Pin's; the
+# timeout, the void share and whether the check finished are Measure's.
+from boxes import measure_rules, pin_rules  # noqa: E402
 import target_outcomes  # noqa: E402
 
-PHASE = "replay"
 LABEL_KEYS = ("required", "requiredAnyOf", "acceptable")
 
 
@@ -182,67 +184,7 @@ def labels_of(case: dict[str, Any]) -> dict[str, Any]:
     return {"required": required, "requiredAnyOf": any_of, "acceptable": acceptable}
 
 
-def request_for(case: dict[str, Any], scope: dict[str, str]) -> dict[str, Any]:
-    """The get_context arguments for one case. The question goes along as
-    `user_prompt`, which the server records and does not match on."""
-    sent = []
-    for t in case["searchTargets"]:
-        target = {"target_type": t["target_type"]}
-        if t.get("search_text"):
-            target["search_text"] = t["search_text"]
-        sent.append(target)
-    # A case's own scope replaces the set's: a set built from real requests
-    # spans packages, model files and pinned sources.
-    args: dict[str, Any] = {"search_targets": sent}
-    # `"scopes": []` on a case is a call that names no scope at all: the host
-    # searches everything the caller can read. It is sent with no `scopes` field.
-    if case.get("scopes") != []:
-        args["scopes"] = list(case.get("scopes") or [case.get("scope") or scope])
-    if isinstance(case.get("question"), str) and case["question"].strip():
-        args["user_prompt"] = case["question"]
-    # Values a host needs to read a source's rows: a model that scopes its data
-    # by a given returns no stored values without it.
-    for key in ("givens", "filter_params"):
-        if case.get(key):
-            args[key] = case[key]
-    return args
-
-
 # --------------------------------------------------------------------------- scoring
-
-def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None) -> dict[str, Any]:
-    """The `tool_call` ledger event for one replayed request, shaped as an answer run writes it."""
-    ranked = None
-    if error is None:
-        ids = entity_ids(payload or {})
-        ranked = {"entityIds": ids, "hits": entity_hits(payload or {}), "resultCount": len(ids),
-                  "docTokens": doc_tokens(payload or {}), "cards": cards_of(payload or {})}
-    mode = payload.get("retrieval") if isinstance(payload, dict) else None
-    warnings = payload.get("warnings") if isinstance(payload, dict) else None
-    extra: dict[str, Any] = {}
-    if isinstance(warnings, list):
-        extra["warnings"] = [str(w) for w in warnings]
-    if args.get("givens"):
-        extra["givens"] = args["givens"]
-    if isinstance(payload, dict) and isinstance(payload.get("returned"), int) and isinstance(payload.get("total_available"), int):
-        extra["paging"] = {"returned": payload["returned"], "total_available": payload["total_available"]}
-    return ledger.event("tool_call", qid=qid, sample=None, phase=PHASE, tool="get_context",
-                        targets=search_terms(args), target_shapes=target_shapes(args),
-                        search_targets=search_targets(args),
-                        scopes=args.get("scopes") or [], retrieval_mode=mode, rankedSummary=ranked,
-                        error=error, **extra)
-
-
-def cards_of(payload: Any) -> list[list[Any]]:
-    """Each source card of the response as [source, package, model path], in order. Kept because the entity
-    ids are deduplicated: the same source returned on two cards shows only here."""
-    out = []
-    for node in (payload.get("sources") if isinstance(payload, dict) else None) or []:
-        rid = ((node.get("source_info") or {}).get("resource_id") or {}) if isinstance(node, dict) else {}
-        if rid.get("source"):
-            out.append([rid["source"], rid.get("package"), rid.get("model_path")])
-    return out
-
 
 def response_checks(event: dict[str, Any], targets: list[dict[str, Any]]) -> dict[str, Any]:
     """Promises that hold for every response, whatever the labels say. Each
@@ -290,14 +232,6 @@ def response_checks(event: dict[str, Any], targets: list[dict[str, Any]]) -> dic
     return out
 
 
-def recall_exact(labels: dict[str, Any], route: dict[str, str]) -> float | None:
-    """Share of needs with a member returned under its exact id; None when the case names no need."""
-    needs = groups(labels)
-    if not needs:
-        return None
-    return sum(1 for g in needs if any(route.get(e) == "exact" for e in g)) / len(needs)
-
-
 def score(case: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
     """One case's row. An errored request has no score: it is counted, never averaged."""
     qid = case["qid"]
@@ -311,9 +245,11 @@ def score(case: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
     keep = ("recall", "precision", "n_required", "n_returned", "delivery", "missing", "noise")
     out = {**base, "error": None, **{k: row[k] for k in keep}}
     out["scope"] = case.get("scopes") or case.get("scope")
-    out["recall_exact"] = None if row["recall"] is None else recall_exact(labels, row["delivery"])
+    # The headline: exact recall, by Score's one rule (score_retrieval.score_case
+    # reads score_rules.delivered); the credited `recall` is beside it.
+    out["recall_exact"] = row["recall_exact"]
     out["returned"] = event["rankedSummary"]["entityIds"]
-    # Per target: what each search returned against that target's own key.
+    # Per target: what each search returned against that target's own golden.
     # Every target is sent as written, so each one is asked; a target with no
     # key of its own has no recall here and still counts in the case's labels.
     out["targets"] = target_outcomes.outcomes(case, event)
@@ -352,6 +288,7 @@ def pooled(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "recall": mean([r["recall"] for r in scored]),
         "precision": mean([r["precision"] for r in scored]),
         "complete": sum(1 for r in scored if r["recall_exact"] == 1.0),
+        "target_recall_exact": mean([t.get("recall_exact") for r in scored for t in r.get("targets") or []]),
         "target_recall": mean([t["recall"] for r in scored for t in r.get("targets") or []]),
         "empty_responses": sum(1 for r in scored if r["n_returned"] == 0),
         "mean_returned": mean([r["n_returned"] for r in scored]),
@@ -498,7 +435,8 @@ def print_report(rows: list[dict[str, Any]], s: dict[str, Any], mode: str) -> No
           f"precision {fmt(s['precision'])}   complete {s['complete']}/{s['scored']}   "
           f"returned/case {fmt(s['mean_returned'])}   empty {s['empty_responses']}")
     def target_line(pt: dict[str, Any]) -> str:
-        return (f"recall {fmt(pt['recall'])} of {pt['required_answers']} required answers "
+        return (f"recall {fmt(pt.get('recall_exact'))} exact, {fmt(pt['recall'])} credited, "
+                f"of {pt['required_answers']} required answers "
                 f"(anywhere in the response {fmt(pt['recall_anywhere'])})   "
                 f"precision {fmt(pt['precision'])} of {pt['returned']} returned   "
                 f"best pick {fmt(pt['best_pick'])} of {pt['best_pick_targets']}   "
@@ -580,8 +518,11 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         picked = slices.narrow(a, a.set_dir, ledger.read_cases(a.set_dir),
                                joined=False)
     cases, skipped = read_cases(a.set_dir, a.only)
-    if a.limit:
+    # `is not None`, as in an answer run: 0 means no case, never every case.
+    if a.limit is not None:
         cases = cases[: a.limit]
+        if not cases:
+            raise SystemExit(f"no cases selected (--limit {a.limit})")
     if not cases:
         raise SystemExit(f"{a.set_dir / 'cases.jsonl'}: no case carries searchTargets, so there is "
                          "nothing to replay. Add searchTargets (reference/retrieval-replay.md).")
@@ -609,42 +550,46 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         raise SystemExit(f"--case-scopes: {len(unscoped)} case(s) carry no scope, first {unscoped[0]}.")
     started = ledger.now()
 
+    # Pin's one readiness check (pin_rules.ready): a stale model is refused
+    # where the server has a status route to ask, and search must answer the
+    # way it will for the whole check.
+    model = pin_rules.model_state(a.publisher, a.environment, a.package) \
+        if a.target != "platform" and getattr(a, "publisher", None) else None
+    ok, said, _ = pin_rules.ready(None, model=model, where=(a.publisher, a.environment, a.package))
+    if not ok:
+        raise SystemExit(said)
     if a.get_context_url:
         # No readiness call exists on a bare REST endpoint; an unready index
         # shows as errors or as `retrieval: indexing` on the first cases.
         gate = "not checked (--get-context-url)"
     else:
-        try:
-            ready, gate = rb.wait_retrieval_ready(a, stall_window=a.ready_stall, pause=a.ready_pause)
-        except rb.AuthRequired as e:
-            raise SystemExit(f"{e}: the MCP server wants credentials. Fix: pass them with "
-                             "--mcp-header 'Authorization: Bearer <token>'.")
+        # The probe names a package. Under --case-scopes no flag does, so it
+        # asks with the first case's own scope.
+        probe_ns = a
+        if not (a.environment and a.package):
+            first = cases[0].get("scope") or next(iter(cases[0].get("scopes") or []), {})
+            probe_ns = argparse.Namespace(**{**vars(a), "environment": first.get("environment"),
+                                             "package": first.get("package")})
+        ready, gate, _ = pin_rules.ready(lambda: rb.retrieval_probe(probe_ns), stall_window=a.ready_stall,
+                                         pause=a.ready_pause)
         if not ready:
-            raise SystemExit(f"retrieval is not ready: {gate}")
+            raise SystemExit(f"retrieval is not ready: {gate}"
+                             + (". Fix: pass credentials with --mcp-header 'Authorization: Bearer <token>'."
+                                if "sign-in" in gate else ""))
     print(f"retrieval gate: {gate}", flush=True)
+
+    def send(args: dict[str, Any]) -> Any:
+        if a.get_context_url:
+            return rest_call(a.get_context_url, args, a.timeout, a.mcp_headers)
+        return rb.mcp_call(a.mcp_url, "get_context", args, timeout=a.timeout, headers=a.mcp_headers)
 
     events, rows = [], []
     for i, case in enumerate(cases, 1):
         args = request_for(case, scope)
-        payload, error = None, None
-        t0 = time.time()
-        try:
-            if a.get_context_url:
-                payload = rest_call(a.get_context_url, args, a.timeout, a.mcp_headers)
-            else:
-                payload = rb.mcp_call(a.mcp_url, "get_context", args, timeout=a.timeout,
-                                      headers=a.mcp_headers)
-            state = payload.get("retrieval") if isinstance(payload, dict) else None
-            if state in ("indexing", "error"):
-                # No ranking happened, so there is nothing to score; a zero here would read as a miss.
-                error = f"retrieval {state} mid-run ({payload.get('retrieval_reason') or 'no reason given'})"
-        except (OSError, ValueError, urllib.error.URLError) as e:
-            error = f"{type(e).__name__}: {str(e)[:300]}"
-        latency = round(time.time() - t0, 3)
+        payload, error, latency = ask(args, send)
         ev = call_event(case["qid"], args, payload, error)
         events.append(ev)
         row = score(case, ev)
-        # Timed around the request alone, so it is the server's latency as a caller sees it.
         row["latency_s"] = latency
         rows.append(row)
         if i % 10 == 0 or i == len(cases):
@@ -653,14 +598,20 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     moved = rb.version_moved(a, version)
     mode, calls = rb.retrieval_summary([{"calls": events}])
     summary = summarize(rows, skipped)
-    # A replay in which every request errored measured nothing (query_replay's
-    # rule). Marked complete, it could become the record the next replay
-    # compares with.
-    aborted = bool(rows) and summary["errors"] == summary["cases"]
+    # Measure's one rule (measure_rules.run_status): a check in which too many
+    # requests errored measured the harness, not search. Marked complete, it
+    # could become the record the next check compares with.
+    status = measure_rules.run_status(stopped=False, moved=moved, items=summary["cases"],
+                                      void=summary["errors"])
+    served = (pin_rules.served_pins(a.publisher, a.environment, a.package,
+                                    rb.served_model_path(a.publisher, a.environment, a.package, a.model_path)
+                                    if a.model_path else None)
+              if a.target != "platform" and getattr(a, "publisher", None) else
+              pin_rules.served_pins(None, None, None))
     pins: dict[str, Any] = {
         "runId": a.out.name, "label": a.label, "target": a.target, "answererModel": None,
         "phase": PHASE, "mode": "retrieval", "started": started,
-        "status": "aborted" if aborted else "incomplete" if moved else "complete",
+        "status": status, **served,
         "packageVersion": version, "targetVersion": a.target_version,
         "setName": a.set_meta.get("name") or cfg.set_name,
         "datasetVersion": a.set_meta.get("datasetVersion"),
@@ -679,7 +630,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         pins["setVersion"] = a.set_version
     if a.set_manifest:
         pins["setManifestSha256"] = file_sha256(a.set_manifest)
-    (a.out / "run.json").write_text(json.dumps(ledger.run_config(**pins), indent=1) + "\n")
+    pin_rules.write_pins(a.out, pins)
     ledger.write_events(a.out / "events.jsonl", events)
     ledger.write_events(a.out / "results.jsonl", rows)
     summary["run"] = {k: pins.get(k) for k in ("label", "setName", "datasetVersion", "datasetSha",
@@ -692,9 +643,11 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         print(f"\n! latest moved from {version['id']} to {moved} during this replay, so its "
               "results mix two package versions. Re-run with nothing publishing.")
         return 1
-    if aborted:
-        print("! every request errored, so nothing was measured. The run is marked aborted: it is "
-              "not a record and is not shared. Fix the first error above and replay again.")
+    if status != "complete":
+        print(f"! {summary['errors']} of {summary['cases']} requests errored, more than "
+              f"{measure_rules.VOID_SHARE_LIMIT:.0%} of them, so search was not measured. The run is "
+              f"marked {status}: it is not a record and is not shared. Fix the first error above and "
+              f"replay again.")
         return 1
     if mode in ("mixed", "unavailable"):
         print(f"WARNING: retrieval was {mode} during this run ({calls}); its means mix "
@@ -735,11 +688,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="that version's manifest file; its sha256 is recorded in run.json")
     ap.add_argument("--only", action="append", default=None, metavar="QID", help="replay only this case (repeatable)")
     slices.add_arguments(ap)
-    ap.add_argument("--limit", type=int, default=0, help="the first N cases only (smoke test)")
-    ap.add_argument("--timeout", type=int, default=120, help="seconds per get_context call")
-    ap.add_argument("--ready-stall", type=float, default=rb.STALL_WINDOW_SECONDS,
+    ap.add_argument("--limit", type=int, default=None,
+                    help="the first N cases only (smoke test); 0 selects none, as in an answer run")
+    ap.add_argument("--timeout", type=int, default=measure_rules.SEARCH_TIMEOUT_S,
+                    help="seconds per get_context call")
+    ap.add_argument("--ready-stall", type=float, default=pin_rules.STALL_WINDOW_S,
                     help="seconds the index may stop embedding before the gate gives up")
-    ap.add_argument("--ready-pause", type=float, default=10.0)
+    ap.add_argument("--ready-pause", type=float, default=pin_rules.PROBE_PAUSE_S)
     a = ap.parse_args(argv)
     a.mcp_headers = dict(parse_header(h) for h in a.mcp_header)
     try:

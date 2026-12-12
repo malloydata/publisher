@@ -52,6 +52,22 @@ class FixtureAttempt(unittest.TestCase):
 class SampleAnswers(unittest.TestCase):
     """--from-run picks judged answers only, the same ones every time."""
 
+    def test_a_vetoed_answer_is_not_sampled_and_the_first_raw_vote_is_compared(self):
+        import json
+        import shutil
+        import tempfile
+        run = pathlib.Path(tempfile.mkdtemp()) / "q-run-1"
+        run.mkdir()
+        ev = [{"kind": "attempt", "qid": q, "final_query": "run: s -> v", "answer_text": "a"} for q in ("a", "b")]
+        ev += [{"kind": "score", "qid": "a", "verdict": "no_match", "scorer": "veto", "must_not_use_hits": ["x"]},
+               {"kind": "score", "qid": "b", "verdict": "needs_human", "judge_votes": "match,near_match,no_match"}]
+        (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        try:
+            got = cj.sample_answers(run, 10)
+            self.assertEqual([(s["qid"], s["recorded"]) for s in got], [("b", "match")])
+        finally:
+            shutil.rmtree(run.parent, ignore_errors=True)
+
     def test_judged_answers_only_and_a_stable_choice(self):
         import json
         import shutil
@@ -72,7 +88,9 @@ class SampleAnswers(unittest.TestCase):
         (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         try:
             got = cj.sample_answers(run, 10)
-            self.assertEqual(sorted(s["qid"] for s in got), ["q0", "q1", "q5"])
+            # Every judged answer, the ones the judges were not sure of (q4)
+            # included; not a code-scored one (q2) or a voided one (q3).
+            self.assertEqual(sorted(s["qid"] for s in got), ["q0", "q1", "q4", "q5"])
             self.assertEqual([s["qid"] for s in got], [s["qid"] for s in cj.sample_answers(run, 10)])
             self.assertEqual(len(cj.sample_answers(run, 2)), 2)
             one = next(s for s in got if s["qid"] == "q1")
@@ -131,9 +149,43 @@ class JudgeSample(unittest.TestCase):
         self.assertEqual((rc, set(seen), r["judgeModel"]), (0, {"haiku"}, "haiku"))
         self.assertEqual((r["sampled"], r["unstable"], r["changed"], r["judgeErrors"]), (2, 0, 0, 1))
 
+    def test_outcomes_are_compared_not_words(self):
+        # One answer: match then near_match, a pass and a neither, so changed
+        # (the recorded vote was match) and mixed. The other: near_match then
+        # needs_human, both neither, so changed but not mixed.
+        _, r, _ = self.check(["match", "near_match", "near_match", "needs_human"])
+        self.assertEqual(sorted((x["got"][0], x["changed"], x["mixed"]) for x in r["rows"]),
+                         [("match", True, True), ("near_match", True, False)])
+        self.assertEqual(r["unstable"], 1)
+
     def test_a_judge_named_on_the_line_wins(self):
         _, r, seen = self.check(["match"] * 4, "--judge-model", "opus")
         self.assertEqual(set(seen), {"opus"})
+
+    def test_it_stops_at_its_cost_cap_and_names_what_it_did_not_judge(self):
+        import contextlib
+        import io
+        import json
+        from unittest import mock
+        out, said = self.root / "r.json", io.StringIO()
+        judge = lambda *a, **k: {"verdict": "match", "judge_cost_usd": 0.3}  # noqa: E731
+        with mock.patch.object(cj.rb, "run_judge", judge), \
+                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
+                          "--out", str(out), "--max-cost-usd", "0.5"])
+        r = json.loads(out.read_text())
+        (left,) = r["notJudged"]
+        self.assertEqual((rc, r["sampled"], r["costUsd"], r["maxCostUsd"], {left, r["rows"][0]["qid"]}),
+                         (1, 1, 0.6, 0.5, {"q0", "q1"}))
+        self.assertIn(f"stopped at the cost cap: the judge has cost $0.60, at or over --max-cost-usd 0.5, "
+                      f"so 1 answer(s) were not judged again: {left}. Fix: R judge-check --again with a larger "
+                      f"--max-cost-usd", said.getvalue())
+
+    def test_its_default_cap_is_measure_rules(self):
+        from boxes import measure_rules
+        self.assertEqual(cj.default_cap(4, 3), measure_rules.calls_cap(12))
+        self.assertEqual(measure_rules.calls_cap(12), 4.5)
 
     def test_nothing_judged_fails(self):
         rc, r, _ = self.check([None] * 4)

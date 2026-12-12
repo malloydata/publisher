@@ -3,7 +3,7 @@
   cd skills/eval-loop/scripts && python3 -m unittest optimize_test
 
 The whole improve-quality flow runs: R's verbs, the real keep rule
-(accept.py), the key audit and the lock. `record.call` is FakeEval (it writes
+(accept.py), the golden audit and the lock. `record.call` is FakeEval (it writes
 the run folders an eval run would), `record.run_agent` is a fake conductor
 and repair agent, and `record.serve_model` records which model is served.
 Every stop the paid runs hit (RUNLOG, 2026-12-10) is planted, and the run
@@ -32,8 +32,8 @@ GOLD = {"kind": "scalar", "status": "verified", "value": {"n": 1}, "canonicalQue
 
 class World(FakeEval):
     """FakeEval whose answers depend on the model served: the base fails q1;
-    the edit fixes q1 and fails q7, where the judge doubts the key. Under the
-    repaired key q7 passes. Run a of the baseline voids q4 once."""
+    the edit fixes q1 and fails q7, where the judge doubts the golden. Under the
+    repaired golden q7 passes. Run a of the baseline voids q4 once."""
 
     def __init__(self, work):
         super().__init__(work)
@@ -42,11 +42,19 @@ class World(FakeEval):
         self.void_once = {"q4"}
         self.attempt = {"cost_usd": 0.1}
         self.real_accept = True
+        # A planted stop: what the base and the edit answer instead of the
+        # default (base fails q1; the edit fixes it and fails q7, whose golden
+        # the judge doubts).
+        self.base_verdicts: dict[str, str] = {}
+        self.edit_verdicts: dict[str, str] | None = None
 
     def model(self):
         v = {q: "match" for q in QIDS}
         if self.serving == "baseline":
             v["q1"] = "no_match"
+            v.update(self.base_verdicts)
+        elif self.edit_verdicts is not None:
+            v.update(self.edit_verdicts)
         elif "q7" not in self.repaired:
             v["q7"] = "no_match"
         return v
@@ -78,7 +86,7 @@ class World(FakeEval):
             elif not (d / "run.json").is_file():
                 self.verdicts[label] = self.model()
                 self.run_meta[label] = {"modelSha": self.serving, "modelGitSha": self.serving}
-                if self.serving == "candidate" and "q7" not in self.repaired:
+                if self.serving == "candidate" and "q7" not in self.repaired and self.edit_verdicts is None:
                     self.doubted[label] = ["q7"]
                 if label.endswith("-1a") and self.void_once:
                     q = self.void_once.pop()
@@ -114,6 +122,13 @@ class OptimizeBase(record_test.Base):
         st.save()
         return True
 
+    def seal_a_holdout(self):
+        """One sealed holdout golden for the conductor to read: a set of working
+        questions only has no held-out golden (golden_audit.holds_held_out)."""
+        (self.set / "held-out").mkdir(exist_ok=True)
+        (self.set / "held-out" / "cases.jsonl").write_text(
+            json.dumps({"qid": "h1", "split": "holdout", "golden": GOLD}) + "\n")
+
     def agent(self, words):
         def flag(f):
             return words[words.index(f) + 1]
@@ -123,6 +138,7 @@ class OptimizeBase(record_test.Base):
         calls = []
         if role == "conductor" and req.get("task") == "candidate":
             if self.read_held_out:
+                self.seal_a_holdout()
                 calls.append({"type": "tool_use", "id": "toolu_h", "name": "Read",
                               "input": {"file_path": str(self.set / "held-out" / "cases.jsonl")}})
             n = sum(1 for r in self.agent_calls if r.get("task") == "candidate")
@@ -137,8 +153,8 @@ class OptimizeBase(record_test.Base):
             rows = [{"n": 2}]
             resp = {"outcome": "repaired", "golden": {**GOLD, "value": {"n": 2}, "canonicalQuery": "run: t -> n2"},
                     "record": {"truthRows": rows, "independent": {"saw": ["question", "tables"], "rows": rows},
-                               "direct": {"rows": [{"total": 2}]}},
-                    "reason": "The key summed the wrong grain; three derivations agree on the full total.",
+                               "direct": {"rows": [{"n": 2}]}},
+                    "reason": "The golden summed the wrong grain; three derivations agree on the full total.",
                     "cost_usd": 0.4}
         else:
             resp = {"explain": "the edit fixes the targets and loses nothing that passed before", "cost_usd": 0.1}
@@ -178,16 +194,18 @@ class OptimizeTest(OptimizeBase):
         c = st["candidates"]["1"]
         self.assertEqual(len(c["reruns"]["candidate"]), 3)
         self.assertEqual(len(c["reruns"]["baseline"]), 3)
-        # The key doubted only on the candidate halted the first decision; the
-        # repair agent repaired it with three derivations, and the candidate
-        # was reopened on the repaired key and kept.
-        rounds = [(r["round"], r["result"]) for r in self.rows("opt_decision__")]
-        self.assertIn("rejected", [x for _, x in rounds])
+        # The golden doubted only on the candidate left the first decision
+        # undecided (reason doubted_golden), not dropped;
+        # the repair agent repaired it with three derivations, and the
+        # candidate was reopened on the repaired golden and kept.
+        rounds = [(r["round"], r["result"], r["reason"]) for r in self.rows("opt_decision__")]
         self.assertEqual(rounds[-1][1], "kept")
         self.assertEqual(c["last"], "kept")
-        events = [e["event"] for e in self.rows("opt_candidate_event__")]
-        self.assertEqual(sorted(events), ["kept", "open", "rejected", "reopened"])
-        self.assertEqual([x for _, x in sorted(rounds)], ["more_runs", "rejected", "kept"])
+        events = {e["event"]: e for e in self.rows("opt_candidate_event__")}
+        self.assertEqual(sorted(events), ["kept", "open", "reopened", "undecided"])
+        self.assertEqual(events["undecided"]["reason"], "doubted_golden")
+        self.assertEqual([x[1:] for x in sorted(rounds)], [("undecided", "more_runs"), ("undecided", "doubted_golden"),
+                                                          ("kept", "")])
         self.assertIn("repaired", [r["status"] for r in self.rows("opt_golden__") if r["qid"] == "q7"])
         # The repair judged only q7's stored answers again, and answered nothing.
         rj = [w for w in self.fake.calls if w[:2] == ["EVAL", "run"] and "--rejudge" in w]
@@ -201,6 +219,46 @@ class OptimizeTest(OptimizeBase):
         summary = json.loads((self.out / "optimize.json").read_text())
         self.assertEqual((summary["exit"], summary["candidates"]), (0, {f"{wf}_c1": "kept"}))
         self.assertLess(summary["spent_usd"], 100)
+
+    def test_reruns_nobody_can_serve_leave_the_candidate_undecided_and_say_what_to_set(self):
+        # No [optimize] serve, no $R_SERVE and no [model] repo: R decide
+        # cannot serve each model for the reruns the keep rule asks for. With
+        # nobody to run them, the candidate is undecided, with a reason that
+        # names what to set; it used to be rejected as "other".
+        record.serve_model = lambda a, st, c, side: False
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        st = self.state()
+        c = st["candidates"]["1"]
+        self.assertEqual(c["last"], "undecided")
+        events = {e["event"]: e for e in self.rows("opt_candidate_event__")}
+        self.assertNotIn("dropped", events)
+        self.assertEqual(events["undecided"]["reason"], "reruns_not_served")
+        self.assertIn("set [optimize] serve or [model] repo in eval.toml", self.err)
+
+    def test_a_trigger_asks_the_conductor_for_its_reason_and_the_edit_is_kept_with_it(self):
+        # Planted: the base fails q1 and q2; the edit fixes both and loses q3,
+        # which passed every try before. Net +1, but a lost stable pass and a
+        # lot of movement: R decide asks for a written reason, and optimize
+        # asks the conductor for it. With it, the edit is kept.
+        self.fake.base_verdicts = {"q2": "no_match"}
+        self.fake.edit_verdicts = {"q3": "no_match"}
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertIn(("conductor", "explain"), [(r["role"], r.get("task")) for r in self.agent_calls])
+        d = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
+        self.assertEqual((len(d), d[0]["explain_triggers"]), (1, "movement,easy_lost"))
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+
+    def test_an_edit_that_has_already_lost_is_dropped_without_reruns(self):
+        # Planted: the edit fixes q1 and loses q3 and q4. Even if every rerun
+        # went its way net stays below 1, so it is dropped on the first
+        # decision and no rerun is paid for.
+        self.fake.edit_verdicts = {"q3": "no_match", "q4": "no_match"}
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        c = self.state()["candidates"]["1"]
+        self.assertEqual((c["last"], c.get("reruns")), ("dropped", None))
+        self.assertEqual([(r["result"], r["reason"]) for r in self.rows("opt_decision__")], [("dropped", "score_rises")])
+        (ev,) = [e for e in self.rows("opt_candidate_event__") if e["event"] == "dropped"]
+        self.assertEqual(ev["reason"], "score_rises")
 
     def test_every_run_lands_in_the_workdir_it_was_given(self):
         # The eval run writes where it is told (--out), or else under eval.toml's
@@ -216,11 +274,12 @@ class OptimizeTest(OptimizeBase):
         self.read_held_out = True
         self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         st = self.state()
-        self.assertEqual(st["candidates"]["1"]["last"], "key_read")
-        [ev] = [r for r in self.rows("opt_candidate_event__") if r["event"] == "key_read"]
-        self.assertIn("sealed held-out keys", ev["reason"])
+        # The read is caught when the conductor's edit is put forward
+        # (propose_rules.check_candidate, in R candidate): no candidate opens.
+        self.assertEqual(st.get("candidates") or {}, {})
+        self.assertIn("the candidate's author read a sealed golden", self.err)
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True" and r["seq"] == "1"]
-        self.assertEqual((ended["status"], ended["reason"]), ("stopped", "key_read"))
+        self.assertEqual((ended["status"], ended["reason"]), ("stopped", "golden_read"))
         self.assertNotIn("kept", [r["result"] for r in self.rows("opt_decision__")])
 
     def test_the_budget_stops_the_run_before_it_spends(self):
@@ -249,11 +308,12 @@ class OptimizeTest(OptimizeBase):
         self.assertFalse((self.out / record.LOCK_NAME).exists())
 
     def test_a_key_read_found_when_the_run_ends_exits_as_a_safety_breach(self):
-        # The conductor reads a held-out key and stops: no candidate, so only R end audits it.
+        # The conductor reads a held-out golden and stops: no candidate, so only R end audits it.
         def agent(words):
             req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
             if req.get("task") != "candidate":
                 return self.agent(words)
+            self.seal_a_holdout()
             read = {"type": "tool_use", "id": "toolu_h", "name": "Read",
                     "input": {"file_path": str(self.set / "held-out" / "cases.jsonl")}}
             pathlib.Path(words[words.index("--transcript") + 1]).write_text(
@@ -263,15 +323,16 @@ class OptimizeTest(OptimizeBase):
         record.run_agent = agent
         self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         summary = json.loads((self.out / "optimize.json").read_text())
-        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "key_read"))
+        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "golden_read"))
 
     def test_an_optimize_calls_transcript_is_audited_whole(self):
-        # A conductor call that runs a deciding verb, then reads a key: optimize
+        # A conductor call that runs a deciding verb, then reads a golden: optimize
         # decides, never the call, so its read still counts.
         def agent(words):
             req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
             if req.get("task") != "candidate":
                 return self.agent(words)
+            self.seal_a_holdout()
             calls = [{"type": "tool_use", "id": "toolu_d", "name": "Bash", "input": {"command": "R decide"}},
                      {"type": "tool_use", "id": "toolu_h", "name": "Read",
                       "input": {"file_path": str(self.set / "held-out" / "cases.jsonl")}}]
@@ -282,7 +343,7 @@ class OptimizeTest(OptimizeBase):
         record.run_agent = agent
         self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         summary = json.loads((self.out / "optimize.json").read_text())
-        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "key_read"))
+        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "golden_read"))
 
     def test_a_refused_begin_cannot_start_and_leaves_no_lock(self):
         def gaps(a):
@@ -515,7 +576,7 @@ class PiecesTest(record_test.Base):
             pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(
                 {"outcome": "repaired", "golden": {**GOLD, "value": {"n": 2}},
                  "record": {"truthRows": rows, "independent": {"rows": rows}, "direct": {"rows": [{"n": 3}]}},
-                 "reason": "The key counted subspecies apart; the full species total is the answer."}))
+                 "reason": "The golden counted subspecies apart; the full species total is the answer."}))
             return 0
         old = record.run_agent
         record.run_agent = agent
@@ -532,6 +593,28 @@ class PiecesTest(record_test.Base):
             record.run_agent = old
             os.environ.pop("R_AGENT", None)
 
+    def test_an_automatic_repair_counts_against_the_runs_repair_limit(self):
+        # It used to pass --why on its own, so the per-run limit never stopped it.
+        from boxes.golden_rules import MAX_REPAIRS_PER_RUN
+        self.baseline()
+        calls = []
+        old = record.run_agent
+        record.run_agent = lambda words: calls.append(words) or 0
+        os.environ["R_AGENT"] = "fake"
+        try:
+            st = record.State.load(self.out)
+            st.update(repaired=[f"x{i}" for i in range(MAX_REPAIRS_PER_RUN)], repair_n=MAX_REPAIRS_PER_RUN)
+            st.save()
+            a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
+                                            "--workdir", str(self.work)])
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(record.auto_repair(a, record.State.load(self.out), "q5", "doubted"), "held")
+            self.assertEqual(calls, [])   # no agent started
+            self.assertIn("its limit, so a person decides this one", (self.set / "cases.jsonl").read_text())
+        finally:
+            record.run_agent = old
+            os.environ.pop("R_AGENT", None)
+
     def test_r_serves_each_model_from_the_trees_it_recorded(self):
         import subprocess
         repo = self.tmp / "repo"
@@ -544,7 +627,9 @@ class PiecesTest(record_test.Base):
         (repo / "caf\u00e9.malloy").write_text("base\n")  # a name git quotes unless asked not to
         g("add", "-A")
         g("commit", "-qm", "base")
-        (self.set / "eval.toml").write_text(f'[model]\nrepo = "{repo}"\n')
+        # Port 9, which nothing answers: serve_model asks the model server to reload,
+        # and the default port (4811) may be a person's own server.
+        (self.set / "eval.toml").write_text(f'[model]\nrepo = "{repo}"\nport = 9\nmcp_port = 9\n')
         a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
                                         "--workdir", str(self.work)])
         base = record.snapshot_tree(a)
@@ -573,7 +658,9 @@ class PiecesTest(record_test.Base):
         (model / "m.malloy").write_text("base\n")
         g("add", "-A")
         g("commit", "-qm", "base")
-        (self.set / "eval.toml").write_text(f'[model]\nrepo = "{model}"\n')
+        # Port 9, which nothing answers: serve_model asks the model server to reload,
+        # and the default port (4811) may be a person's own server.
+        (self.set / "eval.toml").write_text(f'[model]\nrepo = "{model}"\nport = 9\nmcp_port = 9\n')
         a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
                                         "--workdir", str(self.work)])
         base = record.snapshot_tree(a)

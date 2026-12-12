@@ -94,6 +94,23 @@ class Report(unittest.TestCase):
         self.assertIn("no [model] environment", text)
         self.assertIn("has no [truth] section", text)
 
+    def test_ready_says_what_r_begin_will_refuse(self):
+        """Live: eval.py check listed the storefront tour's missing patterns and
+        still ended "ready: nothing blocks a run", and R begin refused it."""
+        import contextlib
+        import io
+        out = io.StringIO()
+        with mock.patch.object(check_set.serve, "listening", return_value=False), contextlib.redirect_stdout(out):
+            self.assertEqual(check_set.main(["--set", str(a_set(MODEL, [CASE]))]), 0)
+        text = out.getvalue()
+        self.assertIn("  set audit gap, which R begin refuses a quality run on: 1 question(s) have no `patterns`: q1. "
+                      "Fix: tag each with the patterns it exercises", text)
+        self.assertTrue(text.endswith(
+            "\nready for a direct run (eval.py run): nothing blocks it. Refused by R begin: a recorded quality run, "
+            "for the 1 set audit gap above (a direct `eval.py run` does not run the set audit; R begin does, and "
+            "refuses a recorded quality run on a gap). Fix: close each gap, or R begin ... --skip-set-audit "
+            "\"<why this run goes ahead>\"\n"), text[-600:])
+
     def test_a_model_served_elsewhere_needs_no_repo_and_no_truth(self):
         # A hosted machine serves the model itself: nothing to edit, nothing
         # to re-derive keys with, and the run still scores against stored keys.
@@ -103,7 +120,7 @@ class Report(unittest.TestCase):
         self.assertEqual(problems, [])
         text = "\n".join(notes)
         self.assertIn("no [model] repo: runs record no model git sha", text)
-        self.assertIn("runs score against the keys as stored", text)
+        self.assertIn("runs score against the goldens as stored", text)
 
     def test_a_truth_model_served_over_rest_needs_no_local_package(self):
         # A hosted run: keys are derived and verified on `<target>-opt`'s

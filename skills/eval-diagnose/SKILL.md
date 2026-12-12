@@ -1,6 +1,6 @@
 ---
 name: eval-diagnose
-description: 'Diagnose why a scored answer failed and who owns the fix, then cluster the failures by shared root cause. Walk dataset, agent-call, get_context/model, get_context/retrieval, construction, then model-definition. Append issue events to the file ledger, linked by traceId, one per cluster. Use after eval-answer, when triaging a run, or before changing a model. Does not edit the model (eval-improve).'
+description: 'Diagnose why a scored answer failed and who owns the fix, then cluster the failures by shared root cause. Walk dataset, agent-call, get_context/model, get_context/retrieval, construction, then model-definition. Write issue events to findings.jsonl in the run folder, linked by traceId, one per cluster. Use after eval-answer, when triaging a run, or before changing a model. Does not edit the model (eval-improve).'
 ---
 
 # Diagnose One Answer
@@ -67,11 +67,16 @@ never "C1" / "C2" / "C3":
 | `construction` | Did sufficient context arrive, and the agent still built the wrong query? |
 | `model-definition` | Is a measure, join, filter convention, or source semantically wrong? |
 
-`owner` is separate: `model`, `package-skill`, `retrieval`, `agent-skill`, or
-`dataset`. There is no environment owner: an environment failure stops the run
-before diagnosis (see the boundary above), so no issue can carry it. One speed
-finding, `GATE-BLOCKED`, is owned by `publisher`: no model edit fixes it, so an
-improve loop never acts on it.
+`owner` is separate, and there is one list of owners for every finding:
+`model`, `package-skill`, `retrieval`, `agent-skill`, `dataset` and
+`publisher`. A quality case takes one of the first five. A speed finding takes
+`model`, or `publisher` when Publisher's query serving is what blocks it
+(`GATE-BLOCKED`): no edit here fixes that, so an improve loop never acts on
+it. There is no environment owner: an environment failure stops the run before
+diagnosis (see the boundary above), so no issue can carry it. The list, and
+which owners each kind of finding may carry, is `OWNERS` in
+`eval-loop/scripts/boxes/diagnose_rules.py`; `diagnose.py` refuses a reply
+whose owner, component or code is off it.
 
 `package-skill` and `agent-skill` are both "the guidance was wrong", split by
 who can fix it here. A package can ship its own guides in its `default` skill
@@ -92,17 +97,18 @@ shared skill by editing one package's copy hides it from every other package.
   model edit aimed at it is wasted work.
 - **Yes, but the docs are wrong, missing, or contradict each other** ->
   `model`.
-- **The agent did the right thing and the key called it wrong** -> `dataset`.
+- **The agent did the right thing and the golden called it wrong** -> `dataset`.
 
 **A missing or silent doc counts against the model.** If a doc line or a named
 field would have prevented the wrong query, the owner is `model`, even when the
 agent also built the query badly. A field the model lacks (a `season` the
-questions need, a label nothing defines) is `MISLED` by omission: name the
-missing field or the missing line; there is nothing to quote.
+questions need, a label nothing defines) is `MISSING` when no query over the
+model could produce it, and `RULE_UNWRITTEN` when the parts are there and only
+the rule is not: name the missing field or line.
 
 Do not treat `model` as the default for anything else just because the thing
 under evaluation is a model. On one measured 35-case run, **nine of the first ten fixes were
-`agent-skill` and one was `model`**, and more answer keys were wrong than the
+`agent-skill` and one was `model`**, and more goldens were wrong than the
 model had defects. Assign `model` only for a fact about the data -- grain,
 units, what a metric means, which of two metrics an ambiguous phrase could
 denote, whether a breakout exists. Assign `agent-skill` for how the agent
@@ -189,29 +195,30 @@ Use these codes verbatim. Re-wording them destroys the cross-answer pattern.
 
 | Code | When | Owner |
 |---|---|---|
-| `BAD-REFERENCE` | the golden itself is wrong, and you can name the defect | dataset |
-| `AMBIGUOUS-REFERENCE` | the key is untrustworthy as a score, but a replacement is not uniquely determined (two honest replays disagree; later cases may confirm a convention) | dataset |
-| `BAD-QUESTION` | the question is unanswerable as written, or underspecified (ties, rank without order) | dataset |
-| `CORRECT-SUPERSET` | every expected row present, plus extra context | none (it passed) |
+| `BAD-GOLDEN` | the golden itself is wrong, and you can name the defect | dataset |
+| `AMBIGUOUS-GOLDEN` | the golden is untrustworthy as a score, but a replacement is not uniquely determined (two honest replays disagree; later cases may confirm a convention) | dataset |
+| `BAD-QUESTION` | the question has no single answer even with every term defined: ties, a rank with no order, a figure the data does not hold | dataset |
+| `UNDERSPECIFIED` | a term in the question has no agreed meaning yet, because the business has not decided it: "adjusted sales" that never says what the adjustment is, or whether revenue includes tax. Not a model gap: once someone decides, a model that lacks the meaning is `UNDEFINED-TERM` | dataset: the asker, or whoever owns the definition, decides. Never scored against the model |
+| `CORRECT-SUPERSET` | every expected row present, plus extra context, and the judge failed it | dataset: the rubric should accept it |
 
 A cheap tell for a bad golden: impossible magnitude; identical values across
 entities that should differ; `SUM` / `COUNT(*)` over a join that duplicates on
 both sides. `AVG` / `STDDEV` / `MIN` / `MAX` survive uniform duplication, so
 fanout alone proves nothing.
 
-**BAD-REFERENCE and AMBIGUOUS-REFERENCE are first-class outcomes, not awkward
+**BAD-GOLDEN and AMBIGUOUS-GOLDEN are first-class outcomes, not awkward
 misses.** Goldens often encode assumptions we want in the model. They can also
-be wrong. Flag the case when the key is defective or when two justified
+be wrong. Flag the case when the golden is defective or when two justified
 replays disagree: do not edit the model to match a bad or unsettled key, and
-do not invent a replacement number. `BAD-REFERENCE` goes to Repair a bad
-golden. `AMBIGUOUS-REFERENCE` goes to Hold an ambiguous golden. Do not leave
+do not invent a replacement number. `BAD-GOLDEN` goes to Repair a bad
+golden. `AMBIGUOUS-GOLDEN` goes to Hold an ambiguous golden. Do not leave
 the run looking like the model failed.
 
 This skill **classifies and hands off**. Write the issue with
 `owner: dataset` and stop for that case. The conductor (`skill:eval-loop`)
 either repairs the golden or holds it as `ambiguous`. Do not capture a
 replacement golden from inside diagnosis if you are not also conducting; a
-diagnosis that writes a new key without a version bump silently changes what
+diagnosis that writes a new golden without a version bump silently changes what
 earlier scores meant.
 
 Prior `score` events are not rewritten. They keep the old `golden_revision`.
@@ -223,7 +230,7 @@ Prior `score` events are not rewritten. They keep the old `golden_revision`.
 | `NEVER-ASKED` | no utterance targeted a needed concept | agent-skill, and model if nothing would have prompted the ask |
 | `VAGUE` | compound or generic utterances, so nothing could rank | agent-skill: decomposition is a general skill. package-skill only if this package's concepts are what defeated it |
 | `QUESTION-VOCAB` | utterances parroted the question where the data uses other words | package-skill: map this business's words to the model's. model if the vocabulary belongs on the entity itself |
-| `RULE_UNWRITTEN` | the data is present and the model does not encode the rule for combining or filtering it, so whoever answers invents one. Qualified `(guessable)` when the data forces the rule -- list price minus sale price -- and `(arbitrary)` when it is a business decision nobody could derive, such as a season window or whether revenue is net of tax. Only the stated conventions tell those apart: from the model alone the two look identical, and an unqualified reading defaults to the harmless one | model: write the rule down, or expose a named measure. package-skill when no measure or doc can carry it, e.g. which population to default to |
+| `RULE_UNWRITTEN` | the data is present and the model does not encode the rule for combining or filtering it, so whoever answers invents one. Qualified `(guessable)` when the data forces the rule -- list price minus sale price -- and `(arbitrary)` when it is a business decision nobody could derive, such as a season window or whether revenue is net of tax. Only the stated conventions tell those apart: from the model alone the two look identical, and an unqualified reading defaults to the harmless one | model. package-skill when no measure or doc can carry the rule, e.g. which population to default to |
 | `ASSUMED` | assumed a scope or convention instead of checking | model if nothing warned; agent-skill otherwise |
 | `WRONG-TYPE-OR-SCOPE` | asked, but with the wrong target type or an empty/wrong scope | agent-skill |
 
@@ -239,13 +246,13 @@ house default population is, what this business calls things.
 
 | Code | When | Owner |
 |---|---|---|
-| `MISSING` | no query over this model could produce the concept. Not merely "no named measure": if the parts are present and only the formula is absent, that is `RULE_UNWRITTEN` | model: add an entity, a dimension value, or a data source |
-| `NOT-RETURNED` | it exists, the ask was on target, it never came back | model: labels, docs, synonyms, index |
+| `MISSING` | no query over this model could produce the concept. Not merely "no named measure": if the parts are present and only the formula is absent, that is `RULE_UNWRITTEN` | model |
+| `NOT-RETURNED` | it exists, the ask was on target, it never came back | model |
 | `LOW-RANK` | returned, buried under noise the agent reasonably skipped | model |
-| `AMBIGUOUS` | several candidates and nothing says which this question means. Judged over the entities AND their docs: a `#(doc)` that resolves the choice makes it `MODELLED`, which is why a sentence of documentation is usually the whole fix | model: "use X for …, Y when …" |
-| `GUIDANCE-NOT-RETRIEVED` | entities came back, governing guidance did not | model: put guidance on the entities agents search for. package-skill when it governs several sources and belongs on none |
-| `GUIDANCE-DECLINED` | guidance was retrieved and judged inapplicable | model: state the business default, not a caveat. package-skill if the default is a house rule rather than a property of one field |
-| `UNDEFINED-TERM` | the answer depended on a term the model does not define, or defines in competing versions: the judge's `model_gap`, whatever the verdict. `diagnose.py` writes these itself, one issue per term, with no agent | model: define it: a dimension, a filter, or a doc that names the default. Then the question has one reading |
+| `AMBIGUOUS` | the model defines several entities the term could mean, and nothing says which this question means. Judged over the entities AND their docs: a `#(doc)` that resolves the choice means it is not ambiguous | model |
+| `GUIDANCE-NOT-RETRIEVED` | entities came back, governing guidance did not | model. package-skill when the guidance governs several sources and belongs on none |
+| `GUIDANCE-DECLINED` | guidance was retrieved and judged inapplicable | model. package-skill if the default is a house rule rather than a property of one field |
+| `UNDEFINED-TERM` | the judge named a term in `model_gap`: the answer depended on a term the model does not define as one thing, whatever the verdict. `diagnose.py` writes these itself, one issue per term, with no agent and no probe, so their sufficiency is `unknown`. Never yours to choose: a diagnosis that probes the term writes `AMBIGUOUS` when the model defines several candidates, and `MISSING` or `RULE_UNWRITTEN` when it defines none | model |
 
 **Before diagnosing a `NOT-RETURNED`, check the call actually returned
 nothing.** The `tool_call` event carries `retrieval_mode` and `rankedSummary`.
@@ -284,7 +291,6 @@ with both queries. Otherwise it is still `NOT-RETURNED` / `LOW-RANK`.
 | `SCOPE` | right entities, wrong population | model if the scope rule was undocumented |
 | `GRAIN` | right entities, wrong grain | model or agent-skill |
 | `FILTER-LITERAL` | filter literal did not match stored values | model (document the stored form) and agent-skill |
-| `UNDERSPECIFIED` | the QUESTION is unclear, not the model -- "adjusted sales" that never says what the adjustment is, or a business that has not decided whether revenue includes tax | the asker, or whoever owns the definition. Never scored against the model |
 | `SYNTAX` | could not express it; execute errors; never submitted | agent-skill |
 
 ### Effort (a right answer that took far too many calls)
@@ -299,17 +305,19 @@ it.
 
 | Code | When | Owner |
 |---|---|---|
-| `MISLED` | a right answer reached only after the agent followed a doc, a skill instruction or a name that pointed the wrong way, and you can quote it; or, by omission, a field or doc line the model lacks that would have sent it the right way, which you name | wherever the misleading text lives: model (a doc or name, or the missing one), package-skill, or agent-skill |
+| `MISLED` | a right answer reached only after the agent followed a doc, a skill instruction or a name that pointed the wrong way, and you can quote it. Text the model lacks is not `MISLED`: it is `MISSING` or `RULE_UNWRITTEN` | wherever the misleading text lives: model (a doc or name), package-skill, or agent-skill |
 | `STUMBLED` | a right answer reached after many calls with nothing that misled it: the agent retried syntax, or searched in circles | agent-skill |
 
 ### model-definition
 
-Use when the entity was found and used, and the definition or the data behind it
-is wrong (bad grain, wrong join key, inverted filter). Owner: model. A doc whose
-factual claim the data contradicts (a population statement, a grain claim) is
-also model-definition: the field may compute correctly while its doc is false,
-and an agent that trusts the doc answers wrongly without ever failing a query.
-Probe the claim before writing the issue.
+| Code | When | Owner |
+|---|---|---|
+| `WRONG-DEFINITION` | the entity was found and used, and its definition or the data behind it is wrong (bad grain, wrong join key, inverted filter), or its doc makes a factual claim the data contradicts (a population statement, a grain claim) | model |
+
+A false doc is as much a wrong definition as a wrong formula: the field may
+compute correctly while its doc is false, and an agent that trusts the doc
+answers wrongly without ever failing a query. Probe the claim before writing
+the issue.
 
 ### performance (a query replay, not an answer)
 
@@ -322,16 +330,13 @@ without spawning an agent, one issue per source the queries read, component
 |---|---|---|
 | `TABLE-REFUSED` | a query reads a source whose stored table the build plan refuses | model |
 | `TABLE-NOT-BUILT` | a query reads a source with a declared table and none is built, slow or not: build and replay again before editing anything | model |
-| `SLOW-QUERY` | a query's median is over `budget_ms`, and neither of the above applies | model |
+| `SLOW-QUERY` | a query's median is over the replay's budget (`budget_ms`), and neither of the above applies | model |
 | `LIVE-FALLBACK` | `servedFrom: live_fallback`: a stored table's read failed at query time and the query ran live | model |
 | `GATE-BLOCKED` | the path report passed over a table with `ROW_LEVEL_GATE` (or `COMPARISON_SEMANTICS`): a string comparison in the source's `where:` or the query's filter that the stored table cannot prove compares as the warehouse does (a collation). Not a grain problem. No table on that source serves under that filter until Publisher can prove it | publisher |
-| `HOT-SOURCE` | the source with no stored table that takes at least 30% of the replay's time, each query counted as often as it ran, when no code above names it. Nothing is over a budget, so nothing is wrong: it is where a table would pay most, if one pays at all | model |
+| `HOT-SOURCE` | the source with no stored table that takes the largest share of the replay's time, at least 30%, each query counted as often as it ran, when no code above names it. No query is over the budget: it says where the time goes | model |
 
-Before proposing a table for a `SLOW-QUERY` group, read the source's build
-cost and history (the `malloy-materialization` skill, `reference/tuning.md`). A
-source that takes longer to build than all its queries take to run, or that
-changes every hour, may be cheaper left live. Say so in the issue rather than
-proposing the edit.
+These findings name the cause. Which table, if any, to put forward for them
+is the improve step's (`skill:eval-loop`, `workflows/improve-latency.md`).
 
 ## Step 3: Read the failure shape
 
@@ -340,7 +345,7 @@ proposing the edit.
 | Extremes match, means do not | Population, filter, or join scope |
 | Same row count, values differ | Wrong column or literal, not joins |
 | Row count differs, all expected rows present | Superset; often not an error |
-| Right keys, wrong aggregates on a minority | Undeclared or wrong-cardinality relationship |
+| Right goldens, wrong aggregates on a minority | Undeclared or wrong-cardinality relationship |
 | Off by a clean integer multiple | Fanout; which side of the join is non-unique |
 | Zero errors, few calls, fast, confidently wrong | The model steered it |
 | Identical high-precision values across entities that should differ | Cross-contamination join |
@@ -383,12 +388,16 @@ Three requirements, before a probe becomes a finding:
 A diagnose pass at this precision is a lead generator, not a verdict. Every
 model-owned finding deserves a probe of its own before it justifies an edit.
 
-## Step 4: Append issue events, then stop
+## Step 4: Write issue events, then stop
 
-Append to `<workdir>/runs/<runId>/events.jsonl` with `kind: issue`
-(shapes in `skill:eval-answer` `reference/ledger-schema-events.md`):
+Write them to the run's own `<workdir>/runs/<runId>/findings.jsonl`, with
+`kind: issue` (shapes in `skill:eval-answer` `reference/ledger-schema-events.md`;
+`ledger.py` owns the file and its read, append and replace helpers). Never
+write to the run's `events.jsonl` or `run.json`: those hold only what the
+answer run and its scoring wrote.
 
 - `issue_id`, affected `qids`, `primary_code`, `contributing_codes`
+- `subject`: the field, term or source the finding is about
 - `component`, `owner`, `severity`, `confidence`
 - `sufficiency` (`sufficient` / `insufficient` / `unknown`)
 - `traceId`s, not copied trace payloads
@@ -398,7 +407,7 @@ Append to `<workdir>/runs/<runId>/events.jsonl` with `kind: issue`
 Then `issue_status` with `status: open`. Status is always an event. Readers
 take the latest `issue_status` for that `issue_id`.
 
-The issue backlog in the event log is the output, not per-question prose.
+The issue backlog in `findings.jsonl` is the output, not per-question prose.
 Diagnose reads dev cases only; a holdout case with a bad score stays
 undiagnosed so the acceptance check keeps something the improve step never saw.
 
@@ -451,29 +460,13 @@ same git commit. They are still separate owners, because the edit they license
 is different and the acceptance check treats them differently: a model edit
 changes what the data means, a package-skill edit changes what the agent is told.
 
-**Propose a slice per cluster.** The fix for a cluster is tested on a slice,
-not the whole set (`reference/running-a-run.md` in `skill:eval-loop`, "Which
-run to reach for"). For each cluster, write a slice into the set's
-`slices.json`:
-
-- the cluster's failing cases;
-- a few PASSING cases that carry the same tags, so a fix that only fits the
-  failing wording shows up as a broken pass;
-- a `description` naming the cluster's issue id.
-
-Prefer `{"qids": [...]}` here: a tag slice changes when someone re-tags a
-case, and the acceptance check needs its cases fixed before any verdict
-exists. Tag the cluster's cases with the behaviour they share, so the next
-cluster like it can be found by tag.
-
-Say which run tests the fix. A cluster whose cases fail at
-`get_context/retrieval` (the field never came back) is tested by a retrieval
-replay of that slice (`eval.py replay --slice <name>`): minutes, no agent. Only
-a cluster that fails after retrieval delivered the field needs answer runs.
+Diagnose writes nothing into the set. Testing a fix on a slice of the set
+is the conductor's (`reference/running-a-run.md` in `skill:eval-loop`, "Which
+run to reach for"); a cluster's `qids` are what such a slice names.
 
 `owner: agent-skill` findings go back into the shared analysis or
 phrase-detection skill, outside this loop. Retrieval findings go to the tool.
-`BAD-REFERENCE` and `AMBIGUOUS-REFERENCE` go to the golden side door in
+`BAD-GOLDEN` and `AMBIGUOUS-GOLDEN` go to the golden side door in
 `skill:eval-loop` (repair or hold). Do not send them to improve. Other dataset
 findings (a bad question, a case worth excluding) go back to the case in
 `cases.jsonl` via the conductor. Routing a guidance bug into the model is how

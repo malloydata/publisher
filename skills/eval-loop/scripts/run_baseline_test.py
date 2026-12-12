@@ -457,7 +457,7 @@ class JudgeGate(unittest.TestCase):
         self.assertIsNone(v["verdict"])
 
     def test_that_refusal_outranks_an_unestablished_golden(self):
-        # Establishing the key would not make this attempt judgeable, so the
+        # Establishing the golden would not make this attempt judgeable, so the
         # reason names the blocker that cannot be cleared.
         v = self.judge({"answer_text": "", "submitted": True,
                         "answer_captured": False},
@@ -482,12 +482,12 @@ class JudgeGate(unittest.TestCase):
         v = self.judge({"answer_text": "", "submitted": True})
         self.assertEqual(v["reason"], "no_saved_verdict")
 
-    def test_an_unstamped_golden_still_reaches_the_judge(self):
-        # Sets that predate `golden.status` are unguarded, not unscorable.
-        # Refusing them would zero the pass rate of every set that has one.
+    def test_an_unstamped_golden_is_provisional_and_takes_no_verdict(self):
+        # Golden's rule (golden_rules.status_of): a golden with no status reads as
+        # provisional, and a provisional golden is not scored.
         v = self.judge({"answer_text": "1830000", "submitted": True},
                        golden={"value": 1830000})
-        self.assertEqual(v["reason"], "no_saved_verdict")
+        self.assertEqual(v["reason"], "golden_provisional")
 
 
 class VerdictObject(unittest.TestCase):
@@ -612,7 +612,7 @@ class JudgeCostAcrossARebuild(unittest.TestCase):
         # and the fix silently does nothing.
         src = pathlib.Path(rb.__file__).read_text()
         self.assertLess(src.index("prior_judge = prior_judge_cost(a.out)"),
-                        src.index('(a.out / "run.json").write_text'))
+                        src.index("pin_rules.write_pins(a.out"))
 
     def test_a_missing_or_unreadable_run_json_is_none(self):
         tmp = pathlib.Path(tempfile.mkdtemp())
@@ -625,8 +625,8 @@ class JudgeCostAcrossARebuild(unittest.TestCase):
 
 
 class HeldOutKeysAreScored(unittest.TestCase):
-    """A holdout or test key lives in the set's sealed folder, not its working
-    copy (ledger.seal_set), and is still scored with its key."""
+    """A holdout or test golden lives in the set's sealed folder, not its working
+    copy (ledger.seal_set), and is still scored with its golden."""
 
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -650,7 +650,7 @@ class HeldOutKeysAreScored(unittest.TestCase):
         cases = {c["qid"]: c for c in rb.ledger.read_cases(self.set)}  # as main() reads the set
         self.assertIn("4711931", rb.golden_for_judge(cases["q-hold"]["golden"], self.set, "q-hold"))
         self.assertIn("1830001", rb.golden_for_judge(cases["q-rows"]["golden"], self.set, "q-rows"))
-        # The saved verdict is reached, so the key passed the golden gate.
+        # The saved verdict is reached, so the golden passed the golden gate.
         art = self.tmp / "art"
         (art / "q-hold").mkdir(parents=True)
         (art / "q-hold" / "judge.md").write_text('{"why": "same", "verdict": "match", "confidence": 9}')
@@ -706,7 +706,7 @@ class TruncatedAttempt(unittest.TestCase):
 
     def test_it_is_decided_before_the_golden_gate(self):
         # Order matters the other way too: a truncated attempt against a
-        # provisional key is truncated. Both refuse, and the one that names
+        # provisional golden is truncated. Both refuse, and the one that names
         # the harness's own setting is the one a conductor can act on.
         v = self.judge({"answer_text": "frag", "submitted": True,
                         "error": "error_max_turns"},
@@ -756,11 +756,7 @@ class ContaminatedVerdict(unittest.TestCase):
     def void(self, verdict, breaches, *, vetoed=False):
         """The real nulling, not a copy of it: `main` calls this same
         function, so a change there cannot pass these tests by drifting."""
-        v = dict(verdict)
-        if vetoed:
-            # What the mustNotUse veto does just above the call site.
-            v["judge_verdict"] = v["verdict"]
-            v["verdict"] = "no_match"
+        v = rb.vetoed(["X"]) if vetoed else dict(verdict)
         return rb.void_contaminated(v, breaches)
 
     def test_a_voided_verdict_names_contamination(self):
@@ -773,13 +769,14 @@ class ContaminatedVerdict(unittest.TestCase):
         # here and the null looked like a bug.
         self.assertEqual(v["judge_verdict"], "match")
 
-    def test_a_veto_that_is_also_contaminated_keeps_the_judges_read(self):
-        # Two overrides on one case. `judge_verdict` is for what the JUDGE
-        # said, so the veto's own `no_match` must not displace it.
-        v = self.void({"verdict": "match", "reason": "ok", "confidence": 8},
-                      ["mcp server 'malloy' failed"], vetoed=True)
+    def test_a_veto_that_is_also_contaminated_names_no_judge(self):
+        # The veto decides before any judge is asked, so there is no judge's
+        # read to keep: `judge_verdict` stays empty rather than taking the
+        # veto's own `no_match`.
+        v = self.void({}, ["mcp server 'malloy' failed"], vetoed=True)
         self.assertIsNone(v["verdict"])
-        self.assertEqual(v["judge_verdict"], "match")
+        self.assertEqual(v["reason"], "contaminated")
+        self.assertIsNone(v["judge_verdict"])
 
     def test_a_clean_attempt_keeps_its_verdict_and_reason(self):
         v = self.void({"verdict": "match", "reason": "the figures agree",
@@ -803,7 +800,7 @@ class ContaminatedVerdict(unittest.TestCase):
 
 
 class GoldenStatusGate(unittest.TestCase):
-    """A verdict is refused against a key nobody has established.
+    """A verdict is refused against a golden nobody has established.
 
     `skill:eval-answer` has said since it was written that no verdict issues
     "when the golden is missing, provisional, invalid, or ambiguous". Only the
@@ -831,9 +828,10 @@ class GoldenStatusGate(unittest.TestCase):
         v = self.judge({"status": "provisional", "value": 4200000})
         self.assertIsNone(v["verdict"])
         self.assertEqual(v["reason"], "golden_provisional")
-        # NOT carried into `gold_status`: that field is documented in the
-        # judge's vocabulary, which has no `provisional`. The reason says it.
-        self.assertIsNone(v["gold_status"])
+        # The golden's own status goes in `golden_status`, never in `judge_doubt`,
+        # which holds only the judge's word about the golden.
+        self.assertEqual(v["golden_status"], "provisional")
+        self.assertNotIn("judge_doubt", v)
 
     def test_invalid_and_ambiguous_are_refused(self):
         for st in ("invalid", "ambiguous"):
@@ -883,8 +881,11 @@ class GoldenStatusGate(unittest.TestCase):
         skill = (pathlib.Path(rb.__file__).parent.parent.parent
                  / "eval-answer" / "SKILL.md").read_text()
         self.assertIn("missing, provisional, invalid, ambiguous,\nor needs review", skill)
-        self.assertEqual(rb.GOLDEN_UNSCORABLE,
-                         ("provisional", "invalid", "ambiguous", "needs_review"))
+        # Golden's one rule: every status but the scored ones is refused.
+        from boxes import golden_rules
+        self.assertEqual({s for s in golden_rules.STATUSES if rb.golden_refusal({"status": s})},
+                         {"provisional", "invalid", "ambiguous", "needs_review", "verified_wrong"})
+        self.assertEqual(rb.golden_refusal({"value": 1}), "golden_provisional")
 
     def test_a_call_past_the_package_voids_the_attempt(self):
         import tempfile
@@ -1028,6 +1029,16 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
         self.assertIn("1. asked?     1 of 2 golden targets asked for", body)
         self.assertIn("3. correct?", body)
 
+    def test_the_score_line_says_what_the_app_says(self):
+        # Live storefront run: R printed "passed 8 of 10 decided (80%)" and the
+        # app "Answers right: 8 of 12"; both now print one line.
+        body = self.summary(attempted=12, decided=10, passed=8, near=2)
+        self.assertIn("  score         8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure\n",
+                      body + "\n")
+        self.assertIn("  score         4 right of 10 asked; 4 of 8 decided (no rate); neither: 0 near match, "
+                      "0 unsure  -- INCOMPLETE: the arm ABORTED; no pass rate until re-run",
+                      self.summary(aborted=True))
+
     def test_an_aborted_arm_suppresses_the_pass_rate(self):
         # The four-strikes abort fires, `run.json` says `aborted`, and the
         # headline still printed a percentage. Live: `passed 0 of 4 decided
@@ -1109,7 +1120,7 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
     def test_it_is_not_folded_into_unscorable(self):
         # `unscorable` is a DATASET state no answerer can change. This is the
         # harness failing to read its own judge. Counting them together would
-        # send someone to fix answer keys that are fine.
+        # send someone to fix goldens that are fine.
         body = self.summary(unscorable=3, unparseable=["cq-02"])
         self.assertIn("unscorable    3", body)
         self.assertIn("unreadable    1", body)
@@ -1194,7 +1205,7 @@ class UnscorablePreflight(unittest.TestCase):
     """A set of bare questions is a supported set, not a set to refuse.
 
     `skill:eval-import`: "A question with no golden is a case, not a reject...
-    the answers it produces are what the keys get derived from." An earlier
+    the answers it produces are what the goldens get derived from." An earlier
     version of this guard refused to start on exactly that set, which broke the
     documented way to bootstrap keys.
     """
@@ -1210,7 +1221,7 @@ class UnscorablePreflight(unittest.TestCase):
         self.assertIsNone(self.refuse(None, None, None))
 
     def test_one_bare_question_among_underived_keys_still_runs(self):
-        # That one case gets an answer a key can be derived from, which is the
+        # That one case gets an answer a golden can be derived from, which is the
         # whole reason not to refuse.
         prov = {"status": "provisional", "value": 1}
         self.assertIsNone(self.refuse(prov, prov, None))
@@ -1260,7 +1271,7 @@ class UnscorableSetWarns(unittest.TestCase):
 
 
 class UnscorableCasesAreNotAnswered(unittest.TestCase):
-    """A case whose key cannot be scored is left out of a run, and counted.
+    """A case whose golden cannot be scored is left out of a run, and counted.
 
     No answer to it can take a verdict, so answering it only spends an
     answerer: a provisional question was answered 13 times in one night.
@@ -1281,11 +1292,11 @@ class UnscorableCasesAreNotAnswered(unittest.TestCase):
 
     def test_a_scorable_set_is_answered_whole(self):
         ok = {"status": "verified", "value": 1}
-        cases = self.cases(ok, {"kind": "unanswerable", "status": "verified"}, {"value": 2})
+        cases = self.cases(ok, {"kind": "unanswerable", "status": "verified"}, {"status": "repaired", "value": 2})
         self.assertEqual(rb.skip_unscorable(cases), (cases, {}))
 
     def test_a_set_with_no_scorable_case_is_left_whole(self):
-        # A set being bootstrapped is answered so its keys can be derived, and
+        # A set being bootstrapped is answered so its goldens can be derived, and
         # a set of wholly underived keys is refused by the preflight: neither
         # is a run with a few gaps.
         cases = self.cases(None, {"status": "provisional", "value": 1})
@@ -1295,7 +1306,7 @@ class UnscorableCasesAreNotAnswered(unittest.TestCase):
         src = pathlib.Path(rb.__file__).read_text()
         self.assertIn("--include-unscorable", src)
         self.assertIn("skippedUnscorable=skipped_unscorable", src)
-        self.assertIn("case(s) whose key cannot be scored", src)
+        self.assertIn("case(s) whose golden cannot be scored", src)
 
 
 class GoldenCheckDoesNotClaimZero(unittest.TestCase):
@@ -1857,20 +1868,20 @@ class RunSummary(unittest.TestCase):
                         self.index_of(lines, "DEEP DIVE"))
 
     def test_what_search_found_comes_before_the_pass_rate(self):
-        split = rb.split_counts([(1.0, True, 2, 2)] * 30 + [(1.0, False, 2, 2)] * 6
-                                + [(0.5, True, 1, 2)] * 6 + [(0.0, False, 0, 2)] * 7)
+        split = rb.split_counts([(1.0, "pass", 2, 2)] * 30 + [(1.0, "fail", 2, 2)] * 6
+                                + [(0.5, "pass", 1, 2)] * 6 + [(0.0, "fail", 0, 2)] * 7)
         lines = self.lines(split=split)
         found = lines[self.index_of(lines, "Search found")]
         self.assertIn("Search found 80% of the entities the answers needed (78 of 98, over 49 cases). "
                       "It found every one for 36 cases; 30 of those were answered right.", found)
-        self.assertLess(self.index_of(lines, "Search found"), self.index_of(lines, "passed"))
+        self.assertLess(self.index_of(lines, "Search found"), self.index_of(lines, "  score  "))
         # Withheld with the pass rate when the arm did not finish.
         self.assertNotIn("Search found", "\n".join(self.lines(split=split, truncated=["q1"])))
         self.assertNotIn("Search found", "\n".join(self.lines()))
 
     def test_the_headline_carries_the_score(self):
         lines = self.lines()
-        headline = lines[self.index_of(lines, "passed")]
+        headline = lines[self.index_of(lines, "  score  ")]
         self.assertIn("36 of 49", headline)
         self.assertIn("73%", headline)
 
@@ -1884,7 +1895,7 @@ class RunSummary(unittest.TestCase):
                       lines[self.index_of(lines, "not believed")])
 
     def test_each_doubted_golden_says_who_doubted_it(self):
-        # A status the SET declared is a key somebody already settled, not an
+        # A status the SET declared is a golden somebody already settled, not an
         # opinion the judge formed this run. Attributing both to the judge
         # claimed a judgement that never happened.
         judged = self.lines(doubted=[("q7", "suspect", "judge")])
@@ -2281,7 +2292,7 @@ class NarrowedRebuildKeepsTheLedger(unittest.TestCase):
                     {"kind": "score", "qid": "a", "verdict": "match"},
                     {"kind": "attempt", "qid": "b", "sample": 1},
                     {"kind": "score", "qid": "b", "verdict": "no_match"},
-                    {"kind": "issue", "qid": "b", "id": "i1"}]
+                    {"kind": "candidate", "qid": "b", "id": "i1"}]
         self.path.write_text("".join(json.dumps(e) + "\n" for e in self.old))
 
     def tearDown(self):
@@ -2301,6 +2312,9 @@ class NarrowedRebuildKeepsTheLedger(unittest.TestCase):
         got = [json.loads(l) for l in self.path.read_text().splitlines()]
         self.assertEqual(got, [self.old[4]] + new)
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["events.jsonl"])  # no temp file left
+
+
+CLOSED = "http://127.0.0.1:9"  # the discard port: nothing answers a unit test
 
 
 class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
@@ -2335,18 +2349,21 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
             (d / "answer.md").write_text("x")
             (d / "judge.md").write_text('{"verdict": "match", "reason": "ok", "confidence": 9}')
         self.main("--rebuild")
-        # What later stages add: a judge cost per score, and a diagnosed issue.
+        # What later stages add: a judge cost per score, and an improve candidate.
         ev = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]
         for e in ev:
             if e["kind"] == "score":
                 e["judge_cost_usd"] = {"a": 0.01, "b": 0.02, "c": 0.04}[e["qid"]]
-        ev.append({"kind": "issue", "qid": "b", "id": "i1"})
+        ev.append({"kind": "candidate", "qid": "b", "id": "i1"})
         (self.out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
 
     def main(self, *flags):
+        # A port nothing listens on: a rebuild asks the server what it serves, and
+        # the set's default port (config.py, 4811) may be a person's own server.
         with contextlib.redirect_stdout(io.StringIO()):
             return rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage",
-                            "--environment", "e", "--package", "p", *flags])
+                            "--environment", "e", "--package", "p", "--publisher", CLOSED,
+                            "--mcp-url", f"{CLOSED}/mcp", *flags])
 
     def state(self):
         ev = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]
@@ -2354,7 +2371,7 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
         return (sorted({(e["kind"], e.get("qid")) for e in ev}),
                 {k: r.get(k) for k in ("status", "truncated", "answererCostUsd")})
 
-    WHOLE = ([("attempt", "a"), ("attempt", "b"), ("attempt", "c"), ("issue", "b"),
+    WHOLE = ([("attempt", "a"), ("attempt", "b"), ("attempt", "c"), ("candidate", "b"),
               ("score", "a"), ("score", "b"), ("score", "c")],
              {"status": "incomplete", "truncated": ["c"], "answererCostUsd": 0.7})
 
@@ -2382,6 +2399,57 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
         self.assertEqual((scores["a"]["verdict"], scores["b"]["verdict"]), ("no_match", "match"))
         # The verdicts standing now cost 0.05 (a, judged again) + 0.02 + 0.04.
         self.assertEqual(json.loads((self.out / "run.json").read_text())["judgeCostUsd"], 0.11)
+
+
+class FollowUpCutOff(unittest.TestCase):
+    """An earlier turn of a follow-up that hit the turn cap is flagged on the
+    attempt: it is never judged, but the judged turn resumed its session."""
+
+    def test_the_cut_off_turns_are_named(self):
+        done = [{"type": "result", "subtype": "success"}]
+        cut = [{"type": "result", "subtype": "error_max_turns", "is_error": True}]
+        self.assertEqual(rb.prior_cut_off([done, cut, done]), [2])
+        self.assertEqual(rb.prior_cut_off([]), [])
+        line = rb.progress_line(1, 2, ".", "q", {"prior_truncated": [2]})
+        self.assertTrue(line.endswith("! earlier turn 2 hit the turn cap"), line)
+
+
+class EveryAnswerFailed(unittest.TestCase):
+    """Three answers, each failed on the environment (the CLI errored). A
+    failed answer is void like a truncated one (measure_rules.void_kind), so
+    the run is incomplete and names them; it used to read `complete` with a
+    rate of 0 of 0. Driven through main() over a hand-written run."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.set = self.root / "set"
+        self.set.mkdir()
+        (self.set / "set.json").write_text('{"name": "s"}')
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"question {q}?", "split": "dev",
+             "golden": {"kind": "rubric", "rubric": "anything", "status": "verified"}}) + "\n"
+            for q in "abc"))
+        self.out = self.root / "run"
+        for q in "abc":
+            d = self.out / "artifacts" / q
+            d.mkdir(parents=True)
+            (d / "answerer.jsonl").write_text(json.dumps(
+                {"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}) + "\n"
+                + json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                              "result": "", "num_turns": 1, "total_cost_usd": 0.01}) + "\n")
+
+    def test_the_run_is_incomplete_and_names_the_failed_answers(self):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage", "--rebuild",
+                     "--environment", "e", "--package", "p", "--publisher", CLOSED,
+                     "--mcp-url", f"{CLOSED}/mcp"])
+        run = json.loads((self.out / "run.json").read_text())
+        self.assertEqual((run["status"], run.get("failed")), ("incomplete", ["a", "b", "c"]))
+        self.assertIn("INCOMPLETE: 3 failed; no pass rate until re-run", printed.getvalue())
+        scores = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]
+        self.assertEqual({e["contaminated"] for e in scores if e["kind"] == "score"}, {False})
 
 
 class AttemptEventCarriesGivens(unittest.TestCase):
@@ -2903,7 +2971,7 @@ class McpCallToolErrors(unittest.TestCase):
         # The shape `jsonToolError` builds for get_context's retrieval
         # failure: the JSON payload as an embedded resource, then the prose.
         payload = {"error": "Semantic search is unavailable: 401",
-                   "suggestions": ["check the key"], "sources": [],
+                   "suggestions": ["check the golden"], "sources": [],
                    "retrieval": "error", "retrieval_reason": "provider-error"}
         result = {"isError": True, "content": [
             {"type": "resource",
@@ -3039,7 +3107,7 @@ class RowsGoldenInAFile(unittest.TestCase):
 
     def test_the_preflight_names_every_unreadable_file_before_any_spend(self):
         cases = [{"qid": "q1", "golden": self.G},
-                 {"qid": "q2", "golden": {"kind": "rows", "path": "gold/no.csv"}}]
+                 {"qid": "q2", "golden": {"kind": "rows", "status": "verified", "path": "gold/no.csv"}}]
         problems = rb.rows_golden_problems(cases, self.tmp)
         self.assertEqual(len(problems), 1)
         self.assertIn("q2", problems[0])
@@ -3134,7 +3202,7 @@ class Recovery(unittest.TestCase):
             "ok": {"qid": "ok", "cost_usd": 0.1},
             "ok2": {"qid": "ok2", "cost_usd": 0.1},
             "cut": {"qid": "cut", "error": "error_max_turns", "cost_usd": 0.5, "num_turns": 31},
-            "dirty": {"qid": "dirty", "breaches": ["server unreachable before the attempt"]}}
+            "dirty": {"qid": "dirty", "breaches": ["host tool available to the answerer: Bash"]}}
         for q in self.attempts:
             (self.art / q).mkdir(parents=True)
             (self.art / q / "answerer.jsonl").write_text("first\n")
@@ -3159,6 +3227,22 @@ class Recovery(unittest.TestCase):
     def test_why_an_attempt_is_voided(self):
         self.assertEqual([rb.voided_reason(self.attempts[q]) for q in ("ok", "cut", "dirty")],
                          [None, "truncated", "contaminated"])
+
+    def test_a_dead_server_is_failed_never_contaminated(self):
+        # The server died before the answer: an error and a breach that says
+        # so. The error is read first, so it is the environment's.
+        dead = {"qid": "d", "error": rb.SERVER_DEAD,
+                "breaches": ["server unreachable before the attempt"]}
+        self.assertEqual(rb.voided_reason(dead), "failed")
+        # No error, and the only breach is the MCP server not connecting.
+        self.assertEqual(rb.voided_reason({"qid": "m", "breaches": ["mcp server 'publisher' failed"]}),
+                         "failed")
+        # With a breach that is a way to the golden as well, it is contaminated.
+        self.assertEqual(rb.voided_reason({"qid": "x", "breaches": [
+            "mcp server 'publisher' failed", "Read touched /set/cases.jsonl"]}), "contaminated")
+        v = {"verdict": None, "reason": "environment_failure: server_dead"}
+        rb.settle_verdict(v, {"qid": "d", "golden": {}}, dead)
+        self.assertEqual(v["reason"], "environment_failure: server_dead")
 
     def test_a_failed_run_is_voided_and_answered_again_at_the_same_cap(self):
         # The answerer errored (the CLI exited with an error, or the server
@@ -3300,8 +3384,8 @@ class FollowUps(unittest.TestCase):
         self.assertIn("WHAT THE PERSON SAID NEXT", text)
         self.assertEqual(rb.conversation_for_judge({"question": "x"}), "")
         v = rb.parse_verdict('{"why": "ok", "verdict": "match", "confidence": 9, '
-                             '"column_pairing": null, "gold_status": "verified", '
-                             '"gold_note": null, "depends_on": [1, 1, 0, "x"]}')
+                             '"column_pairing": null, "judge_doubt": "verified", '
+                             '"judge_doubt_note": null, "depends_on": [1, 1, 0, "x"]}')
         self.assertEqual(v["depends_on"], [1])
         self.assertNotIn("depends_on", rb.parse_verdict(
             '{"why": "ok", "verdict": "match", "confidence": 9, "depends_on": []}'))
@@ -3349,7 +3433,7 @@ class CodeScorer(unittest.TestCase):
                           [{"revenue": 1830000.5, "orders": 4512}], None)
         self.assertEqual(v["verdict"], "match")
         self.assertEqual(v["scorer"], "code")
-        # The reason carries none of the key.
+        # The reason carries none of the golden.
         self.assertNotIn("4512", v["reason"])
         self.assertNotIn("4,512", v["reason"])
 
@@ -3498,6 +3582,44 @@ class RunJudgeVoting(unittest.TestCase):
         ledger.event("score", qid="q", sample=None, phase="baseline", **sc)
 
 
+class VetoBeforeTheJudge(unittest.TestCase):
+    """A `mustNotUse` hit decides the answer before any judge is asked."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_hit_is_no_match_with_no_judge_and_no_saved_vote_read(self):
+        (self.tmp / "q").mkdir()
+        # A saved judge vote that says match: a rebuild must not reuse it.
+        (self.tmp / "q" / "judge.md").write_text('{"why": "ok", "verdict": "match", "confidence": 9}')
+        a = argparse.Namespace(rebuild=True, rejudge=False)
+        v = rb.run_judge({"qid": "q", "question": "?",
+                          "golden": {"status": "verified", "value": 1, "mustNotUse": ["gross_sales"]}},
+                         {"answer_text": "1", "submitted": True,
+                          "final_query": "run: orders -> { aggregate: gross_sales }"},
+                         a, self.tmp, "", "", False)
+        self.assertEqual(v["verdict"], "no_match")
+        self.assertEqual(v["scorer"], "veto")
+        self.assertIsNone(v["judge_verdict"])
+        self.assertTrue(v["reason"].startswith("[must not use: gross_sales]"))
+
+    def test_settle_reports_the_hits_and_the_key_status(self):
+        v = {"verdict": "no_match"}
+        hits = rb.settle_verdict(v, {"golden": {"status": "verified", "mustNotUse": ["gross_sales"]}},
+                                 {"final_query": "run: orders -> { aggregate: gross_sales }"})
+        self.assertEqual(hits, ["gross_sales"])
+        # The golden's status in its own field; the judge's field untouched.
+        self.assertEqual(v["golden_status"], "verified")
+        self.assertNotIn("judge_doubt", v)
+
+    def test_a_gold_status_outside_the_four_is_kept_apart_not_dropped(self):
+        v = rb.parse_verdict('{"why": "x", "verdict": "match", "confidence": 9, "judge_doubt": "dubious"}')
+        self.assertIsNone(v["judge_doubt"])
+        self.assertEqual(v["judge_doubt_unknown"], "dubious")
+
 class PreviousOutcomes(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -3525,8 +3647,9 @@ class PreviousOutcomes(unittest.TestCase):
         got = rb.previous_outcomes(a, [{"qid": "a", "goldenRevision": 1},
                                        {"qid": "b", "goldenRevision": 2},
                                        {"qid": "c", "goldenRevision": 1}])
-        # b's key moved, and c's verdict was neither pass nor fail.
-        self.assertEqual(got, {"a": "pass"})
+        # b's key moved. c's verdict was neither, which is an outcome too: a
+        # first vote that passes or fails it is a changed verdict.
+        self.assertEqual(got, {"a": "pass", "c": "neither"})
 
 class ProgressLine(unittest.TestCase):
     """A rebuilt attempt has no wall time; the line must not read `Nones`."""

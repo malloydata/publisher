@@ -1,6 +1,6 @@
 ---
 name: eval-transcript-review
-description: 'Review how an analytics agent behaved in a sample of chat transcripts, against a rubric, with no answer key. Checks that the answer is faithful to what the tools returned, that queries used what search returned, that no calls were wasted, that the agent recovered from errors and thin results, that it used the right package, and that it handled undefined terms and refusals the way malloy-analysis says. A script works out the countable facts first; one reviewer agent per transcript judges the rest and may re-run queries to check a claim. Use on real traffic samples or on any eval run, to find agent, model and search problems a pass rate hides. Never scores an answer against a key (eval-answer) or edits anything (eval-improve).'
+description: 'Review how an analytics agent behaved in a sample of chat transcripts, against a rubric, with no golden. Checks that the answer is faithful to what the tools returned, that queries used what search returned, that no calls were wasted, that the agent recovered from errors and thin results, that it used the right package, and that it handled undefined terms and refusals the way malloy-analysis says. A script works out the countable facts first; one reviewer agent per transcript judges the rest and may re-run queries to check a claim. Use on real traffic samples or on any eval run, to find agent, model and search problems a pass rate hides. Never scores an answer against a golden (eval-answer) or edits anything (eval-improve).'
 ---
 
 # Review chat transcripts
@@ -8,13 +8,13 @@ description: 'Review how an analytics agent behaved in a sample of chat transcri
 A pass rate says whether answers were right. It does not say whether the agent
 got there well. An agent can reach a right number by guessing a field name, or
 a wrong one by ignoring the field search handed it. A sample of real traffic
-has no answer key at all. This skill reviews behaviour instead: one transcript
+has no golden at all. This skill reviews behaviour instead: one transcript
 at a time, against a rubric, with evidence for every finding.
 
 ## When to use it
 
 - On a sample of real chat transcripts, to see whether the agent behaves well
-  on traffic nobody wrote a key for.
+  on traffic nobody wrote a golden for.
 - After an eval run, beside its scores, to explain them: which failures were
   the agent's habits, which were the model's docs, which were search.
 - Before changing the answering skills, to find the habit worth fixing.
@@ -45,9 +45,9 @@ python3 $S/review_transcripts.py --out /tmp/review --run <run-dir> --set <set-di
 ```
 
 It writes `facts.jsonl`, `reviews.jsonl`, `summary.json` and `summary.md` to
-`--out`. `--ledger <run>/events.jsonl` also appends one `issue` event per failed
-check and owner, so the improve step reads model findings the same way it reads
-eval-diagnose's.
+`--out`. `--findings <run>` also writes one open `issue` event per failed check
+and owner into the run's `findings.jsonl`, so the improve step reads model
+findings the same way it reads eval-diagnose's.
 
 ## The facts come first
 
@@ -68,7 +68,7 @@ and an answer may state a sum or share it worked out. The reviewer checks each.
 ## How to review one transcript
 
 You are the reviewer. You hold the transcript, its facts and the rubric. There
-is no answer key, and you must not look for one.
+is no golden, and you must not look for one.
 
 1. **Read the question and the final answer first.** Know what was asked and
    what was claimed before reading the calls.

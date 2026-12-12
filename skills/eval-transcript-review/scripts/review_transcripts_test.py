@@ -81,10 +81,10 @@ class RunnerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             run = write_run(root, ["q1", "q2", "q3"])
-            out, ledger = root / "out", root / "events.jsonl"
+            out = root / "out"
             rev = fake_reviewer({"faithful": "fail", "refusal": "na"})
             self.assertEqual(self.run_main(
-                ["--out", str(out), "--run", str(run), "--sample", "2", "--ledger", str(ledger)], rev), 0)
+                ["--out", str(out), "--run", str(run), "--sample", "2", "--findings", str(run)], rev), 0)
             self.assertEqual(len(rev.calls), 2)
             self.assertIn("no data tools", rev.calls[0])
             self.assertIn("THE FACTS", rev.calls[0])
@@ -102,9 +102,10 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual([r["cost_usd"] for r in reviews], [0.25, 0.25])
             self.assertEqual(s["costUsd"], 0.5)
             self.assertIn("faithful, owner agent-skill: 2", (out / "summary.md").read_text())
-            issues = [json.loads(x) for x in ledger.read_text().splitlines()]
-            self.assertEqual(len(issues), 1)
-            self.assertEqual(issues[0]["kind"], "issue")
+            issues = [json.loads(x) for x in (run / "findings.jsonl").read_text().splitlines()]
+            self.assertEqual([e["kind"] for e in issues], ["issue", "issue_status"])
+            self.assertEqual(issues[1]["status"], "open")
+            self.assertEqual(issues[0]["subject"], "faithful")
             self.assertEqual(issues[0]["owner"], "agent-skill")
             self.assertEqual(issues[0]["diagnosedBy"], "eval-transcript-review")
 

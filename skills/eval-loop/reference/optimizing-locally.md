@@ -57,8 +57,8 @@ against the truth package, before `verify_goldens.py --promote` can verify
 it: `skill:eval-import`, `reference/case-format.md`, "A set that arrives with
 keys".
 
-    # 4. the history app, once
-    python3 skills/eval-loop/scripts/history_model.py --target <target> \
+    # 4. the history app, once (no --target: the one model reads every target)
+    python3 skills/eval-loop/scripts/history_model.py \
       --local <work>/optimization/rows --package <work>/optimization \
       --set <set> --new-package
 
@@ -134,9 +134,9 @@ the published version". That line is expected. Do not add `[published]` to
 silence it.
 
 **Run improve from a different session than the one that wrote the set.**
-An agent that authored or derived the keys has seen the holdout and test
-keys too, and the improve loop's conductor must never see one ("Who reads
-which key" in `workflows/concepts.md`). Write or import the set in one
+An agent that authored or derived the goldens has seen the holdout and test
+goldens too, and the improve loop's conductor must never see one ("Who reads
+which golden" in `workflows/concepts.md`). Write or import the set in one
 Claude Code session, then start a new one to run `improve-quality`.
 
 ## Which skills the answerer holds
@@ -167,9 +167,9 @@ what the answerer held in its `run.json`: `answererManifest` and
 ## Why two servers, and why both watch
 
 - **The model server** serves only the target. An answerer can reach
-  anything it serves, so the history package, which holds every answer key, is
+  anything it serves, so the history package, which holds every golden, is
   never served there. `R measure` refuses a server that serves it.
-- **The truth server** serves the history package: the truth model the keys are
+- **The truth server** serves the history package: the truth model the goldens are
   derived on, the history model, the app, and the rows under `rows/`.
 - **The model server must watch the target.** The improve loops edit the
   target's files and reload them. A published version never changes, so a
@@ -195,7 +195,7 @@ what the answerer held in its `run.json`: `answererManifest` and
 | an editable copy of the history package | `[truth] package_dir` itself (`<work>/optimization` above). There is no pull request. |
 | the logs query | none locally. For a latency workload, write `workload.jsonl`. For history, read a Publisher's logs store with `E local-history --set <set> --publisher http://localhost:<port> --out <dir>`, or its log with `--log <server root>/publisher.log` when it has no store. A model server serve.py started has the store's package off, so read its log. |
 | a token | none: a local Publisher takes no token. |
-| check a data claim with a query | ask the model server: a source of the target, or a bare `connection.table()` source. Ask the model server, not the truth server: the truth server answers from the frozen truth model the keys were derived on, not from the target you are editing. When this session has the `malloy` MCP tools connected to the model server, use `execute_query`. Otherwise use its REST query endpoint, with `[model] port` and `environment` from eval.toml: `curl -s -X POST http://localhost:<port>/api/v0/environments/<env>/packages/<target>/models/<model path>/query -H 'content-type: application/json' -d '{"query":"run: <source> -> { ... }","compactJson":true}' \| jq -r .result`. There is no `E` verb for it, and no script to write. |
+| check a data claim with a query | ask the model server: a source of the target, or a bare `connection.table()` source. Ask the model server, not the truth server: the truth server answers from the frozen truth model the goldens were derived on, not from the target you are editing. When this session has the `malloy` MCP tools connected to the model server, use `execute_query`. Otherwise use its REST query endpoint, with `[model] port` and `environment` from eval.toml: `curl -s -X POST http://localhost:<port>/api/v0/environments/<env>/packages/<target>/models/<model path>/query -H 'content-type: application/json' -d '{"query":"run: <source> -> { ... }","compactJson":true}' \| jq -r .result`. There is no `E` verb for it, and no script to write. |
 
 ## Where results land
 

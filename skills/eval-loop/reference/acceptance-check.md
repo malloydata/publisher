@@ -6,17 +6,17 @@
 
 You own the acceptance check. The improver does not accept its own edit.
 
-**Before any of it: is the answer key still valid?** An edit that changed what
+**Before any of it: is the golden still valid?** An edit that changed what
 an entity means can have moved goldens for cases nobody was working on, and a
 rerun against a stale key measures nothing -- it reads as a win or a regression
 with equal confidence and neither is real. `skill:eval-improve` Step 4 reports
 these as `golden_suspect` on the candidate; the judge reports its own doubts as
-`gold_status`. **An unadjudicated one counts as the edit's loss where it was
-lost, and halts the acceptance check when the decision hinges on it** (net
-above 0 only without it, or a holdout drop only on it). When the edit is kept
+`judge_doubt`. **An unadjudicated one counts as the edit's loss where it was
+lost, and leaves the edit undecided (reason `doubted_key`) when the decision
+hinges on it** (net above 0 only without it, or a holdout drop only on it). When the edit is kept
 anyway, the question is held for repair (`heldForRepair`, reason "doubted only
 with the edit"). Two exceptions. A judge's doubt on a golden that a candidate run matched: the
-key was reachable, so the doubt is the model's ambiguity, and the case counts
+golden was reachable, so the doubt is the model's ambiguity, and the case counts
 by its results (`doubtedButMatched` in the result). A baseline run's match
 does not clear it, since an edit can change what a golden means. And a doubt
 the judge also raised on a baseline run: it came before the edit, so the
@@ -49,24 +49,21 @@ Cheap and deterministic, every edit:
 
 Acceptance rules (replacing any vague "results improve"). `eval.py accept --run
 <a> --run <b>` checks the ones a script can decide, against `--baseline record`
-by default, and prints the checkpoint message. The rule is
-`keep-rule.md`: gains and losses over every dev question decide,
-net must be above 0, the holdout must not drop, and a lot of movement, a lost
-stable pass or a lost critical question asks you for judgement (`explain` in
-the result). Exit 4 asks for reruns (`rerun`); with `--final`, too few
-tries is `inconclusive` (exit 5), not a rejection. The `test` split decides
-nothing. The judge's doubts about a key stay yours.
+by default, and prints the checkpoint message. The rule is the table in
+`keep-rule.md`; this page does not restate it. Exit 4 asks for reruns
+(`rerun`); exit 5 is undecided, not dropped. The `test`
+split decides nothing. The judge's doubts about a golden stay yours.
 
 The result names every question it read, with its role, its failures of
 attempts on each side, and whether it was gained or lost. `R decide` stores
 each round as a `decision` row and a `decision_question` row per question.
 The history app shows those rows; it never works the rule out again.
 
-Every check that decides (accepted, rejected or inconclusive) is appended to `<set>/attempts.jsonl`: the
+Every check that decides (kept, dropped or undecided) is appended to `<set>/attempts.jsonl`: the
 edit (`--what`, `--patch`), the issue (`--issue`), the cases it aimed at, the
 rule it failed and a one-line `--lesson`. The improve step reads that file, so
-give it the patch and a lesson. A rejected edit that nobody recorded is an
-edit somebody will pay to reject again.
+give it the patch and a lesson. A dropped edit that nobody recorded is an
+edit somebody will pay to drop again.
 
 "Nothing but the model changed" covers the judge, its prompt, the answerer, the
 turn cap and the effort: a run at `--max-turns 40` against a record made at 30
@@ -77,12 +74,14 @@ run.json), is refused. So is any named run, candidate, baseline or `--aa`, that
 is not `complete`. A target case whose question or key changed since the
 baseline is set aside and listed, not counted as fixed. It exits 0 when every
 rule holds, 1 when one does not, 3 when it could not check at all, 4 when it
-needs more runs and 5 when it is inconclusive.
+needs more runs and 5 when it is undecided.
 
 - **Per case.** Read `lost` and `regressions`, not only the net. Name the
   lost qids, and any explanation, in the checkpoint commit message.
-- **Confident verdicts only.** `needs_human` and null verdicts are neither
-  passes nor failures; the delta is computed without them.
+- **What counts as a try.** `near_match` and `needs_human` are neither
+  passes nor fails, in the keep rule as in every pass rate a run or a check
+  prints, and a null verdict is no try: the rates are computed without them
+  (`scripts/boxes/compare_rules.py`, asking `scripts/boxes/score_rules.py`).
 - **Both splits.** The acceptance check runs the affected dev cases AND the holdout
   slice. Diagnose and improve never saw holdout; that is what makes its delta
   evidence rather than memorization. Name the affected cases as a slice in
@@ -105,17 +104,13 @@ needs more runs and 5 when it is inconclusive.
   measured runs. Enough affected cases must be measured to clear the
   flip-count bar in Measurement.
 - **Speed edits** (`#(rollup)`, `#(materialize)`, `#(extract)`, or `#@ persist`
-  on a view or named query, made only after the user approves each one) accept on a query replay instead of an answer run: build,
-  replay every stored query that reads the changed source. The edit is
-  refused when any row changes or a query fails, goes missing or is cut off,
-  and when any one query is slower by more than the latency band (and 10 ms).
-  It is left undecided when the replay measured nothing it can trust, or
-  its comparison could not be read. Otherwise it is kept: nothing requires
-  a query to get faster, and no written reason is asked for. Check the timings and the path report
-  yourself: the queries it was made for should be faster, and answered by
-  the new table.
-  `query-performance.md` has the steps. A speed edit that also renames a field
-  or changes a doc is two edits, and the second takes the rules above.
+  on a view or named query, made only after the user approves each one) are
+  decided on a query replay by the latency keep rule
+  (`latency-concepts.md`, "The keep rule"), not by these rules. Check the
+  timings and the path report yourself: the queries it was made for should
+  be faster, and answered by the new table. `query-performance.md` has the
+  steps. A speed edit that also renames a field or changes a doc is two
+  edits, and the second takes the rules above.
 - A definition you probed and found wrong, then corrected, still takes the
   full rules. Write what the probe showed in the `R decide --explain` reason
   when a trigger asks for one, and in the checkpoint commit message.
@@ -127,10 +122,10 @@ needs more runs and 5 when it is inconclusive.
 
   Read the diff before measuring it, too. A guide that names the case, quotes
   its expected number, or encodes the shape of one question fails the expert
-  test in `skill:eval-improve` and is rejected without a run.
+  test in `skill:eval-improve` and is dropped without a run.
 
 Write the `acceptance_check` event (decision, class, baseline and final run ids,
-regressions, holdout delta, reason) BEFORE any commit, so a rejected
-direction leaves a record. On reject: revert the files (`git checkout --`
+regressions, holdout delta, reason) BEFORE any commit, so a dropped
+direction leaves a record. On a drop: revert the files (`git checkout --`
 or `git restore`) and reload. On accept: `issue_status: fixed` for what the
 edit actually closed, **then checkpoint**.

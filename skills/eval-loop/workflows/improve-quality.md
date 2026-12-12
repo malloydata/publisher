@@ -8,14 +8,16 @@ check, diagnose, each candidate with its reruns and repairs, the confirm
 check, `R end`, `R push`, and the history app when `--package` names one.
 It calls the conductor agent only for judgement: which targets and what
 edit, and the written explanation the keep rule sometimes asks for. It
-stops only when the budget would run out or on a safety breach: a held-out
-key read before a decision, or another conductor holding the lock. The rest
+stops trying candidates by the loop's stop rules (`optimize.py` lists them),
+and stops the run early only when the budget would run out or on a safety
+breach: a held-out golden read before a decision, or another conductor holding
+the lock. The rest
 of this file is what it does, for running it step by step.
 
 **Read the run through `R show`.** It prints each check's scores for each
 group, each working question's verdicts, the failure clusters, each
 candidate, and what the keep rule is waiting for. It never prints a holdout
-answer or a key. Never open a run's folder (`events.jsonl`, `artifacts/`),
+answer or a golden. Never open a run's folder (`events.jsonl`, `artifacts/`),
 the set's `held-out/` folder, or the stored golden or answer rows: a read of
 one before a decision voids the run. Build the history app with `R
 publish-recording`, after `R end`, never by copying rows yourself.
@@ -50,7 +52,7 @@ of the candidates and what became of each: usually up to 3 (`R candidate
    --status stopped --reason check_invalid`, rebuild the history app (step
    6), and report the test that failed. Go on only when you know the cause
    and have fixed it. Flips do not stop you: they are often what
-   the loop is for. A doubted key does not stop you either: start the
+   the loop is for. A doubted golden does not stop you either: start the
    repair agent for it (`../reference/repair-agent.md`; with an agent set,
    `R decide` starts it itself) and carry on; the keep rule
    holds that question aside until it is repaired. Then `R judge-check`: it
@@ -67,7 +69,7 @@ of the candidates and what became of each: usually up to 3 (`R candidate
    question passed both runs of the base's check (nothing is left to fix: a finding on a passing answer
    can never be kept), or diagnose finds no cluster whose owner is `model`
    or `package-skill`:
-   1. **Diagnose.** Read the rejected candidates for this target (the
+   1. **Diagnose.** Read the dropped candidates for this target (the
       history's `rejected_candidates` view and `<out>/notes/`). Then run
       `R exec -- EVAL diagnose --set <set> --run <base run a> --compare-run
       <base run b> --both-arms`, where the base runs are the two runs of the
@@ -90,7 +92,7 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       several valid versions and no default, the docs say what each counts,
       and a right answer gives each, labelled, and asks which was meant. The
       question itself is never reworded. Start the repair agent only when
-      the key or rubric may be wrong, such as a rubric that accepts one
+      the golden or rubric may be wrong, such as a rubric that accepts one
       version only (`concepts.md`, "When something is stuck").
       For each target, say why it fails before you change anything, from
       its answers and verdicts, and fix that cause. Rerunning only measures
@@ -111,7 +113,7 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       that in `--what`. Otherwise list it in your reply with diagnose's
       evidence and its confidence.
       Then the stable failures, the largest cluster first. Never repeat a
-      rejected candidate unless you can say what is different (with
+      dropped candidate unless you can say what is different (with
       `improve.py`, `--repeat-ok <issue> --why "<what differs>"`). Diagnose's owner decides, not the flip's class: a
       flip classed `answerer_slip` is still the model's to fix when diagnose
       finds that a doc line would have prevented the wrong query (for
@@ -125,7 +127,13 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       3 tries on each side, 5 with a single target, and a check gives 2, so
       expect `R decide` to answer **more runs needed** and rerun the targets.
    2. **Open the candidate:** `R candidate --targets <qids> --title "..."
-      --what "..."`.
+      --what "..."`. It runs Propose's checks (eval-loop's
+      `scripts/boxes/propose_rules.py`): a target in no open finding owned by
+      `model` or `package-skill` is left out unless `--target-ok <qid> --why
+      "..."` keeps it; an edit that states a golden, or repeats a dropped edit,
+      needs `--why` (a held-out golden never passes); a read of a sealed golden
+      voids it. It checks the edit as it stands, so `R decide` runs the leak
+      and repeat checks again on the finished edit.
    3. **Edit,** in an editable copy of the target, starting from the base:
       the published model plus every edit kept in this workflow run. Undo an
       edit that was not kept before the next one. Make the smallest edit that
@@ -148,13 +156,15 @@ of the candidates and what became of each: usually up to 3 (`R candidate
    5. **Decide:** `R decide` (`../reference/keep-rule.md`). When it refuses to keep the
       edit until you explain it, read a sample of the lost questions'
       answers, then `R decide --explain "<what changed in behaviour, and why
-      the gains outweigh the losses>"`, or `R reject --reason trade`. When
+      the gains outweigh the losses>"`, or `R reject --reason trade`. A golden
+      or a dropped edit that only the finished edit holds needs `R decide
+      --why "..."`, as at step 2. When
       candidates tried the same targets, prefer the best net, all else
-      equal. It answers one of four:
+      equal. It answers kept, dropped or undecided, with a reason:
       - **kept**: the next candidate builds on it. Back to 1.
-      - **rejected**: write in its note what the next attempt should know.
-        Back to 1.
-      - **more runs needed**: when `R` can serve each model itself
+      - **dropped**: write in its note what the next
+        attempt should know. Back to 1.
+      - **undecided, more runs needed**: when `R` can serve each model itself
         (`../reference/keep-rule.md`, "When it cannot decide yet"), `R
         decide` runs the reruns and decides, and you never see this answer.
         Otherwise run `R measure --rerun` as many times as it
@@ -163,35 +173,37 @@ of the candidates and what became of each: usually up to 3 (`R candidate
         a kept candidate screened on `focus`, the base for the keep rule is
         the published model, without any edit of this workflow run. Then
         `R decide` again.
-      - **inconclusive**: say so in its note. Back to 1. It is not a reason
-        to avoid that edit later.
+      - **undecided** for any other reason (with its reason: a doubted golden that decides it, too few tries after the
+        last round, reruns nobody could serve): say so in its note. Back to
+        1. It is not a reason to avoid that edit later.
 
-      A rejected candidate can be decided again when the keep rule changed
-      or a key it read was repaired after the decision: `R candidate
+      A dropped or undecided candidate can be decided again when the keep rule changed
+      or a golden it read was repaired after the decision: `R candidate
       --reopen <candidate> --why "..."`, then serve its edit and `R decide`.
       It reuses the candidate's runs and reruns only the missing tries
-      (`../reference/keep-rule.md`, "Reopening a rejected candidate").
+      (`../reference/keep-rule.md`, "Reopening a decided candidate").
 
       When it says a question is **held for repair**, the judge doubted its
-      key, before this edit or only with it, and the decision did not hinge
+      golden, before this edit or only with it, and the decision did not hinge
       on it. With an agent set, `R decide` has already started the repair
       agent and stored what it settled; then reopen the candidate if it
       says so. Otherwise start the repair agent for it
       (`../reference/repair-agent.md`) if no one has. A held question is not a reason
-      to stop. When it says **HALT**, the decision hinges on a doubted key:
-      repair the key before you decide.
+      to stop. When it leaves the candidate **undecided** with the reason
+      `doubted_key`, the decision hinges on a doubted golden: repair the golden,
+      then reopen and decide it.
 
-      When it **refuses because an agent read a held-out answer key**, the run is
+      When it **refuses because an agent read a held-out golden**, the run is
       void. Only a read made before a decision counts: one made after the
-      last `R decide` (or `R end`) informed nothing that was decided. `R` has marked every candidate of it `key_read`, and nothing
+      last `R decide` (or `R end`) informed nothing that was decided. `R` has marked every candidate of it undecided with the reason `golden_read`, and nothing
       more can be decided in this session: the read stays in your
       transcript, so every later audit finds it again. Stop the loop and
       skip steps 3 and 4. Run `R end`. It audits again, ends the step as
-      stopped with the reason `key_read`, and refuses: that is expected.
+      stopped with the reason `golden_read`, and refuses: that is expected.
       Report the agent and the call the audit named (`R` printed them, and
-      `<out>/audit/<workflow>.json` holds them with no key text). Then start
+      `<out>/audit/<workflow>.json` holds them with no golden text). Then start
       the run again from a fresh agent session that has never read a
-      held-out key (`concepts.md`, "Who reads which key"). Never point the audit at
+      held-out golden (`concepts.md`, "Who reads which golden"). Never point the audit at
       another transcript to get past it.
 3. **Confirm check.** If a candidate was kept and any candidate was screened
    on `focus` (its check answered only its focus questions; one whose check
@@ -242,6 +254,6 @@ the next step for the set's owner.
 **Reply:** first, this run's page in the history app. Then each candidate:
 what it targeted and why, what it answered (`focus`, `all`, or `focus` that
 fell back, with the reason), its gained, lost and net, and kept (with your
-explanation, when one was asked for), rejected (with the failed rules) or
-inconclusive; the confirm check; and the pull request, or the kept edits
+explanation, when one was asked for), dropped (with the failed rules) or
+undecided (with its reason); the confirm check; and the pull request, or the kept edits
 left in the editable copy for a person to publish.

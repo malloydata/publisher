@@ -1,0 +1,3 @@
+key,workflow_run_id,target,run_id,simulation_id,option,query_id,source_name,times_run,before_ms,predicted_ms,covered,stored_table,why_not,bytes
+sim-l-261210054255_5b8717-1|fastest|adhoc-cats-sparrows,261210054255_5b8717,feederwatch,l-261210054255_5b8717-1,sim-l-261210054255_5b8717-1,fastest,adhoc-cats-sparrows,observations,1,743.0,743.0,false,,DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID in the grain,
+sim-l-261210054255_5b8717-1|baseline|adhoc-cats-sparrows,261210054255_5b8717,feederwatch,l-261210054255_5b8717-1,sim-l-261210054255_5b8717-1,baseline,adhoc-cats-sparrows,observations,1,743.0,743.0,false,,,

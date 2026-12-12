@@ -21,8 +21,9 @@ the servers and paths every step of a run needs:
 
     [performance]              # query_replay.py; all optional
     budget_ms    = 2000        # a query slower than this is marked slow
-    repeats      = 5           # timed calls per query, after one warm-up
+    repeats      = 3           # timed calls per query, after one warm-up
     latency_band = 0.2         # a change under 20% is noise, not faster or slower
+    min_delta_ms = 10          # and so is a change under 10 ms, whatever its share
     table_storage = "warehouse"  # where a materialized table may live: warehouse, lake, either
 
 A value is taken from a flag first, then this file, then `set.json`, then a
@@ -111,6 +112,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # the builds of a day must fit `max_build_ms_per_day` (one hour of
     # warehouse time by default).
     "performance": {"budget_ms": "count", "repeats": "count", "latency_band": "fraction",
+                    "min_delta_ms": "positive",
                     "objective": str, "max_staleness_hours": "positive",
                     "max_build_ms_per_day": "positive", "max_usd_per_day": "positive",
                     "usd_per_compute_hour": "positive", "usd_per_tb_scanned": "positive",
@@ -219,8 +221,18 @@ BUILTIN: dict[tuple[str, str], Any] = {
     ("truth", "port"): 4881,
     ("truth", "mcp_port"): 4882,
     ("truth", "environment"): "truth",
-    ("performance", "repeats"): 5,
+    # Timed calls per query after one warm-up. Three: every latency decision
+    # recorded so far was made at three cold repeats (R measure passed 3), and
+    # the keep rule's band was read off those runs; five has no run behind it.
+    # Each cold repeat is billed by bytes on a warehouse.
+    ("performance", "repeats"): 3,
+    # The latency keep rule's band and floor (eval-loop's boxes/decide_rules.py
+    # reads them here): a query moved only when its time changed by more than
+    # 20% AND by more than 10 ms. 20%: one unchanged package replayed twice
+    # on a loaded machine measured 11 to 24% apart. 10 ms: below it a 2 ms
+    # query doubling is jitter. Set both from the environment's own noise.
     ("performance", "latency_band"): 0.2,
+    ("performance", "min_delta_ms"): 10.0,
     # The cheapest option that meets every domain's targets (eval-loop's
     # domains.py): fast first, then cheap.
     ("performance", "objective"): "targets",
@@ -403,7 +415,7 @@ class Config:
 
     def optimization_dir(self) -> pathlib.Path:
         """The optimization package: production history, eval runs, both models
-        and both apps. Never inside the served package: it holds the answer key."""
+        and both apps. Never inside the served package: it holds the golden."""
         return (self.get("optimization", "package_dir")
                 or self.workdir() / "packages" / f"optimization-{self.set_name}")
 

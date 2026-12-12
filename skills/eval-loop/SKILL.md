@@ -27,7 +27,7 @@ Edit rules live in `skill:eval-improve`.
 Do not merge **eval** into **diagnose**. A conductor who scores while
 explaining writes the explanation into the score. Do not skip the **acceptance
 check** inside improve. The acceptance check decides whether *this* edit
-stays. **Checkpoint** decides whether a *sequence* of accepted edits can be
+stays. **Checkpoint** decides whether a *sequence* of kept edits can be
 undone.
 
 ## Where the rest of this lives
@@ -45,7 +45,7 @@ each read at the moment it is needed, not on every run.
 | scraping cases out of production traffic | `reference/log-scrape.md` |
 | scoring a session that ran on another host | `reference/replaying-a-logged-session.md` |
 | a golden is wrong, doubted, or out of step with the model | `reference/golden-side-door.md` |
-| auditing a key you doubt, or a set you did not author | `reference/auditing-an-answer-key.md` |
+| auditing a golden you doubt, or a set you did not author | `reference/auditing-a-golden.md` |
 | you are the repair agent an optimize workflow started | `reference/repair-agent.md` |
 | deciding whether an edit stays | `reference/acceptance-check.md` |
 | quoting a number, setting the band, or an unstable question | `reference/measurement.md` |
@@ -71,9 +71,9 @@ produces a confident wrong answer rather than an error.
 |---|---|---|
 | **a. scrape / run** | Put cases in the ledger; spawn a blind answerer | cases; `attempt`, `tool_call` |
 | **b. eval** | Judge the answer; score which required entities retrieval delivered | `score` |
-| **c. diagnose** | Why it failed, who owns it | `issue` / `issue_status`. Stop. Do not edit. |
+| **c. diagnose** | Why it failed, who owns it | `issue` / `issue_status`, in the run's `findings.jsonl`. Stop. Do not edit. |
 | **d. improve** | One smallest model edit, then the acceptance check | improve writes `candidate`; you write `acceptance_check`. Revert on reject. |
-| **e. checkpoint** | Git commit after an accepted acceptance check | `checkpoint` event, then the commit |
+| **e. checkpoint** | Git commit after an acceptance check that kept the edit | `checkpoint` event, then the commit |
 
 Every run then **reports** (below). A run whose result exists only as JSONL and
 a scrolled-away console summary has not been delivered.
@@ -84,9 +84,9 @@ them in one breath.
 
 **Step d is `skill:eval-improve`, not a hand edit plus another arm.** This has
 happened: edits made by hand and published, then checked by re-running the
-whole arm, with the answer key repaired at the same time. The ledger had no
+whole arm, with the golden repaired at the same time. The ledger had no
 `candidate`, `acceptance_check` or `checkpoint` event, so the change could not
-be traced to the model, the key or the answerer. The acceptance check replaces
+be traced to the model, the golden or the answerer. The acceptance check replaces
 that re-run: it answers every question and scores the edit on the working
 ones, for less than the arm.
 
@@ -118,7 +118,7 @@ a time. Checkpoint only after the acceptance check **accepts**.
 |---|---|
 | **Answerer** | The question and the Malloy tools. Never the golden, `evals/`, the model file, or any hint it is being evaluated. |
 | **Judge** | The golden and the prediction. Never conducts, never answers, never edits. One fresh subagent per verdict (`skill:eval-judge`). |
-| **You (conductor / improver)** | In this five-step loop, everything. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, never a holdout or test key: those are sealed in the set's `held-out/` folder (`workflows/concepts.md`, "Who reads which key"). |
+| **You (conductor / improver)** | In this five-step loop, everything. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, never a holdout or test golden: those are sealed in the set's `held-out/` folder (`workflows/concepts.md`, "Who reads which golden"). |
 | **Acceptance check** | The edit and the evidence. Never the improver's self-assessment alone. |
 
 The answerer stays blind. That is not optional. A grader-visible answerer

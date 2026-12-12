@@ -1,0 +1,253 @@
+"""Pin: fix what is measured and what it is measured on. Stdlib only.
+
+In: a set folder and the server its eval.toml names. Out: a Workload (the
+items with no golden, and the set's version, `ledger.dataset_sha`) and a
+Subject (the served package's `sourceContentSha`, the server, and the search
+mode the readiness gate finds). Pin writes nothing into the set and changes
+nothing on the server. It fails closed: no version or no content hash, no
+pin. `rehash` takes the workload's hash again, so a run can say whether the
+set moved under it.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import pathlib
+import subprocess
+from typing import Any
+
+from boxes import pin_rules, values
+
+import check_findable  # noqa: E402
+import config  # noqa: E402
+import ledger  # noqa: E402
+import publisher_rest  # noqa: E402
+import run_baseline as rb  # noqa: E402
+from import_cases import search_target_findings  # noqa: E402
+
+
+class PinRefused(SystemExit):
+    def __init__(self, why: str, fix: str):
+        super().__init__(f"Refused: {why}\nFix: {fix}")
+
+
+def item_of(case: dict[str, Any]) -> dict[str, Any]:
+    """A case with every key field left out: only values.ITEM_FIELDS, each
+    search target's values.TARGET_FIELDS, and of its `context` only
+    values.CONTEXT_FIELDS."""
+    item = {k: case[k] for k in values.ITEM_FIELDS if k in case}
+    if "context" in item:
+        context = {k: v for k, v in (item["context"] or {}).items() if k in values.CONTEXT_FIELDS}
+        if context:
+            item["context"] = context
+        else:
+            del item["context"]
+    if isinstance(case.get("searchTargets"), list):
+        item["searchTargets"] = [{k: t[k] for k in values.TARGET_FIELDS if k in t}
+                                 for t in case["searchTargets"] if isinstance(t, dict)]
+    return item
+
+
+def key_part(case: dict[str, Any]) -> dict[str, Any]:
+    """Everything on a case that `item_of` leaves out: what only Score reads."""
+    out = {k: v for k, v in case.items() if k not in values.ITEM_FIELDS and k != "searchTargets"}
+    context = case.get("context") if isinstance(case.get("context"), dict) else {}
+    rest = {k: v for k, v in context.items() if k not in values.CONTEXT_FIELDS}
+    if rest:
+        out["context"] = rest
+    if isinstance(case.get("searchTargets"), list):
+        out["searchTargets"] = [{k: v for k, v in t.items() if k not in values.TARGET_FIELDS}
+                                if isinstance(t, dict) else t for t in case["searchTargets"]]
+    return out
+
+
+def shas_of(items: list[dict[str, Any]], keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each item's `item_sha` and `golden_sha` (values.Workload)."""
+    return [{"qid": it.get("qid"), "item_sha": values.sha(it), "golden_sha": values.sha(k) if k else ""}
+            for it, k in zip(items, keys)]
+
+
+def workload(set_dir: pathlib.Path) -> values.Workload:
+    """The set's items and version. Its targets are checked by the one
+    validator for `searchTargets` (import_cases.search_target_findings), on
+    the items with their goldens already left out."""
+    path = set_dir / "cases.jsonl"
+    if not path.is_file():
+        raise PinRefused(f"{path} does not exist, so there is no workload to pin.",
+                         "--set must be a set folder holding cases.jsonl.")
+    # The rows as written: a held-out golden stays sealed, so its hash is the seal's.
+    cases = ledger.read_jsonl(path)
+    items = [item_of(c) for c in cases]
+    problems = [p for it in items if it.get("searchTargets")
+                for p in search_target_findings(it, "cases.jsonl", it.get("qid") or "<no qid>")]
+    if problems:
+        raise PinRefused(f"{path}: {len(problems)} problem(s): " + "; ".join(problems[:3]),
+                         "correct the cases, then pin again.")
+    version = ledger.dataset_sha(set_dir)
+    meta = json.loads((set_dir / "set.json").read_text()) if (set_dir / "set.json").is_file() else {}
+    shas = shas_of(items, [key_part(c) for c in cases])
+    items_version, goldens_version = values.versions(shas)
+    return values.Workload(set_name=meta.get("name") or set_dir.name, version=version, items=items,
+                           set_dir=str(set_dir), items_version=items_version, goldens_version=goldens_version,
+                           shas=shas)
+
+
+def rehash(w: values.Workload, set_dir: pathlib.Path) -> tuple[bool, str]:
+    """(unchanged, the version now)."""
+    now = ledger.dataset_sha(set_dir)
+    return now == w.version, now
+
+
+def moved(w: values.Workload, now: values.Workload) -> dict[str, list[str]]:
+    """The items and the goldens that changed between a pinned workload and the
+    set now: {"items": [qid, ...], "keys": [qid, ...]}, an item added or gone
+    counted as an item change. Empty lists when nothing moved, or when the
+    pinned workload has no hashes (then only `rehash` can tell)."""
+    a = {x["qid"]: x for x in w.shas}
+    b = {x["qid"]: x for x in now.shas}
+    if not a:
+        return {"items": [], "keys": []}
+    items = sorted(q for q in set(a) | set(b) if q not in a or q not in b or a[q]["item_sha"] != b[q]["item_sha"])
+    keys = sorted(q for q in set(a) & set(b) if q not in items and a[q]["golden_sha"] != b[q]["golden_sha"])
+    return {"items": items, "keys": keys}
+
+
+def server_of(set_dir: pathlib.Path) -> argparse.Namespace:
+    """The model server the set's eval.toml names, in the shape the readiness gate reads."""
+    cfg = config.load(set_dir)
+    meta = cfg.set_meta
+    return argparse.Namespace(
+        environment=cfg.need(None, "model", "environment", "--environment"),
+        package=cfg.need(None, "model", "package", "--package"),
+        mcp_url=cfg.model_mcp_url(), publisher=cfg.model_publisher(), mcp_headers={},
+        model_path=meta.get("targetModelPath") or "", model_repo=cfg.get("model", "repo") if cfg.path else None)
+
+
+def served_hash(server: argparse.Namespace) -> str | None:
+    return publisher_rest.package_identity(server.publisher, server.environment,
+                                           server.package).get("sourceContentSha")
+
+
+def fields(server: argparse.Namespace) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """The served model's fields (check_findable.field_facts), through the
+    stale check every reader of the compiled model goes through
+    (check_findable.current_entities), and a warning when they were not read."""
+    def read(url: str, env: str, pkg: str) -> list[dict[str, Any]] | None:
+        return check_findable.field_facts(url, env, pkg, server.model_path)
+    return check_findable.current_entities(server.publisher, server.environment, server.package, read=read)
+
+
+def subject(server: argparse.Namespace, stall_window: float = pin_rules.STALL_WINDOW_S,
+            pause: float = pin_rules.PROBE_PAUSE_S) -> values.Subject:
+    """What the server is serving and how it searches. Ready is Pin's one
+    check (`pin_rules.ready`): not stale, and search steady. Its mode is the
+    one the check read, with a server that has no embedding provider read as
+    `lexical`, which is how every call it answers ranks."""
+    model = pin_rules.model_state(server.publisher, server.environment, server.package)
+    ready, gate, mode = pin_rules.ready(lambda: rb.retrieval_probe(server), model=model,
+                                        where=(server.publisher, server.environment, server.package),
+                                        stall_window=stall_window, pause=pause)
+    if not ready:
+        raise PinRefused(f"search is not ready on {server.mcp_url}: {gate}",
+                         "wait for the index, or fix what the gate names, then pin again.")
+    content = served_hash(server)
+    if not content:
+        raise PinRefused(f"{server.publisher} did not say what it serves for "
+                         f"{server.environment}/{server.package} (no sourceContentSha).",
+                         "check the package loaded (GET /api/v0/status, loadErrors), then pin again.")
+    version = publisher_rest.package_version(server.publisher, server.environment, server.package).get("id")
+    return values.Subject(content_hash=content, environment=server.environment, package=server.package,
+                          model_path=server.model_path, mcp_url=ledger.public_url(server.mcp_url) or "",
+                          publisher=server.publisher, search_mode=mode or "lexical", gate=gate,
+                          version_id=version)
+
+
+def workload_now(a: argparse.Namespace, st: Any, w: values.Workload) -> tuple[values.Workload, str]:
+    """The Workload to score a Measurement of `w` with: the set as it is now
+    (`a.set`). A Measurement reads the items only, so a golden repair since it was
+    measured is scored with the goldens as they are now (that Workload is
+    stored, and the note names the goldens). Refuses when an item changed: that
+    needs measuring again."""
+    if not a.set:
+        raise SystemExit("Refused: Score reads the goldens from the set: pass --set.")
+    set_dir = pathlib.Path(a.set)
+    same, now = rehash(w, set_dir)
+    w_now = workload(set_dir)
+    mv = moved(w, w_now)
+    if mv["items"] or (not same and not w.shas) or (w.shas and w_now.id != w.id):
+        raise SystemExit(f"Refused: {set_dir} is at version {now[:12]}, and the workload measured was "
+                         f"{w.version[:12]}" + (f"; items changed: {', '.join(mv['items'][:10])}" if mv["items"] else "")
+                         + ", so it was not measured on the set as it is now.\n"
+                           "Fix: pin and measure the set as it is now.")
+    if not mv["keys"]:
+        return w, ""
+    st.write_workload(w_now)
+    return w_now, f"keys changed since it was pinned, scored as they are now: {', '.join(mv['keys'][:10])}"
+
+
+def git(repo: pathlib.Path, *args: str) -> str | None:
+    """A git command's output in `repo`, or None when it fails."""
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=30)
+    return r.stdout if r.returncode == 0 else None
+
+
+def model_state(repo: pathlib.Path | None, leave_out: pathlib.Path | None = None) -> dict[str, Any]:
+    """What it takes to serve the model in `repo` again: its commit, and when
+    the tree is dirty the uncommitted change to tracked files (`git diff
+    HEAD`, binary-safe) and the untracked files, which a diff cannot carry.
+    `leave_out` is a folder inside the repo that is not the model (the set:
+    its cases and keys). Empty values when `repo` is not a git repository."""
+    if repo is None or not pathlib.Path(repo).is_dir():
+        return {}
+    repo = pathlib.Path(repo).resolve()
+    commit = (git(repo, "rev-parse", "HEAD") or "").strip()
+    if not commit:
+        return {"model_repo": str(repo)}
+    spec = ["--", "."]
+    if leave_out is not None:
+        try:
+            spec.append(f":(exclude){pathlib.Path(leave_out).resolve().relative_to(repo)}")
+        except ValueError:
+            pass
+    diff = git(repo, "diff", "--binary", "--no-color", "--no-ext-diff", "HEAD", *spec) or ""
+    untracked = sorted(x for x in (git(repo, "ls-files", "--others", "--exclude-standard", *spec) or "").splitlines()
+                       if x)
+    return {"model_repo": str(repo), "model_commit": commit, "model_diff": diff,
+            "model_diff_sha": values.sha(diff) if diff else "", "model_untracked": untracked}
+
+
+def with_model(s: values.Subject, repo: pathlib.Path | None, leave_out: pathlib.Path | None = None) -> values.Subject:
+    """The Subject with what it takes to serve it again (`model_state`). Its id does not change."""
+    return dataclasses.replace(s, **model_state(repo, leave_out))
+
+
+def rebuild_steps(s: values.Subject, candidate: values.Candidate | None = None, diff_file: str = "") -> list[str]:
+    """The steps to serve a Subject's model again, or a Candidate applied to
+    it: check out the commit, apply the stored uncommitted change, apply the
+    Candidate's diff, serve the package, and check the content hash. Says what
+    is missing when the record cannot rebuild it."""
+    if not s.model_commit:
+        return [f"Not rebuildable from the record: subject {s.id} was pinned without a model commit "
+                f"(no [model] repo in eval.toml, or not a git repository). Only its content hash "
+                f"{s.content_hash[:12]} names the model."]
+    out = [f"In a clone of {s.model_repo}: git checkout {s.model_commit}"]
+    if s.model_diff:
+        out.append(f"Apply the uncommitted change pinned with it (sha {s.model_diff_sha}): git apply "
+                   f"{diff_file or '<the diff: box.py subject --diff-out FILE>'}")
+    if s.model_untracked:
+        out.append(f"Add by hand the files git did not track when it was pinned; the record names them and does not "
+                   f"keep them: {', '.join(s.model_untracked[:10])}")
+    if candidate is not None and candidate.diff:
+        out.append(f"Apply candidate {candidate.id}'s diff: git apply <box.py subject --candidate {candidate.id} "
+                   f"--diff-out FILE>")
+    if candidate is not None and candidate.tables:
+        out.append(f"Add candidate {candidate.id}'s stored tables ({len(candidate.tables)}) as its simulate option "
+                   f"describes, and build them")
+    out.append(f"Serve {s.environment}/{s.package} from that tree with Publisher")
+    if candidate is None:
+        out.append(f"Check that GET /api/v0/environments/{s.environment}/packages/{s.package} answers "
+                   f"sourceContentSha {s.content_hash}")
+    else:
+        out.append("Pin it (box.py pin): its content hash is the new Subject's")
+    return [f"{n}. {x}" for n, x in enumerate(out, 1)]

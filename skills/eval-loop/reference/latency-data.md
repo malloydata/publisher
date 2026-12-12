@@ -210,8 +210,11 @@ query has no cost of its own (`costmodel.warehouse_usd` prices the day).
   without, and dollars are never compared with warehouse time.
 - `option_query`: per option and replayed query, `before_ms` and
   `predicted_ms` (ms for one run), `covered` (a table of the option answers
-  it), `stored_table`, `why_not`, and `bytes` the warehouse reads for it with
-  the option (0 when a table answers).
+  it), `stored_table`, and when none does why (`missed_because`, the
+  simulator's `why_not`) with the code it starts with (`missed_code`), and
+  `bytes` the warehouse reads for it with the option (0 when a table
+  answers). On `option`, why it does not fit the limits is
+  `infeasible_because`.
 
 ## Per domain: `domain_result`
 
@@ -234,7 +237,7 @@ replayed query belongs to the domain of the source it reads. Key:
 | `report_load_basis` | `estimate`: N tiles on P parallel slots load in ceil(N/P) waves, each as long as its slowest tile; P is `lake_slots` (4) or `warehouse_slots` (8, not measured) | no report |
 | `option_usd_per_day`, `price_basis` | USD a day for the whole option, as `option.usd_per_day`: tables are shared across domains, so it is not split; where its prices came from | a price it needs is unknown |
 | `meets` | the option meets the domain's freshness and tail targets | |
-| `why_not` | each target it misses, naming the domain and the tile, report or query | it meets them |
+| `target_missed_because` | each target it misses, naming the domain and the tile, report or query (the simulator's `why_not`) | it meets them |
 | `closest` | no option met every target, and this one misses by least | |
 | `chosen` | the option the objective picked: the cheapest that meets every target, else the closest | |
 

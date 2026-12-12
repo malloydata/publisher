@@ -158,7 +158,7 @@ checkpoint and the choice of the next step come in a message of their own after 
 - **Talk about their data, never about the tour.** Never speak of the tour as a thing that wants
   or ships something. Talk about the person's data, their package and Publisher. If you need a
   file, name it; if you need a decision, ask the person.
-- **Report their numbers, never a key.** There is no answer key. Never compare the person's
+- **Report their numbers, never a golden.** There is no golden. Never compare the person's
   numbers with the reference model, and never say a number "matches" anything. When a definition
   choice explains a difference, or they ask, explain it by running the other definition on their
   model.

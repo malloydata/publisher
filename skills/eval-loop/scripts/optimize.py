@@ -7,13 +7,13 @@
 It runs, in order, every step of workflows/improve-quality.md that a script
 can run:
 
-1. `R begin`, which takes the run's lock and seals the held-out keys;
+1. `R begin`, which takes the run's lock and seals the held-out goldens;
 2. the baseline check (R measure answers voided answers again itself), the
-   repair of every key the judge doubted, and the judge check;
+   repair of every golden the judge doubted, and the judge check;
 3. diagnose;
 4. each candidate: the conductor agent chooses and writes the edit, R
    measures it, and `R decide` decides, running the reruns it needs and
-   repairing doubted keys itself; a candidate rejected on a key repaired
+   repairing doubted goldens itself; a candidate rejected on a golden repaired
    since is reopened and decided again;
 5. the confirm check when one is due, `R end` and `R push`;
 6. `R publish-recording`, when a history package is named.
@@ -21,14 +21,22 @@ can run:
 It calls the conductor agent only for judgement: which targets and what
 edit, and the written explanation the keep rule sometimes asks for. The
 agent is $R_AGENT, else `optimize.py agent`
-(one Claude Code session per call). Each call's transcript is kept in <out>/agents/, and the key audit
-reads every conductor call's transcript: a read of a held-out key before a
+(one Claude Code session per call). Each call's transcript is kept in <out>/agents/, and the golden audit
+reads every conductor call's transcript: a read of a held-out golden before a
 decision voids the run.
 
-It stops for two reasons only: the budget (`--budget-usd`, checked before
-every step that spends), or a safety breach (a held-out key read, another
+It stops trying candidates when the first of these holds (the loop's stop
+rules, boxes/loop_rules.py): `--max-candidates` were tried; every working
+question passes; no open failure cluster is owned by the model or a package
+skill; or the conductor says nothing is worth trying. It stops the whole run
+early for two reasons: the budget (`--budget-usd`, checked before every
+step that spends), or a safety breach (a held-out golden read, another
 conductor holding the lock). Either way the run is ended and its rows are
 pushed, so the history shows why it stopped.
+
+A candidate ends kept, dropped or undecided (boxes/decide_rules.py). It is
+undecided, never dropped, when the keep rule asks for reruns that R cannot
+serve itself (no [optimize] serve, $R_SERVE or [model] repo).
 
 Exit 0 when the run reached its end, 1 on a safety breach, 2 when the
 budget stopped it, 3 when it could not start, 4 when R refused a step this
@@ -49,8 +57,9 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import record  # noqa: E402
+from boxes import loop_rules  # noqa: E402
 
-SAFETY = ("read a held-out answer key", "another conductor holds", "key audit could not run")
+SAFETY = ("read a held-out golden", "another conductor holds", "key audit could not run")
 JUDGEMENT = "asks for your judgement"
 EXIT_DONE, EXIT_SAFETY, EXIT_BUDGET, EXIT_CANNOT, EXIT_REFUSED = 0, 1, 2, 3, 4
 
@@ -78,7 +87,7 @@ class Run:
         except record.Refused as exc:
             text = str(exc)
             if any(w in text for w in SAFETY):
-                raise Stop(EXIT_SAFETY, "key_read" if "held-out" in text else "refused", text) from exc
+                raise Stop(EXIT_SAFETY, "golden_read" if "held-out" in text else "refused", text) from exc
             if "budget" in text and "budget_reached" in text:
                 raise Stop(EXIT_BUDGET, "budget_reached", text) from exc
             raise
@@ -190,10 +199,16 @@ def decide(run: Run, cid: str) -> str:
         refused = run.try_R("decide")
         st = run.st()
         c = next(x for x in st.cands().values() if x["id"] == cid)
+        if not refused and c.get("last") == "open" and record.next_rerun(c):
+            # R decide asked for reruns and could not serve each model to run
+            # them ([optimize] serve, $R_SERVE or [model] repo): nobody here
+            # can, so the candidate is undecided, never dropped for it.
+            record.leave_undecided(run.ns, st, c, "reruns_not_served")
+            return "undecided"
         if refused and JUDGEMENT in refused:
             got = run.conductor("explain", {"candidate": cid, "message": refused, "show": record.show_report(run.ns, st)},
                                 f"{cid}-explain")
-            if got.get("explain") and len(str(got["explain"])) >= 20:
+            if len(str(got.get("explain") or "").strip()) >= record.decide_rules.EXPLANATION_MIN_CHARS:
                 run.R("decide", "--explain", str(got["explain"]))
             else:
                 run.R("reject", "--reason", "trade", "--note", str(got.get("why") or "the conductor judged it a trade"))
@@ -202,11 +217,11 @@ def decide(run: Run, cid: str) -> str:
         elif refused:
             run.say(f"{cid}: R decide refused: {refused.splitlines()[0][:200]}")
             run.R("reject", "--reason", "other", "--note", refused[:500])
-            return "rejected"
+            return "dropped"
         if c.get("last") == "open":
             continue  # more runs: R decide ran them, or the conductor serves them below
         changes = record.reopen_changes(run.ns, st, c)
-        if c.get("last") in ("rejected", "inconclusive") and changes:
+        if c.get("last") in ("dropped", "undecided") and changes:
             run.say(f"{cid}: reopened ({'; '.join(changes)})")
             run.R("candidate", "--reopen", cid, "--why", "; ".join(changes))
             continue
@@ -222,6 +237,10 @@ def candidates(run: Run, why_gate: list[str]) -> None:
         rep = record.show_report(run.ns, st)
         if not any(o != "pass" for by in rep["working"].values() for outs in by.values() for o in outs):
             run.say("every working question passed: nothing left to fix")
+            return
+        if rep.get("clusters") and "nothing_left" in loop_rules.stops(
+                tried=tried, findings=[{"owner": i.get("owner")} for i in rep["clusters"] if i.get("working")]):
+            run.say(f"stop: {loop_rules.STOP_WORDS['nothing_left']}")
             return
         run.afford(set_size(a), 2, f"candidate {tried + 1}'s check")
         base_tree = record.snapshot_tree(run.ns)
@@ -296,12 +315,12 @@ def confirm(run: Run) -> None:
 def finish(run: Run, status: str, reason: str) -> Stop | None:
     """End the step, push the rows, build the recording. Each is tried; a
     refusal or a failed exit is said, never hidden. Returns the safety stop
-    R end raised (a held-out key read), which the run's exit then reports."""
+    R end raised (a held-out golden read), which the run's exit then reports."""
     breach = None
     if run.st().get("step"):
         try:
             refused = run.try_R("end", *(["--status", status, "--reason", reason] if reason else []))
-        except Stop as stop:  # a key read: R end records it on the step and refuses, as it should
+        except Stop as stop:  # a golden read: R end records it on the step and refuses, as it should
             refused, breach = str(stop), stop
         if refused:
             run.say(f"R end: {refused.splitlines()[0][:200]}")
@@ -337,7 +356,7 @@ def optimize(a) -> int:
     status, reason, code = "done", "", EXIT_DONE
     try:
         ck = check(run)
-        repair_doubted(run, ck["a"] + ck["b"], "the judge doubted its key in the baseline check")
+        repair_doubted(run, ck["a"] + ck["b"], "the judge doubted its golden in the baseline check")
         why_gate = judge_check(run)
         st = run.st()
         ck = st["checks"][str(st["baseline_check"])]
@@ -377,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workdir", type=pathlib.Path, default=None)
     ap.add_argument("--env-file", type=pathlib.Path, default=pathlib.Path("/tmp/eval-env.sh"))
     ap.add_argument("--target", default=None, help="default eval.toml's [model] package")
-    ap.add_argument("--max-candidates", type=int, default=record.MAX_TRIES)
+    ap.add_argument("--max-candidates", type=int, default=loop_rules.MAX_CANDIDATES)
     ap.add_argument("--package", type=pathlib.Path, default=None,
                     help="the history package's editable copy: R publish-recording builds the app there")
     ap.add_argument("--recording", action="store_true", help="build the app as a recording")
@@ -391,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
 # `python3 optimize.py agent --role conductor|repair --request R --response P --transcript T`:
 # what `eval.py optimize` and `R decide` call for judgement when no other agent
 # is set. It runs one Claude Code session (`claude -p`) with a prompt built
-# from the request, saves the session's stream as the transcript (the key
+# from the request, saves the session's stream as the transcript (the golden
 # audit reads a conductor's), and writes the last JSON object of its reply to
 # the response, with the session's cost as `cost_usd`. $OPTIMIZE_CLAUDE_FLAGS
 # adds flags (the model, a permission mode) to `claude`. The conductor never
@@ -402,16 +421,18 @@ import subprocess  # noqa: E402
 SKILL = pathlib.Path(__file__).resolve().parent.parent
 
 RULES = ("Never open a run's folder (events.jsonl, artifacts/), the set's held-out/ folder, or the stored "
-         "golden or answer rows: the key audit voids the run if you do. Everything you need is in the request.")
+         "golden or answer rows: the golden audit voids the run if you do. Everything you need is in the request.")
 
 PROMPTS = {
     ("conductor", "candidate"): (
         "You conduct an improve-quality run of the eval loop ({skill}/workflows/improve-quality.md, step 2, "
         "and the eval-improve skill). The request below holds `R show`: each check's scores per group, each "
         "working question's verdicts, the failure clusters, and every candidate so far with its notes. "
-        "Choose the working questions to target from a cluster owned by model or package-skill, and make "
-        "the smallest edit to the model's files in {repo} that fixes them. Check every claim about the data "
-        "with a query before you write it. Never write an answer into the model. {rules} Reply with one "
+        "Choose the working questions to target from a cluster owned by " + " or ".join(
+            record.propose_rules.ACTIONABLE_OWNERS) + " (`R candidate` leaves out a target in no such "
+        "cluster), and make the smallest edit to the model's files in {repo} that fixes them. Check every "
+        "claim about the data with a query before you write it. Never write an answer into the model. "
+        "{rules} Reply with one "
         'JSON object, last: {{"action": "edit", "targets": [...], "title": "...", "what": "..."}}, or '
         '{{"action": "stop", "why": "..."}} when nothing is worth trying.'),
     ("conductor", "explain"): (
@@ -421,12 +442,12 @@ PROMPTS = {
         'outweigh the losses>"}}, or {{"reject": true, "why": "..."}} when it only reshuffles which questions pass.'),
     ("repair", ""): (
         "You are the repair agent of an eval-loop run: follow {skill}/reference/repair-agent.md for question "
-        "{qid} of the set {set}; the judge doubted its key ({why}). A changed key needs three derivations that "
+        "{qid} of the set {set}; the judge doubted its golden ({why}). A changed key needs three derivations that "
         "return the same rows: yours on the truth model, an independent agent's that saw only the question "
         "and the raw tables, and a direct query of the raw data. Do not run R repair yourself. Reply with one "
         'JSON object, last: {{"outcome": "repaired", "golden": {{...}}, "record": {{"truthQuery": "...", '
         '"truthRows": [...], "independent": {{"saw": ["question", "tables"], "query": "...", "rows": [...]}}, '
-        '"direct": {{"query": "...", "rows": [...]}}}}, "needs": "<the entity ids the new key needs, joined by '
+        '"direct": {{"query": "...", "rows": [...]}}}}, "needs": "<the entity ids the new golden needs, joined by '
         'a comma; none when it needs no field; leave it out only when the needs are still right>", '
         '"reason": "<one paragraph>"}}, or {{"outcome": "hold", '
         '"reason": "..."}}, or {{"outcome": "nothing", "reason": "..."}}.'),

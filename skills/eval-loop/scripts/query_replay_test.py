@@ -510,12 +510,42 @@ class SameData(unittest.TestCase):
         moved = qr.data_moved({"orders": 500, "users": 9}, {"orders": 520, "users": 9})
         self.assertEqual(moved, {"orders": [500, 520]})
         c = qr.compare(old, new, band=0.2, moved=moved)
-        # orders moved: undecided, still timed. users did not: its changed answer blocks.
-        self.assertEqual((c["data_moved"], c["rows_changed"], c["blocked"]), (["a"], ["b"], True))
-        self.assertEqual([e["qid"] for e in c["faster"]], ["a"])
+        # orders moved: a is set aside, not timed. users did not: its changed answer blocks.
+        self.assertEqual((c["data_moved"], c["set_aside"], c["rows_changed"], c["blocked"]),
+                         (["a"], ["a"], ["b"], True))
+        self.assertEqual(c["faster"], [])
         said = "\n".join(qr.fmt_compare(c, "x", "y"))
         self.assertIn("orders held 500 rows then and 520 now", said)
         self.assertIn("not a changed answer, and not a confirmed one", said)
+
+    def test_moved_data_sets_aside_only_its_own_queries_and_a_slower_query_still_drops_the_candidate(self):
+        # orders moved under a; b reads users, which did not move, and got
+        # slower. One moved source used to make the whole candidate
+        # undecided, which hid b. Now a is set aside and b is judged.
+        import record
+        old = [result("a", 2000, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        new = [result("a", 100, "s2", source="orders"), result("b", 300, "s1", source="users")]
+        c = qr.compare(old, new, band=0.2, moved={"orders": [500, 520]})
+        self.assertEqual((c["data_moved"], c["set_aside"], c["blocked"]), (["a"], ["a"], False))
+        self.assertEqual([e["qid"] for e in c["slower"]], ["b"])
+        self.assertEqual(c["faster"], [])
+        self.assertEqual(record.confirm_outcome(c), ("dropped", "slower"))
+
+    def test_a_query_whose_source_moved_is_not_timed_even_when_its_rows_held(self):
+        old = [result("a", 100, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        new = [result("a", 400, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        c = qr.compare(old, new, band=0.2, moved={"orders": [500, 520]})
+        self.assertEqual((c["set_aside"], c["slower"], c["blocked"]), (["a"], [], False))
+
+    def test_moved_data_leaves_the_candidate_undecided_only_when_nothing_else_compares_or_an_aimed_query_moved(self):
+        import record
+        old = [result("a", 2000, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        new = [result("a", 100, "s2", source="orders"), result("b", 100, "s1", source="users")]
+        both = qr.compare(old, new, band=0.2, moved={"orders": [500, 520], "users": [9, 10]})
+        self.assertEqual(record.confirm_outcome(both), ("undecided", "nothing_compared"))
+        one = qr.compare(old, new, band=0.2, moved={"orders": [500, 520]})
+        self.assertEqual(record.confirm_outcome(one), ("kept", None))
+        self.assertEqual(record.confirm_outcome(one, aimed={"a"}), ("undecided", "data_moved"))
 
     def test_a_source_that_could_not_be_counted_is_not_assumed_to_have_moved(self):
         self.assertEqual(qr.data_moved({"orders": None}, {"orders": 520}), {})
@@ -890,15 +920,15 @@ class Replay(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("rows changed  q1", out)
 
-    def test_a_replay_in_which_every_query_errored_is_aborted_and_never_the_record(self):
+    def test_a_replay_in_which_most_queries_errored_is_incomplete_and_never_the_record(self):
         StubPublisher.fail = True
         try:
             code, out, d = self.replay("perf-dead")
         finally:
             StubPublisher.fail = False
         self.assertEqual(code, 1)
-        self.assertIn("every query errored", out)
-        self.assertEqual(json.loads((d / "run.json").read_text())["status"], "aborted")
+        self.assertIn("! 2 of 2 queries errored, more than 50% of them", out)
+        self.assertEqual(json.loads((d / "run.json").read_text())["status"], "incomplete")
         self.assertIsNone(ri.record(ri.set_runs(qr.config.load(self.set)), "perf"))
 
     def test_a_401_stops_at_the_first_query_and_names_the_token_variable(self):

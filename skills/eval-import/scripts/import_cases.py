@@ -21,7 +21,10 @@ question is. After that, a mismatch means somebody edited a question, which is
 the one edit an eval set must never absorb silently -- narrowing a question to
 match what an answerer keeps doing deletes the case's whole purpose and reads
 as a pass. `--stamp` refuses to overwrite an existing stamp for the same
-reason. A question that genuinely has to change gets a new `qid`.
+reason. A question changes only when it is wrong (it names something the data
+does not hold, or says something false): `R repair --question` rewords it,
+keeps its `qid`, re-stamps the seal and records the old one. A question is
+never reworded to settle an ambiguity.
 
 WHAT IT REFUSES
 
@@ -29,7 +32,7 @@ A golden holding a VALUE that claims `verified` without saying what verified
 it. `verified` means two differently shaped derivations agreed through the
 truth package, and an import has performed neither, so an imported value is
 `provisional` however confident its author was. A `criteria` golden holds no
-value and is exempt: the author's clauses are the key, and there is nothing to
+value and is exempt: the author's clauses are the golden, and there is nothing to
 re-derive.
 
 EXIT CODES
@@ -48,14 +51,16 @@ import pathlib
 import sys
 from typing import Any
 
-# `verified_wrong` is a key a person has established is wrong. Three files
-# accepted it (ledger-schema.md, golden-side-door.md, run_baseline.py reads it
-# off the case to return `golden_verified_wrong`) and this one rejected it, so
-# a mature set carrying an adjudicated key failed validation.
-STATUSES = ("verified", "provisional", "invalid", "ambiguous", "verified_wrong")
-# `test` is the split no decision is made on: never diagnosed, never an
-# acceptance rule, only reported. A set does not need one.
-SPLITS = ("dev", "holdout", "test")
+# The golden statuses and the groups are Golden's and Collect's rules (eval-loop's
+# boxes/golden_rules.py and boxes/collect_rules.py). This file once kept its own
+# list of statuses, which lacked the two storage writes (`needs_review`,
+# `repaired`), so `R sample-logs keys` stopped on any set pulled from storage
+# that held a reviewed or repaired golden.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-loop" / "scripts"))
+from boxes import golden_rules  # noqa: E402
+from boxes.collect_rules import GROUPS as SPLITS  # noqa: E402
+
+STATUSES = golden_rules.STATUSES
 
 
 def sha256_text(text: str) -> str:
@@ -106,9 +111,9 @@ def holds_value(golden: dict[str, Any]) -> bool:
     """A golden asserting a value, as opposed to prose criteria or a refusal.
 
     `value` of 0 and an empty row artifact are both real keys, so truthiness is
-    the wrong test. An explicit `"value": null` is NOT a key, though: that is
+    the wrong test. An explicit `"value": null` is NOT a golden, though: that is
     how the ecommerce set's four refusal cases say there is no number, and
-    reading the key's mere presence counted them as holding one.
+    reading the golden's mere presence counted them as holding one.
     """
     if golden.get("kind") in ("criteria", "unanswerable"):
         return False
@@ -116,7 +121,7 @@ def holds_value(golden: dict[str, Any]) -> bool:
 
 
 # The entity kinds each get_context `target_type` can return. One definition,
-# pinned against the server by score_retrieval_test; its keys are the types
+# pinned against the server by score_retrieval_test; its goldens are the types
 # the server accepts.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]
                        / "eval-answer" / "scripts"))
@@ -133,9 +138,9 @@ def search_target_findings(case: dict[str, Any], where: str,
     Whether an id names a real entity is a question about the model, which
     this script does not read; `check_findable.py` answers it. This catches
     what would otherwise score silently wrong: a target type the server
-    rejects, a key that is not a `kind:source:name` id, a group written as a
+    rejects, a golden that is not a `kind:source:name` id, a group written as a
     bare string, which `score_targets.py` would read one letter at a time, and
-    a key the target's own type can never return. `target_type` is a hard
+    a golden the target's own type can never return. `target_type` is a hard
     filter on the server, so a `dimension` target keyed to a measure scores a
     miss on every run however the agent words it.
     """
@@ -197,7 +202,7 @@ def search_target_findings(case: dict[str, Any], where: str,
                            f'"measure:order_items:total_sales"')
         kinds = KINDS_BY_TARGET.get(t.get("target_type"))
         # An empty set is a target type Publisher answers with nothing, so
-        # there is no kind to check a key against.
+        # there is no kind to check a golden against.
         if bad or not kinds:
             continue
         for g in req:
@@ -218,8 +223,8 @@ def read_cases(path: pathlib.Path) -> tuple[list[dict[str, Any]], list[str]]:
     """
     cases: list[dict[str, Any]] = []
     findings: list[str] = []
-    # A set's own file keeps its holdout and test keys sealed (ledger.seal_set):
-    # they are read back in, so a sealed case is checked with its key.
+    # A set's own file keeps its holdout and test goldens sealed (ledger.seal_set):
+    # they are read back in, so a sealed case is checked with its golden.
     sealed = ledger.sealed_keys(path.parent) if path.name == "cases.jsonl" else {}
     for n, line in enumerate(path.read_text().splitlines(), start=1):
         if not line.strip():
@@ -273,14 +278,16 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
         findings.append(
             f"{where} {qid}: the question does not match its `questionSha`. "
             "Either the question was edited after import, which is never "
-            "allowed, or the stamp is wrong. Fix: restore the question, or "
-            "give the new wording a new qid")
+            "allowed, or the stamp is wrong. Fix: restore the question; a "
+            "question that is wrong is reworded only by R repair --question, "
+            "which keeps its qid and re-stamps the seal")
 
     findings += search_target_findings(case, where, qid)
 
     golden = case.get("golden")
     if golden is None:
-        review.append(f"{qid}: no golden. It measures coverage, not accuracy")
+        review.append(f"{qid}: no golden. A run does not answer it until it has a verified one; "
+                      "derive one (SKILL.md, Deriving a golden yourself), or leave it to count what was asked")
         return findings, review
     if not isinstance(golden, dict):
         findings.append(f"{where} {qid}: `golden` is not an object")
@@ -300,7 +307,7 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
                 "clauses are the criteria")
         if not golden.get("rubric"):
             findings.append(f"{where} {qid}: `kind: criteria` with no "
-                            "`golden.rubric`. The clauses ARE the key, so "
+                            "`golden.rubric`. The clauses ARE the golden, so "
                             "there is nothing to judge against")
     elif status == "verified" and holds_value(golden):
         by = golden.get("verifiedBy")
@@ -314,7 +321,7 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
         #
         # `authored_query` and an absent value are both import-time claims. A
         # re-derivation through the truth package is not, which is why
-        # verify_goldens' own markers pass: a mature set whose keys were
+        # verify_goldens' own markers pass: a mature set whose goldens were
         # promoted must keep validating.
         if by in (None, "", "authored_query", "authored_number"):
             claim = (f"`verifiedBy: {by}`" if by else "no `verifiedBy`")
@@ -401,24 +408,26 @@ def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:
     actually score is usually much smaller, so it goes on the first line.
     """
     scorable = with_query = value_only = to_derive = no_golden = 0
-    verified_values = invalid = ambiguous = wrong = unrecognised = 0
+    verified_values = invalid = ambiguous = wrong = unrecognised = review = 0
     for case in cases:
         golden = case.get("golden")
         if not isinstance(golden, dict):
             no_golden += 1
             continue
         status = golden.get("status")
-        if status == "verified":
+        if status in STATUSES and golden_rules.scorable(status):
             scorable += 1
-            if holds_value(golden):
+            if status == "verified" and holds_value(golden):
                 verified_values += 1
+        elif status == "needs_review":
+            review += 1
         elif status == "invalid":
             invalid += 1
         elif status == "ambiguous":
             ambiguous += 1
         elif status == "verified_wrong":
             wrong += 1
-        elif status != "provisional":
+        elif status not in ("provisional", None):
             # check_case reports the status as a finding; the tally still has
             # to account for the case, or the lines below stop summing to the
             # headline and a reader cannot tell a miscount from a bad status.
@@ -426,7 +435,7 @@ def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:
         else:
             # Three different amounts of work, and the first summary called
             # them all "numbers only" -- including cases that arrived with no
-            # number at all, where the criteria describe a key nobody has
+            # number at all, where the criteria describe a golden nobody has
             # derived. That reads as "we have a number we distrust" when the
             # truth is "we have nothing yet".
             if golden.get("canonicalQuery"):
@@ -446,6 +455,8 @@ def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:
            f"  {provisional} provisional ({with_query} with their query, "
            f"{value_only} a number alone, {to_derive} nothing to compare yet)",
            f"  {no_golden} no golden (question only)"]
+    if review:
+        out.append(f"  {review} waiting for a person's review (needs_review)")
     if settled:
         out.append(f"  {settled} settled unscorable ({invalid} invalid, "
                    f"{ambiguous} ambiguous, {wrong} verified wrong)")
@@ -510,7 +521,7 @@ def main() -> int:
     if a.stamp:
         stamped = stamp_cases(cases_path, cases)
         if a.cases == "cases.jsonl":
-            # The holdout and test keys go to the sealed folder, from the
+            # The holdout and test goldens go to the sealed folder, from the
             # first write of the set (a stamp writes a sealed case whole).
             ledger.seal_set(a.set_dir)
         print(f"stamped {stamped} question(s)"

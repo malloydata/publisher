@@ -131,8 +131,8 @@
   "doubtedGoldens": [
     {
       "qid": "feederwatch-woodpecker-share-2023",
-      "gold_status": "suspect",
-      "declaredBy": "judge"
+      "declaredBy": "judge",
+      "judge_doubt": "suspect"
     }
   ],
   "truncated": [],
@@ -140,8 +140,5 @@
   "recovered": [],
   "abortReason": null,
   "judgeErrors": [],
-  "status": "complete",
-  "diagnoserModel": "sonnet",
-  "diagnoserManifest": "publisher-local#modeling",
-  "diagnoseCostUsd": 4.1016
+  "status": "complete"
 }

@@ -3,7 +3,7 @@
 
   python3 eval.py check    --set <set-dir>         # every gap in the set, before anything starts
   python3 eval.py serve model --set <set-dir>      # the server the answerer queries
-  python3 eval.py serve truth --set <set-dir>      # the answer key's server
+  python3 eval.py serve truth --set <set-dir>      # the golden's server
   python3 eval.py publish  --set <set-dir>         # an edit, served and built
   python3 eval.py experiment start tip-fix --set <set-dir>   # a variant beside it
   python3 eval.py verify   --set <set-dir>         # goldens still re-derive

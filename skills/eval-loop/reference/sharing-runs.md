@@ -79,16 +79,16 @@ The rules, whichever store it is:
   your disk.
 - **Never in the model's repository.** `check` refuses a store inside it.
 
-### The store holds the answer key
+### The store holds the golden
 
 The verdicts carry the goldens and the transcripts carry answers, so the agent
 under test must never be able to read the store. A separate environment does
 not give that: on a host, modelers and admins read every connection in an
 environment, so a schema or an environment of its own hides nothing from
-them. Three things keep the keys from the answering agent instead: the
+them. Three things keep the goldens from the answering agent instead: the
 server it answers from serves only the target (`R measure` checks this
 before every measurement), the target's model never names a stored table
-(`R measure` refuses one that does), and the key audit reads what the
+(`R measure` refuses one that does), and the golden audit reads what the
 conductor did and voids the run's candidates if it opened the set's sealed
 `held-out/` folder or ran a `goldens` query. So the store, and the history package that reads it, sit in
 the same environment as their targets. A run package or the history page
@@ -115,7 +115,7 @@ row carries `run_id`.
 | `eval_cases` | case | the set as it was run, keyed by `dataset_sha`: question, tags, split, golden |
 | `eval_query_timings` | query, in a query replay | median and max time, where it was served from, the rows' hash; empty for any other run |
 | `eval_files` | other text file of the run's record | `path` inside the run and `text`: a replay's `summary.json` and `results.jsonl`, the diagnosis and each case's write-up, the coverage report, the model snapshot, an improve cluster's patch |
-| `eval_improve_attempts` | edit an improve routine tried after the run | what the edit changed, accepted, rejected or skipped and why, its effect on the target cases, the lesson, cost, the branch, the candidate runs; the routine's record and the `attempts.jsonl` line as text. Empty when no improve routine followed the run |
+| `eval_improve_attempts` | edit an improve routine tried after the run | what the edit changed, kept, dropped, undecided or skipped and why, its effect on the target cases, the lesson, cost, the branch, the candidate runs; the routine's record and the `attempts.jsonl` line as text. Empty when no improve routine followed the run |
 
 `manifest.json` names each file and the table name to load it under
 (`eval_attempts__<run id>`). The export refuses a set whose `datasetSha` differs

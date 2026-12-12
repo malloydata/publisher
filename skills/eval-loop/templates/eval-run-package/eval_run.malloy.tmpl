@@ -80,15 +80,15 @@ include {
   public: golden_status
   #(doc) Bumped whenever the golden value changes; pins what a verdict was judged against.
   public: golden_revision
-  #(doc) The reference answer in one readable line. What to show beside an arm's answer.
+  #(doc) The golden in one readable line. What to show beside an arm's answer.
   public: golden_display
-  #(doc) The reference answer verbatim, as JSON.
+  #(doc) The golden verbatim, as JSON.
   public: golden_value
   #(doc) What counts as right, close-but-wrong and wrong. The judge scored against this.
   public: rubric
   #(doc) Caveats an answer must carry to be fully correct, such as a truncated date window.
   public: must_state
-  #(doc) How many entities the reference answer needs. Zero for an unanswerable case.
+  #(doc) How many entities the golden needs. Zero for an unanswerable case.
   public: n_required
   #(doc) The entities a correct answer needs, pipe-separated. Recall is measured over these.
   public: required_entities
@@ -254,9 +254,9 @@ include {
   #(doc) Which stage the failure sits in: construction, get_context,
   #(doc) get_context/agent-call or get_context/model. Empty when the attempt passed.
   public: component
-  #(doc) model, agent-skill, or undecided when the run cannot tell and eval-diagnose
-  #(doc) decides, or unknown when coverage was never measured. Kept to match
-  #(doc) eval-diagnose's taxonomy; for reading, use where_to_fix.
+  #(doc) model or agent-skill, or empty when the run cannot tell (eval-diagnose
+  #(doc) decides) or coverage was never measured. Kept to match eval-diagnose's
+  #(doc) owners; for reading, use where_to_fix.
   public: owner
   #(doc) Where to go and fix it: model coverage, not retrieved, never asked, delivered wrong,
   #(doc) refusal behaviour, or coverage not measured. Empty unless the attempt failed. Every failure
@@ -333,11 +333,11 @@ include {
   public: phase
   #(doc) match, near_match, no_match, needs_human, or empty when not scorable.
   public: verdict
-  #(doc) pass, fail or neither: the verdict classified by the same function the acceptance check uses (flip_table.outcome). Read this, never re-derive it from verdict - a second definition is how this package and the flip table came to disagree about what a flip is.
+  #(doc) pass, fail or neither: the verdict classified by Score's one rule (eval-loop scripts/boxes/score_rules.py, outcome). Read this, never re-derive it from verdict - a second definition is how this package and the flip table came to disagree about what a flip is.
   public: outcome
   #(doc) The judge's one-line why. Read this before re-running anything.
   public: reason
-  #(doc) Judge confidence, 1 to 10. Five or below is forced to needs_human.
+  #(doc) Judge confidence, 1 to 10. At or below score_rules.UNSURE_CONFIDENCE it is forced to needs_human.
   public: confidence
   #(doc) Which judge produced the verdict.
   public: judge_version
@@ -346,8 +346,8 @@ include {
   #(doc) Golden revision at score time.
   public: golden_revision
   #(doc) verified, verified_benign, suspect or verified_wrong.
-  public: gold_status
-  #(doc) Whether this score belongs in the aggregates. False for a golden a person has established is WRONG (gold_status verified_wrong): the answer was scored against a key that does not hold, so its verdict says nothing about the model. Written by build_run_package.py from flip_table.counts_toward_score, the same rule run_baseline.py applies before printing a pass rate -- this column exists so the two cannot drift, which they had.
+  public: judge_doubt
+  #(doc) Whether this score belongs in the aggregates. False for a golden a person has established is WRONG (judge_doubt verified_wrong): the answer was scored against a golden that does not hold, so its verdict says nothing about the model. Written by build_run_package.py from score_rules.counts, the same rule run_baseline.py applies before printing a pass rate -- this column exists so the two cannot drift, which they had.
   public: counts
   #(doc) Fields from golden.mustNotUse found in the final query, pipe-separated.
   #(doc) A hit forces no_match: a script decides this, never the judge.
@@ -766,7 +766,7 @@ query: failed_everywhere is scores -> {
 
 #(doc) The matrix the app is built on: one row per case, one nested row per arm.
 #(doc) Everything needed to render and filter a case without opening it -- the
-#(doc) question, the reference answer, and each arm's verdict and where-to-fix.
+#(doc) question, the golden, and each arm's verdict and where-to-fix.
 #(doc) A one-arm run renders a one-column matrix, which is the single-ended view.
 #(doc) The limit is the server's row ceiling: a run with more cases fails with an
 #(doc) error instead of being cut at the default 1000 rows.
@@ -790,7 +790,7 @@ query: case_matrix is scores -> {
   limit: 100000
 }
 
-#(doc) Everything behind one cell, for the drawer: the reference answer and its
+#(doc) Everything behind one cell, for the drawer: the golden and its
 #(doc) rubric, what the arm answered, the Malloy it ran, and the judge's reasoning.
 #(doc) Filter to one qid in the app; unfiltered it is the whole run, long.
 query: case_drawer is scores -> {
@@ -802,7 +802,7 @@ query: case_drawer is scores -> {
             rubric is cases.rubric,
             must_state is cases.must_state,
             coverage is cases.coverage,
-            verdict, confidence, gold_status,
+            verdict, confidence, judge_doubt,
             must_not_use_hits, judge_verdict,
             judge_reasoning is reason,
             answer is attempts.answer_text,

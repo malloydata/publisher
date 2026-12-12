@@ -38,8 +38,11 @@ before measuring, and say which and why:
   something else. It is not part of `<set>`: pass it with `R measure
   --workload <file>`. A hosted run cannot read it, because the history package is
   not mounted while measuring; there, use the logs.
-- **Synthesized**, when there are no logs and no written workload: the
-  model's named views and queries, each with count 1. Say it is synthetic:
+- **Written for this run**, when there are no logs and no written workload:
+  no command writes one, so write `workload.jsonl` yourself, one of the
+  model's named views or queries a line, each with count 1:
+  `{"qid": "by_category", "count": 1, "query": "run: order_items -> by_category", "modelPath": "storefront.malloy"}`.
+  Pass it with `R measure --workload <file>`. Say it is written, not logged:
   it says nothing about real traffic.
 
 Queries are replayed cold (no result cache), one at a time, 3 times each.
@@ -77,8 +80,10 @@ measured locally", has the rule and its sources.
    measured effect, compared with its baseline. Same answers is judged on
    the same data (`../reference/latency-concepts.md`): a query whose rows differ on a source
    whose row count is the same in both replays changed its answer, and `R`
-   records the candidate as refused (`answers_changed`). One whose source's
-   count moved is reported as data moved, undecided: replay the baseline
+   drops the candidate (reason `rows_changed`). One whose source's count
+   moved is set aside, not compared or timed; the candidate is undecided
+   only when it was aimed at that query or nothing else was compared. To
+   settle a set-aside query, replay the baseline
    (the version before the candidate) and the candidate at the same time,
    right after a refresh, and compare those. A workload's counts of 1 are a
    demo's: never read the measured saving as "not worth the build".
@@ -105,8 +110,8 @@ measured locally", has the rule and its sources.
    pass `-- --as-of <time> --time-field <source>=<time field>` to `R
    measure`. The summary counts the queries it could not apply to
    (`as_of_not_applied`), and the pipelines it had to cut off by extending
-   their source (`as_of_extended`): no stored table answers those. Float results equal to a relative 1e-9 are the
-   same answer (`within_float_tolerance`).
+   their source (`as_of_extended`): no stored table answers those. Float results within Score's tolerance
+   (`score_rules.FLOAT_REL_TOL`, in `scripts/boxes/score_rules.py`) are the same answer (`within_float_tolerance`).
 4. **Decide whether the number stands.** Queries that failed or could not be
    replayed make the total smaller than it should be: say how many, and leave
    them out of any comparison.
