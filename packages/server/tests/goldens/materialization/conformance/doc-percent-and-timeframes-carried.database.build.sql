@@ -30,7 +30,6 @@ ORDER BY 1 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -52,5 +51,9 @@ source: monthly is orders_raw -> {
   measure: share is total.sum() / all(total.sum())
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { monthly__mat__base is monthly } from 'm.malloy'
+
 #@ persist name="monthly"
-source: monthly__persist is monthly
+source: monthly__mat is monthly__mat__base

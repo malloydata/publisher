@@ -19,7 +19,6 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/cfl/cfl.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/cfl/cfl.malloy
 -- sourceEntityId: 198f637e0b29e9e18bec81e49117c69565ea81f82c50615107a9f02920d90db2
 -- compiler key: 198f637e0b29e9e18bec81e49117c69565ea81f82c50615107a9f02920d90db2 (the sourceEntityId)
 -- build SQL:
@@ -42,22 +41,10 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage1 as base
--- build SQL with every other planned source built:
-WITH __stage0 AS (
-  SELECT 
-     base."order_count" as "order_count",
-     base."order_date" as "order_date",
-     base."total_amount" as "total_amount"
-  FROM built.daily as base
-)
-SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/cfl/cfl.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/cfl/cfl.malloy
 ##! experimental { persistence, access_modifiers }
 
 source: orders is orders_pg.table('public.cfl_orders')
@@ -80,35 +67,13 @@ source: rollup is daily_public -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="cfl_daily"
-source: daily__persist is daily
-
-#@ persist name="cfl_rollup"
-source: rollup__persist is rollup
-
--- ==== <hammer>/cfl/cfl.malloy (text 2 of 2)
+-- ==== <hammer>/cfl/cfl.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental { persistence, access_modifiers }
-
-source: orders is orders_pg.table('public.cfl_orders')
+import { daily__mat__base is daily } from 'cfl.malloy'
+import { rollup__mat__base is rollup } from 'cfl.malloy'
 
 #@ persist name="cfl_daily"
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-  aggregate: order_count is count()
-}
-
-source: daily_public is daily -> { select: * } include {
-  public:
-    order_date
-    total_amount
-}
-
-                            
-source: rollup is daily_public -> {
-  aggregate: grand_total is total_amount.sum()
-}
+source: daily__mat is daily__mat__base
 
 #@ persist name="cfl_rollup"
-source: rollup__persist is rollup
+source: rollup__mat is rollup__mat__base

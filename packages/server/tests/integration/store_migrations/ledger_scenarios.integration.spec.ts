@@ -37,7 +37,8 @@ async function boot(args: string[] = []): Promise<Boot> {
    const server = await spawnServer({
       serverRoot: root,
       args,
-      env: { LOG_LEVEL: "info" },
+      // Pinned: each refusal case must refuse, whatever the shell exports.
+      env: { LOG_LEVEL: "info", PUBLISHER_STORE_ON_UNUSABLE: "refuse" },
    });
    try {
       await pollUntil(
@@ -124,6 +125,7 @@ function expectRefused(b: Boot, code: string, detail: string): void {
    expect(b.liveness).toBe(200);
    expect(b.initError).toContain(code);
    expect(b.initError).toContain(detail);
+   expect(b.initError).toContain("To recover");
    expect(b.log).toContain("PUBLISHER_INIT_FAILED");
 }
 

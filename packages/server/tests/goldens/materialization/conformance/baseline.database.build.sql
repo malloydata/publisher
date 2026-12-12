@@ -28,7 +28,6 @@ ORDER BY 2 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -46,5 +45,9 @@ source: daily_ext is daily extend {
   measure: avg_total is total.avg()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'm.malloy'
+
 #@ persist name="daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base

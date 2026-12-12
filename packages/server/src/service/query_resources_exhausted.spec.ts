@@ -46,6 +46,10 @@ async function failureOf(work: () => Promise<unknown>): Promise<unknown> {
 const SPILLING_SQL =
    "SELECT s, count(*) AS n FROM (SELECT md5(i::VARCHAR) AS s FROM range(3000000) r(i)) GROUP BY s ORDER BY n DESC, s LIMIT 1";
 
+/** One list over more than a 60MB limit holds: a list aggregate cannot spill. */
+const UNSPILLABLE_SQL =
+   "SELECT length(list(md5(i::VARCHAR))) AS n FROM range(3000000) r(i)";
+
 let dir: string;
 const connections: DuckDBConnection[] = [];
 
@@ -100,10 +104,13 @@ describe("a query the database engine could not fit in memory", () => {
          expect((raw as Error).message).toContain("read-only crypto module");
          const err = mapped(raw);
          expect(err).toBeInstanceOf(QueryResourcesExhaustedError);
-         expect((err as QueryResourcesExhaustedError).spillRefused).toBe(true);
+         expect((err as QueryResourcesExhaustedError).exhaustion).toBe(
+            "spill_refused",
+         );
          const answer = internalErrorToHttpError(err as Error, { log: false });
          expect(answer.status).toBe(503);
          expect(answer.json.reason).toBe("QUERY_RESOURCES_EXHAUSTED");
+         expect(answer.json.cause).toBe("spill_refused");
          expect(answer.json.message).toContain("could not spill to disk");
          expect(answer.json.message).not.toContain("force_mbedtls_unsafe");
       },
@@ -127,20 +134,42 @@ describe("a query the database engine could not fit in memory", () => {
       expect(answer.status).toBe(400);
    });
 
-   it("is a 503 on DuckDB's own out-of-memory error", () => {
-      // DuckDB 1.5.5's text with no temp directory to spill to.
-      const err = mapped(
-         new Error(
-            "Out of Memory Error: failed to allocate data of size 4.0 MiB (16.7 MiB/19.0 MiB used)\nDatabase is launched in in-memory mode and no temporary directory is specified.",
-         ),
-      );
-      expect(err).toBeInstanceOf(QueryResourcesExhaustedError);
-      expect((err as QueryResourcesExhaustedError).spillRefused).toBe(false);
-      const answer = internalErrorToHttpError(err as Error, { log: false });
-      expect(answer.status).toBe(503);
-      expect(answer.json.reason).toBe("QUERY_RESOURCES_EXHAUSTED");
-      expect(answer.json.message).toContain("PUBLISHER_DUCKDB_MEMORY_LIMIT");
-   });
+   it.each([
+      ["runSQL", (c: DuckDBConnection) => c.runSQL(UNSPILLABLE_SQL)],
+      [
+         "runSQLStream",
+         async (c: DuckDBConnection) => {
+            for await (const _ of c.runSQLStream(UNSPILLABLE_SQL)) {
+               // drain
+            }
+         },
+      ],
+   ])(
+      "is a 503 QUERY_RESOURCES_EXHAUSTED with cause memory on DuckDB's own out-of-memory error (%s)",
+      async (_label, run) => {
+         // An environment connection, confined but free to spill to its own
+         // temp directory: the query still needs more memory than the limit.
+         const c = connection({
+            name: "env",
+            ...localLockedDuckDBOptions(dir),
+            memoryLimit: "60MB",
+            threads: 1,
+         });
+         const raw = await failureOf(() => run(c));
+         expect((raw as Error).message).toStartWith("Out of Memory Error:");
+         const err = mapped(raw);
+         expect(err).toBeInstanceOf(QueryResourcesExhaustedError);
+         expect((err as QueryResourcesExhaustedError).exhaustion).toBe(
+            "memory",
+         );
+         const answer = internalErrorToHttpError(err as Error, { log: false });
+         expect(answer.status).toBe(503);
+         expect(answer.json.reason).toBe("QUERY_RESOURCES_EXHAUSTED");
+         expect(answer.json.cause).toBe("memory");
+         expect(answer.json.message).toContain("PUBLISHER_DUCKDB_MEMORY_LIMIT");
+      },
+      60_000,
+   );
 
    it("leaves an error that only quotes the out-of-memory words as the 400", async () => {
       const raw = await failureOf(() =>

@@ -311,6 +311,22 @@ async function openIn(dir: string): Promise<DuckDBConnection> {
    return connection;
 }
 
+/**
+ * Open a connection on the instance of `dir`, read one row of a stream, and
+ * close it with the stream unfinished. Returns its instance and a weak
+ * reference to it: nothing else keeps the wrapper reachable.
+ */
+async function dropUnfinishedStream(dir: string) {
+   const connection = await openIn(dir);
+   const activeDB = activeDBOf(connection);
+   const stream = connection
+      .runSQLStream("SELECT i FROM range(10000) t(i)", { rowLimit: 10000 })
+      [Symbol.asyncIterator]();
+   await stream.next();
+   await connection.close();
+   return { activeDB, wrapper: new WeakRef(connection) };
+}
+
 /** Count the `closeSync` calls an instance gets, and run them. */
 function countCloses(activeDB: ReturnType<typeof activeDBOf>) {
    const instance = activeDB.instance as { closeSync(): void };
@@ -2774,23 +2790,24 @@ describe("a death is DuckDB's verdict", () => {
 
    it("a stream its reader drops unfinished stops holding the instance once its closed wrapper is collected", async () => {
       await inTempDir(async (dir) => {
-         // Nothing here may keep the wrapper reachable once this returns.
-         const dropped = await (async () => {
-            const connection = await openIn(dir);
-            const activeDB = activeDBOf(connection);
-            const stream = connection
-               .runSQLStream("SELECT i FROM range(10000) t(i)", {
-                  rowLimit: 10000,
-               })
-               [Symbol.asyncIterator]();
-            await stream.next();
-            await connection.close();
-            return { activeDB, wrapper: new WeakRef(connection) };
-         })();
+         // Dropped from a task of its own, so no frame of this test's stack
+         // (which JSC scans conservatively) still points at the wrapper.
+         const dropped = await new Promise<
+            Awaited<ReturnType<typeof dropUnfinishedStream>>
+         >((resolve, reject) =>
+            setImmediate(() => dropUnfinishedStream(dir).then(resolve, reject)),
+         );
          const closes = countCloses(dropped.activeDB);
-         for (let round = 0; round < 20 && closes.calls === 0; round++) {
-            await settle();
+         // Collect, then wait on a timer, so the FinalizationRegistry's
+         // cleanup (a task JSC queues after a collection) runs before the
+         // next look; until a deadline, not a round count, since a process
+         // that already ran other suites collects more slowly. The wrapper
+         // is not dereferenced here: a deref keeps it alive to the end of
+         // the job, through the next collection.
+         const deadline = Date.now() + 10_000;
+         while (closes.calls === 0 && Date.now() < deadline) {
             Bun.gc(true);
+            await new Promise((resolve) => setTimeout(resolve, 10));
          }
          expect(dropped.wrapper.deref()).toBeUndefined();
          expect(closes.calls).toBe(1);

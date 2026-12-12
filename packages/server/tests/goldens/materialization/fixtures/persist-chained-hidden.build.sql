@@ -24,7 +24,6 @@ FROM (
 -- ==== source west_spend
 -- sourceID: west_spend@<pkg>/chained_hidden.malloy
 -- connection: duckdb
--- reads: customers_hidden@<pkg>/chained_hidden.malloy
 -- sourceEntityId: f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572
 -- compiler key: f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572 (the sourceEntityId)
 -- build SQL:
@@ -48,18 +47,10 @@ SELECT
 FROM __stage0 as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
--- build SQL with every other planned source built:
-SELECT 
-   base."segment" as "segment",
-   COALESCE(SUM(CASE WHEN base."home_region"='west' THEN base."amount" END),0) as "west_total"
-FROM built.customers_hidden as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
--- ==== <pkg>/chained_hidden.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <pkg>/chained_hidden.malloy
 ##! experimental { persistence access_modifiers }
 
 source: raw_customers is duckdb.sql("""
@@ -89,14 +80,8 @@ source: west_spend is customers_hidden extend {
   aggregate: west_total
 }
 
-#@ persist name="customers_hidden"
-source: customers_hidden__persist is customers_hidden
-
-#@ persist name="west_spend"
-source: west_spend__persist is west_spend
-
--- ==== <pkg>/chained_hidden.malloy (text 2 of 2)
-##! experimental.persistence
+-- ==== <pkg>/chained_hidden.malloy.0.materialize-build.malloy
+##! experimental.access_modifiers
 ##! experimental { persistence access_modifiers }
 
 source: raw_customers is duckdb.sql("""
@@ -109,12 +94,12 @@ source: raw_customers is duckdb.sql("""
 
 // A stored parent with a hidden column and a renamed one: its table holds
 // both, under the names its query gives them, in its own warehouse.
-#@ persist name="customers_hidden"
+                                  
 source: customers_hidden is raw_customers -> {
   select: id, segment, home_region, amount
 } extend {
   rename: spend is amount
-} include { internal: home_region; public: * }
+} include { public: home_region; public: * } include { public: * }
 
 // A chained child over the parent's table that reads the hidden and the
 // renamed column through the parent's own text.
@@ -126,5 +111,13 @@ source: west_spend is customers_hidden extend {
   aggregate: west_total
 }
 
+-- ==== <pkg>/chained_hidden.malloy.materialize.malloy
+##! experimental.persistence
+import { customers_hidden__mat__base is customers_hidden } from 'chained_hidden.malloy.0.materialize-build.malloy'
+import { west_spend__mat__base is west_spend } from 'chained_hidden.malloy'
+
+#@ persist name="customers_hidden"
+source: customers_hidden__mat is customers_hidden__mat__base
+
 #@ persist name="west_spend"
-source: west_spend__persist is west_spend
+source: west_spend__mat is west_spend__mat__base
