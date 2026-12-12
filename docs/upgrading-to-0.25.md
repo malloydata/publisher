@@ -83,7 +83,9 @@ has the detail.
 ## 4. Check before you upgrade
 
 1. **Find `#@ persist` lines on sources** (`grep -rn '#@ persist' --include='*.malloy'`), and run a
-   dry-run publish (`POST …/packages?dryRun=true`) of each package that has one: read its
+   dry-run publish (`POST …/packages?dryRun=true`) of each package that has one against a 0.25.0
+   server (a preview started from the new release, not the running 0.24.x one, whose planner still
+   reports the 0.24.x verdicts, `persist-not-materializable` among them): read its
    `materialize-*` warnings and serve verdicts before the upgrade, as
    [materialization-migration.md](materialization-migration.md#upgrading-to-0250-persist-on-a-source-is-materialize)
    describes.
