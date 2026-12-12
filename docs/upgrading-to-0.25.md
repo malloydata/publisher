@@ -28,13 +28,14 @@ the full list. Each row cites the pull request that made it: #2363, #2395, #2459
 
 ## 1. Package authors (models)
 
-Nothing that loads on 0.24.x fails the load on 0.25.0, except three cases: two `#@ persist` sources
+Nothing that loads on 0.24.x fails the load on 0.25.0, except these cases: two `#@ persist` sources
 that write one `name=` on a connection, which 0.24.x already refused at publish; a source under a
 dot-directory (`.shared/…`) that a model reaches, written with both `#@ persist` and
 `#(materialize)`, which now fails the load (`materialize-invalid`) as the same declaration in a
 model's own file always did (remove one of the two annotations before upgrading; see the
-`#@ persist` table below); and a note on the retired `#(dbt)` or `#(ingest)` route (see
-[below](#dbt-and-ingest-are-retired-for-pipeline-2498)).
+`#@ persist` table below); and a note on the retired `#(dbt)` or `#(ingest)` route, or a bare tag
+opening with the newly reserved word `pipeline` (`# pipeline …`), each of which now fails the load
+(see [below](#dbt-and-ingest-are-retired-for-pipeline-2498)).
 
 ### `#(dbt)` and `#(ingest)` are retired for `#(pipeline)` (#2498)
 
@@ -43,9 +44,10 @@ retired route, so removing a note on one changes nothing a package does.
 
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
-| A note on `#(dbt)` or `#(ingest)`, anywhere (`#(dbt) unique_id="…"`, `##(ingest) …`) | Loaded: a reserved route, read by nothing and not checked | **Stricter:** fails the load, `dbt-retired` or `ingest-retired`, with the rewrite `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | Remove the note, or write it on `#(pipeline)`, which is reserved and read by nothing yet |
+| A note on `#(dbt)` or `#(ingest)`, anywhere and in any bracket (`#(dbt) unique_id="…"`, `##(ingest) …`, `#[dbt]`, `#|(dbt)`) | Loaded: a reserved route, read by nothing and not checked | **Stricter:** fails the load, `dbt-retired` or `ingest-retired`, with the rewrite `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | Remove the note, or write it on `#(pipeline)`, which is reserved and read by nothing yet |
 | A bare tag opening with `dbt` or `ingest` (`# dbt …`, `## ingest …`) | Failed the load, `dbt-invalid` or `ingest-invalid` | Fails the load, `dbt-retired` or `ingest-retired`, with the same rewrite | Rename the tag |
-| A note on `#(pipeline)` | Read by nothing; a near miss of no route | Reserved: read by nothing and not checked; a bare `# pipeline …` fails as `pipeline-invalid` | Nothing |
+| A bracketed note on `#(pipeline)` | Read by nothing | Reserved: read by nothing and not checked | Nothing |
+| A bare tag opening with `pipeline` (`# pipeline …`, `## pipeline …`) | Loaded: a render tag nothing reads | **Stricter:** fails the load, `pipeline-invalid`, as a bare tag named for any owned route does | Rename the tag |
 
 ### `#@ persist` on a source is `#(materialize)` (#2395)
 
@@ -148,5 +150,9 @@ has the detail.
    ([section 3](#the-admin-listener)).
 6. **Find DuckDB connections whose `setupSQL` begins a transaction** it does not end, where
    `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set, and end it ([section 3](#configuration-that-fails-at-load)).
-7. **Find notes on `#(dbt)` or `#(ingest)`** (`grep -rnE '#?#\((dbt|ingest)\)|##? (dbt|ingest)\b' --include='*.malloy' --include='*.malloynb'`)
-   and remove them, or move them to `#(pipeline)` ([section 1](#dbt-and-ingest-are-retired-for-pipeline-2498)).
+7. **Find notes on `#(dbt)` or `#(ingest)`, and bare tags opening with `dbt`, `ingest` or
+   `pipeline`**, in every bracket and block form
+   (`grep -rnE '##?\|?[[({<](dbt|ingest)[])}>]|##?\|? *(dbt|ingest|pipeline)\b' --include='*.malloy' --include='*.malloynb'`).
+   Remove a `#(dbt)` or `#(ingest)` note or move it to `#(pipeline)`, rename a bare tag, and run a
+   dry-run publish (`POST …/packages?dryRun=true`) against a 0.25.0 server before the cutover
+   ([section 1](#dbt-and-ingest-are-retired-for-pipeline-2498)).

@@ -264,7 +264,15 @@ export function deletedKeyResets(
 ): AnnotationFinding[] {
    const spec = PUBLISHER_ROUTES[route];
    // `#(filter)` is read by its own frozen tokenizer, not merged as MOTLY.
-   if (spec?.payload !== "tag" || route === "filter") return [];
+   // A reserved route is never checked, and a retired one has one finding,
+   // its own.
+   if (
+      spec?.payload !== "tag" ||
+      spec.reserved ||
+      spec.deprecation === "fail" ||
+      route === "filter"
+   )
+      return [];
    const owned = spec.ownedTags
       ? new Set(Object.keys(spec.ownedTags))
       : undefined;
