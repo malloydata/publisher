@@ -1020,7 +1020,9 @@ A dry-run publish (`POST …/packages?dryRun=true`) answers the plan with the ex
 for a package whose only stored sources are extracts. Its `materializationSummary`, and a reload's
 and `GET …/packages/{packageName}/status`'s, list each extract as an item of `kind` `extract` and
 `tier` `extract`: `refused` (`reason` `extract_finding`, its finding in `message`, `serves`
-`not_judged`; one whose origin cannot describe what its query reads included), `failed` (this server's last build of it failed), `bound` (`serves` `serves`) while
+`not_judged`; one whose origin cannot describe what its query reads is included only when its query
+cannot compile against that origin and no generation is bound at its address; while its query still
+compiles it reads `awaiting_build`, planned for a build once the origin answers), `failed` (this server's last build of it failed), `bound` (`serves` `serves`) while
 a generation of it is bound, else `awaiting_build` (`serves` `after_build`: its queries fail 409
 `EXTRACT_AWAITING_BUILD` until a build binds one, and are never answered live). `bound` means a
 generation its readers accept now, by the read path's own check of its manifest entry and its
@@ -1352,8 +1354,10 @@ and no generation is bound at its address, there is nothing to predict its colum
 readers compile against one stand-in column, `extract_refused` (a nullable string; it is listed
 among the reading source's fields in the model's info and in `get_context` while the extract is
 refused, and goes once a load describes it: ignore it), so the declaring file still compiles,
-the file's other extracts publish and serve, and each query that reads this one fails 409
-`EXTRACT_REFUSED` with its finding in full,
+the file's other extracts publish and serve, and each query that reads this one and compiles
+against the stand-in (`run: gone -> { aggregate: n is count() }`; one that names a column of the
+extract, `select: id`, fails its own compile first) fails 409 `EXTRACT_REFUSED` with its finding in
+full,
 `<target>: extract-origin-incompatible: <origin> could not describe <q>: <the warehouse's error>`,
 as `credible.orders: extract-origin-incompatible: pg could not describe orders: … no_such_table
 …`. This is an interim isolation: a definition that names one of that extract's own columns (a
@@ -1385,11 +1389,13 @@ code `extract-refused`, severity `warn`, `model` its file, `subject` its query (
 `<file>:<line>: [extract-refused] <q> (into="<target>") is refused at load: <code>: <message>`,
 whose message names the column and its type when one is the cause (`orders.geo is GEOGRAPHY on
 bq; no DuckDB type holds it exactly`). An extract with a generation bound warns `extract-refused`
-only when its column prediction refused it (`extract-type-unmapped`, `extract-watermark-unsupported`):
-its plan entry then carries the `refusal`, so its next build is refused, while the bound generation
-keeps serving, beside the warning naming its finding. Any other origin finding on a bound extract
-holds: its plan carries no `refusal` and it gets no `extract-refused` warning, only the one naming
-its finding.
+in two cases. When its column prediction refused it (`extract-type-unmapped`,
+`extract-watermark-unsupported`), its plan entry carries the `refusal`, so its next build is refused,
+while the bound generation keeps serving, beside the warning naming its finding. When the build plan
+refused a stored table it reads (`reason` `extract_upstream_refused`), it is refused whatever is
+bound: its bound generation does not keep serving, and its readers fail `EXTRACT_REFUSED`. Any other
+origin finding on a bound extract holds: its plan carries no `refusal` and it gets no
+`extract-refused` warning, only the one naming its finding.
 
 An extract's address is computed from its text and its connections' dataset identities, and a
 connection's dataset identity is read from the environment's configuration of it, never from the

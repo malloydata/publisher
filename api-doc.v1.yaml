@@ -11133,8 +11133,8 @@ components:
       type: object
       readOnly: true
       description: "A loaded version's materialized items (each `#(materialize)` or `#@ persist` source, `#@ persist` view
-        or named query, `#(rollup)`, and, since 0.25.0, `#(extract)`) as counts by `state`, and the items queries are not answered from a table for
-        right now (any not `bound`, or bound and answered live), each with its reason code. The same shape and values as
+        or named query, `#(rollup)`, and, since 0.25.0, `#(extract)`) as counts by `state`, and the items not `bound` (whatever serves them: a `failed` item whose earlier table or
+        generation still serves is listed) or bound and answered live, each with its reason code. The same shape and values as
         v0's `PackageStatusEntry.materializationDigest`, except that a `reason` is spelled UPPER_SNAKE (v0's
         `build_failed`, `extract_reader_stored` and `extract_finding` are `BUILD_FAILED` (name pending: Kyle),
         `EXTRACT_READER_STORED` and `EXTRACT_FINDING` here), and without v0's `tier`, which `kind` already implies
