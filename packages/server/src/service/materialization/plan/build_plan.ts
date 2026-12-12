@@ -58,6 +58,7 @@ import {
 } from "./incremental_policy";
 import { nearMissGateLines } from "./load_gate_text";
 import { modelAnnotationFindings } from "../../model_annotation_findings";
+import { withoutTestRunFindings } from "../../testing/test_files";
 import { QUERY_METADATA_INVALID_CODE } from "../domain/query_metadata_group";
 import {
    MATERIALIZE_INVALID_CODE,
@@ -2324,7 +2325,13 @@ async function collectGeneratedTables(
    {
       const authorDef = modelDefOf(malloyModel);
       parts.modelGateLines.nearMiss.push(
-         ...nearMissGateLines(modelPath, modelAnnotationFindings(authorDef)),
+         ...nearMissGateLines(
+            modelPath,
+            withoutTestRunFindings(
+               modelPath,
+               modelAnnotationFindings(authorDef),
+            ),
+         ),
       );
       // An unquoted or unsafe `#@ persist name=`, read from the raw text, the
       // ground truth for quoting, as the load reads it. A text that cannot be

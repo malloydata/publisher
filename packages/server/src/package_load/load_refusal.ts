@@ -20,6 +20,7 @@ import type { ModelDef } from "@malloydata/malloy";
 import { MODEL_FILE_SUFFIX } from "../constants";
 import type { AnnotationFinding } from "../service/annotation_reader";
 import type { AuthorSqlInventory } from "../service/author_sql_inventory";
+import { withoutTestRunFindings } from "../service/testing/test_files";
 import { authorSqlInventory } from "../service/author_sql_inventory";
 import type { PersistNameProblem } from "../service/materialization/domain/package_plan";
 import {
@@ -108,6 +109,8 @@ function nearMissLines(model: SerializedModel): string[] {
    }));
    return nearMissGateLines(
       model.modelPath,
-      findings.map((finding) => atFileLine(finding, cells)),
+      withoutTestRunFindings(model.modelPath, findings).map((finding) =>
+         atFileLine(finding, cells),
+      ),
    );
 }

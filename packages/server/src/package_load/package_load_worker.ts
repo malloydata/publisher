@@ -719,6 +719,18 @@ function makeUnrewrittenReader(
             const filePath = fileURLToPath(url);
             const held = inMemory.get(path.resolve(filePath));
             if (held !== undefined) return held;
+            // A load that is not a test run compiles no test file, so a read
+            // of one is a serving model importing it: what a test file
+            // holds is not served, and a broken one must not fail the load.
+            const rel = path
+               .relative(job.packagePath, filePath)
+               .split(path.sep)
+               .join("/");
+            if (!rel.startsWith("../") && !loadsModelPath(rel)) {
+               throw new Error(
+                  `${rel} is a test file (docs/testing.md, "The skip rule"), which a serving model cannot import: move what the model shares with it into a serving model`,
+               );
+            }
             return readPackageURL(job.packagePath, url);
          }
          const response = await callMain<ReadUrlResponse>((requestId) => {
