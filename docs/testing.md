@@ -122,9 +122,12 @@ How rows compare:
 
 - An expectation names the columns it checks. A result column it does not
   name is not compared.
-- Strings, integers, dates and timestamps compare exactly. Other numbers
-  compare within `tolerance.abs=` or `tolerance.rel=`, and within a relative
-  `1e-9` by default. Null equals null.
+- Strings, dates and timestamps compare exactly, and so do integers unless
+  the test sets a tolerance. Other numbers, and integers under a tolerance,
+  compare within `tolerance.abs=` or `tolerance.rel=`; without either they
+  compare within a relative `1e-9`, and setting only `tolerance.abs=` drops
+  that default. Null equals null. A nested cell (a nested view's rows)
+  compares as its JSON, and a golden file stores it so.
 - Rows are a multiset unless the query writes its own `order_by:`.
 - A difference is key-aligned on the query's dimensions: each missing and
   extra row, and for a matched row only the cells that differ.
@@ -269,7 +272,15 @@ with `on="data"`.
 **The skip rule.** A load skips every `*.test.malloy` file and the `tests/`
 directory: a broken test never takes a package down, and a fixture never
 shows up in discovery or `search_database_schema`. Only a test run loads test
-files.
+files. A serving model cannot import a test file: outside a test run the load
+refuses that import by name, so code a model shares with a test lives in a
+serving model, which a test file imports.
+
+A fixture file is named for a connection the package's environment declares.
+`duckdb.*` names the package's own DuckDB sandbox, which fixtures do not
+replace, and is refused (`fixture-name-invalid`), as is a catalog named
+`fixtures_<connection>`, the name that connection's own fixture database is
+attached as.
 
 ## Running
 
@@ -306,7 +317,9 @@ models/orders.malloy:35:3: error: test orders.region_code.not_null failed: 1 row
 ```
 
 `affects` lists the fields, views and named queries that read what failed,
-from Malloy's own field references. stderr carries the tree of every test,
+from Malloy's own field references, among those the package publishes: a
+`private:` or `internal:` field or an unexported query is followed, never
+named. stderr carries the tree of every test,
 then `PUBLISHER_TESTS ok|failed key=value …` and check mode's own summary line.
 Under GitHub Actions each failure is also an annotation on the note.
 
@@ -444,7 +457,7 @@ curl localhost:4000/api/v0/environments/shop/packages/tested-shop/test-results
 | Route | What it does |
 |---|---|
 | `POST …/packages/{pkg}/test-runs` | starts a run, 201, like a materialization. Body: `versionId` (omitted, `latest`; `?versionId=` is read too and must agree), `select` (as `--check-tests-select`), `givens` (`GivenValues`, over `publisher.json`'s, for caller tests only), `seed`. Any other key is a 400. 404 for an unknown version, 410 for an archived one, 409 `TEST_RUN_ACTIVE` while a run of the version is in progress |
-| `GET …/packages/{pkg}/test-runs` | the runs this server holds, newest first, without their results. `limit`, `offset`, `versionId` and `status` (`running`, `completed`, `failed`) |
+| `GET …/packages/{pkg}/test-runs` | the runs this server holds, newest first, without their results: a versioned package's runs of one version, `versionId`'s or `latest`. `limit`, `offset`, `versionId` and `status` (`running`, `completed`, `failed`) |
 | `GET …/packages/{pkg}/test-runs/{runId}` | the run: its `status` (`running`, then `completed`, or `failed` when the run itself could not finish), `passed` on a completed run, counts, each result, its `problems`, and `detail` where the runner said more. The server keeps its last 100 runs |
 | `GET …/packages/{pkg}/test-results` | the latest result of each test of the version. A test on an object outside the published set is not listed |
 
@@ -499,9 +512,10 @@ bypassed. Without the header, a system test on an ungated source runs as
 usual, and one on a gated source is refused by the gate and reported
 `not_run` with `reason` `no_bypass`. A test that sets a `#(secure)` given
 itself also needs the bypass, since its note would replace the secure givens
-the gateway set; without it the test is `not_run` (`no_bypass`). The
-request's `givens` reach the tests that run as the caller, never a system
-test. MCP accepts no bypass, so `run_tests` runs the same way as a request
+the gateway set; without it the test is `not_run` (`no_bypass`). Without
+the header a `#(secure)` given comes from the request alone: a
+`publisher.json` `tests.givens` default for it is dropped. The request's
+`givens` reach the tests that run as the caller, never a system test. MCP accepts no bypass, so `run_tests` runs the same way as a request
 without the header, with the givens it is passed, and waits up to a minute
 for the run: it runs a system test on an ungated source and a caller test
 that sets no `#(secure)` given, and never one that sets a secure given.
@@ -588,8 +602,8 @@ built for a source with gated tests is marked `testGateSkipped` on its
 manifest entry, and the package warns `test-gate-skipped` on that source
 while the entry is bound, so a reader can tell it serves untested. An
 unchanged entry a later run carries keeps the mark, until a build with the
-gate replaces the table. An extract's entry carries the mark, and is not
-warned about yet.
+gate replaces the table. An extract's entry is marked and warned about the
+same way, its warning naming the extract's query.
 
 A stored table built from a query holds the query's output columns, which no
 field declares. Test them on the source: `#(test) not_null=["id", "amt"]`
@@ -636,8 +650,9 @@ result. A field with nothing to say is absent, never null:
   `max_failures=` (with it set, they hold the failure, 0 or 1). `outcome`: a
   refusal an access test expects.
 - `reason`, on a test that did not run, says why in lower_snake: `no_bypass`,
-  `clock`, `error`, `fixture_set_incomplete`, or a refused query's access
-  outcome (`denied_lock`, `refused_surface`, …), with Publisher's own reason
+  `clock`, `row_cap` (the answer reached the server's default row cap, so
+  rows past it were not compared), `error`, `fixture_set_incomplete`, or a
+  refused query's access outcome (`denied_lock`, `refused_surface`, …), with Publisher's own reason
   in `reasonCode` (`EXTRACT_NOT_BUILT`).
 - `caseName` names the case of a `cases=` test.
 - `withheld: true` marks a gated source's result read without its counts.

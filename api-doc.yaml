@@ -4645,8 +4645,10 @@ paths:
       summary: List a package's test runs
       description: >-
         The test runs this server holds for the package, newest first, each
-        as `get-test-run` answers it but without `results`. The server keeps
-        its last 100 runs in memory and none across a restart.
+        as `get-test-run` answers it but without `results`. For a package
+        with published versions, the runs of one version (the one
+        `versionId` names, or `latest`). The server keeps its last 100 runs
+        in memory and none across a restart.
       parameters:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
@@ -8007,8 +8009,8 @@ components:
             `test-gate-skipped`: a source served from a table a run built with
             `skipTestGate` (`ManifestEntry.testGateSkipped`), so its
             `error`-severity data tests have not passed on it; one per source
-            while the entry is bound, `model` its file, `subject` the source
-            (`warn`). The message wording may change; the code does not.
+            or extract while the entry is bound, `model` its file, `subject` the
+            source or the extract's query (`warn`). The message wording may change; the code does not.
         reason:
           type: string
           description: >-
@@ -13345,8 +13347,9 @@ components:
           description: >-
             Why a `not_run` test did not run, in lower_snake: `no_bypass` (it
             needs the data-management bypass the run did not carry),
-            `clock` (it reads a clock no `now=` pins), `error` (the run
-            failed), or a refused query's access outcome (`denied_lock`,
+            `clock` (it reads a clock no `now=` pins), `row_cap` (its answer
+            reached the server's default row cap, so it may be cut short),
+            `error` (the run failed), or a refused query's access outcome (`denied_lock`,
             `denied_filter`, `refused_surface`, …). An open set.
         reasonCode:
           type: string
