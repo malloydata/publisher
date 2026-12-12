@@ -20,7 +20,6 @@ ORDER BY 2 desc NULLS LAST
 
 -- ==== <pkg>/persist_test.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: raw_orders is duckdb.table('data/orders.csv')
 
@@ -32,5 +31,9 @@ source: order_summary is raw_orders -> {
     total_revenue is amount.sum()
 }
 
+-- ==== <pkg>/persist_test.malloy.materialize.malloy
+##! experimental.persistence
+import { order_summary__mat__base is order_summary } from 'persist_test.malloy'
+
 #@ persist name="order_summary"
-source: order_summary__persist is order_summary
+source: order_summary__mat is order_summary__mat__base

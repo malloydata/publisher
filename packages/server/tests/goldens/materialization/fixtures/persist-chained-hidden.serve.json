@@ -18,12 +18,12 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "customers_hidden"
       },
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "west_spend"
       }
     ]
@@ -61,7 +61,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "customers_hidden",
             "tableId": "e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064"
@@ -71,7 +71,7 @@
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "below",
             "sourceName": "west_spend",
             "tableId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572"
@@ -88,7 +88,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064",
           "tableSql": "sha256:9eb1585e74295f6b",
           "tier": "database",
@@ -133,7 +133,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "west_spend",
             "tableId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572"
@@ -151,7 +151,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572",
           "tableSql": "sha256:fc2aa53e592b1acd",
           "tier": "database",

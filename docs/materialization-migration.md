@@ -10,10 +10,10 @@ SPDX-License-Identifier: MIT
 > source is built in, and served from, its own warehouse.
 > **Required for `#@ persist` with a key.** A `#@ persist` line that writes one of Publisher's keys
 > (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a
-> view or a named query fails the publish and the load as `persist-retired-key`. On a source it still
-> builds and serves in this release, with a `deprecated-persist-keys` warning, and will fail the load in
-> a future release. Either message prints the `#(materialize)` line to write instead. A bare `#@ persist`, Malloy's own
-> directive, and `#@ -persist` keep working.
+> view or a named query fails the publish and the load as `persist-retired-key`. On a source it
+> builds and serves, with a `deprecated-persist-keys` warning: since 0.25.0 `#@ persist` on a source,
+> bare or keyed, is read as `#(materialize)` ([Upgrading to 0.25.0](#upgrading-to-0250-persist-on-a-source-is-materialize)).
+> Either message prints the `#(materialize)` line to write instead. `#@ -persist` keeps working.
 
 This page is the recipe for moving a package from v1 materialization (`#@ persist`, and the
 retired `#@ preaggregate`) to v2. It maps each v1 spelling to its v2 spelling, with before and after Malloy,
@@ -26,19 +26,119 @@ compared to live.
 
 | v1 spelling | v2 spelling | On `main` today |
 | --- | --- | --- |
-| `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Required in a future release: the v1 line warns now (`deprecated-persist-keys`) and will fail the load then. Keep `name=` to keep the table's name ([below](#a-v1-source-with-name)); the source rebuilds once. Watch for [a base with measures, views or joins](#a-base-with-measures-views-or-joins) |
+| `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Read as that line since 0.25.0, with a `deprecated-persist-keys` warning; nothing rebuilds on upgrade ([Upgrading to 0.25.0](#upgrading-to-0250-persist-on-a-source-is-materialize)) |
 | `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | On a source, rewritten into an extract at load, with a `storage-rewritten` warning; will fail the load in a future release. On a view or named query, fails the load (`materialize-retired-key`, `persist-retired-key`) with the `#(extract)` line to write |
-| `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Required in a future release: on a source the v1 line warns now (`deprecated-persist-keys`) |
+| `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Read as that line since 0.25.0; on a source the v1 line warns (`deprecated-persist-keys`) |
 | `#@ preaggregate grain=["a", "b"]` or `#(preaggregate)` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Required: either spelling fails the load (`preaggregate-retired`), naming the exact `#(rollup)` line |
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
+
+## Upgrading to 0.25.0: `#@ persist` on a source is `#(materialize)`
+
+From 0.25.0, a `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it
+means: its own `#@` lines read together (a later `-key` clears an earlier key), without the
+`persist` directive. Every `#(materialize)` rule applies to it: the plan entry (`origin`, `kind`
+`materialize`), the refusals and warnings (`materialize-not-built`, `materialize-invalid` and the
+rest), the readable table name, freshness, `query_metadata`, the served copy and the schedule. A
+keyed line still warns `deprecated-persist-keys`, and does not fail the load. A source that carries
+both `#@ persist` and `#(materialize)` still fails the load (`materialize-invalid`). A `#@ persist`
+with `storage=` is not read this way: it is rewritten at load into an extract, answered only from
+its copy, never live. `#@ persist` on a view or a named query is unchanged.
+
+**Nothing rebuilds.** A query-shaped `#@ persist` source stores its query's output, as its table
+always held it, and the dimensions its `extend` block adds are computed when it is read. Its build is
+the source itself, so its table keeps its content address: a bound table keeps serving, and an
+incremental source does not seed again. Moving the line to `#(materialize)` rebuilds the source once,
+since `#(materialize)` also stores the `extend` block's dimensions. One exception: when a model's
+`#@ persist` sources cannot be planned for the name fold, a source that shares a build with a
+refused one may move address and rebuild once. It is never silent: the plan logs and counts
+`fold_siblings_unplanned` ([configuration.md](configuration.md), plan findings).
+
+**Nothing is answered live that was served from its table, with one exception.** A stored source
+whose trailing `extend` writes `rename:` is served from its table, as before. The exception is an
+extension that inherits a given-reading `where:` in one bare `#@ persist` statement: it is now
+refused and answered live (see "What is now refused alone", below).
+
+**What is now refused at load:** two `#@ persist` sources that write the same `name=` on one
+connection (`materialization-table-collision`), as two `#(materialize)` sources always were: each
+build would overwrite the other's table. Such a package was already refused at publish; give each
+source its own `name=`.
+
+**What is now refused alone, and answered live:** in one bare `#@ persist` statement that declares a
+source and an extension inheriting its given-reading `where:` (`#@ persist source: m1 is (…) extend
+{ where: … } m2 is m1 extend { … }`), the extension was planned at the source's address and served
+from its table. It is now refused (`inherited_where_with_given`, a `materialize-not-built` warning)
+and answered live, with the same answers. The source keeps its address.
+
+**A known limit, refused alone and answered live:** a model file with an `export { … }` list that
+leaves out one of its own stored sources still plans that source. To do that, Publisher exports
+it to the build it generates, and to nothing else. A file that imports such a model without a
+name list (`import "a.malloy"`), declares its own source under the unexported stored source's
+name, and also extends a source of that model, can collide with it in its own build. Each of its
+stored sources whose build meets the collision is refused (`generated_build_failed`, "the
+model's export list hides '…', which an importing model redefines") and answered live, with the
+same answers. Rename one of the two sources, or import
+the model with a name list (`import { a } from "a.malloy"`).
+
+**What now loads or builds that did not:**
+
+- **A table-shaped source** (a filtered pass-through, a table with added fields, a source with a
+  reference join): it failed the load as `persist-not-materializable` and now builds, as
+  `#(materialize)` stores a source as written. The `persist-not-materializable` code is removed. To
+  store a join's columns in the table, write `#(materialize) inline=[…]`: `inline=` is not a key
+  `#@ persist` reads, and on it the load fails (`persist-unknown-key`), as before 0.25.0.
+- **A `#(materialize)` source over a `#@ persist` source with a given-reading `where:` of its own,
+  or one that needs its hidden fields:** a build copy no longer declares the upstream a second time,
+  so the term is left out of the build and applied at read, as over a `#(materialize)` upstream. A
+  query-shaped `#@ persist` extension of another is its own build from the warehouse, as before; a
+  table-shaped one (an extension of a stored `t extend { … }` source, with its own `#@ persist`) is
+  read as `#(materialize)` and built over its parent's stored table, so a refresh reads that snapshot.
+- **A `#(materialize)` source in a file under a dot-directory** (`.shared/base.malloy`) that a model
+  imports now plans, as a `#@ persist` one always did.
+- **A `#(materialize)` query over a `#@ persist` source** reads that source's table (unless that
+  source's `where:` holds a current-time upper bound its build leaves out: then the query is built
+  from the warehouse).
+- **A `#@ persist` source whose `#@ persist` extension inherits its given-reading `where:`**,
+  when the two do not write two different `name=`s (both bare, a keyed source with a bare
+  extension, or one `name=` on both): both were refused; now the source builds, its `where:`
+  applied at read, and only the extension is refused (`inherited_where_with_given`). With a
+  different `name=` on each, the source kept its table and keeps its address.
+- **A rollup on an extension of a stored source that declares its own gate** is planned over the
+  base's table with its gate applied at read, as over a `#(materialize)` base.
+
+**What builds the same:** a query over a `#@ persist` source (`monthly is daily -> { … }`) reads
+`daily`'s table, as before, whichever annotation `monthly` carries: `daily`'s table is its own
+query output, so its build is the source itself and its address does not move. One exception
+is a `daily` whose `where:` holds a current-time upper bound its build leaves out (such a source was
+refused before 0.25.0): `monthly` would consume rows that bound excludes, so it is built from the
+warehouse. A `daily` whose `where:` reads a given is not read either: one shared table cannot serve
+every caller, so `monthly` is refused (`reads_given`) and answered live. A source between them that
+opts out with `#@ -persist`, and everything built on it, is built from the warehouse. So is a query over a refinement written in the query's own statement
+(`monthly is daily extend { join_one: … } -> { … }`): it names no source over `daily`, so it reads
+none of the stored tables its statement reaches and recomputes them (on 0.24.x it read them). Name
+the refinement as a source (`source: daily_x is daily extend { … }`, then
+`monthly is daily_x -> { … }`) for the query to read `daily`'s table. A persisted view,
+named query or rollup over stored sources, joined or in another file, reads their tables when the
+downstream's model imports each stored source's declaring file itself. A base reached only through
+another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is
+planned as on 0.24.x: over a `#@ persist` `orders` the downstream still reads its table, through the
+files between, when there are at most seven of them (with more, it is refused,
+`upstream_table_unusable`, and answered live, where 0.24.x read its table); over a
+`#(materialize)` `orders` it is refused (`upstream_table_unusable`) and answered live however many
+files are between, never recomputed from the warehouse. A rollup is the exception there, unchanged
+from 0.24.x: over a `#(materialize)` base reached only through another file's import it is built
+from its base's definition. To read a `#(materialize)` base's table, have
+the downstream read the stored source through its own model's import of the source's file: declare
+the refinement it reads in that model (`import { orders } from "a.malloy"`, then
+`source: s is orders extend { … }`). Adding a direct import beside a refinement another file
+defines does not rebind that refinement, so the downstream is still refused.
+An extension that writes its own `#@` line inherits its base's keys, as before.
 
 ## What is deprecated, and when
 
 **Write new work in v2:** `#(materialize)` on a source, a view or a named query, and `#(rollup)` on
 a measure. A `#@ persist` line with a Publisher key is retired: on a view or a named query it fails
-the load as `persist-retired-key`, and on a source it warns `deprecated-persist-keys` in this release
-and fails in the next. The message is the rewrite, `#@ persist name="t" freshness.window="24h"`
+the load as `persist-retired-key`, and on a source it warns `deprecated-persist-keys`. The message is the rewrite, `#@ persist name="t" freshness.window="24h"`
 becoming `#(materialize) name="t" freshness.window="24h"`. A bare `#@ persist` keeps its meaning,
 since it is Malloy's own directive. `#@ -persist` is not deprecated
 either: it is Malloy core's own opt-out, which Malloy's persistence documentation teaches, and
@@ -67,9 +167,21 @@ no future in v2:
    `#(rollup)` (an unknown key, a line that does not parse) fails the publish here, and would
    fail the load on a reload or restart too
    ([fails the load, or refused alone](materialization.md#fails-the-load-or-refused-alone)).
-5. **Build.** On a standalone server nothing builds on publish: run
+5. **Publish, then build.** The dry run discarded the tree, so a build now would build the package
+   as installed. Publish the edited tree: the same `POST …/packages` without `dryRun`, with the
+   `version` in its `publisher.json` bumped (new content under a published version answers 409
+   `VERSION_CONFLICT`). In watch mode the edited files are the package: reload it instead
+   (`GET …/packages/{pkg}?reload=true`). On a standalone server nothing builds on publish: run
    `malloy-pub materialize --environment <env> --package <pkg> --wait`, or
-   `POST …/packages/{pkg}/materializations`. Expect every migrated source to build once, even with
+   `POST …/packages/{pkg}/materializations`. Both build the package's `latest`. Under
+   `versionPromotion: "explicit"` a publish does not move `latest`, so they would build the old
+   version. Promote it first (`PUT …/packages/{pkg}/latest` with `{"version": "<new version>"}`)
+   and then build as above. Building the new version by id (`POST …/packages/{pkg}/materializations`
+   with `{"versionId": "<new version>"}`; the CLI takes no version) works only when its tables are
+   its own (`"materialization": { "scope": "version" }`) or a host names them (`buildInstructions`):
+   under the default `scope: "package"` a version that is not `latest` is refused
+   (`409 VERSION_NOT_LATEST`), since its versions share the package's tables.
+   Expect every migrated source to build once, even with
    `name=` unchanged ([addresses](#addresses-what-moves-once)). An incremental source starts again
    from a full build. A source whose build cannot be generated or compiled is refused on its own
    (`materialize-not-built`), and the rest of the package still builds; an extension whose build
@@ -107,7 +219,7 @@ no future in v2:
 
 | Code | What it means | What to do |
 | --- | --- | --- |
-| `materialize-not-built` | Publisher cannot build this valid `#(materialize)` source; the message names why, and its record in the build plan's `refusedSources` carries the reason (a database BigQuery source with no dataset-qualified `name=`, a refused `inline=`, an incremental source on a dialect without a bounded range, and so on). Severity `warn`; it serves live. | Fix what it names, or keep the v1 form. |
+| `materialize-not-built` | Publisher cannot build this valid `#(materialize)` source; the message names why, and its record in the build plan's `refusedSources` carries the reason (a database BigQuery source with no dataset-qualified `name=`, a refused `inline=`, an incremental source on a dialect without a bounded range, and so on). Severity `warn`; it serves live. | Fix what it names. A `#@ persist` source is refused the same way, so keeping the v1 form does not build it; it still serves live. |
 | `rollup-not-built` | Publisher cannot build this valid rollup (a read-only dialect, a table name another rollup holds, a base scoped by a given); the message names the base, the grain and why. Its measures serve live. Every rollup refused alone carries this code; the reason (`access_filter`, `time_zone`, `hidden_field` and the like) is on its record in the build plan's `refusedSources`. | Fix what it names. |
 | `materialize-unknown-key`, `materialize-unparseable` | The line cannot be read as written. The publish and the load fail. | Fix the key or the quoting. |
 | `materialize-retired-key` | The line carries a key that is no longer read, `partition=`. The publish and the load fail. | Remove the key. |
@@ -606,7 +718,7 @@ source the package serves may be at its name, or while another of the rule's gua
 - **`realization=`** is retired: on `#@ persist` it is `persist-retired-key`, and on `#(materialize)`, which never read it, `materialize-unknown-key`. Remove it; every table is built by CREATE TABLE AS SELECT.
 - **`partition=`** is retired on both forms, and fails the publish and the load; remove it.
 - **An incremental source on a DuckDB origin**: refused alone and answered live
-  (`materialize-not-built`), as v1 refuses it (`persist-not-built`). Say `refresh="full"`.
+  (`materialize-not-built`, under either spelling). Say `refresh="full"`.
 
 ## Known limitations you may hit
 
@@ -619,7 +731,7 @@ source again (#1763). One case below can still differ from live when the data br
 
 | What you wrote | What happens | Plan |
 | --- | --- | --- |
-| A database `#(materialize)` on BigQuery with no dataset-qualified `name=` | Not built: `materialize-not-built` (reason `needs_qualified_name`) | Not built either: `persist-not-built`, or `rollup-not-built` for a rollup, refused at plan with the same reason |
+| A database `#(materialize)` on BigQuery with no dataset-qualified `name=` | Not built: `materialize-not-built` (reason `needs_qualified_name`) | Not built either: `materialize-not-built` for a `#@ persist` source, `persist-view-not-built` or `persist-query-not-built` for a `#@ persist` view or query, or `rollup-not-built` for a rollup, refused at plan with the same reason |
 | An extension table whose parent is in another file | Served, but built from the warehouse rather than over the parent's table, so its build scans the warehouse | P10 (same-file only) |
 | `inline=` on a path through a join_one | Not built: `materialize-not-built` | Row 9 |
 | A pair-table query that reads two blocks, or aggregates a middle level beside the leaf; an incremental refresh of a path or a multi-block table | Answered live; the table rebuilds in full (`materialize-pair-full-refresh`) | Row 9 |

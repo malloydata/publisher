@@ -33,6 +33,30 @@ FROM __stage0 as base
 
 -- generated files
 
+-- ==== <pkg>/m.malloy
+##! experimental { persistence }
+import "raw.malloy"
+
+#(materialize)
+source: summary is orders_raw -> {
+  group_by: region, status
+  aggregate: total is amount.sum()
+}
+
+           
+source: summary_fresh is summary extend {
+  measure: grand is total.sum()
+}
+
+source: summary_fresh_rollup is summary_fresh -> {
+  group_by: region
+  aggregate: g is grand
+}
+
+source: summary_kept is summary extend {
+  measure: grand is total.sum()
+}
+
 -- ==== <pkg>/m.malloy.materialize.malloy
 ##! experimental.persistence
 import { summary__mat__base is summary } from 'm.malloy'
