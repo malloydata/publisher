@@ -259,7 +259,7 @@ keeps serving.*
 - **Cadence** is the shared freshness rule ([freshness](freshness.md#5-open-decisions), Decision 3, option (a)). An
   ingest with no window runs on demand.
 - **Failures back off; an ingest parks at once on a deterministic code,** `ingest-credential-rejected`,
-  `ingest-stream-too-large`, `ingest-row-drop-guard`, `ingest-source-account-changed`, `ingest-plan-invalid`, or `ingest-staging-full` when
+  `ingest-stream-too-large`, `ingest-row-drop-guard`, `ingest-source-account-changed`, `ingest-plan-invalid`, `ingest-chain-head-missing`, or `ingest-staging-full` when
   it alone overflowed (Appendix G). A run that builds nothing for an ordered ingest keeps its newest entry, so it
   serves while it fails or parks, unlike an extract ([extracts](extracts.md#building-a-generation)). Parked is derived from the last build's failure code and holds while the sync's
   `definitionRevision` is unchanged since that build, so it survives a restart. A write that changes `source`, `settings` or
@@ -526,7 +526,7 @@ means exit, which is also how a cancel reaches the child.
 |---|---|
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the contract's version |
 | `sources.dir`, `source`, `settings`, `secrets` | the host's per-run copy of `sync.sourcesDir`, the whole directory (no `.dlt/secrets.toml`, no symlinks, at most 50 MiB), which `source` must resolve inside; `<name>.py:<fn>`, or `builtin:<name>` resolved inside the `-dlt` image (§8); its parameters; its secrets by name, never logged |
-| `staging` | `{dir, maxBytes}`, one per (run, sync), made by the host before the first `RunInput` (an existing name is refused), `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB; past it, `ingest-staging-full`, Appendix G). It counts the staged objects, the child's scratch and temp files under the staging directory, and a URL download as it is written; dlt's extract and normalize of one range can peak past it by one range's normalized files, so the disk needs that much more. `sync.workDir` holds three trees: `sources/` (2750, the per-run copy, read-only to the child), `staging/` (3770, sticky) and `host/` (0700, the parent's only) |
+| `staging` | `{dir, maxBytes}`, one per (run, sync), made by the host before the first `RunInput` (an existing name is refused), `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB; past it, `ingest-staging-full`, Appendix G). It counts everything under the staging directory, a URL download as it is written; dlt's extract and normalize of one range can peak past it by one range's normalized files, so the disk needs that much more. `sync.workDir` holds three trees: `sources/` (2750, the per-run copy, read-only to the child), `staging/` (3770, sticky) and `host/` (0700, the parent's only) |
 | `streams[].name`, `.type` | the stream; the type's top-level fields `{name, type}` in Malloy's names, which the child hints and stages |
 | `streams[].cursor`, `.key` | from the base snapshot's tag; null on a full generation from the source |
 | `streams[].boundary`, `.interval` | the base snapshot's boundary, or null; `{from, to}` for a repair, or null |
@@ -599,7 +599,7 @@ goes in `secrets.url`, read first. An operator's source that reports no account 
 | Host, at commit | the child reports another `sourceAccount` than the chain's tag | `ingest-source-account-changed`, refused before it commits, and the ingest parks; a reseed accepts the new account |
 | Host, before commit | a staged range breaks the type, has a NULL key, or names a path outside staging | `ingest-type-mismatch`, `extract-merge-key-null` or `ingest-path-outside-staging`; the checked prefix commits; never a reseed |
 | Host, a full generation from the source | it would drop past the allowance, or is empty over rows | `ingest-row-drop-guard`, refused before it commits, parked; a run whose `maxDroppedRows` covers the drop commits it |
-| Host, at commit or on a broken chain | another build committed; a head mismatch, a missing base snapshot or an unconfirmed commit | `extract-build-conflict`, as an extract's; or, in any run, N+1 copies the chain's newest tagged snapshot, pulling nothing, and lifts no park ([building a generation](extracts.md#building-a-generation), [incremental extracts](extracts.md#incremental-extracts)) |
+| Host, at commit or on a broken chain | another build committed; a head mismatch, a missing base snapshot or an unconfirmed commit | `extract-build-conflict`; or, in any run, N+1 copies the newest tagged generation's table, pulling nothing, and lifts no park; with that table gone, `ingest-chain-head-missing` parks it until a reseed ([building a generation](extracts.md#building-a-generation), [incremental extracts](extracts.md#incremental-extracts)) |
 | A cancel | the run is cancelled | the host closes the child's stdin and kills it if it has not exited within 10 s; the build checks its own cancel before committing, so a cancelled run commits nothing |
 | Host restart, a lost build runner | a run was live | nothing past its last commit; the next build takes the next number |
 
