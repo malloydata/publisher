@@ -165,6 +165,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return isDuckDBMemoryLimitDisabled() ? "off" : getDuckDBMemoryLimit();
    },
+   "duckdb.memoryBudgetInstances": () => getDuckDBMemoryLimit(),
    "duckdb.threads": () => {
       assertDuckDBResourceConfig();
       return getDuckDBThreads();

@@ -33,16 +33,22 @@ import {
 import os from "node:os";
 import path from "node:path";
 import type { components } from "../../../api";
-import { duckDBByteSize, getDuckDBMemoryLimit } from "../../../config";
+import {
+   duckDBByteSize,
+   getConfiguredDuckDBMemoryLimit,
+} from "../../../config";
 import { settings } from "../../../settings";
 import { BadRequestError } from "../../../errors";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
 import {
+   duckDBInstanceOf,
    runAsInternalStatement,
+   runExclusiveOnDuckDBInstance,
    tokenizeDuckDBSQL,
 } from "../../duckdb_lockdown";
+import { recordDuckDBInstanceMemoryLimit } from "../../duckdb_instance_caps";
 import { quoteIdentifier, TablePath } from "../../quoting";
 import type { TableCollations } from "../domain/collation";
 import { collationCatalogBatches } from "./warehouse_sql";
@@ -763,21 +769,30 @@ export async function applyLoadSessionSettings(
    session: DuckDBConnection,
 ): Promise<void> {
    const cap = settings.get("admin.memoryLimit");
-   const configured = getDuckDBMemoryLimit();
+   // The operator's own value only: a derived share is sized for a sandbox.
+   const configured = getConfiguredDuckDBMemoryLimit();
    const memoryLimit =
       configured !== undefined &&
       duckDBByteSize(configured) < duckDBByteSize(cap)
          ? configured
          : cap;
-   for (const setting of [
-      `memory_limit='${escapeSQL(memoryLimit)}'`,
-      `max_temp_directory_size='${escapeSQL(settings.get("admin.maxTempDirectorySize"))}'`,
-      "preserve_insertion_order=false",
-      // No parquet_metadata_cache: DuckDB < 2.0 fails the second read of an encrypted file it cached (DuckDB issue 24311).
-      "enable_http_metadata_cache=true",
-   ]) {
-      await session.runSQL(`SET ${setting}`);
-   }
+   // Opened first, so the lane below is the instance's: a memory squeeze
+   // (duckdb_memory_release.ts) holds the same lane, and cannot restore the
+   // limit it read over the one set here.
+   await session.runSQL("SELECT 1");
+   await runExclusiveOnDuckDBInstance(session, async () => {
+      for (const setting of [
+         `memory_limit='${escapeSQL(memoryLimit)}'`,
+         `max_temp_directory_size='${escapeSQL(settings.get("admin.maxTempDirectorySize"))}'`,
+         "preserve_insertion_order=false",
+         // No parquet_metadata_cache: DuckDB < 2.0 fails the second read of an encrypted file it cached (DuckDB issue 24311).
+         "enable_http_metadata_cache=true",
+      ]) {
+         await session.runSQL(`SET ${setting}`);
+      }
+      // memory_limit is the instance's: /status sums it at this cap from now on.
+      recordDuckDBInstanceMemoryLimit(duckDBInstanceOf(session), memoryLimit);
+   });
 }
 
 /**

@@ -571,6 +571,11 @@ export function markInstanceLocked(connection: unknown): void {
    if (instance) lockedInstances.add(instance);
 }
 
+/** Whether the native `instance` is known to be locked (a lock Publisher applied or recorded). */
+export function isNativeInstanceLocked(instance: object): boolean {
+   return lockedInstances.has(instance);
+}
+
 /** Whether `connection`'s instance is known to be locked. */
 export function isInstanceLocked(connection: unknown): boolean {
    const instance = duckDBInstanceOf(connection);
@@ -713,10 +718,35 @@ export async function runExclusiveOnDuckDBInstance<T>(
    connection: DuckDBConnection,
    step: () => Promise<T>,
 ): Promise<T> {
-   const key = duckDBInstanceOf(connection) ?? connection;
+   return runExclusiveOnKey(duckDBInstanceOf(connection) ?? connection, step);
+}
+
+/**
+ * {@link runExclusiveOnDuckDBInstance} for a native `instance` reached
+ * without a connection of Publisher's (a memory squeeze on a fresh native
+ * connection): it waits for, and holds off, a lockdown of that instance.
+ */
+export function runExclusiveOnNativeInstance<T>(
+   instance: object,
+   step: () => Promise<T>,
+): Promise<T> {
+   return runExclusiveOnKey(instance, step);
+}
+
+async function runExclusiveOnKey<T>(
+   key: object,
+   step: () => Promise<T>,
+): Promise<T> {
+   // Re-entrant: a step already holding this lane (a DuckLake attach whose
+   // session setup sets the instance's limit) runs a nested step at once,
+   // where waiting for itself would deadlock.
+   const held = exclusiveLanesHeld.getStore();
+   if (held?.has(key)) return step();
+   const inLane = () =>
+      exclusiveLanesHeld.run(new Set([...(held ?? []), key]), step);
    const run = (exclusiveStepsInFlight.get(key) ?? Promise.resolve())
       .catch(() => {})
-      .then(step);
+      .then(inLane);
    const settled = run.then(
       () => {},
       () => {},
@@ -730,6 +760,9 @@ export async function runExclusiveOnDuckDBInstance<T>(
       }
    }
 }
+
+/** The lanes the current async chain holds, so a nested step on one runs in it. */
+const exclusiveLanesHeld = new AsyncLocalStorage<ReadonlySet<object>>();
 
 /** The exclusive step running on each instance, which the next one waits for. */
 const exclusiveStepsInFlight = new WeakMap<object, Promise<void>>();

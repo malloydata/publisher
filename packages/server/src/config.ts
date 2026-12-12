@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { components } from "./api";
@@ -249,17 +250,201 @@ export const getMemoryGovernorConfig = (): MemoryGovernorConfig | null => {
 export const isDuckDBMemoryLimitDisabled = (): boolean =>
    settings.get("duckdb.memoryLimit")?.toLowerCase() === "off";
 
+/** Where the memory ceiling a derived DuckDB `memory_limit` splits came from. */
+export type MemoryCeilingSource = "memory.maxBytes" | "cgroup" | "host";
+
+/** The smallest `memory_limit` the server derives: below it a sandbox's own reads fail. */
+export const MIN_DERIVED_DUCKDB_MEMORY_LIMIT_BYTES = 128 * 1024 * 1024;
+
+/**
+ * The share of the memory ceiling every DuckDB instance together may hold. Half,
+ * because `memory_limit` bounds only what DuckDB holds: its allocator keeps freed
+ * memory past it, and the JavaScript heap and thread stacks share the process.
+ */
+export const DUCKDB_MEMORY_BUDGET_FRACTION = 0.5;
+
+/**
+ * A cgroup memory limit in bytes, from the text of v2 `memory.max` or v1
+ * `memory.limit_in_bytes`; undefined for none (v2 `max`, v1's page-rounded
+ * `LONG_MAX`, anything at or above the host's memory) or text that is not one.
+ */
+export function cgroupMemoryLimit(
+   text: string | undefined,
+   hostBytes: number,
+): number | undefined {
+   const value = Number(text?.trim());
+   return Number.isSafeInteger(value) && value > 0 && value < hostBytes
+      ? value
+      : undefined;
+}
+
+let containerCeiling: { bytes: number; source: MemoryCeilingSource } | null =
+   null;
+
+/**
+ * The memory files that may bound this process: its own cgroup's and each
+ * ancestor's, from `/proc/self/cgroup` (`0::/path` on v2; the line whose
+ * controllers include `memory` on v1), and the mount root's, which is the
+ * process's own cgroup inside a container's cgroup namespace. A process
+ * outside a namespace under a limit (a systemd unit with `MemoryMax`, a
+ * worker in a parent's slice) is bounded by its own cgroup, which the root
+ * does not show. Pure.
+ */
+export function cgroupMemoryFiles(procSelfCgroup: string): string[] {
+   const files = new Set<string>([
+      "/sys/fs/cgroup/memory.max",
+      "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+   ]);
+   for (const line of procSelfCgroup.split("\n")) {
+      const match = /^\d+:([^:]*):(\/.*)$/.exec(line.trim());
+      if (!match) continue;
+      const [, controllers, cgroupPath] = match;
+      const [root, file] =
+         controllers === ""
+            ? ["/sys/fs/cgroup", "memory.max"]
+            : controllers.split(",").includes("memory")
+              ? ["/sys/fs/cgroup/memory", "memory.limit_in_bytes"]
+              : [undefined, undefined];
+      if (!root || !file) continue;
+      // The cgroup and each ancestor up to the root: the tightest one binds.
+      for (
+         let dir = path.posix.join(root, cgroupPath);
+         dir.startsWith(root);
+         dir = path.posix.dirname(dir)
+      ) {
+         files.add(path.posix.join(dir, file));
+         if (dir === root) break;
+      }
+   }
+   return [...files];
+}
+
+/**
+ * The tightest cgroup memory limit among `files` (read with `read`, which
+ * answers undefined for a file it cannot read); undefined when none binds.
+ */
+export function tightestCgroupMemoryLimit(
+   files: readonly string[],
+   read: (file: string) => string | undefined,
+   hostBytes: number,
+): number | undefined {
+   let tightest: number | undefined;
+   for (const file of files) {
+      const limit = cgroupMemoryLimit(read(file), hostBytes);
+      if (limit !== undefined && (tightest === undefined || limit < tightest)) {
+         tightest = limit;
+      }
+   }
+   return tightest;
+}
+
+/** The tightest cgroup memory limit on this process (v2, else v1), else the host's memory; read once a process. */
+function containerMemoryCeiling(): {
+   bytes: number;
+   source: MemoryCeilingSource;
+} {
+   if (containerCeiling) return containerCeiling;
+   const host = os.totalmem();
+   const read = (file: string): string | undefined => {
+      try {
+         return fs.readFileSync(file, "utf8");
+      } catch {
+         // Not this cgroup version, not this path, or not Linux.
+         return undefined;
+      }
+   };
+   const limit = tightestCgroupMemoryLimit(
+      cgroupMemoryFiles(read("/proc/self/cgroup") ?? ""),
+      read,
+      host,
+   );
+   containerCeiling =
+      limit !== undefined
+         ? { bytes: limit, source: "cgroup" }
+         : { bytes: host, source: "host" };
+   return containerCeiling;
+}
+
+/**
+ * The memory DuckDB itself detects for an instance with no `memory_limit`
+ * (the tightest cgroup limit, else the host's memory), whatever
+ * `memory.maxBytes` says: what an instance under `off` sizes its 80% from.
+ */
+export function detectedMemoryBytes(): number {
+   return containerMemoryCeiling().bytes;
+}
+
+/**
+ * The memory the process may use: `memory.maxBytes` when set (the governor's
+ * ceiling), else the container's cgroup limit, else the host's memory.
+ */
+export function memoryCeiling(): {
+   bytes: number;
+   source: MemoryCeilingSource;
+} {
+   const max = settings.get("memory.maxBytes");
+   return max > 0
+      ? { bytes: max, source: "memory.maxBytes" }
+      : containerMemoryCeiling();
+}
+
+/**
+ * The `memory_limit`, in bytes, each DuckDB instance gets when the operator
+ * sets none: {@link DUCKDB_MEMORY_BUDGET_FRACTION} of `ceilingBytes` split
+ * across `instances`, never below {@link MIN_DERIVED_DUCKDB_MEMORY_LIMIT_BYTES}.
+ */
+export function deriveDuckDBMemoryLimitBytes(
+   ceilingBytes: number,
+   instances: number,
+): number {
+   return Math.max(
+      MIN_DERIVED_DUCKDB_MEMORY_LIMIT_BYTES,
+      Math.floor(
+         (ceilingBytes * DUCKDB_MEMORY_BUDGET_FRACTION) /
+            Math.max(1, instances),
+      ),
+   );
+}
+
+/** Bytes as a DuckDB size in whole MiB (`256MiB`), rounding down. */
+function mebibytes(bytes: number): string {
+   return `${Math.floor(bytes / (1024 * 1024))}MiB`;
+}
+
+/** Where every DuckDB instance's `memory_limit` comes from. */
+export type DuckDBMemoryLimitSource = "configured" | "derived" | "off";
+
+export const duckDBMemoryLimitSource = (): DuckDBMemoryLimitSource => {
+   const raw = settings.get("duckdb.memoryLimit");
+   if (raw === undefined) return "derived";
+   return raw.toLowerCase() === "off" ? "off" : "configured";
+};
+
 /**
  * DuckDB `memory_limit` for every Publisher-owned DuckDB session and instance,
- * as a FLAT value (`'1GB'`); `off` or unset leaves DuckDB's default. Absolute,
- * not derived from the container: DuckDB sizes its default per instance, so N
- * instances overcommit N-fold, and N is unknown when a session opens. See
- * docs/configuration.md.
+ * as a FLAT value (`'1GB'`): the operator's own, or, unset, one derived from
+ * the memory ceiling ({@link deriveDuckDBMemoryLimitBytes}); undefined under
+ * `off`, which leaves DuckDB's per-instance default. DuckDB sizes that default
+ * per INSTANCE, so N instances overcommit N-fold. See docs/configuration.md.
  */
 export const getDuckDBMemoryLimit = (): string | undefined => {
    const raw = settings.get("duckdb.memoryLimit");
-   return raw?.toLowerCase() === "off" ? undefined : raw;
+   if (raw === undefined) {
+      return mebibytes(
+         deriveDuckDBMemoryLimitBytes(
+            memoryCeiling().bytes,
+            settings.get("duckdb.memoryBudgetInstances"),
+         ),
+      );
+   }
+   return raw.toLowerCase() === "off" ? undefined : raw;
 };
+
+/** The operator's own `duckdb.memoryLimit`; undefined when unset (derived) or `off`. */
+export const getConfiguredDuckDBMemoryLimit = (): string | undefined =>
+   duckDBMemoryLimitSource() === "configured"
+      ? settings.get("duckdb.memoryLimit")
+      : undefined;
 
 /**
  * Threads each Publisher-owned DuckDB instance starts with, unless its
@@ -284,11 +469,24 @@ export const getDuckDBSessionsPerDestination = (): number | undefined =>
 
 /**
  * `memory_limit` of a storage destination's DuckDB instance: its own setting,
- * else the one every other instance takes ({@link getDuckDBMemoryLimit}).
- * Undefined only when neither bounds it.
+ * else the operator's `duckdb.memoryLimit` ({@link getDuckDBMemoryLimit}), else,
+ * when that is derived, the whole DuckDB budget (half the memory ceiling).
+ * Undefined only under `off` with no destination value.
  */
-export const getDuckDBDestinationMemoryLimit = (): string | undefined =>
-   settings.get("duckdb.destinationMemoryLimit") ?? getDuckDBMemoryLimit();
+export const getDuckDBDestinationMemoryLimit = (): string | undefined => {
+   const own = settings.get("duckdb.destinationMemoryLimit");
+   if (own !== undefined) return own;
+   // A derived per-instance share is sized for a sandbox; a destination serves
+   // and builds stored tables, so it may hold the whole DuckDB budget.
+   return duckDBMemoryLimitSource() === "derived"
+      ? mebibytes(
+           Math.max(
+              MIN_DERIVED_DUCKDB_MEMORY_LIMIT_BYTES,
+              Math.floor(memoryCeiling().bytes * DUCKDB_MEMORY_BUDGET_FRACTION),
+           ),
+        )
+      : getDuckDBMemoryLimit();
+};
 
 /**
  * Threads of a storage destination's DuckDB instance, as DuckDB's option

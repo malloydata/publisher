@@ -179,3 +179,57 @@ describe("VersionCache", () => {
       expect((await cache.get("p", "1.0.0")).id).toBe("p@1.0.0");
    });
 });
+
+describe("VersionCache.leastRecentlyUsed", () => {
+   function clocked() {
+      let now = 100;
+      const released: string[] = [];
+      const cache = new VersionCache<Loaded>(
+         {
+            load: async (pkg, v) => ({ id: `${pkg}@${v}` }),
+            release: (_pkg, _v, loaded) => released.push(loaded.id),
+         },
+         () => now,
+      );
+      return { cache, released, at: (t: number) => (now = t) };
+   }
+
+   it("orders the loaded versions by when each was last served", async () => {
+      const { cache, at } = clocked();
+      at(1);
+      await cache.get("a", "1.0.0");
+      at(2);
+      await cache.get("b", "1.0.0");
+      at(3);
+      cache.put("c", "1.0.0", { id: "c@1.0.0" });
+      // Serving `a` again makes it the most recently used.
+      at(4);
+      await cache.get("a", "1.0.0");
+      expect(
+         cache.leastRecentlyUsed().map((e) => [e.packageName, e.lastUsedAt]),
+      ).toEqual([
+         ["b", 2],
+         ["c", 3],
+         ["a", 4],
+      ]);
+   });
+
+   it("forgets an evicted or detached version", async () => {
+      const { cache, released } = clocked();
+      await cache.get("a", "1.0.0");
+      await cache.get("b", "1.0.0");
+      cache.evict("a", "1.0.0");
+      cache.detach("b", "1.0.0");
+      expect(cache.leastRecentlyUsed()).toEqual([]);
+      expect(released).toEqual(["a@1.0.0"]);
+   });
+
+   it("does not count a peek as a use", async () => {
+      const { cache, at } = clocked();
+      at(1);
+      await cache.get("a", "1.0.0");
+      at(9);
+      cache.peek("a", "1.0.0");
+      expect(cache.leastRecentlyUsed()[0].lastUsedAt).toBe(1);
+   });
+});

@@ -84,7 +84,9 @@ curl -s http://localhost:4000/api/v0/environments | jq '.[].name'    # → list 
 - **`throttled`** — the memory governor has hit its back-pressure limit and is rejecting new package
   loads and queries to stay under `PUBLISHER_MEMORY_MAX_BYTES`. Already-loaded packages remain
   serviceable; the control plane should treat the worker as unhealthy for new load until memory
-  drops. Only reported when the memory governor is enabled (see
+  drops. While it holds, the governor gives memory back (it flushes DuckDB's allocator, squeezes idle
+  unlocked DuckDB instances and, when it lasts a minute, unloads idle non-`latest` package versions),
+  so it can clear on its own. Only reported when the memory governor is enabled (see
   [configuration.md](configuration.md#operational-tuning-oom-guards)).
 
 ### `serving` does not mean everything loaded
@@ -204,8 +206,8 @@ The cap holds connections down; it does not bound memory. An abandoned instance 
 frees its buffer pool: each keeps up to its `memory_limit` until a restart. The in-memory catalog instances measured
 held about 50 MiB of buffer pool each when they died; file-backed and pooled-destination instances were not
 measured. The worst case is the abandoned count times `memory_limit`, on top of the live instances, and the count
-keeps rising past the cap. Left unset, `memory_limit` is about 80% of the container's memory for each instance, so
-set `PUBLISHER_DUCKDB_MEMORY_LIMIT`, and alert on any non-zero `publisher_duckdb_abandoned_instances`: each one is
+keeps rising past the cap. Left unset, `memory_limit` is derived from the memory ceiling (half of it, split across
+`duckdb.memoryBudgetInstances`); under `off` it is about 80% of the container's memory for each instance. Alert on any non-zero `publisher_duckdb_abandoned_instances`: each one is
 kept until a restart.
 
 Only Publisher's own database takes the whole process down: when `publisher.db` fails to reopen twice, or fails

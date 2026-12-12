@@ -452,11 +452,33 @@ A session that runs with one thread, as an admin table load does, has no worker 
 never happens, and DuckDB's default threshold of 512 MiB is rarely crossed by one release. Each
 statement's hash tables are freed after it and stay resident, so the process grows statement by
 statement while DuckDB's own accounting stays under the limit, until the kernel kills it.
-`duckdb.bulkDeallocationFlushThreshold` sets the threshold (64MB by default) on every session Publisher
-opens through its session setup and on the metadata store. Connections Malloy locks as they open, with
-only the options it passes, keep DuckDB's default: package sandboxes, and an environment `duckdb`
-connection that has `setupSQL` and no attached database (its configuration is locked around that setup,
-so no `SET` reaches it). They run with the general thread pool, whose idle worker threads flush. macOS and Windows use the system allocator, so the effect, and the run below, are Linux's.
+`duckdb.bulkDeallocationFlushThreshold` sets the threshold (64MB by default) on every DuckDB instance
+Publisher opens, as an instance option, so connections Malloy locks as they open (package sandboxes,
+and an environment `duckdb` connection that has `setupSQL` and no attached database, whose
+configuration no `SET` reaches once locked) take it too; and on every session Publisher sets up. macOS
+and Windows use the system allocator, so the effect, and the run below, are Linux's.
+
+**Many instances.** Each instance's `memory_limit` is fixed when it opens. Unset, `duckdb.memoryLimit`
+is derived: half the memory ceiling (`memory.maxBytes`, else the cgroup limit, else the host's memory)
+divided by `duckdb.memoryBudgetInstances` (8), never below 128 MiB; a storage destination may hold the
+whole half. A cap is only as good as the instance count it was sized for: a server whose limit was set
+to `768MB` grew to about 110 instances (a sandbox per loaded package version, and the environment,
+destination and metadata instances), about 84 GB of caps in an 8 GiB pod, and reached the pod's cap
+with an 18 MB JavaScript heap, since no instance frees its caches while idle. Once the boot load is
+done, the server sums the caps of the instances it holds, a sandbox for each loaded package copy
+included, and warns, and `/status` reports `duckdbMemoryOvercommit`, when the sum exceeds the ceiling,
+whether the limit was set by the operator or derived.
+
+**Under pressure.** The memory governor (`memory.maxBytes`) gives memory back while it refuses loads.
+Measured with the 0.23.0 image on Linux, six in-memory instances idle after their work held 1570 MiB of
+anonymous memory. Changing `memory_limit` on any instance flushes every allocator arena in the process,
+so a private one-thread instance setting its own limit brought that to 1083 MiB, whether or not the six
+were locked. Lowering each of the six instances' own `memory_limit` and restoring it, which evicts what
+DuckDB holds, brought it to 166 MiB; closing them frees all of it. DuckDB refuses a `SET` on a locked
+instance, though, and every package sandbox and environment connection is locked: so the governor
+flushes on every pass, squeezes only the idle unlocked instances (a build's, an admin load's), and,
+once pressure has lasted a minute, unloads the least recently used idle package version that is not
+its package's `latest`, which closes its sandbox.
 
 ### Run it
 

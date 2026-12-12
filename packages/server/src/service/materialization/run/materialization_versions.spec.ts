@@ -1531,6 +1531,77 @@ describe('scope "package": the versions share the package\'s tables', () => {
    });
 });
 
+describe("memory pressure's unload of an idle version", () => {
+   it("pins a version a registered build holds, extract-only and before its first write included", async () => {
+      await publish("1.0.0", 1, "version");
+      await publish("2.0.0", 2, "version");
+      await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+      const old = () =>
+         env.versionUnloadCandidates().find((c) => c.versionId === "1.0.0")!;
+      expect(old()).toMatchObject({ mayBeLatest: false, pinned: false });
+      // Registered at a run's start (any build: a stored table or an extract),
+      // before anything is written.
+      const release = env.registerVersionBuild(PKG, "1.0.0");
+      expect(old().pinned).toBe(true);
+      release();
+      expect(old().pinned).toBe(false);
+   });
+
+   it("pins a version that serves stored tables from its own in-memory sandbox", async () => {
+      await publish("1.0.0", 1, "version");
+      await publish("2.0.0", 2, "version");
+      const pkg = await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+      const mz = pkg.materialization();
+      const bound = spyOn(mz, "hasBoundTableNameManifest").mockReturnValue(
+         true,
+      );
+      const connections = spyOn(mz, "planConnectionNames");
+      const old = () =>
+         env.versionUnloadCandidates().find((c) => c.versionId === "1.0.0")!;
+      try {
+         // Built into the package's own `duckdb` sandbox: an unload loses it.
+         connections.mockReturnValue(new Set(["duckdb"]));
+         expect(old().pinned).toBe(true);
+         // Built into an environment connection's file: it survives.
+         connections.mockReturnValue(new Set(["warehouse"]));
+         expect(old().pinned).toBe(false);
+      } finally {
+         bound.mockRestore();
+         connections.mockRestore();
+      }
+   });
+
+   it("takes a version a build registered since the pick out of service only after that build", async () => {
+      await publish("1.0.0", 1, "version");
+      await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+      const cache = env.getVersionService()!.cache;
+      const retire = spyOn(
+         env as unknown as {
+            retireConnectionGeneration: (
+               label: string,
+               close: () => unknown,
+            ) => void;
+         },
+         "retireConnectionGeneration",
+      );
+      const retiredFor = () =>
+         retire.mock.calls.filter(([label]) => label.includes("version 1.0.0"));
+      const release = env.registerVersionBuild(PKG, "1.0.0");
+      env.unloadVersionForMemory(PKG, "1.0.0");
+      expect(cache.isLoaded(PKG, "1.0.0")).toBe(false);
+      expect(retiredFor()).toEqual([]);
+      release();
+      expect(retiredFor()).toHaveLength(1);
+      retire.mockRestore();
+   });
+});
+
 describe("naming a version on the materialization routes", () => {
    it("lists one version's runs, with those from before the first versioned publish", async () => {
       await publish("1.0.0", 1, "version");

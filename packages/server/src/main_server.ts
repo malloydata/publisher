@@ -15,7 +15,6 @@ import type express from "express";
 import * as http from "http";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { CONFIGURATION_DOCS_URL } from "./constants";
 import { CompileController } from "./controller/compile.controller";
 import { ConnectionController } from "./controller/connection.controller";
 import { DatabaseController } from "./controller/database.controller";
@@ -49,7 +48,8 @@ import {
    getLlmSettings,
    getMaterializationSchedulerConfig,
    getMemoryGovernorConfig,
-   isDuckDBMemoryLimitDisabled,
+   duckDBMemoryLimitSource,
+   memoryCeiling,
    getQueryMetadataMode,
    isPackageInlineFieldsEnabled,
    embeddingStartupNotices,
@@ -95,6 +95,11 @@ import {
 } from "./service/simulation";
 import type { Environment } from "./service/environment";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
+import {
+   flushDuckDBAllocator,
+   openSqueezeTargets,
+   releaseDuckDBMemory,
+} from "./service/duckdb_memory_release";
 import { PackageMemoryGovernor } from "./service/package_memory_governor";
 import { ThemeStore } from "./service/theme_store";
 import { createAdminApp, resolveAdminAllowedHosts } from "./routes/admin";
@@ -284,15 +289,16 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    assertDuckDBResourceConfig();
    removeRetiredSharedSecretDirectory();
    const duckDBMemoryLimit = getDuckDBMemoryLimit();
-   if (duckDBMemoryLimit === undefined && !isDuckDBMemoryLimitDisabled()) {
-      // Warned rather than defaulted: no flat value suits every container size,
-      // so the operator picks it.
-      logger.warn(
-         "PUBLISHER_DUCKDB_MEMORY_LIMIT is unset: every DuckDB instance in this " +
-            "process sizes its memory_limit from the container independently, so " +
-            "their combined budget exceeds it and the process can be OOM-killed " +
-            "while each instance believes it is within budget. See " +
-            `${CONFIGURATION_DOCS_URL}#environment-variables--cli-flags`,
+   if (duckDBMemoryLimitSource() === "derived") {
+      // Derived rather than left to DuckDB, which sizes each instance at about
+      // 80% of the container on its own, so N instances overcommit N-fold.
+      const ceiling = memoryCeiling();
+      logger.info(
+         `DuckDB session limits: memory_limit=${duckDBMemoryLimit} (derived: half the ` +
+            `${Math.round(ceiling.bytes / (1024 * 1024))} MiB memory ceiling from ${ceiling.source}, ` +
+            `split across duckdb.memoryBudgetInstances=${settings.get("duckdb.memoryBudgetInstances")}; ` +
+            `set PUBLISHER_DUCKDB_MEMORY_LIMIT to choose it) ` +
+            `temp_directory=${getDuckDBTempDirectory() ?? "<duckdb default>"}`,
       );
    } else {
       logger.info(
@@ -425,6 +431,22 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const queryController = new QueryController(queryUseCase);
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
+   // Under pressure the governor gives memory back before its refusals have
+   // to hold: flush, squeeze idle DuckDB instances, and, when it lasts,
+   // unload an idle version no statement or build holds.
+   memoryGovernor?.setReleaser(({ unload }) =>
+      releaseDuckDBMemory(
+         {
+            flush: flushDuckDBAllocator,
+            squeezeTargets: openSqueezeTargets,
+            unloadCandidates: () => environmentStore.versionUnloadCandidates(),
+            unload: (candidate) =>
+               environmentStore.unloadVersionForMemory(candidate),
+            now: Date.now,
+         },
+         { unload },
+      ),
+   );
    environmentStore.setPackageLoadedHook((environmentName, pkg) => {
       retrieval.onPackageLoaded(environmentName, pkg);
       // A load derived the package's build plan: what its swept runs owe

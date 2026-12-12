@@ -40,7 +40,7 @@ const ALLOWED: Record<string, number> = {
    "redaction.ts": 1,
    "retrieval/search/engine.ts": 1,
    "service/connection.ts": 1,
-   "service/environment.ts": 9,
+   "service/environment.ts": 8,
    "service/filter_binding_guard.ts": 1,
    "service/materialization/binding_lifecycle.ts": 1,
    "service/materialization/plan/rollup_plan.ts": 1,
