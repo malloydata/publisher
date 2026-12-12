@@ -620,9 +620,9 @@ describe("the per-instance thread cap", () => {
 
    it("defaults each instance to four threads, or fewer on a smaller host", () => {
       restore = installSettings({ env: {} }).restore;
-      expect(withThreadCap({})).toEqual({
-         threads: String(Math.min(4, availableCpus())),
-      });
+      const threads = String(Math.min(4, availableCpus()));
+      // DuckDB 2.0's async I/O pool follows the cap, not its four per CPU.
+      expect(withThreadCap({})).toEqual({ threads, async_threads: threads });
    });
 
    it("reads a cgroup CPU quota as whole CPUs, and no quota as none", () => {
@@ -640,8 +640,15 @@ describe("the per-instance thread cap", () => {
       restore = installSettings({
          env: { PUBLISHER_DUCKDB_THREADS: "8" },
       }).restore;
-      expect(withThreadCap({ threads: "1" })).toEqual({ threads: "1" });
-      expect(withThreadCap({})).toEqual({ threads: "8" });
+      expect(withThreadCap({ threads: "1" })).toEqual({
+         threads: "1",
+         async_threads: "1",
+      });
+      expect(withThreadCap({})).toEqual({ threads: "8", async_threads: "8" });
+      expect(withThreadCap({ threads: "2", async_threads: "6" })).toEqual({
+         threads: "2",
+         async_threads: "6",
+      });
    });
 
    it("leaves DuckDB's one-per-core default under off", () => {
@@ -649,6 +656,10 @@ describe("the per-instance thread cap", () => {
          env: { PUBLISHER_DUCKDB_THREADS: "off" },
       }).restore;
       expect(withThreadCap({})).toEqual({});
+      expect(withThreadCap({ threads: "3" })).toEqual({
+         threads: "3",
+         async_threads: "3",
+      });
    });
 
    it("caps an instance whose connection sets no threads", async () => {
@@ -661,6 +672,18 @@ describe("the per-instance thread cap", () => {
             .rows,
       ).toEqual([
          { n: Number(process.env.PUBLISHER_TEST_DUCKDB_THREADS ?? 2) },
+      ]);
+      expect(
+         (
+            await a.runSQL(
+               "SELECT current_setting('async_threads')::INTEGER AS n, current_setting('storage_compatibility_version') AS v",
+            )
+         ).rows,
+      ).toEqual([
+         {
+            n: Number(process.env.PUBLISHER_TEST_DUCKDB_THREADS ?? 2),
+            v: "v1.5.0",
+         },
       ]);
    });
 

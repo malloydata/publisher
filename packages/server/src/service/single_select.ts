@@ -40,6 +40,7 @@ function parserInstance(): Promise<DuckDBInstance> {
    if (!parser) {
       parser = DuckDBInstance.create(":memory:", {
          threads: "1",
+         async_threads: "1",
          enable_external_access: "false",
       }).catch((error) => {
          parser = undefined;

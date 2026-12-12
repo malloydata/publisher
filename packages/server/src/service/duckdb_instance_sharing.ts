@@ -46,7 +46,11 @@ import { AsyncLocalStorage } from "async_hooks";
 import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { getDuckDBThreads } from "../config";
+import {
+   DUCKDB_STORAGE_COMPATIBILITY_VERSION,
+   getDuckDBThreads,
+   withAsyncThreadsCap,
+} from "../config";
 import {
    ConnectionSetupCrashedError,
    DUCKDB_DRAIN_OVERDUE_MESSAGE,
@@ -514,7 +518,9 @@ export function installDuckDBInstanceSharing(): void {
          openedSecretDirectory.set(this, lockdown.secret_directory);
       }
       return {
-         ...withThreadCap(buildInstanceOptions.call(this, opts)),
+         ...withStorageCompatibility(
+            withThreadCap(buildInstanceOptions.call(this, opts)),
+         ),
          ...lockdown,
       };
    };
@@ -1344,7 +1350,9 @@ function releaseInstance(activeDB: DuckDBActiveInstance): void {
 
 /**
  * `options` with `threads` set to the configured cap (PUBLISHER_DUCKDB_THREADS)
- * when the connection set none; unchanged under `off`.
+ * when the connection set none, and `async_threads` following the instance's
+ * `threads` ({@link withAsyncThreadsCap}); unchanged under `off` when the
+ * connection set no `threads`.
  */
 export function withThreadCap(
    options: Record<string, string>,
@@ -1352,6 +1360,21 @@ export function withThreadCap(
    const threads = getDuckDBThreads();
    if (options["threads"] === undefined && threads !== undefined) {
       options["threads"] = threads;
+   }
+   return withAsyncThreadsCap(options);
+}
+
+/**
+ * `options` with the storage format Publisher's files are written in
+ * ({@link DUCKDB_STORAGE_COMPATIBILITY_VERSION}), unless the connection set
+ * its own.
+ */
+export function withStorageCompatibility(
+   options: Record<string, string>,
+): Record<string, string> {
+   if (options["storage_compatibility_version"] === undefined) {
+      options["storage_compatibility_version"] =
+         DUCKDB_STORAGE_COMPATIBILITY_VERSION;
    }
    return options;
 }
