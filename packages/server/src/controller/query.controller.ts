@@ -72,7 +72,10 @@ export class QueryController {
     */
    public async getQuery(
       request: QueryRequest,
-      { querySlotLabel }: { querySlotLabel?: string } = {},
+      {
+         querySlotLabel,
+         surface,
+      }: { querySlotLabel?: string; surface?: "model" | "mcp" } = {},
    ): Promise<ApiQuery> {
       const { environmentName, packageName, modelPath } = request;
       return this.queryUseCase.run(
@@ -80,6 +83,7 @@ export class QueryController {
          {
             ...REST_QUERY_OPTIONS,
             ...(querySlotLabel !== undefined ? { querySlotLabel } : {}),
+            ...(surface !== undefined ? { surface } : {}),
             // Serialize and byte-cap exactly the shape this request receives.
             shape: request.compactJson === true ? "compact" : "full",
          },

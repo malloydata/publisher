@@ -28,6 +28,7 @@ import {
    SessionLoginTimeoutError,
 } from "../../errors";
 import { logger } from "../../logger";
+import { type CancelRecord, currentCancelRecord } from "../statement_cancel";
 import {
    capForLongLivedAttaches,
    buildAttachAdmits,
@@ -271,6 +272,8 @@ interface Waiter<S> {
    grant?: ReservationGrant;
    /** Its scope's own statement timeout (a request's), if any. */
    statementTimeoutMs?: number;
+   /** Its query's cancel record, read where it asked: its abort is dispatched elsewhere. */
+   cancelRecord?: CancelRecord;
    enqueuedAt: number;
    /** Whether its own login is running now: a deadline then answers it as the database's slowness, not a full pool. */
    loggingIn?: boolean;
@@ -872,6 +875,7 @@ export class SessionBroker {
                ? { grant: scope.reservations.get(db.key)! }
                : {}),
             signal,
+            cancelRecord: currentCancelRecord(),
             observer: scope?.observer,
             settle: (outcome) => {
                if (settled) return false;
@@ -1428,6 +1432,9 @@ export class SessionBroker {
       const onAbort = () => {
          if (released) return;
          cancelled = true;
+         // For publisher_query_cancelled_total's cancelled_at_driver.
+         if (waiter.cancelRecord)
+            waiter.cancelRecord.interruptedAtDriver = true;
          // Cancel on the database, then destroy the session, whether the
          // cancel landed or not: its state is no longer known.
          void driver.cancel(entry.session).finally(() => {
