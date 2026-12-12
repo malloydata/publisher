@@ -160,8 +160,8 @@ Every measurement first checks what the model server serves (`served_guards`):
 no package with models but the target, no stored table named in the target's
 models, and, when the set's eval.toml has a [published] section, a baseline
 or confirm run on a model equal to the published version. A quality
-measurement then waits, up to INDEX_WAIT_S, while the server builds the
-target's retrieval index (`wait_for_index`): a reload starts it again.
+measurement then waits while the server builds the target's retrieval index
+(`wait_for_index`, Pin's one readiness check): a reload starts it again.
 """
 from __future__ import annotations
 
@@ -234,7 +234,7 @@ EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic"
               "key_read": "kr", "reopened": "ro"}
 # Why a confirm replay left its candidate undecided (the event's `reason`).
 # No label says "query": a managed database refuses that word in SQL text.
-UNDECIDED_LABEL = {"aborted": "its After replay failed on every call",
+UNDECIDED_LABEL = {"aborted": "most calls of its After replay failed",
                    "none_from_storage": "no stored table answered its After replay",
                    "simulated": "its After replay ran under simulated materialization, which builds no table",
                    "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared",
@@ -3679,10 +3679,6 @@ def side_complete(side: list[dict], slices: dict[str, str]) -> bool:
 # How long R measure waits for the target's retrieval index after a reload,
 # and how often it asks. run_baseline's own gate waits two minutes, which a
 # large package can outlast.
-INDEX_WAIT_S = 600
-INDEX_POLL_S = 5
-
-
 def index_state(base: str, env: str, target: str) -> dict | None:
     """The target's `GET …/embedding-index`, or the package resource's
     `embeddingIndex` on a server from before that route. None when neither
@@ -3703,9 +3699,11 @@ def wait_for_index(a, st: State) -> None:
     """Wait while the model server builds the target's retrieval index. A
     reload starts the build again, and get_context answers "indexing" with
     no results until it ends, so a run started then measures empty answers.
-    Refuses on an index error, and when the build outlasts INDEX_WAIT_S.
-    A server that cannot be read is left to run_baseline's own gate."""
-    import time
+    The wait and what it accepts are Pin's one readiness check
+    (boxes/pin_rules.ready), reading the index's status: refused on an index
+    error, on a key withheld, and when the build stops moving. A server whose
+    index cannot be read at all is left to run_baseline's own gate."""
+    from boxes import pin_rules
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -3715,36 +3713,24 @@ def wait_for_index(a, st: State) -> None:
         return
     base, env = cfg.model_publisher(), cfg.get("model", "environment")
     target = st.get("target") or cfg.get("model", "package")
-    waited, said = 0.0, False
-    while True:
-        try:
-            idx = index_state(base, env, target)
-        except (OSError, ValueError) as exc:
-            print(f"# cannot read {target}'s retrieval index ({exc}); the run's own gate checks it",
-                  file=sys.stderr)
-            return
-        status = (idx or {}).get("status")
-        if status == "error":
-            why = (idx.get("lastError") or {}).get("message") or idx.get("reason") or "no reason given"
-            raise Refused(f"the model server cannot build {target}'s retrieval index: {why}.",
-                          "fix what it names (publisher.log has more), reload the target, then measure")
-        if status != "indexing":
-            if said:
-                print(f"# {target}'s retrieval index is {status} after {waited:.0f}s", file=sys.stderr)
-            return
-        if waited >= INDEX_WAIT_S:
-            raise Refused(f"the model server was still building {target}'s retrieval index after "
-                          f"{INDEX_WAIT_S}s, so a run now would get empty get_context answers.",
-                          f"wait, then R measure again; GET {base.rstrip('/')}/api/v0/environments/{env}/"
-                          f"packages/{target}/embedding-index shows its progress")
-        if not said:
-            done, total = idx.get("embeddedRows"), idx.get("totalRows")
-            print(f"# waiting for {target}'s retrieval index (a reload rebuilds it)"
-                  + (f": {done} of {total} rows" if total else "")
-                  + f"; at most {INDEX_WAIT_S}s", file=sys.stderr)
-            said = True
-        time.sleep(INDEX_POLL_S)
-        waited += INDEX_POLL_S
+    try:
+        first = pin_rules.index_reading(index_state(base, env, target))
+    except (OSError, ValueError) as exc:
+        print(f"# cannot read {target}'s retrieval index ({exc}); the run's own gate checks it",
+              file=sys.stderr)
+        return
+    if first[0] == pin_rules.RETRY_MODE:
+        print(f"# waiting for {target}'s retrieval index (a reload rebuilds it)"
+              + (f": {first[1]} rows" if first[1] else ""), file=sys.stderr)
+    ok, said, _ = pin_rules.ready(lambda: pin_rules.index_reading(index_state(base, env, target)),
+                                  seen=[first])
+    if not ok:
+        raise Refused(f"{target}'s retrieval index is not ready: {said}.",
+                      f"fix what it names (publisher.log has more), reload the target if it needs it, then "
+                      f"R measure again; GET {base.rstrip('/')}/api/v0/environments/{env}/packages/{target}"
+                      f"/embedding-index shows its progress")
+    if first[0] == pin_rules.RETRY_MODE:
+        print(f"# {target}'s retrieval index: {said}", file=sys.stderr)
 
 
 # Runner flags that answer fewer questions than the set (run_baseline.py and
@@ -3793,12 +3779,9 @@ def cmd_measure(a) -> int:
     return measure_quality(a, st, role, cand, cid, extra)
 
 
-# What one answer costs before any run of this set was measured, and the
-# margin over the measured cost a run's cap allows (item: a cap that scales
-# with the set, not a fixed $15 an 88-question run sat right at).
-DEFAULT_ANSWER_USD = 0.25
-CAP_MARGIN = 1.5
-CAP_FLOOR_USD = 2.0
+# The cost cap's numbers and arithmetic are Measure's (boxes/measure_rules.py:
+# DEFAULT_ANSWER_USD, CAP_MARGIN, CAP_FLOOR_USD, cost_cap).
+from boxes.measure_rules import DEFAULT_ANSWER_USD, cost_cap  # noqa: E402
 RUN_LABEL = re.compile(r"^q-(?P<wf>\d{12}_[0-9a-f]{6})-")
 COPY_LABEL = re.compile(r"-(?:rp|ro|rq)\d+a?$")
 
@@ -3839,7 +3822,7 @@ def answer_cost(a) -> float:
 def run_cap(a, questions: int) -> float:
     """A run's cost cap: its questions times the measured cost of one
     answer, plus a margin."""
-    return round(max(CAP_FLOOR_USD, questions * answer_cost(a) * CAP_MARGIN), 2)
+    return cost_cap(questions, answer_cost(a))
 
 
 def spent_usd(a, st: State) -> float:
@@ -4203,7 +4186,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         base = str(run_dir(a, base))
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", label,
              "--out", str(run_dir(a, label)),
-             "--cold", "--repeats", "3", *(["--baseline", base] if base else []),
+             # No --repeats: the replay reads [performance] repeats (measure_rules.repeats).
+             "--cold", *(["--baseline", base] if base else []),
              *(["--rewritten", a.rewritten] if getattr(a, "rewritten", None) and base else []),
              *extra, *served]
     st.save()
@@ -4219,12 +4203,14 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     record_measurement(a, st, run, seq, "latency", role, cand, cid, compared=cmp_)
     if role == "baseline":
         st["baseline_replay"] = label
-    if role == "confirm" and json.loads((run / "run.json").read_text()).get("status") == "aborted":
-        # Every query errored: the host did not answer, so nothing was compared.
-        # That says nothing about the candidate's answers; it stays undecided.
-        print(f"# candidate {cid} is undecided: every query in its confirm replay errored, so no answer "
-              f"was compared. Fix what the first error names (often the host is not serving the package "
-              f"yet) and run R measure --confirm {cid} again.", file=sys.stderr)
+    if role == "confirm" and json.loads((run / "run.json").read_text()).get("status") in ("aborted", "incomplete"):
+        # Too many queries errored (measure_rules.run_status): the host did not
+        # answer, so too little was compared. That says nothing about the
+        # candidate's answers; it stays undecided. The stored reason keeps its
+        # old word, `aborted`.
+        print(f"# candidate {cid} is undecided: most queries in its confirm replay errored, so too few "
+              f"answers were compared. Fix what the first error names (often the host is not serving the "
+              f"package yet) and run R measure --confirm {cid} again.", file=sys.stderr)
         undecided(a, st, cand, cid, "aborted")
         st.save()
         return rc or 1
@@ -4511,7 +4497,7 @@ def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extr
     # served apart; the baseline is never replayed there.
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", blabel,
              "--out", str(run_dir(a, blabel)),
-             "--cold", "--repeats", "3", *without_flags(extra, ("--package", "--target-version")),
+             "--cold", *without_flags(extra, ("--package", "--target-version")),
              *(["--package", a.baseline_package] if a.baseline_package else []),
              *(["--target-version", a.baseline_version] if a.baseline_version else [])]
     what = " ".join(x for x in (a.baseline_package, a.baseline_version and f"version {a.baseline_version}") if x)
@@ -4650,7 +4636,8 @@ def cmd_check(a) -> int:
     return 0
 
 
-VOID_REASONS = {"answerer_truncated": "out of turns", "contaminated": "contaminated"}
+# How each void kind (boxes/measure_rules.VOID_KINDS) reads to a person.
+VOID_WORDS = {"truncated": "out of turns", "contaminated": "contaminated", "failed": "failed"}
 
 
 def voided_attempts(run: pathlib.Path) -> tuple[dict[str, str], dict[str, str]]:
@@ -4661,16 +4648,15 @@ def voided_attempts(run: pathlib.Path) -> tuple[dict[str, str], dict[str, str]]:
     not established (`golden_*`) is the set's, not voided. Read from the run's
     own record: the events, run.json and voided/<qid>/recovered.json."""
     from ledger import read_jsonl
+    from boxes.measure_rules import void_kind_of_score
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
     voided = {}
     for e in events:
         if e.get("kind") != "score" or e.get("verdict") is not None:
             continue
-        why = str(e.get("reason") or "")
-        if why in VOID_REASONS:
-            voided[e["qid"]] = VOID_REASONS[why]
-        elif why.startswith("environment_failure"):
-            voided[e["qid"]] = "failed"
+        kind = void_kind_of_score(e.get("reason"))
+        if kind:
+            voided[e["qid"]] = VOID_WORDS[kind]
     try:
         meta = json.loads((run / "run.json").read_text())
     except (OSError, ValueError):
@@ -4681,7 +4667,7 @@ def voided_attempts(run: pathlib.Path) -> tuple[dict[str, str], dict[str, str]]:
             why = json.loads((run / "voided" / q / "recovered.json").read_text()).get("reason")
         except (OSError, ValueError):
             why = None
-        recovered[q] = {"truncated": "out of turns"}.get(why, why or "voided")
+        recovered[q] = VOID_WORDS.get(why, why or "voided")
     return voided, recovered
 
 
@@ -4900,22 +4886,21 @@ def unscorable_in_set(set_dir: pathlib.Path, members: list[str] | None = None) -
     """The set's questions whose key cannot be scored (missing, provisional,
     needs review, ...), limited to the selection when it has members.
 
-    A run leaves these out by design (run_baseline's `skip_unscorable`), so a
+    A run leaves these out by design (Pin's `pin_rules.items`), so a
     check counts them apart, with the no-golden ones, never as unscored.
     Read from the set rather than from the runs, so a check rebuilt from
     stored rows on another machine counts them the same way. Only qids leave
     this function; no key value does."""
     from ledger import read_cases
-    from run_baseline import golden_refusal
+    from boxes import pin_rules
     cases = read_cases(set_dir)
     if not cases:
         return []
     keep = set(members) if members else None
-    gaps = sorted(c["qid"] for c in cases if (keep is None or c["qid"] in keep) and golden_refusal(c.get("golden")))
-    # skip_unscorable answers every case when none is scorable (a set being
-    # bootstrapped); then nothing was left out, and nothing is counted apart.
-    in_scope = [c for c in cases if keep is None or c["qid"] in keep]
-    return [] if len(gaps) == len(in_scope) else gaps
+    # Pin's own choice of items (pin_rules.items), which answers every case
+    # when none is scorable (a set being bootstrapped).
+    _, left = pin_rules.items([c for c in cases if keep is None or c["qid"] in keep])
+    return sorted(left)
 
 
 def check_size(a, p: dict) -> int:

@@ -15,7 +15,7 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import values
+from boxes import pin_rules, values
 
 import check_findable  # noqa: E402
 import config  # noqa: E402
@@ -98,17 +98,19 @@ def fields(server: argparse.Namespace) -> tuple[list[dict[str, Any]] | None, str
     return check_findable.current_entities(server.publisher, server.environment, server.package, read=read)
 
 
-def subject(server: argparse.Namespace, stall_window: float = rb.STALL_WINDOW_SECONDS,
-            pause: float = 10.0) -> values.Subject:
-    """What the server is serving and how it searches. The gate is the answer
-    run's own (`run_baseline.wait_retrieval_ready`); its mode is
-    `retrieval_probe`'s, with a server that has no embedding provider read as
+def subject(server: argparse.Namespace, stall_window: float = pin_rules.STALL_WINDOW_S,
+            pause: float = pin_rules.PROBE_PAUSE_S) -> values.Subject:
+    """What the server is serving and how it searches. Ready is Pin's one
+    check (`pin_rules.ready`): not stale, and search steady. Its mode is the
+    one the check read, with a server that has no embedding provider read as
     `lexical`, which is how every call it answers ranks."""
-    ready, gate = rb.wait_retrieval_ready(server, stall_window=stall_window, pause=pause)
+    model = pin_rules.model_state(server.publisher, server.environment, server.package)
+    ready, gate, mode = pin_rules.ready(lambda: rb.retrieval_probe(server), model=model,
+                                        where=(server.publisher, server.environment, server.package),
+                                        stall_window=stall_window, pause=pause)
     if not ready:
         raise PinRefused(f"search is not ready on {server.mcp_url}: {gate}",
                          "wait for the index, or fix what the gate names, then pin again.")
-    mode, _ = rb.retrieval_probe(server)
     content = served_hash(server)
     if not content:
         raise PinRefused(f"{server.publisher} did not say what it serves for "

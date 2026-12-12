@@ -332,6 +332,15 @@ class CompletenessNote(unittest.TestCase):
         # The caveat that is actually true: the dropped cases are the long ones.
         self.assertIn("BECAUSE it ran long", body)
 
+    def test_a_failed_answer_is_named_as_failed(self):
+        # The third void (measure_rules.voided_in_run), not "unscored".
+        A = self.verdicts(q1=("match", True), q2=(None, None))
+        B = self.verdicts(q1=("match", True), q2=("no_match", False))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ft.completeness_note({"failed": ["q2"]}, {}, "arm-a", "arm-b", A, B)
+        self.assertIn("(1 failed): q2", out.getvalue())
+
     def test_a_near_match_is_named_and_not_blamed_on_truncation(self):
         A = self.verdicts(q1=("match", True), q2=("near_match", None))
         B = self.verdicts(q1=("match", True), q2=("match", True))

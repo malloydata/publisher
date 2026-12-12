@@ -492,6 +492,25 @@ class EndToEnd(unittest.TestCase):
         run = json.loads((self.d / "work" / "runs" / "r1" / "run.json").read_text())
         self.assertEqual(run["packageVersion"]["id"], "1.0.0")
 
+    def test_the_gate_under_case_scopes_probes_a_cases_own_scope(self):
+        # No --environment or --package: each case names its own. The gate's
+        # probe used to send scopes [{"environment": None, "package": None}],
+        # which a server refuses, so the gate waited out its stall window.
+        cases = [dict(a_case("q1", required=[SALES]), scope={"environment": "org", "package": "pk"})]
+        (self.d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = rr.main(["--set", str(self.d), "--mcp-url", self.url, "--target", "platform",
+                            "--case-scopes", "--label", "r1", "--ready-pause", "0", "--ready-stall", "0"])
+        self.assertEqual(code, 0)
+        self.assertEqual([args["scopes"] for _, args in StubMcp.seen[:2]],
+                         [[{"environment": "org", "package": "pk"}]] * 2)
+
+    def test_limit_zero_selects_no_case_as_in_an_answer_run(self):
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
+            self.run_main("--limit", "0")
+        self.assertEqual(str(e.exception), "no cases selected (--limit 0)")
+        self.assertEqual(StubMcp.seen, [])
+
     def test_case_scopes_refuses_a_case_without_one(self):
         with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
             rr.main(["--set", str(self.d), "--get-context-url", self.url, "--case-scopes", "--label", "r1"])
@@ -506,7 +525,7 @@ class EndToEnd(unittest.TestCase):
     def test_retrieval_that_stops_ranking_mid_run_is_an_error_not_a_miss(self):
         StubMcp.first = [payload(SALES), payload(SALES)]        # the two gate probes
         StubMcp.body = {"retrieval": "indexing", "sources": []}
-        # Its only case errored, so the replay measured nothing: aborted, exit 1.
+        # Its only case errored, more than half of them: incomplete, exit 1.
         self.assertEqual(self.run_main("--only", "q1"), 1)
         out = self.d / "work" / "runs" / "r1"
         row = ledger.read_jsonl(out / "results.jsonl")[0]
@@ -515,7 +534,7 @@ class EndToEnd(unittest.TestCase):
         s = json.loads((out / "summary.json").read_text())
         self.assertEqual((s["errors"], s["scored"], s["recall_exact"]), (1, 0, None))
         run = json.loads((out / "run.json").read_text())
-        self.assertEqual((run["retrievalMode"], run["status"]), ("unavailable", "aborted"))
+        self.assertEqual((run["retrievalMode"], run["status"]), ("unavailable", "incomplete"))
 
     def test_a_slice_runs_only_its_cases_and_run_json_records_what_it_resolved_to(self):
         (self.d / "slices.json").write_text('{"one": {"qids": ["q2"]}}')

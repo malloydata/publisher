@@ -10,6 +10,7 @@ import csv
 import datetime
 import hashlib
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -2796,23 +2797,28 @@ class ServedGuardTest(Base):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         with mock.patch("time.sleep") as slept:
             self.assertEqual(self.R("measure")[0], 0)
+        # Two pauses while it builds; none between the two reads that confirm it.
         self.assertEqual(slept.call_count, 2)
-        self.assertIn(f"# waiting for {TARGET}'s retrieval index (a reload rebuilds it): 10 of 40 rows", self.err)
-        self.assertIn(f"# {TARGET}'s retrieval index is ready after 10s", self.err)
+        self.assertIn(f"# waiting for {TARGET}'s retrieval index (a reload rebuilds it): 10/40 rows", self.err)
+        self.assertIn(f"# {TARGET}'s retrieval index: semantic retrieval ready (2 consecutive probes, 4 total)",
+                      self.err)
 
     def test_an_index_still_building_after_the_wait_is_refused(self):
         self.index = [{"status": "indexing"}]
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
-        with mock.patch("time.sleep"), mock.patch.object(record, "INDEX_WAIT_S", 20):
+        # No fixed wait: refused once the build stops moving for the stall window.
+        with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 100)):
             msg = self.refused("measure")
-        self.assertIn(f"still building {TARGET}'s retrieval index after 20s", msg)
+        self.assertIn(f"{TARGET}'s retrieval index is not ready: no progress for 120s", msg)
         self.assertIn("embedding-index shows its progress", msg)
+        self.assertFalse(hasattr(record, "INDEX_WAIT_S"))  # one wait, Pin's
         self.assertFalse([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
 
     def test_an_index_error_is_refused_with_its_message(self):
-        self.index = [{"status": "error", "lastError": {"message": "the provider said 401"}}]
+        self.index = [{"status": "error", "reason": "provider-error", "lastError": {"message": "401"}}]
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
-        self.assertIn("cannot build %s's retrieval index: the provider said 401" % TARGET, self.refused("measure"))
+        self.assertIn("%s's retrieval index is not ready: retrieval_reason 'provider-error': the embedding "
+                      "provider rejected the request" % TARGET, self.refused("measure"))
 
     def test_another_package_with_models_is_refused(self):
         self.served[f"{TARGET}-opt"] = {"history.malloy": "source: goldens is store.sql('...')"}

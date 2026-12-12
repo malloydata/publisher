@@ -612,7 +612,7 @@ class JudgeCostAcrossARebuild(unittest.TestCase):
         # and the fix silently does nothing.
         src = pathlib.Path(rb.__file__).read_text()
         self.assertLess(src.index("prior_judge = prior_judge_cost(a.out)"),
-                        src.index('(a.out / "run.json").write_text'))
+                        src.index("pin_rules.write_pins(a.out"))
 
     def test_a_missing_or_unreadable_run_json_is_none(self):
         tmp = pathlib.Path(tempfile.mkdtemp())
@@ -2390,6 +2390,57 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
         self.assertEqual(json.loads((self.out / "run.json").read_text())["judgeCostUsd"], 0.11)
 
 
+class FollowUpCutOff(unittest.TestCase):
+    """An earlier turn of a follow-up that hit the turn cap is flagged on the
+    attempt: it is never judged, but the judged turn resumed its session."""
+
+    def test_the_cut_off_turns_are_named(self):
+        done = [{"type": "result", "subtype": "success"}]
+        cut = [{"type": "result", "subtype": "error_max_turns", "is_error": True}]
+        self.assertEqual(rb.prior_cut_off([done, cut, done]), [2])
+        self.assertEqual(rb.prior_cut_off([]), [])
+        line = rb.progress_line(1, 2, ".", "q", {"prior_truncated": [2]})
+        self.assertTrue(line.endswith("! earlier turn 2 hit the turn cap"), line)
+
+
+class EveryAnswerFailed(unittest.TestCase):
+    """Three answers, each failed on the environment (the CLI errored). A
+    failed answer is void like a truncated one (measure_rules.void_kind), so
+    the run is incomplete and names them; it used to read `complete` with a
+    rate of 0 of 0. Driven through main() over a hand-written run."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.set = self.root / "set"
+        self.set.mkdir()
+        (self.set / "set.json").write_text('{"name": "s"}')
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"question {q}?", "split": "dev",
+             "golden": {"kind": "rubric", "rubric": "anything", "status": "verified"}}) + "\n"
+            for q in "abc"))
+        self.out = self.root / "run"
+        for q in "abc":
+            d = self.out / "artifacts" / q
+            d.mkdir(parents=True)
+            (d / "answerer.jsonl").write_text(json.dumps(
+                {"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}) + "\n"
+                + json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                              "result": "", "num_turns": 1, "total_cost_usd": 0.01}) + "\n")
+
+    def test_the_run_is_incomplete_and_names_the_failed_answers(self):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage", "--rebuild",
+                     "--environment", "e", "--package", "p", "--publisher", CLOSED,
+                     "--mcp-url", f"{CLOSED}/mcp"])
+        run = json.loads((self.out / "run.json").read_text())
+        self.assertEqual((run["status"], run.get("failed")), ("incomplete", ["a", "b", "c"]))
+        self.assertIn("INCOMPLETE: 3 failed; no pass rate until re-run", printed.getvalue())
+        scores = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]
+        self.assertEqual({e["contaminated"] for e in scores if e["kind"] == "score"}, {False})
+
+
 class AttemptEventCarriesGivens(unittest.TestCase):
     """`final_givens` was computed per attempt and never written, so a replay
     of `final_query` from the ledger ran unscoped."""
@@ -3140,7 +3191,7 @@ class Recovery(unittest.TestCase):
             "ok": {"qid": "ok", "cost_usd": 0.1},
             "ok2": {"qid": "ok2", "cost_usd": 0.1},
             "cut": {"qid": "cut", "error": "error_max_turns", "cost_usd": 0.5, "num_turns": 31},
-            "dirty": {"qid": "dirty", "breaches": ["server unreachable before the attempt"]}}
+            "dirty": {"qid": "dirty", "breaches": ["host tool available to the answerer: Bash"]}}
         for q in self.attempts:
             (self.art / q).mkdir(parents=True)
             (self.art / q / "answerer.jsonl").write_text("first\n")
@@ -3165,6 +3216,22 @@ class Recovery(unittest.TestCase):
     def test_why_an_attempt_is_voided(self):
         self.assertEqual([rb.voided_reason(self.attempts[q]) for q in ("ok", "cut", "dirty")],
                          [None, "truncated", "contaminated"])
+
+    def test_a_dead_server_is_failed_never_contaminated(self):
+        # The server died before the answer: an error and a breach that says
+        # so. The error is read first, so it is the environment's.
+        dead = {"qid": "d", "error": rb.SERVER_DEAD,
+                "breaches": ["server unreachable before the attempt"]}
+        self.assertEqual(rb.voided_reason(dead), "failed")
+        # No error, and the only breach is the MCP server not connecting.
+        self.assertEqual(rb.voided_reason({"qid": "m", "breaches": ["mcp server 'publisher' failed"]}),
+                         "failed")
+        # With a breach that is a way to the key as well, it is contaminated.
+        self.assertEqual(rb.voided_reason({"qid": "x", "breaches": [
+            "mcp server 'publisher' failed", "Read touched /set/cases.jsonl"]}), "contaminated")
+        v = {"verdict": None, "reason": "environment_failure: server_dead"}
+        rb.settle_verdict(v, {"qid": "d", "golden": {}}, dead)
+        self.assertEqual(v["reason"], "environment_failure: server_dead")
 
     def test_a_failed_run_is_voided_and_answered_again_at_the_same_cap(self):
         # The answerer errored (the CLI exited with an error, or the server

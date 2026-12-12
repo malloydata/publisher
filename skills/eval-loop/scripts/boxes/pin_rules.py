@@ -1,0 +1,387 @@
+"""Pin's rules, in one place. Stdlib only.
+
+Pin fixes what is measured and what it is measured on, and changes nothing
+(reference/boxes.md). These are the rules it owns, so every runner asks here
+instead of keeping a copy:
+
+- whether the server is ready to measure (`ready`): search answers the way it
+  will for the whole run, and the model it serves is not stale;
+- which items go in (`items`): a question whose key cannot be scored is left
+  out, by asking Key;
+- what identifies a run (`write_pins`): one writer for every runner's run.json.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import pathlib
+import time
+from typing import Any, Callable, Iterable
+
+# ---------------------------------------------------------------- ready
+
+# Semantic answers in a row before search counts as ready. One semantic answer
+# says a call WAS semantic; a sync finishing can move the index under a call
+# that straddles it, so two in a row say the next one will be. Earned: four
+# runs came back inconclusive to a start during the changeover.
+CONFIRMATIONS = 2
+# Seconds the embedded count may stand still before the wait gives up. There
+# is no fixed total wait: a large package can take many minutes to embed, and a
+# wait that gave up after twelve probes failed one whose count was still
+# rising. Only a build that has stopped moving is a failure. The length is
+# chosen by judgement, not measured.
+STALL_WINDOW_S = 120.0
+# Seconds between probes while the index builds. Chosen by judgement, not
+# measured: one cheap get_context every ten seconds.
+PROBE_PAUSE_S = 10.0
+
+# get_context answers `retrieval: "indexing"` with empty `sources` and
+# `retrieval_progress` while the index builds; that is the only state worth
+# waiting on. After a failure it answers `retrieval: "error"` with a
+# `retrieval_reason`, and waiting does not change it. The rule is the
+# server's own, stated in get_context's tool description.
+RETRY_MODE = "indexing"
+
+# What to do about each `retrieval_reason` an error result can carry.
+ERROR_ADVICE = {
+    "too-many-entities": ("the package has more entities than an older "
+                          "Publisher will embed. Upgrade Publisher: current "
+                          "releases have no entity cap"),
+    "cooldown": ("the embedding provider failed and the package is waiting "
+                 "out a cool-down (about 60 seconds). Wait, then re-run"),
+    "provider-error": ("the embedding provider rejected the request (often a "
+                       "bad PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY or embedding model). Fix the "
+                       "provider settings and re-run"),
+    "unavailable": ("semantic search cannot serve this package. Read the "
+                    "Publisher log for the cause, fix it and re-run"),
+    "no-credential": ("the Publisher has no embedding key: the file named by "
+                      "retrieval.embedding.credentialFile is missing, cannot "
+                      "be read, or holds no key. Write the key to it and "
+                      "re-run; no restart is needed"),
+}
+
+
+class AuthRequired(Exception):
+    """The MCP endpoint refused the probe for want of credentials.
+
+    Its own class because it is the one probe failure that waiting cannot fix,
+    and it is not a fact about search at all. The probe is a raw HTTP POST from
+    this process: it carries no token beyond the headers it is given, and no
+    CLI login reaches it.
+    """
+
+    def __init__(self, code: int, url: str):
+        self.code, self.url = code, url
+        super().__init__(f"{url} returned {code}")
+
+
+def withheld_key_message(reason: str | None) -> str:
+    """The stop message for a lexical result that says why it is lexical.
+
+    `credential-withheld`: the credential file says there is no key for now.
+    `vectors-rebuild-failed`: a key arrived, building the vectors with it
+    failed, and the build waits to be tried again. Either way every search would
+    be lexical until the operator acts, so the wait stops.
+    """
+    if reason == "vectors-rebuild-failed":
+        return ("the Publisher's index has no vectors: building them with its "
+                "new embedding key failed (retrieval_reason "
+                "'vectors-rebuild-failed'). "
+                "Read the Publisher log, fix the provider, and re-run")
+    return (f"the Publisher has no embedding key for now (retrieval_reason "
+            f"{reason!r}), so every search would be lexical. Re-run once its "
+            f"credential file holds a key")
+
+
+def retrieval_error_message(reason: str | None) -> str:
+    """The stop message for a `retrieval: "error"` result."""
+    advice = ERROR_ADVICE.get(reason or "", "read the Publisher log for the cause")
+    return (f"retrieval_reason {reason or 'not given'!r}: {advice}. "
+            f"Waiting does not change it")
+
+
+def sign_in_message(e: AuthRequired) -> str:
+    """The one answer to a probe the server refused for want of credentials."""
+    return (f"the server refused the probe's sign-in ({e.url} returned {e.code}), so "
+            f"search was not checked. Waiting does not change it")
+
+
+def retrieval_of(payload: Any) -> tuple[str | None, str | None]:
+    """(mode, detail) out of a `get_context` payload, however it was fetched.
+
+    Mode is `retrieval` as the server sent it: "semantic", "indexing",
+    "error", "lexical", or None for a server with no embedding provider.
+    Detail depends on the mode: for "indexing" the progress as
+    "embedded/total"; for "error" and "lexical" the `retrieval_reason`;
+    otherwise None.
+
+    No embedding provider reads two ways. An older server left `retrieval`
+    out. A current one answers "lexical" with no reason, names its
+    `judge_model`, and names no `retrieval_model`, because there is no
+    embedding model to name. A bare "lexical" from a server that names
+    neither model stays "lexical": that is an old server that could answer
+    so while a configured provider was still warming, and `ready` refuses it.
+    A "lexical" answer whose reason is "vectors-rebuilding" (a key arrived
+    and the vectors are being built behind the index that answered) reads as
+    "indexing", so `ready` waits for it.
+    """
+    if not isinstance(payload, dict):
+        return None, "get_context returned no object"
+    mode = payload.get("retrieval")
+    if (mode == "lexical"
+            and payload.get("retrieval_reason") == "vectors-rebuilding"):
+        mode = "indexing"
+    if mode == "indexing":
+        prog = payload.get("retrieval_progress")
+        if isinstance(prog, dict):
+            return mode, f"{prog.get('embedded', '?')}/{prog.get('total', '?')}"
+        return mode, None
+    if (mode == "lexical" and not payload.get("retrieval_reason")
+            and payload.get("judge_model") is not None
+            and payload.get("retrieval_model") is None):
+        return None, None
+    if mode in ("error", "lexical"):
+        return mode, payload.get("retrieval_reason")
+    return mode, None
+
+
+def index_reading(index: Any) -> tuple[str | None, str | None]:
+    """(mode, detail) out of a package's embedding-index object (`GET
+    …/embedding-index`, or `embeddingIndex` on the package resource), read the
+    way `retrieval_of` reads a get_context answer, so a reader of the index and
+    a reader of search answers mean one thing by each state.
+
+    `ready` is semantic; `indexing` is indexing, with "embedded/total"; `error`
+    carries its reason; `lexical` with no reason, and
+    no index object at all, is a server with no embedding provider (mode None);
+    `lexical` with a reason is a provider that has no usable key now."""
+    if not isinstance(index, dict) or index.get("status") is None:
+        return None, None
+    status, reason = index["status"], index.get("reason")
+    if status == "ready":
+        return "semantic", None
+    if status == "lexical" and reason == "vectors-rebuilding":
+        status = "indexing"
+    if status == "indexing":
+        done, total = index.get("embeddedRows"), index.get("totalRows")
+        return "indexing", (f"{done}/{total}" if total else None)
+    if status == "lexical":
+        return ("lexical", reason) if reason else (None, None)
+    if status == "error":
+        return "error", reason
+    return status, reason
+
+
+def model_state(publisher: str, environment: str, package: str) -> dict[str, Any]:
+    """Whether the server serves the package's current model, from
+    `GET /api/v0/status` `loadErrors[]`. An entry for the package with
+    `stale: true` means it IS answering, but from the model it compiled before
+    its last reload failed (or, with `transient: true`, before the database
+    refused what would bring it current), not from the files on disk. Its
+    package entry and its package resource both still read serving; this
+    array is the only place that says so (AGENTS.md, "stale").
+
+    `read` False when the status could not be read (an older server, a host
+    that does not serve the route): unknown, never taken for current. Never
+    raises."""
+    import publisher_rest  # noqa: E402 (eval-answer/scripts)
+    try:
+        got = publisher_rest.get_json(publisher, "api/v0/status")
+    except Exception as e:                                  # noqa: BLE001 - unknown, not fatal
+        return {"read": False, "stale": None, "error": str(e)[:200]}
+    entries = [e for e in (got.get("loadErrors") if isinstance(got, dict) else None) or []
+               if isinstance(e, dict) and e.get("package") == package
+               and e.get("environment") in (None, environment)]
+    stale = [e for e in entries if e.get("stale")]
+    out: dict[str, Any] = {"read": True, "stale": bool(stale)}
+    if stale:
+        e = stale[0]
+        out.update({"message": str(e.get("message") or ""), "transient": bool(e.get("transient")),
+                    "failedAt": e.get("failedAt"), "codes": e.get("codes") or []})
+    return out
+
+
+def stale_refusal(publisher: str, environment: str, package: str, st: dict[str, Any],
+                  override: str | None = None) -> str:
+    """The refusal for a measurement of a stale package: what the server said and the fix."""
+    if st.get("transient"):
+        why = ("the database refused what would bring it current, so it answers from what it served "
+               "before. That is not a model fault: it clears once the database answers. Fix: wait for "
+               "GET /api/v0/status to show no stale entry for it, then measure again")
+    else:
+        why = ("its last reload failed, so it answers from the model it compiled before that, not "
+               "the files on disk. Fix: fix the model so it compiles and let the package reload (a "
+               "watched package reloads on save), check GET /api/v0/status shows no stale entry for "
+               "it, then measure again")
+    return (f"Refused: {publisher} serves package {package} in {environment} stale: {why}. The server "
+            f"says: {st.get('message') or '(no message)'}"
+            + (f" (failed at {st['failedAt']})" if st.get("failedAt") else "")
+            + ". A measurement now would be the old model's."
+            + (f" {override}" if override else ""))
+
+
+def ready(probe: Callable[[], tuple[str | None, str | None]] | None = None, *,
+          model: dict[str, Any] | None = None, where: tuple[str, str, str] = ("the server", "", ""),
+          stale_override: str | None = None,
+          allow_stale: bool = False, seen: Iterable[tuple[str | None, str | None]] = (),
+          stall_window: float = STALL_WINDOW_S, pause: float = PROBE_PAUSE_S,
+          confirmations: int = CONFIRMATIONS, clock: Any = None,
+          sleep: Callable[[float], None] | None = None) -> tuple[bool, str, str | None]:
+    """The one readiness check: (ready, what it found, search mode).
+
+    First the model: `model` is `model_state`'s answer for the package named
+    by `where` (publisher, environment, package), or None where there is no
+    status route to ask (a hosted server). A stale model
+    is refused (`stale_refusal`, with `stale_override` naming the one flag that
+    may override it), unless `allow_stale`.
+
+    Then search, when there is a `probe` (one cheap get_context, reduced to
+    `retrieval_of`'s (mode, detail); a latency replay searches nothing and
+    passes none). Ready after `confirmations` semantic answers in a row.
+    `seen` holds answers already read elsewhere (the hosted reachability
+    probe's), counted before any probe is sent. Ready too, with mode
+    "lexical", for a server with no embedding provider: lexical for every call
+    is a consistent run. Not ready, at once, on an `error` answer, a `lexical`
+    answer that carries a reason, a value it does not know, or a refused
+    sign-in. While the index builds it waits as long as the embedded count
+    moves, and gives up when nothing has moved for `stall_window` seconds.
+    """
+    if model and model.get("stale") and not allow_stale:
+        return False, stale_refusal(*where, model, stale_override), None
+    if probe is None:
+        return True, "no search to check", None
+    now = clock or time.monotonic
+    sleep = sleep or time.sleep
+    last, run = "no probe completed", 0
+    moved_at, progress = now(), None
+    queue, i = list(seen), 0
+    while True:
+        i += 1
+        if queue:
+            mode, detail = queue.pop(0)
+        else:
+            try:
+                mode, detail = probe()
+            except AuthRequired as e:
+                return False, sign_in_message(e), None
+            except Exception as exc:  # noqa: BLE001 -- a server still starting
+                run, last = 0, f"probe failed: {exc}"
+                mode, detail = "_failed", None
+        if mode is None:
+            return True, ("no embedding provider configured, so every call "
+                          "is lexical; the run is consistent"), "lexical"
+        if mode == "semantic":
+            run += 1
+            if run >= confirmations:
+                return True, (f"semantic retrieval ready ({run} consecutive probes"
+                              + (f", {i} total)" if i != run else ")")), "semantic"
+            last = f"semantic {run}/{confirmations}"
+            continue          # no pause between confirmations
+        if mode != "_failed":
+            run = 0
+            if mode == "error":
+                return False, retrieval_error_message(detail), None
+            if mode == "lexical" and detail:
+                return False, withheld_key_message(detail), None
+            if mode != RETRY_MODE:
+                return False, (f"unrecognised retrieval value {mode!r} "
+                               f"({detail or 'no detail'}); expected semantic, "
+                               f"indexing or error"), None
+            last = f"indexing ({detail} rows embedded)" if detail else "indexing"
+            if detail != progress:
+                progress, moved_at = detail, now()
+        if now() - moved_at >= stall_window:
+            return False, f"no progress for {stall_window:.0f}s ({i} probes): {last}", None
+        if not queue:
+            sleep(pause)
+
+
+# ---------------------------------------------------------------- which items go in
+
+def _scorable(status: str) -> bool:
+    """Key's rule: can a key with this status be scored?"""
+    try:
+        from boxes.key_rules import scorable  # noqa: E402
+    except ImportError:
+        # TEMPORARY, until boxes/key_rules.py lands: today's rule
+        # (run_baseline.GOLDEN_UNSCORABLE plus verified_wrong). Remove this
+        # fallback once Key's module is merged.
+        return status not in ("provisional", "invalid", "ambiguous", "needs_review", "verified_wrong")
+    return scorable(status)
+
+
+def unscorable_reason(case: dict[str, Any]) -> str | None:
+    """Why this question's key cannot be scored, as `golden_<status>`, or None.
+
+    No golden is `golden_missing`. A golden with no status is unguarded, not
+    unscorable: sets written before the field do not stamp one."""
+    golden = case.get("golden")
+    if not golden:
+        return "golden_missing"
+    status = golden.get("status")
+    if status is not None and not _scorable(status):
+        return f"golden_{status}"
+    return None
+
+
+def items(cases: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """(the questions to measure, {qid: why} for the ones left out).
+
+    A question whose key cannot be scored takes no verdict whatever the answer
+    says, so measuring it spends an answer for nothing: one was answered 13
+    times in a night. When EVERY question is unscorable none is left out: that
+    is a set being bootstrapped, whose answers are what keys get derived from.
+    """
+    why_not = {c["qid"]: unscorable_reason(c) for c in cases}
+    left = {q: why for q, why in why_not.items() if why}
+    if not left or len(left) == len(cases):
+        return cases, {}
+    return [c for c in cases if c["qid"] not in left], left
+
+
+# ---------------------------------------------------------------- pins
+
+# The pins every runner writes into run.json, whatever it measures, so any two
+# runs can be told apart by the same fields. A value may be null where the
+# runner cannot know it (a hosted server serves no model file), but the key is
+# always written: a missing key and an unknown value are different facts.
+PIN_KEYS = ("runId", "started", "environment", "package", "modelPath",
+            "datasetSha", "packageVersion", "packageSha", "servedRevision", "modelSha",
+            "harnessVersion")
+
+
+def served_pins(publisher: str | None, environment: str | None, package: str | None,
+                model_file: pathlib.Path | None = None) -> dict[str, Any]:
+    """packageSha and servedRevision as the server states them, and modelSha,
+    the hash of the served model file's bytes when the file is known. Each is
+    None when it cannot be read; never raises."""
+    out: dict[str, Any] = {"packageSha": None, "servedRevision": None, "modelSha": None}
+    if publisher and environment and package:
+        try:
+            import publisher_rest  # noqa: E402
+            ident = publisher_rest.package_identity(publisher, environment, package)
+            out["packageSha"] = ident.get("sourceContentSha")
+            out["servedRevision"] = ident.get("servedRevision")
+        except Exception:  # noqa: BLE001 -- a pin it cannot read is null, not fatal
+            pass
+    if model_file is not None:
+        try:
+            out["modelSha"] = hashlib.sha256(pathlib.Path(model_file).read_bytes()).hexdigest()
+        except OSError:
+            pass
+    return out
+
+
+def write_pins(out: pathlib.Path, pins: dict[str, Any], indent: int = 1) -> dict[str, Any]:
+    """Write a run's pins to `<out>/run.json` and return what was written.
+
+    Refuses a runner that left a PIN_KEYS key out, so no runner can drop a pin
+    the others write. The record itself is ledger.run_config's."""
+    import ledger  # noqa: E402
+    missing = [k for k in PIN_KEYS if k not in pins]
+    if missing:
+        raise ValueError(f"write_pins: run.json would lack {', '.join(missing)}. Fix: pass each, "
+                         f"None when it cannot be known")
+    record = ledger.run_config(**pins)
+    (pathlib.Path(out) / "run.json").write_text(json.dumps(record, indent=indent) + "\n")
+    return record

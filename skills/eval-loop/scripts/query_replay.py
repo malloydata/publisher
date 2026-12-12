@@ -139,6 +139,9 @@ from boxes.score_replay import (ANSWER_HELD, COMPARED, FLOAT_REL_TOL, answer,  #
                                 canon_coarse, complete_rows, data_moved, rows_close, same_sha, timed)
 from boxes.decide import speed  # noqa: E402
 from boxes.pin_replay import workload_sha  # noqa: E402
+# Ready and not stale, and the run's pins, are Pin's; the typical time, the
+# repeats and whether the replay finished are Measure's.
+from boxes import measure_rules, pin_rules  # noqa: E402
 
 PHASE = "query-replay"
 DEFAULT_MIN_DELTA_MS = 10.0
@@ -348,49 +351,16 @@ def answering_version(base: str, environment: str, package: str) -> dict[str, An
     return {"version": None, "of": "host", "local": local}
 
 
-def model_status(base: str, environment: str, package: str) -> dict[str, Any]:
-    """Whether the server serves the package's current model, from
-    `GET /api/v0/status` `loadErrors[]`. An entry for the package with
-    `stale: true` means it IS answering, but from the model it compiled before
-    its last reload failed (or, with `transient: true`, before the database
-    refused what would bring it current), not from the files on disk. Its
-    package entry and its package resource both still read serving; this
-    array is the only place that says so (AGENTS.md, "stale").
-
-    `read` False when the status could not be read (an older server, a host
-    that does not serve the route): unknown, never taken for current. Never
-    raises."""
-    try:
-        got = publisher_rest.get_json(base, "api/v0/status")
-    except Exception as e:                                  # noqa: BLE001 - unknown, not fatal
-        return {"read": False, "stale": None, "error": str(e)[:200]}
-    entries = [e for e in (got.get("loadErrors") if isinstance(got, dict) else None) or []
-               if isinstance(e, dict) and e.get("package") == package
-               and e.get("environment") in (None, environment)]
-    stale = [e for e in entries if e.get("stale")]
-    out: dict[str, Any] = {"read": True, "stale": bool(stale)}
-    if stale:
-        e = stale[0]
-        out.update({"message": str(e.get("message") or ""), "transient": bool(e.get("transient")),
-                    "failedAt": e.get("failedAt"), "codes": e.get("codes") or []})
-    return out
+# Whether the server serves the package's current model is Pin's rule
+# (pin_rules.model_state); the old name stays importable.
+model_status = pin_rules.model_state
+# The one flag that may time a stale package.
+STALE_OVERRIDE = "Pass --allow-stale to time it on purpose."
 
 
 def stale_refusal(publisher: str, environment: str, package: str, st: dict[str, Any]) -> str:
-    """The refusal for a replay of a stale package: what the server said and the fix."""
-    if st.get("transient"):
-        why = ("the database refused what would bring it current, so it answers from what it served "
-               "before. That is not a model fault: it clears once the database answers. Fix: wait for "
-               "GET /api/v0/status to show no stale entry for it, then replay")
-    else:
-        why = ("its last reload failed, so it answers from the model it compiled before that, not "
-               "the files on disk. Fix: fix the model so it compiles and let the package reload (a "
-               "watched package reloads on save), check GET /api/v0/status shows no stale entry for "
-               "it, then replay")
-    return (f"Refused: {publisher} serves package {package} in {environment} stale: {why}. The server "
-            f"says: {st.get('message') or '(no message)'}"
-            + (f" (failed at {st['failedAt']})" if st.get("failedAt") else "")
-            + ". Times taken now would be the old model's. Pass --allow-stale to time it on purpose.")
+    """The refusal for a replay of a stale package (pin_rules.stale_refusal)."""
+    return pin_rules.stale_refusal(publisher, environment, package, st, STALE_OVERRIDE)
 
 
 
@@ -503,8 +473,11 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
     return {
         "queries": len(rows),
         "errors": len(rows) - len(ok),
-        "p50_ms": percentile(med, 0.5),
-        "p95_ms": percentile(med, 0.95),
+        # The typical and slow times, each query counted as often as it runs
+        # (measure_rules.typical_ms): the history app's figure, so the
+        # console and the app print one number for one replay.
+        "p50_ms": measure_rules.typical_ms(ok, 0.5),
+        "p95_ms": measure_rules.typical_ms(ok, 0.95),
         "max_ms": max(med) if med else None,
         "total_ms": round(sum(med), 1) if med else None,
         "weighted_ms": round(sum(r["median_ms"] * (r.get("count") or 1) for r in ok), 1)
@@ -842,7 +815,7 @@ def resolve(a: argparse.Namespace) -> config.Config:
     a.environment = cfg.need(a.environment, "model", "environment", "--environment")
     a.package = cfg.need(a.package, "model", "package", "--package")
     a.publisher = a.publisher or cfg.model_publisher()
-    a.repeats = a.repeats or cfg.get("performance", "repeats")
+    a.repeats = a.repeats or measure_rules.repeats(cfg)
     a.band = a.latency_band or cfg.get("performance", "latency_band")
     a.budget_ms = a.budget_ms or cfg.get("performance", "budget_ms")
     runs = cfg.workdir() / "runs"
@@ -986,9 +959,12 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     # Before anything is timed: a stale package answers from an older model,
     # so its times and rows would be put down to the files on disk.
     served_model = model_status(a.publisher, a.environment, a.package)
+    ok, said, _ = pin_rules.ready(None, model=served_model, where=(a.publisher, a.environment, a.package),
+                                  stale_override=STALE_OVERRIDE,
+                                  allow_stale=getattr(a, "allow_stale", False))
+    if not ok:
+        raise SystemExit(said)
     if served_model.get("stale"):
-        if not getattr(a, "allow_stale", False):
-            raise SystemExit(stale_refusal(a.publisher, a.environment, a.package, served_model))
         served_model["allowed"] = True
         print(f"! {a.package} is served stale (--allow-stale): these times are the old model's. "
               f"The server says: {served_model.get('message')}", flush=True)
@@ -1065,9 +1041,11 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
 
     summary = summarize(rows, a.budget_ms)
     summary["materialization_mode"] = materialization_mode(mat, rows)
-    # A replay in which no query ran timed nothing. Marked complete, it became
-    # the record the next replay compared with, and every query read as fixed.
-    status = "aborted" if summary["errors"] == summary["queries"] else "complete"
+    # Measure's one rule (measure_rules.run_status): a replay in which too many
+    # queries errored measured the harness, not the model, and is incomplete.
+    # Marked complete, it became the record the next replay compared with.
+    status = measure_rules.run_status(stopped=False, moved=False, items=summary["queries"],
+                                      void=summary["errors"])
     summary["build"] = build_summary(mat.get("builds"))
     # What each source held when this replay read it: a later replay compares
     # answers only where both read the same data.
@@ -1113,6 +1091,9 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         # What the server says it served (a hash over every model file), so a
         # later run can tell the same model from another when no version
         # names it (an unversioned package has no contentHash).
+        **pin_rules.served_pins(a.publisher, a.environment, a.package,
+                                rb.served_model_path(a.publisher, a.environment, a.package, default_model)
+                                if default_model else None),
         "packageSha": sha,
         "setName": cfg.set_meta.get("name") or cfg.set_name,
         "datasetVersion": cfg.set_meta.get("datasetVersion"),
@@ -1141,7 +1122,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         pins["slice"] = picked or {"name": "only", "qids": sorted(set(a.only))}
     if a.queries:
         pins["mode"] = "workload"
-    (a.out / "run.json").write_text(json.dumps(ledger.run_config(**pins), indent=1) + "\n")
+    pin_rules.write_pins(a.out, pins)
     (a.out / "rows").mkdir(exist_ok=True)
     for r in rows:
         (a.out / "rows" / f"{r['qid']}.json").write_text(json.dumps(r.pop("rows", []), indent=1,
@@ -1187,9 +1168,11 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     print("\n".join(fmt_build(s["build"], s.get("compare", {}).get("build_before")
                               if "compare" in s else None)))
     print(f"\nrun directory: {a.out}")
-    if status == "aborted":
-        print("! every query errored, so nothing was timed. The run is marked aborted: it is "
-              "not a record and is not shared. Fix the first error above and replay again.")
+    if status != "complete":
+        print(f"! {s['errors']} of {s['queries']} queries errored, more than "
+              f"{measure_rules.VOID_SHARE_LIMIT:.0%} of them, so the replay timed the harness, not the "
+              f"model. The run is marked {status}: it is not a record and is not shared. Fix the first "
+              f"error above and replay again.")
         return 1
     return 1 if s.get("compare", {}).get("blocked") else 0
 
@@ -1237,7 +1220,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="a change under this many ms is noise whatever its ratio")
     ap.add_argument("--only", action="append", default=None, metavar="QID")
     slices.add_arguments(ap)
-    ap.add_argument("--timeout", type=int, default=300, help="seconds per query call")
+    ap.add_argument("--timeout", type=int, default=measure_rules.QUERY_TIMEOUT_S, help="seconds per query call")
     ap.add_argument("--as-of", default=None, metavar="TIMESTAMP",
                     help="replay as of this time (a candidate's build time): each query on a source "
                          "named by --time-field gets `where: <field> <= @TIMESTAMP` on that source, so "

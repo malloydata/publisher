@@ -21,7 +21,7 @@ the servers and paths every step of a run needs:
 
     [performance]              # query_replay.py; all optional
     budget_ms    = 2000        # a query slower than this is marked slow
-    repeats      = 5           # timed calls per query, after one warm-up
+    repeats      = 3           # timed calls per query, after one warm-up
     latency_band = 0.2         # a change under 20% is noise, not faster or slower
     table_storage = "warehouse"  # where a materialized table may live: warehouse, lake, either
 
@@ -219,7 +219,11 @@ BUILTIN: dict[tuple[str, str], Any] = {
     ("truth", "port"): 4881,
     ("truth", "mcp_port"): 4882,
     ("truth", "environment"): "truth",
-    ("performance", "repeats"): 5,
+    # Timed calls per query after one warm-up. Three: every latency decision
+    # recorded so far was made at three cold repeats (R measure passed 3), and
+    # the keep rule's band was read off those runs; five has no run behind it.
+    # Each cold repeat is billed by bytes on a warehouse.
+    ("performance", "repeats"): 3,
     ("performance", "latency_band"): 0.2,
     # The cheapest option that meets every domain's targets (eval-loop's
     # domains.py): fast first, then cheap.

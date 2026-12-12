@@ -133,6 +133,8 @@ def quality_number(run: pathlib.Path, set_dir: pathlib.Path | None = None) -> di
             "retrieval": meta.get("retrievalSplit"),
             "truncated": meta.get("truncated") or [],
             "contaminated": meta.get("contaminated") or [],
+            # The third void (measure_rules.VOID_KINDS): the environment failed.
+            "failed": meta.get("failed") or [],
             "judgeErrors": meta.get("judgeErrors") or [],
             "recovered": meta.get("recovered") or [],
             "costUsd": {"answerer": meta.get("answererCostUsd"),
@@ -358,8 +360,8 @@ class Routine:
             # model failures, so it is not made.
             n = self.result["number"]
             return NO_NUMBER, (f"the run is {status}: {len(n['truncated'])} truncated, "
-                               f"{len(n['contaminated'])} contaminated, {len(n['judgeErrors'])} "
-                               f"the judge could not judge. No number is recorded")
+                               f"{len(n['contaminated'])} contaminated, {len(n['failed'])} failed, "
+                               f"{len(n['judgeErrors'])} the judge could not judge. No number is recorded")
         if not self.result["number"]["decided"]:
             # A pass rate of 0 of 0 is not a number: nothing is diagnosed or
             # shared.
@@ -424,7 +426,7 @@ class Routine:
                                   f"--label {self.label}")
         if improve_blocked(self.result.get("improve")):
             return NEEDS_A_LOOK, said
-        voided = n["truncated"] + n["contaminated"]
+        voided = n["truncated"] + n["contaminated"] + n["failed"]
         if voided:
             # Each was answered twice and is still voided. The number stands
             # over the rest; a person reads why these will not finish.

@@ -890,15 +890,15 @@ class Replay(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("rows changed  q1", out)
 
-    def test_a_replay_in_which_every_query_errored_is_aborted_and_never_the_record(self):
+    def test_a_replay_in_which_most_queries_errored_is_incomplete_and_never_the_record(self):
         StubPublisher.fail = True
         try:
             code, out, d = self.replay("perf-dead")
         finally:
             StubPublisher.fail = False
         self.assertEqual(code, 1)
-        self.assertIn("every query errored", out)
-        self.assertEqual(json.loads((d / "run.json").read_text())["status"], "aborted")
+        self.assertIn("! 2 of 2 queries errored, more than 50% of them", out)
+        self.assertEqual(json.loads((d / "run.json").read_text())["status"], "incomplete")
         self.assertIsNone(ri.record(ri.set_runs(qr.config.load(self.set)), "perf"))
 
     def test_a_401_stops_at_the_first_query_and_names_the_token_variable(self):
