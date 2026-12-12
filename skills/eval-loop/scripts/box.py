@@ -9,6 +9,10 @@
                            [--aim <qid> ...] [--title "..."]
   python3 box.py compare   --record <dir> --base <scorecard-id> --candidate <scorecard-id>
   python3 box.py decide    --record <dir> --comparison <id> --candidate <candidate-id>
+  python3 box.py diagnose  --record <dir> --scorecard <id>
+  python3 box.py loop      --record <dir> --base <scorecard-id> [--max-candidates 10]
+                           [--dropped-in-a-row 3] [--gain-points 5] [--gain-items 2]
+  python3 box.py report    --record <dir> --base <scorecard-id> [--json recommendations.json]
 
 The latency instruments (reference/boxes.md, "The replay and the simulation"):
 
@@ -38,6 +42,7 @@ from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
+import json
 import pathlib
 import sys
 
@@ -47,6 +52,7 @@ from boxes import compare as compare_box  # noqa: E402
 from boxes import decide as decide_box  # noqa: E402
 from boxes import measure_search, pin, score_search, values  # noqa: E402
 from boxes import measure_replay, pin_replay, score_replay, score_simulation  # noqa: E402
+from boxes import diagnose_search, search_loop  # noqa: E402
 from boxes.store import Store  # noqa: E402
 
 import ledger  # noqa: E402
@@ -57,6 +63,7 @@ SCORERS = {"search": score_search}
 MEASURES["replay"] = measure_replay
 SCORERS["replay"] = score_replay
 SCORERS["simulation"] = score_simulation
+DIAGNOSES = {"search": diagnose_search}
 
 
 def short(x: str | None) -> str:
@@ -257,6 +264,59 @@ def cmd_decide(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_diagnose(a: argparse.Namespace) -> int:
+    st = store_for(a)
+    sc = st.scorecard(a.scorecard)
+    st.target = st.subject(sc.subject_id).package
+    box = DIAGNOSES.get(sc.instrument)
+    if box is None:
+        print(f"Refused: no Diagnose for the {sc.instrument} instrument yet.")
+        return 1
+    found = box.diagnose(sc, st.measurement(sc.measurement_id), at=ledger.now())
+    st.write_findings(sc.id, found)
+    items = {i["qid"] for f in found for i in f.items}
+    print(f"diagnosed {sc.id}: {len(found)} finding(s) over {len(items)} item(s)")
+    for f in found:
+        print("\n".join(box.lines(f)))
+    return 0
+
+
+def loop_state(a: argparse.Namespace, st: Store) -> tuple[dict, values.Scorecard]:
+    """The search loop on one base, from the record: every Decision of its instrument, in the order made."""
+    base = st.scorecard(a.base)
+    st.target = st.subject(base.subject_id).package
+    rows = sorted((r for r in st.rows("decision") if r.get("decision_id") and r.get("instrument") == base.instrument),
+                  key=lambda r: (r.get("at") or "", r.get("round") or 0))
+    steps = [(st.decision(r["decision_id"]), st.comparison(r["comparison_id"])) for r in rows]
+    cards = {c.candidate_scorecard_id: st.scorecard(c.candidate_scorecard_id) for d, c in steps if d.result == "kept"}
+    settings = {k: getattr(a, k) for k in search_loop.SETTINGS if getattr(a, k, None) is not None}
+    acc = search_loop.account(base, steps, cards, search_loop.working(st.workload(base.workload_id)), settings)
+    return acc, cards.get(acc["current_scorecard_id"], base)
+
+
+def cmd_loop(a: argparse.Namespace) -> int:
+    acc, _ = loop_state(a, store_for(a))
+    print("\n".join(search_loop.account_lines(acc)))
+    return 0
+
+
+def cmd_report(a: argparse.Namespace) -> int:
+    st = store_for(a)
+    acc, final = loop_state(a, st)
+    found = st.findings(final.id)
+    if not found and any(v["status"] not in search_loop.FOUND for v in final.items):
+        print(f"Refused: scorecard {final.id} has no Findings stored, so what is still missed cannot be reported.\n"
+              f"Fix: python3 box.py diagnose --record {a.record} --scorecard {final.id}")
+        return 1
+    cands = {s["candidate_id"]: st.candidate(s["candidate_id"]) for s in acc["steps"]}
+    rep = search_loop.report(acc, final, found, cands)
+    print("\n".join(search_loop.report_lines(rep)))
+    if a.json:
+        a.json.write_text(json.dumps(rep, indent=2, ensure_ascii=False) + "\n")
+        print(f"wrote {a.json}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -306,10 +366,21 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--candidate", required=True)
     x.add_argument("--latency-band", type=float, default=0.2, help="replay: [performance] latency_band")
     x.add_argument("--min-delta-ms", type=float, default=10.0, help="replay: a change under this is noise")
+    x = p("diagnose")
+    x.add_argument("--scorecard", required=True)
+    for name in ("loop", "report"):
+        x = p(name)
+        x.add_argument("--base", required=True, help="the scorecard the loop started from")
+        x.add_argument("--max-candidates", dest="max_candidates", type=int, default=None)
+        x.add_argument("--dropped-in-a-row", dest="dropped_in_a_row", type=int, default=None)
+        x.add_argument("--gain-points", dest="gain_points", type=float, default=None)
+        x.add_argument("--gain-items", dest="gain_items", type=int, default=None)
+    x.add_argument("--json", type=pathlib.Path, default=None, help="also write the report here (recommendations.json)")
     a = ap.parse_args(argv)
     try:
         return {"pin": cmd_pin, "measure": cmd_measure, "score": cmd_score, "candidate": cmd_candidate,
-                "compare": cmd_compare, "decide": cmd_decide}[a.cmd](a)
+                "compare": cmd_compare, "decide": cmd_decide, "diagnose": cmd_diagnose,
+                "loop": cmd_loop, "report": cmd_report}[a.cmd](a)
     except SystemExit as e:
         if isinstance(e.code, str):
             print(e.code)

@@ -5,9 +5,6 @@ its content and of the ids of the values it came from, so equal content from
 equal parents has the same id, and a different parent gives a different id.
 A field named in `NOT_CONTENT` (a timestamp, a log line) is kept and stored
 but left out of the id.
-
-What this slice uses has fields. Finding has none yet; it is here so the
-words live in one place.
 """
 from __future__ import annotations
 
@@ -135,8 +132,25 @@ class Scorecard(Value):
 
 @dataclasses.dataclass(frozen=True)
 class Finding(Value):
-    """Stub: failed items grouped by cause and owner (Diagnose). Not built in this slice."""
+    """Items of one Scorecard that miss or are shaky on one needed field for
+    one cause (Diagnose), with eval-diagnose's code and owner for it. `items`
+    say, per item, what was searched and what came back instead; `model`
+    what the record can tell about the field, and says so where it cannot."""
     PREFIX: ClassVar[str] = "fd"
+    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("at",)
+    instrument: str
+    scorecard_id: str
+    measurement_id: str
+    need: str
+    cause: str
+    code: str
+    owner: str
+    items: list[dict[str, Any]]
+    model: dict[str, Any]
+    at: str = ""
+
+    def parents(self) -> list[str]:
+        return [self.scorecard_id, self.measurement_id]
 
 
 @dataclasses.dataclass(frozen=True)

@@ -1037,7 +1037,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("score", "double", V), ("recall", "double", V), ("why", "varchar", V), ("error", "varchar", V),
         ("needs", "integer", V), ("exact", "integer", V), ("weaker", "integer", V), ("missed", "integer", V),
         ("first_hits", "integer", V), ("first_hits_ok", "integer", V),
-        ("missed_needs_json", "varchar", V), ("weaker_needs_json", "varchar", V)]),
+        ("missed_needs_json", "varchar", V), ("weaker_needs_json", "varchar", V),
+        # Each search target's own outcome against its key, as JSON: its first
+        # hit, whether that was a needed field, and the fields it missed.
+        ("targets_json", "varchar", V)]),
     # A Comparison of two Scorecards, and how each item moved (boxes/compare.py).
     "comparison": (("comparison_id",), [
         ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
@@ -1061,6 +1064,23 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("target", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS), ("qid", "varchar", V),
         ("seq", "integer", V), ("status", "varchar", V), ("score", "double", V), ("why", "varchar", V),
         ("item_json", "varchar", V)]),
+    # Each need of a search check's Scorecard (boxes/score_search.py), keyed
+    # by the Scorecard: two Scorecards of one Measurement keep their own.
+    # retrieval_need is the answer run's, keyed by run, where they collided.
+    "search_need": (("scorecard_id", "qid", "need"), [
+        ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
+        ("target", "varchar", V), ("qid", "varchar", V), ("need", "varchar", V), ("kind", "varchar", V),
+        ("found", "boolean", V), ("delivery", "varchar", ("exact", "alias", "in_docs", "missing", "")),
+        ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V)]),
+    # A Finding (boxes/diagnose_search.py): items that miss or are shaky on
+    # one needed field for one cause, its eval-diagnose code and owner, and
+    # per item what was searched and what came back instead, as JSON.
+    "finding": (("finding_id",), [
+        ("finding_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V),
+        ("instrument", "varchar", BOX_INSTRUMENTS), ("need", "varchar", V), ("cause", "varchar", V),
+        ("code", "varchar", V), ("owner", "varchar", V), ("items", "integer", V), ("qids", "varchar", V),
+        ("items_json", "varchar", V), ("model_json", "varchar", V), ("at", "timestamp", V)]),
 }
 
 # The package that holds every target's history in an environment (the history

@@ -89,6 +89,10 @@ views and lays out what they return:
                                     each option's forecast for each replayed query
   issues -> by_issue, by_question; answers -> misses; built_tables -> by_candidate; flips -> by_question; attention -> needs_person
   targets -> picker                 every target with history or on the list, for the app's picker
+  search_scorecards -> over_time; search_comparisons -> every; findings -> of_scorecard
+                                    the search loop: the free search check's found share over
+                                    time, each candidate it compared and why it was kept or
+                                    dropped, and each Finding. No quality number reads them.
 
 Views other scripts and agents read: targets -> listed_targets, next_quality,
 next_latency (which target a run that names none takes), candidates -> rejected_candidates,
@@ -115,6 +119,7 @@ from record import (EVENTS, OUTCOMES, UNDECIDED_LABEL, KEYED_SCHEMA, KIND_LABEL,
 from accept import REGRESSION_ATTEMPTS  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 from score_retrieval import NOT_CHECKABLE, NOT_SCORED, SPLIT  # noqa: E402
+from ledger import HELD_OUT_SPLITS  # noqa: E402
 import costmodel  # noqa: E402
 
 SAFE = re.compile(r"^[a-z_][a-z0-9_]{0,62}(\.[a-z_][a-z0-9_]{0,62})?$")
@@ -134,6 +139,13 @@ KIT = next((d / "malloy-html-data-apps" / "assets" / "data-app" / "kit"
             for d in (_SKILLS, _SKILLS.parent / "publisher-skills")
             if (d / "malloy-html-data-apps" / "assets" / "data-app" / "kit" / "kit.js").is_file()),
            _SKILLS / "malloy-html-data-apps" / "assets" / "data-app" / "kit")
+# The instruments whose measurements are a quality or a latency number: none
+# (a row R writes), the answer run and the latency replay. The search check
+# and the simulation are quick instruments, read only by their own sources.
+FULL_INSTRUMENTS = {"quality": ("", "answer"), "latency": ("", "replay")}
+FULL_INSTRUMENT_SQL = "(" + " or ".join(
+    f"(m.kind = '{k}' and coalesce(m.instrument, '') in ({', '.join(repr(i) for i in v)}))"
+    for k, v in FULL_INSTRUMENTS.items()) + ")"
 LOST_AFTER_HOURS = 2  # a step started and never ended this long ago is lost, not running
 RECENT_DAYS = 7  # "recently asked": asked in this many days before a check
 
@@ -655,11 +667,17 @@ VERSION_WORDS = """(case when m.published = false
 # when and why. Its rows stay, and its own page shows them; every number,
 # chart and "latest" leaves it out (`measurement_counted`, `answer_counted`,
 # a check's `voided`, USABLE_REPLAY).
+#
+# Only a full instrument's measurement is read (FULL_INSTRUMENTS): the boxes'
+# quick ones (the search check, the simulation) write `measurement` rows too,
+# and those are not a quality or a latency number. Their own sources read
+# them (search_scorecards and the rest, below).
 MEASUREMENT_READ = """select m.* replace (coalesce(m."full", m.rerun is null
         and coalesce(nullif(m.selection, ''), 'all') = 'all' and {complete}) as "full"),
       v.run_id is not null as voided, v.why as void_why, v."at" as voided_at, v."by" as voided_by
     from ({measurement_stored}) m
-    left join ({measurement_void}) v on v.run_id = m.run_id"""
+    left join ({measurement_void}) v on v.run_id = m.run_id
+    where {full_instrument}"""
 
 # The measurements every number reads: none that was voided.
 MEASUREMENT_COUNTED = """select * from ({measurement_totals}) where not voided"""
@@ -1510,11 +1528,17 @@ CHECK_WITH_RUNS = """select k.*, r.run_a, r.run_b, r.first_run, coalesce(r.voide
                from ({check_run}) group by all) r using (workflow_run_id, check_n)"""
 # `run_caveat`: its workflow run's caveat (`R caveat`), so a candidate's page
 # and its mark on a chart say it too.
+#
+# A candidate the boxes recorded (it names its base subject) is a change the
+# quick check tried. It is one of these only once a full measurement of it
+# exists (a candidate_run row); until then the search loop's sources show it.
 CANDIDATE_WITH_TARGETS = """select c.*, t.target_qids, w.run_caveat from ({candidate_stored}) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
                from ({candidate_target}) group by candidate_id) t using (candidate_id)
     left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from ({workflow})) w
-      using (workflow_run_id)"""
+      using (workflow_run_id)
+    where nullif(c.base_subject_id, '') is null
+       or c.candidate_id in (select candidate_id from ({candidate_run}))"""
 
 # A check with why it failed in words, and a flip with its class in words.
 # A check's selection is its first measurement's: run a and run b answer the
@@ -1804,6 +1828,47 @@ DOMAIN_RESULTS = """with d as (select r.*, w.started_at as simulated_at, o.build
     from (select * from d where recorded_from = 'forecast') f
     left join m on m.simulation_id = f.simulation_id and m."option" = f."option" and m."domain" = f."domain"
 """
+
+# The search loop (boxes/, reference/boxes.md). Its measurements are left out
+# of every quality number (FULL_INSTRUMENTS); these read them on their own.
+#
+# Each search Scorecard with its found share: `ready` or `shaky` is found
+# (boxes/search_loop.FOUND), over every item and over the working items, the
+# ones not held out (a workload item's split).
+SEARCH_SCORECARDS = """select s.*, s.ready + s.shaky as found, (s.ready + s.shaky) * 1.0 / nullif(s.items, 0) as found_share,
+      w.working_items, w.working_found, w.working_found * 1.0 / nullif(w.working_items, 0) as working_found_share,
+      b.content_hash
+    from ({scorecard}) s
+    left join (select v.scorecard_id, count(*) as working_items,
+                      count(*) filter (where v.status in ('ready', 'shaky')) as working_found
+               from ({search_verdict}) v
+               join (select scorecard_id, workload_id from ({scorecard})) k using (scorecard_id)
+               left join ({workload_item}) i on i.workload_id = k.workload_id and i.qid = v.qid
+               where coalesce(json_extract_string(i.item_json, '$.split'), '') not in ({held_out})
+               group by v.scorecard_id) w using (scorecard_id)
+    left join (select subject_id, content_hash from ({subject})) b using (subject_id)
+    where s.instrument = 'search'"""
+# Each search Comparison, with the Decision made on it when one was (the
+# boxes' words: kept, dropped, undecided), the candidate's title and each
+# side's found share.
+SEARCH_COMPARISONS = """select c.comparison_id, c.target, c."at" as compared_at, c.base_scorecard_id,
+      c.candidate_scorecard_id, c.base_subject_id, c.candidate_subject_id, c.search_mode,
+      c.gained as items_gained, c.lost as items_lost, c.same as items_same, c.undecided as items_undecided,
+      try_cast(json_extract(c.base_totals_json, '$.recall_exact') as double) as base_recall_exact,
+      try_cast(json_extract(c.candidate_totals_json, '$.recall_exact') as double) as candidate_recall_exact,
+      bs.working_found_share as base_found_share, cs.working_found_share as candidate_found_share,
+      d.decision_id, d.candidate_id, d."at" as decided_at,
+      case d.result when 'rejected' then 'dropped' when 'inconclusive' then 'undecided' else d.result end as result,
+      d.explanation as reason, d.failed_rules, d.regressions as items_lost_list, d.aims_json,
+      k.title as candidate_title
+    from ({comparison}) c
+    left join (select * from ({decision}) where nullif(decision_id, '') is not null) d using (comparison_id)
+    left join (select candidate_id, title from ({candidate_stored})) k using (candidate_id)
+    left join (select scorecard_id, working_found_share from ({search_scorecards})) bs
+      on bs.scorecard_id = c.base_scorecard_id
+    left join (select scorecard_id, working_found_share from ({search_scorecards})) cs
+      on cs.scorecard_id = c.candidate_scorecard_id
+    where c.instrument = 'search'"""
 
 MALLOY = """
 // The eval set. Only modelers can read this package: `goldens` holds every
@@ -3043,6 +3108,51 @@ source: comparison_items is {db}.sql(\"\"\"{comparison_item}\"\"\") extend {{
   primary_key: `key`
 }}
 
+// The search loop (boxes/, reference/boxes.md): the free search check, run
+// before any paid answer run. None of it is in a quality number above.
+//
+// Each search Scorecard over time: the share of items search finds (ready
+// or shaky), over every item and over the working ones, and exact recall.
+source: search_scorecards is {db}.sql(\"\"\"{search_scorecards}\"\"\") extend {{
+  primary_key: scorecard_id
+  view: over_time is {{
+    select: `at`, scorecard_id, subject_id, content_hash, items, ready, shaky, miss, undecided, found,
+      found_share, working_items, working_found, working_found_share, recall_exact
+    order_by: `at`
+    limit: 1000
+  }}
+}}
+
+// Each search Comparison and the Decision made on it: what the candidate
+// changed, item by item, and why it was kept or dropped.
+source: search_comparisons is {db}.sql(\"\"\"{search_comparisons}\"\"\") extend {{
+  primary_key: comparison_id
+  view: every is {{
+    select: compared_at, comparison_id, candidate_id, candidate_title, result, reason, items_gained, items_lost,
+      items_same, items_undecided, base_found_share, candidate_found_share, base_recall_exact,
+      candidate_recall_exact, base_scorecard_id, candidate_scorecard_id, decision_id
+    order_by: compared_at
+    limit: 1000
+  }}
+}}
+
+// Each Finding of a search Scorecard (boxes/diagnose_search.py): items that
+// miss or are shaky on one needed field for one cause, with its owner.
+source: findings is {db}.sql(\"\"\"{finding}\"\"\") extend {{
+  primary_key: finding_id
+  // One scorecard's, filtered by scorecard_id: the largest first.
+  view: of_scorecard is {{
+    select: finding_id, need, cause, code, owner, items, qids
+    order_by: items desc, need
+    limit: 500
+  }}
+}}
+
+// Each need of a search Scorecard, delivered or not (search_rows.py's rules).
+source: search_needs is {db}.sql(\"\"\"{search_need}\"\"\") extend {{
+  primary_key: `key`
+}}
+
 source: kind_status is {db}.sql(\"\"\"{kind_status_labelled}\"\"\") extend {{
   primary_key: kind_key
 }}
@@ -3325,9 +3435,10 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
                                      scored=SCORED, scored_a="a." + SCORED, **words)
 
     part("check", CHECK_WITH_RUNS, "check_stored check_run measurement_void")
-    part("measurement", MEASUREMENT_READ, "measurement_stored measurement_void", complete=complete("m.status"))
+    part("measurement", MEASUREMENT_READ, "measurement_stored measurement_void", complete=complete("m.status"),
+         full_instrument=FULL_INSTRUMENT_SQL)
     part("answer", ANSWER_WITH_OVERRIDE, "answer_stored answer_override")
-    part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target workflow")
+    part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target workflow candidate_run")
     part("steps", STEPS, "step")
     part("kind_status", KIND_STATUS, "steps")
     part("steps_labelled", STEPS_LABELLED, "steps")
@@ -3411,6 +3522,9 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("query_pairs", QUERY_PAIRS, "candidate_run timing")
     part("forecast_measured", FORECAST_MEASURED, "option_rows query_pairs")
     part("domain_results", DOMAIN_RESULTS, "domain_result workflow option")
+    part("search_scorecards", SEARCH_SCORECARDS, "scorecard search_verdict workload_item subject",
+         held_out=", ".join(f"'{x}'" for x in HELD_OUT_SPLITS))
+    part("search_comparisons", SEARCH_COMPARISONS, "comparison decision candidate_stored search_scorecards")
     part("prices", PRICES, "price_card workflow timing option", list_prices=", ".join(
         (f"'{v}'" if isinstance(v, str) else f"{v!r}::double") + f' as "{k}"'
         for k, v in costmodel.LIST_PRICES.items()))

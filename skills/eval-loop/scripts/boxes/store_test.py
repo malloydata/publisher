@@ -34,6 +34,28 @@ class RoundTrip(unittest.TestCase):
             self.assertEqual(st.decision(d.id).id, d.id)
             # "dropped" is stored in the decision table's own word.
             self.assertEqual(st.rows("decision", decision_id=d.id)[0]["result"], "rejected")
+            from boxes import diagnose_search
+            fs = diagnose_search.diagnose(sc, m, at="2026-12-11T00:00:00Z")
+            st.write_findings(sc.id, fs)
+            self.assertEqual(st.findings(sc.id), fs)
+
+    def test_two_scorecards_of_one_measurement_keep_their_own_needs(self):
+        """retrieval_need is keyed by run, so a second Scorecard of a Measurement overwrote the first's needs."""
+        from boxes import score_search
+        with tempfile.TemporaryDirectory() as t:
+            w, m, k, sc = fixtures.chain(pathlib.Path(t))
+            # The same measurement scored with another key: "missed" now needs what came back.
+            k2 = values.Key(workload_id=k.workload_id, items=[
+                {**x, "targets": [{"required": [fixtures.SALES]}]} if x["qid"] == "missed" else x for x in k.items])
+            sc2 = score_search.score(m, k2, w)
+            st = Store(pathlib.Path(t) / "record", "p")
+            st.write_scorecard(sc)
+            st.write_scorecard(sc2)
+            self.assertEqual(st.scorecard(sc.id), sc)
+            self.assertEqual(st.scorecard(sc2.id), sc2)
+            self.assertEqual([v["status"] for v in st.scorecard(sc.id).items if v["qid"] == "missed"], ["miss"])
+            self.assertEqual([v["status"] for v in st.scorecard(sc2.id).items if v["qid"] == "missed"], ["ready"])
+            self.assertEqual(st.rows("retrieval_need"), [])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,196 @@
+"""Diagnose, search instrument: a Scorecard and its Measurement in, Findings out. Stdlib only.
+
+No model and no call: everything a Finding says is read from the Scorecard
+(each item's status, its needs and each target's outcome) and from the
+stored Measurement (what each search returned, in order). It reads no key
+and edits nothing.
+
+For each item that is `miss` or `shaky` it names each cause, in Score's
+words, and groups the items that share a needed field and a cause into one
+Finding. The code and owner are eval-diagnose's (its SKILL.md tables):
+
+  cause                         code           owner
+  not returned                  NOT-RETURNED   model     a search of its kind was sent
+  never asked                   NEVER-ASKED    dataset   the workload sends no search of its kind
+  only under a sibling source   AMBIGUOUS      model     the same name came back on another source
+  only named in a description   NOT-RETURNED   model     no search returned it as a field
+  first hit not needed          LOW-RANK       model     it came back below a field not needed
+  a not-found target returned   (none)         model     the question asks for what the model
+  something                                              lacks, and look-alikes came back
+
+`never asked` is `dataset` because in the search check the searches are the
+workload's own stored targets, not an agent's. No eval-diagnose code fits
+the last cause, so it has none.
+
+Per item a Finding says which searches could return the field, the first
+hits each returned in its place, and the same field on another source (the
+same kind and name, or the source a joined path names). A search whose
+first hit was not needed is a `first hit not needed` cause only when its need
+came back somewhere: when it never did, `not returned` already says so. Per field it says what the record can tell about the model:
+`published` is known only when some search in the Measurement returned the
+field. Whether it has a description, and whether its values are indexed,
+are not in the record (a Measurement keeps returned ids and the identifiers
+named in source descriptions, not field descriptions or index settings), so
+those say "unknown" and why.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from boxes import values
+
+from score_retrieval import KINDS_BY_TARGET, split_entity, target_hits  # noqa: E402
+
+INSTRUMENT = "search"
+FIRST_HITS = 3
+# Cause -> (eval-diagnose code, owner), in the order Findings of equal size are listed.
+CAUSES = {
+    "not returned": ("NOT-RETURNED", "model"),
+    "never asked": ("NEVER-ASKED", "dataset"),
+    "only under a sibling source": ("AMBIGUOUS", "model"),
+    "only named in a description": ("NOT-RETURNED", "model"),
+    "first hit not needed": ("LOW-RANK", "model"),
+    "a not-found target returned something": ("", "model"),
+}
+NO_FIELD = "no field: the question asks for something the model lacks"
+UNKNOWN_DESCRIPTION = ("unknown: the Measurement keeps the ids search returned and the identifiers named in "
+                       "source descriptions, not each field's own description")
+UNKNOWN_INDEX = "unknown: the record keeps no index settings"
+
+
+def members(need: str) -> list[str]:
+    """The entity ids of a need: one id, or a group of alternatives joined by ' | '."""
+    return [m.strip() for m in need.split("|") if m.strip()]
+
+
+def sent_targets(item: dict[str, Any]) -> list[dict[str, Any]]:
+    return list(((item.get("request") or {}).get("search_targets")) or [])
+
+
+def hits_of(target: dict[str, Any], event: dict[str, Any] | None) -> list[str]:
+    """What one search returned, best first (score_retrieval.target_hits, the rule Score reads)."""
+    if not event:
+        return []
+    return [e for e, _ in target_hits(target, event)[0]]
+
+
+def search_of(target: dict[str, Any], event: dict[str, Any] | None) -> dict[str, Any]:
+    return {"target_type": target.get("target_type"), "search_text": target.get("search_text"),
+            "first_hits": hits_of(target, event)[:FIRST_HITS]}
+
+
+def searches_for(need: str, item: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every search the item sent that could return the need's kind of field."""
+    kinds = {split_entity(m)[0] for m in members(need)}
+    return [search_of(t, item.get("event")) for t in sent_targets(item)
+            if KINDS_BY_TARGET.get(str(t.get("target_type") or "").lower(), set()) & kinds]
+
+
+def same_field(need_id: str, other: str) -> bool:
+    """The same kind and name on another source, or the field a joined path names
+    (`order_items:customers.customer_id` is `customers:customer_id`)."""
+    nk, _, nn = split_entity(need_id)
+    ok, osrc, on = split_entity(other)
+    return other != need_id and nk == ok and (nn == on or nn == f"{osrc}.{on}")
+
+
+def siblings(need: str, event: dict[str, Any] | None) -> list[str]:
+    """Fields the item's searches returned that are the needed field on another source."""
+    returned = ((event or {}).get("rankedSummary") or {}).get("entityIds") or []
+    return [r for r in returned if r not in members(need) and any(same_field(m, r) for m in members(need))]
+
+
+def model_facts(need: str, m: values.Measurement) -> dict[str, Any]:
+    """What the whole Measurement can tell about a field. Only `published` can be known, and only yes."""
+    ids = {x for x in members(need) if ":" in x}
+    if not ids:
+        return {}
+    seen = [it["qid"] for it in m.items
+            if ids & set((((it.get("event") or {}).get("rankedSummary")) or {}).get("entityIds") or [])]
+    docs = [it["qid"] for it in m.items
+            if {split_entity(x)[2] for x in ids}
+            & set((((it.get("event") or {}).get("rankedSummary")) or {}).get("docTokens") or [])]
+    return {
+        "published": (f"yes: search returned it for {', '.join(seen[:3])}" + (f" and {len(seen) - 3} more"
+                                                                             if len(seen) > 3 else ""))
+        if seen else "unknown: no search in this measurement returned it, so the record cannot say",
+        "description": UNKNOWN_DESCRIPTION,
+        "named_in_a_source_description": (f"yes, in a source returned for {', '.join(docs[:3])}" if docs
+                                          else "not in any source returned in this measurement"),
+        "value_index": UNKNOWN_INDEX,
+    }
+
+
+def causes(verdict: dict[str, Any], item: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+    """(cause, need, evidence) for each thing wrong with one item."""
+    out = []
+    event = item.get("event")
+    for n in verdict.get("need_rows") or []:
+        if n.get("found") is False:
+            cause = "never asked" if n.get("miss_reason") == "never_asked" else "not returned"
+        elif n.get("delivery") == "alias":
+            cause = "only under a sibling source"
+        elif n.get("delivery") == "in_docs":
+            cause = "only named in a description"
+        else:
+            continue
+        out.append((cause, n["need"], {"searches": searches_for(n["need"], item),
+                                       "siblings": siblings(n["need"], event)}))
+    sent = sent_targets(item)
+    for t in verdict.get("targets") or []:
+        target = sent[t["index"] - 1] if 0 < t["index"] <= len(sent) else t
+        # A search that put a field not needed first. When its need never came back at all,
+        # "not returned" already says so, and this would only repeat it.
+        missed = set(verdict.get("missed_needs") or [])
+        if t.get("best_pick_ok") is False and not (set(t.get("missing") or []) & missed and not t.get("found")):
+            need = ", ".join(t.get("found") or t.get("missing") or [])
+            out.append(("first hit not needed", need,
+                        {"searches": [search_of(target, event)], "siblings": siblings(need, event) if need else []}))
+        if t.get("absent") and t.get("not_found_ok") is False:
+            out.append(("a not-found target returned something", "",
+                        {"searches": [search_of(target, event)], "siblings": []}))
+    if verdict["status"] == "shaky" and not out and not verdict.get("targets"):
+        # A Scorecard stored before Score kept each target's outcome.
+        out.append(("first hit not needed", "unknown: this Scorecard keeps no per-target outcome",
+                    {"searches": [search_of(t, event) for t in sent], "siblings": []}))
+    return out
+
+
+def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "") -> list[values.Finding]:
+    """One Finding per (needed field, cause), largest first. Every miss and shaky item is in at least one."""
+    if sc.instrument != INSTRUMENT or m.instrument != INSTRUMENT:
+        raise ValueError(f"Refused: this Diagnose is for the {INSTRUMENT} instrument, got a {sc.instrument} "
+                         f"scorecard and a {m.instrument} measurement.")
+    if sc.measurement_id != m.id:
+        raise ValueError(f"Refused: scorecard {sc.id} scored measurement {sc.measurement_id}, not {m.id}.")
+    by_qid = {it["qid"]: it for it in m.items}
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for v in sc.items:
+        if v["status"] not in ("miss", "shaky"):
+            continue
+        item = by_qid.get(v["qid"]) or {"qid": v["qid"]}
+        for cause, need, evidence in causes(v, item):
+            groups.setdefault((need, cause), []).append({"qid": v["qid"], "status": v["status"], **evidence})
+    order = list(CAUSES)
+    keys = sorted(groups, key=lambda k: (-len(groups[k]), order.index(k[1]), k[0]))
+    return [values.Finding(instrument=INSTRUMENT, scorecard_id=sc.id, measurement_id=m.id,
+                           need=need or NO_FIELD, cause=cause, code=CAUSES[cause][0], owner=CAUSES[cause][1],
+                           items=groups[(need, cause)], model=model_facts(need, m), at=at)
+            for need, cause in keys]
+
+
+def lines(f: values.Finding) -> list[str]:
+    """A Finding in plain words, for box.py."""
+    head = f"{f.id}: {f.cause}: {f.need} ({len(f.items)} item(s); " \
+           + (f"{f.code}, " if f.code else "") + f"owner {f.owner})"
+    out = [head]
+    for it in f.items:
+        out.append(f"  {it['qid']} ({it['status']})")
+        for s in it["searches"]:
+            out.append(f"    {s['target_type']} \"{s['search_text']}\": first hits "
+                       + (", ".join(s["first_hits"]) or "nothing"))
+        if it["siblings"]:
+            out.append(f"    on another source: {', '.join(it['siblings'])}")
+    for k, v in f.model.items():
+        out.append(f"  {k.replace('_', ' ')}: {v}")
+    return out
