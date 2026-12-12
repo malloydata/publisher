@@ -6,8 +6,7 @@ SQL Server sessions: one budget per database, reset between callers, with lanes 
 
 Every session Publisher opens on a SQL Server database now comes from the session broker that
 Postgres connections use, instead of the SQL Server driver's own pool. See
-[docs/connections.md](docs/connections.md#sql-server-type-sqlserver) and
-[docs/database-sessions.md](docs/database-sessions.md).
+[docs/connections.md](docs/connections.md#sql-server-type-sqlserver).
 
 What changes for an operator:
 
