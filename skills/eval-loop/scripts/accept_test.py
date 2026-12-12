@@ -63,7 +63,7 @@ class Rules(unittest.TestCase):
     def test_a_fix_with_enough_evidence_is_kept(self):
         # A single target needs 5 tries a side: 0 of 5 passed before, 5 of 5 with it.
         r = self.check(*self.cands(5), bases=self.more_bases(4))
-        self.assertTrue(r["accepted"], r["rules"])
+        self.assertEqual(r["result"], "kept", r["rules"])
         self.assertEqual((r["result"], r["targets"], r["targetsFixed"]), ("kept", ["fix"], ["fix"]))
         self.assertEqual(r["evidence"], {"baselineFailures": 5, "baselineAttempts": 5, "candidateFailures": 0,
                                          "candidateAttempts": 5, "rise": 1.0})
@@ -81,7 +81,8 @@ class Rules(unittest.TestCase):
 
     def test_after_the_last_rerun_too_few_tries_is_inconclusive(self):
         r = self.check(*self.cands(2), final=True)
-        self.assertEqual((r["result"], r["accepted"], r["rerun"]["baseline"]), ("undecided", False, []))
+        self.assertEqual((r["result"], r["rerun"]["baseline"]), ("undecided", []))
+        self.assertNotIn("accepted", r)
 
     def test_a_target_voided_on_every_candidate_try_never_keeps_the_edit(self):
         bases = self.more_bases(4)
@@ -89,7 +90,7 @@ class Rules(unittest.TestCase):
         r = self.check(*cs, bases=bases, targets=["fix"])
         self.assertEqual((r["reason"], r["rerun"]["candidate"]), ("more_runs", ["fix"]))
         r = self.check(*cs, bases=bases, targets=["fix"], final=True)
-        self.assertFalse(r["accepted"])
+        self.assertNotEqual(r["result"], "kept")
         self.assertIsNone(r["rules"]["targets tried"]["ok"])
         self.assertTrue(r["rules"]["targets tried"]["detail"].startswith("undecided"))
 
@@ -254,7 +255,7 @@ class Rules(unittest.TestCase):
         r = self.check(run(self.runs / "a", good, judgeModel="opus"),
                        run(self.runs / "b", good, judgeModel="opus"))
         self.assertIn("judgeModel", r["rules"]["one change"]["detail"])
-        self.assertFalse(r["accepted"])
+        self.assertNotEqual(r["result"], "kept")
 
     def test_a_set_edit_alone_does_not_fail_one_change(self):
         good = {"fix": "match", "keep": "match", "held": "match"}
@@ -273,7 +274,7 @@ class Rules(unittest.TestCase):
         self.assertIn("set aside", r["rules"]["targets tried"]["detail"])
         # With the target set aside nothing was gained, so the score did not rise.
         self.assertFalse(r["rules"]["score rises"]["ok"])
-        self.assertFalse(r["accepted"])
+        self.assertNotEqual(r["result"], "kept")
 
     def test_a_doubt_no_candidate_run_matched_halts_it_when_the_holdout_hinges_on_it(self):
         # The holdout question `held` passed every base try and missed its

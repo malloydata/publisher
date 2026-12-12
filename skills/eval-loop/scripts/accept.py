@@ -211,7 +211,7 @@ RESULT_KEYS = ("baseline", "baselines", "candidates", "aa", "unstable", "openTar
                "targets", "notDevTargets", "setAside", "setAsideTargets", "doubtedGoldens", "haltWhy",
                "doubtedWithEdit", "heldForRepair", "heldWhy", "heldTargets", "doubtedButMatched",
                "evidence", "rerun", "rerunTries", "score", "explain", "rules", "result", "reason", "questions",
-               "ruleVersion", "accepted")
+               "ruleVersion")
 
 
 def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candidates: list[pathlib.Path],
@@ -366,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.result:
             a.result.parent.mkdir(parents=True, exist_ok=True)
             a.result.write_text(json.dumps({"result": "undecided", "reason": "cannot_check",
-                                            "accepted": False, "detail": str(e)}, indent=1) + "\n")
+                                            "detail": str(e)}, indent=1) + "\n")
         return 3
     targets = a.targets.split(",") if a.targets else None
     r = check(cfg, bases, candidates, targets, replay, aa, final=a.final)
@@ -437,10 +437,10 @@ def main(argv: list[str] | None = None) -> int:
                     "regressions": r["regressions"], "unstable": len(r["unstable"])},
             diff=diff, lesson=a.lesson))
         print(f"  recorded in {where}")
-    if r["accepted"] and r["explain"]:
+    if r["result"] == "kept" and r["explain"]:
         print("\nevery rule holds, and a trigger above fired: write down what the edit changed in "
               "behaviour and why its gains outweigh its losses before you keep it (R decide --explain).")
-    if r["accepted"]:
+    if r["result"] == "kept":
         print("\nevery rule holds. Checkpoint with:\n")
         print(commit_message(r, a.what))
     elif r["reason"] == "more_runs":

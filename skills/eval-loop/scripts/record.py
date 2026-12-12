@@ -8297,7 +8297,7 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--skip-set-audit", default="", metavar="WHY",
                    help="run a quality run although the set audit found gaps; the reason is stored")
     b.add_argument("--stale-set", default="", metavar="WHY",
-                   help="run a quality run on a set behind the newest stored keys; the reason is printed")
+                   help="run a quality run on a set behind the newest stored goldens; the reason is printed")
     b.add_argument("--mark", action="store_true",
                    help="print a new key-audit mark for the open run, in the agent conducting it now")
     b.set_defaults(database=None)

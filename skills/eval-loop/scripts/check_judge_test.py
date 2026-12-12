@@ -75,16 +75,18 @@ class SampleAnswers(unittest.TestCase):
         run = pathlib.Path(tempfile.mkdtemp()) / "q-run-1"
         run.mkdir()
         ev = []
-        for i in range(6):
+        for i in range(7):
             q = f"q{i}"
             ev.append({"kind": "attempt", "qid": q, "final_query": f"run: s -> v{i}", "answer_text": "a"})
             ev.append({"kind": "tool_call", "qid": q, "tool": "execute_query", "query": f"run: s -> v{i}"})
-        ev += [{"kind": "score", "qid": "q0", "verdict": "match", "confidence": 9},
-               {"kind": "score", "qid": "q1", "verdict": "no_match", "confidence": 6},
+        ev += [{"kind": "score", "qid": "q0", "verdict": "match", "judge_votes": "match", "confidence": 9},
+               {"kind": "score", "qid": "q1", "verdict": "no_match", "judge_votes": "no_match", "confidence": 6},
                {"kind": "score", "qid": "q2", "verdict": "match", "scorer": "code"},
                {"kind": "score", "qid": "q3", "verdict": None, "reason": "contaminated"},
-               {"kind": "score", "qid": "q4", "verdict": "needs_human", "confidence": 4},
-               {"kind": "score", "qid": "q5", "verdict": "near_match", "confidence": 8}]
+               {"kind": "score", "qid": "q4", "verdict": "needs_human", "judge_votes": "match,no_match", "confidence": 4},
+               {"kind": "score", "qid": "q5", "verdict": "near_match", "judge_votes": "near_match", "confidence": 8},
+               # A score event with no judge_votes has no known vote: not sampled.
+               {"kind": "score", "qid": "q6", "verdict": "match", "confidence": 9}]
         (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         try:
             got = cj.sample_answers(run, 10)
@@ -119,7 +121,7 @@ class JudgeSample(unittest.TestCase):
         ev = []
         for q in ("q0", "q1"):
             ev += [{"kind": "attempt", "qid": q, "final_query": "run: s", "answer_text": "a"},
-                   {"kind": "score", "qid": q, "verdict": "match", "confidence": 9}]
+                   {"kind": "score", "qid": q, "verdict": "match", "judge_votes": "match", "confidence": 9}]
         (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
 
     def tearDown(self):

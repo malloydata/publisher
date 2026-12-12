@@ -774,7 +774,7 @@ def on_a_branch(R: Any, found: list[dict[str, Any]], try_one: Any, nothing: str)
     cap = getattr(R.a, "max_cost_usd", None)
     spent = sum(v or 0 for v in ((R.result.get("number") or {}).get("costUsd") or {}).values())
     capped = None
-    stop_after = getattr(R.a, "max_rejected", None)
+    stop_after = getattr(R.a, "max_dropped", None)
     try:
         for k, issue in enumerate(issues, 1):
             # The loop's stop rules (boxes/loop_rules.py): the cost cap, and
@@ -789,7 +789,7 @@ def on_a_branch(R: Any, found: list[dict[str, Any]], try_one: Any, nothing: str)
             if "dropped" in ends:
                 in_a_row = loop_rules.dropped_in_a_row(e["outcome"] for e in edits)
                 capped = (f"stopped before edit {k} of {len(issues)}: the last {in_a_row} "
-                          f"edits were dropped (--max-rejected {stop_after})")
+                          f"edits were dropped (--max-dropped {stop_after})")
                 break
             e = try_one(R, repo, issue, k, base)
             e["costUsd"] = edit_cost(R, issue, e)

@@ -113,11 +113,10 @@ def gate_exit(n_fixtures: int, rows: list[dict], fails: list[dict],
 def first_vote(e: dict) -> str | None:
     """The judge's own first vote on a score event, before the veto and
     before votes were tallied: what one judgement in this check is compared
-    with. A run stored before `judge_votes` existed gives its judge's verdict."""
+    with. None when the event carries no `judge_votes`: no judge vote is
+    known, so the answer is not sampled."""
     votes = [v for v in str(e.get("judge_votes") or "").split(",") if v and v != "None"]
-    if votes:
-        return votes[0]
-    return e.get("judge_verdict") or e.get("verdict")
+    return votes[0] if votes else None
 
 
 def default_cap(answers: int, repeat: int) -> float:

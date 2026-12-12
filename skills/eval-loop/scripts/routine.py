@@ -36,7 +36,7 @@ undecided, since nobody is there to write it. A kept edit is left as a
 commit on the branch eval/<label> in the model's repository; a dropped or
 undecided one is taken off and recorded. It stops trying edits as the loop's
 stop rules say (boxes/loop_rules.py): `--max-edits`, `--max-cost-usd`, and
-`--max-rejected` dropped in a row (an undecided edit is not a drop). Nothing
+`--max-dropped` dropped in a row (an undecided edit is not a drop). Nothing
 is pushed or published (improve_mode.py).
 
 For speed, `--mode improve` tries a `#(rollup)` or a `#(materialize)` on the
@@ -546,7 +546,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="improve mode: how many diagnosed clusters to try an edit for, "
                          "largest first. Each costs an improving agent and two runs of "
                          "the cases it aimed at")
-    ap.add_argument("--max-rejected", type=int, default=loop_rules.ROUTINE_MAX_DROPPED_IN_A_ROW,
+    ap.add_argument("--max-dropped", type=int, default=loop_rules.ROUTINE_MAX_DROPPED_IN_A_ROW,
                     help="improve mode: stop trying edits after this many in a row were "
                          "dropped (an undecided edit is not a drop), and say so. 0 means "
                          "never stop for that")

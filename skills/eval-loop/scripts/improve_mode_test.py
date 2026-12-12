@@ -38,7 +38,7 @@ class FakeRoutine:
         self.s = ["--set", str(cfg.set_dir)]
         self.run_dir = cfg.workdir() / "runs" / label
         self.a = argparse.Namespace(max_turns="40", parallel="4", max_edits=1, max_cost_usd=None,
-                                    max_rejected=None)
+                                    max_dropped=None)
         self.result = {}
 
     def do(self, name, *args):
@@ -100,7 +100,7 @@ class Mode(unittest.TestCase):
             out = self.root / "w" / "acceptances"
             out.mkdir(parents=True, exist_ok=True)
             (out / "1.json").write_text(json.dumps({
-                "accepted": accepted, "result": "kept" if accepted else "dropped",
+                "result": "kept" if accepted else "dropped",
                 "reason": None if accepted else "score_rises",
                 "baseline": "night", "candidates": ["a", "b"],
                 "replay": None, "targets": ["fix"],
@@ -219,7 +219,7 @@ class Mode(unittest.TestCase):
     def test_after_k_edits_in_a_row_rejected_it_stops_and_says_so_and_undecided_is_no_drop(self):
         self.issue([{"id": f"night:c{i}", "qids": ["fix"], "owner": "model"} for i in range(5)])
         R = FakeRoutine(self.cfg, "night", {})
-        R.a.max_edits, R.a.max_rejected = 5, 2
+        R.a.max_edits, R.a.max_dropped = 5, 2
         tried = []
         outcomes = ["dropped", "undecided", "skipped", "dropped", "dropped"]
 
@@ -229,7 +229,7 @@ class Mode(unittest.TestCase):
         r = im.on_a_branch(R, im.open_issues(self.run), one, "nothing")
         # The undecided and the unmeasured edits count as tried, not as drops.
         self.assertEqual(tried, [1, 2, 3, 4])
-        self.assertIn("stopped before edit 5 of 5: the last 2 edits were dropped (--max-rejected 2)", r["capped"])
+        self.assertIn("stopped before edit 5 of 5: the last 2 edits were dropped (--max-dropped 2)", r["capped"])
 
     def test_the_pr_body_names_the_set_version_the_failures_the_evidence_and_the_human_list(self):
         (self.repo / "evals" / "set.json").write_text('{"name": "s", "version": "prod-20261126"}')

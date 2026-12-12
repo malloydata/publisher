@@ -382,7 +382,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                       "gained": gained, "lost": lost, "net": net},
             "explain": triggers,
             "rules": rules, "result": result, "reason": reason, "questions": questions,
-            "ruleVersion": KEEP_RULE_VERSION, "accepted": result == "kept"}
+            "ruleVersion": KEEP_RULE_VERSION}
 
 
 def flips(earlier_gained: dict[str, str], earlier_lost: dict[str, str],
