@@ -5,6 +5,8 @@ then accept.check) and through the boxes (Measure, Score, compare.pool,
 Decide), and checks they decide alike, case by case. Where they differ, the
 test names the difference.
 """
+import contextlib
+import io
 import pathlib
 import shutil
 import tempfile
@@ -17,6 +19,7 @@ from boxes import compare, decide, keep_answer, measure_answer, pin, score_answe
 from boxes.store import Store
 
 import accept  # noqa: E402
+import box as box_cli  # noqa: E402
 import config  # noqa: E402
 import run_baseline as rb  # noqa: E402
 
@@ -128,6 +131,39 @@ class Referee(unittest.TestCase):
         # The doubted key is flagged on each candidate verdict, and counted.
         self.assertTrue(all(v["doubted"] for s in self.cards["doubt"] for v in s.items if v["qid"] == "keep"))
         self.assertEqual(self.cards["doubt"][0].totals["working_tries"], 3)
+
+
+    def test_box_py_runs_the_chain_through_the_record(self):
+        rec = self.root / "record"
+        st = Store(rec, "p")
+        w = pin.workload(self.set)
+        st.write_workload(w)
+        subjects = {m: st.write_subject(F.subject(m)) for m in ("m-base", "m-cand")}
+
+        def box(*args):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), NO_MODEL:
+                code = box_cli.main([args[0], "--record", str(rec), *args[1:]])
+            self.assertEqual(code, 0, out.getvalue())
+            return out.getvalue().split(" ", 2)[1].rstrip(":"), out.getvalue()
+
+        def scored(run, model):
+            mid, _ = box("measure", "--instrument", "answer", "--workload", w.id, "--subject", subjects[model],
+                         "--run", str(run))
+            return box("score", "--set", str(self.set), "--measurement", mid)[0]
+        bases = [scored(r, "m-base") for r in self.runs["b"]]
+        cands = [scored(r, "m-cand") for r in self.runs["reason"]]
+        cid, _ = box("compare", *[x for b in bases for x in ("--base", b)],
+                     *[x for c in cands for x in ("--candidate", c)])
+        diff = self.root / "edit.diff"
+        diff.write_text("+ a change\n")
+        cand, _ = box("candidate", "--subject", subjects["m-base"], "--diff", str(diff))
+        _, said = box("decide", "--comparison", cid, "--candidate", cand)
+        self.assertIn("undecided: needs a written reason before it is kept (movement: keep; easy_lost: keep)", said)
+        _, said = box("decide", "--comparison", cid, "--candidate", cand, "--explanation", "keep was misread")
+        self.assertIn(": kept: ", said)
+        self.assertEqual({r["round"]: r["result"] for r in st.rows("decision", candidate_id=cand)},
+                         {1: "inconclusive", 2: "kept"})
 
 class Pool(unittest.TestCase):
     def test_a_pooled_comparison_reads_back_from_the_record_as_written(self):
