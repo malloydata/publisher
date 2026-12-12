@@ -315,12 +315,32 @@ export class ColumnReads {
             continue;
          }
          if (field.e !== undefined) {
+            if (isObj(field.e) && field.e.node === "compositeField") {
+               // A composite's field names itself: each member that has it
+               // reads it, as that member defines it.
+               for (const member of membersOf(at)) {
+                  if (fieldsOf(member).some((f) => nameOf(f) === path[i])) {
+                     this.resolve(
+                        member,
+                        path.slice(i),
+                        contents,
+                        sourceName,
+                        depth + 1,
+                     );
+                  }
+               }
+               return;
+            }
             if (holdsRawSqlExpression(field.e)) {
                this.widen(at, sourceName, depth + 1);
                return;
             }
             const guard = JSON.stringify([sourceName, path.slice(0, i + 1)]);
-            if (this.resolving.has(guard)) return;
+            if (this.resolving.has(guard)) {
+               // A field that reaches itself: widen rather than drop it.
+               this.widen(at, sourceName, depth + 1);
+               return;
+            }
             this.resolving.add(guard);
             try {
                for (const p of usagePaths(field.refSummary)) {
@@ -463,7 +483,11 @@ export class ColumnReads {
       this.walkPipeline(query.pipeline, input, contents, sourceName, depth + 1);
    }
 
-   /** The stages of a pipeline over `input`: the first reads `input`, the rest its output. */
+   /**
+    * The stages of a pipeline over `input`: the first reads `input`, the rest
+    * the output before them, which holds no relation, plus whatever each
+    * stage's `extend:` joins in.
+    */
    private walkPipeline(
       pipeline: unknown,
       input: Obj,
@@ -472,29 +496,57 @@ export class ColumnReads {
       depth: number,
    ): void {
       if (!Array.isArray(pipeline) || depth > MAX_DEPTH) return;
-      const first = pipeline[0];
-      if (!isObj(first)) return;
-      const extended: Obj = Array.isArray(first.extendSource)
-         ? {
-              ...input,
-              fields: [
-                 ...fieldsOf(input),
-                 ...(first.extendSource as unknown[]),
-              ],
-           }
+      pipeline.forEach((stage, index) => {
+         if (!isObj(stage)) return;
+         this.walkStage(
+            stage,
+            index === 0 ? input : {},
+            contents,
+            sourceName,
+            depth,
+         );
+      });
+   }
+
+   /** One stage over `input`, the pipeline's input or a prior stage's output (`{}`). */
+   private walkStage(
+      stage: Obj,
+      input: Obj,
+      contents: Record<string, unknown>,
+      sourceName: string,
+      depth: number,
+   ): void {
+      const extendSource = Array.isArray(stage.extendSource)
+         ? (stage.extendSource as unknown[])
+         : [];
+      const extended: Obj = extendSource.length
+         ? { ...input, fields: [...fieldsOf(input), ...extendSource] }
          : input;
-      if (holdsRawSqlExpression(first)) {
+      // A join the stage adds reads its own relation, filters, key and `on`.
+      for (const join of extendSource.filter(isObj).filter(isJoin)) {
+         for (const p of usagePaths(join.refSummary)) {
+            this.resolve(extended, p, contents, sourceName, depth + 1);
+         }
+         if (holdsRawSqlExpression(join.onExpression)) {
+            this.widen(join, sourceName, depth + 1);
+         }
+         this.walkStruct(join, contents, sourceName, depth + 1);
+      }
+      if (holdsRawSqlExpression(stage)) {
          this.widen(input, sourceName, depth + 1);
+         for (const join of extendSource.filter(isObj).filter(isJoin)) {
+            this.widen(join, sourceName, depth + 1);
+         }
       }
       // A stage compiled as a query records its expanded usage; a view
       // declared on a source records its own, which `resolve` expands.
-      const usage = Array.isArray(first.expandedFieldUsage)
-         ? usagePaths({ fieldUsage: first.expandedFieldUsage })
-         : isObj(first.refSummary)
+      const usage = Array.isArray(stage.expandedFieldUsage)
+         ? usagePaths({ fieldUsage: stage.expandedFieldUsage })
+         : isObj(stage.refSummary)
            ? [
-                ...usagePaths(first.refSummary),
-                ...(Array.isArray(first.filterList)
-                   ? (first.filterList as unknown[])
+                ...usagePaths(stage.refSummary),
+                ...(Array.isArray(stage.filterList)
+                   ? (stage.filterList as unknown[])
                         .filter(isObj)
                         .flatMap((f) => usagePaths(f.refSummary))
                    : []),
@@ -509,8 +561,8 @@ export class ColumnReads {
          }
       }
       // A nested view's stages are recorded on the stage; walk them too.
-      for (const qf of Array.isArray(first.queryFields)
-         ? (first.queryFields as unknown[]).filter(isObj)
+      for (const qf of Array.isArray(stage.queryFields)
+         ? (stage.queryFields as unknown[]).filter(isObj)
          : []) {
          if (qf.type === "turtle") {
             this.walkPipeline(

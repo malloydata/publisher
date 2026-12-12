@@ -112,6 +112,51 @@ query: by_name is o -> { group_by: cc.name; aggregate: n is count() }`,
       });
    });
 
+   it("covers a join a later stage's extend: adds", async () => {
+      expect(
+         await readsOf(
+            `source: c is lake.table('customers')
+source: o is lake.table('orders')
+query: q is o -> { group_by: cid } -> {
+   extend: { join_one: cc is c on cid = cc.id }
+   group_by: cc.name
+}`,
+            new Set(),
+         ),
+      ).toEqual({
+         "lake customers": ["id", "name"],
+         "lake orders": ["cid"],
+      });
+   });
+
+   it("covers a composite source's fields on each member that defines them", async () => {
+      const model = `##! experimental.composite_sources
+source: a is lake.table('orders') extend {
+   accept: amount, note
+   dimension: twice is amount * 2
+}
+source: b is lake.table('customers') extend {
+   accept: id, name
+   dimension: twice is id * 2
+}
+source: comp is compose(a, b)`;
+      // A composite's own field names itself; each member reads it as it
+      // defines it.
+      expect(await readsOf(model, new Set(["comp"]))).toEqual({
+         "lake customers": ["id", "name"],
+         "lake orders": ["amount", "note"],
+      });
+      expect(
+         await readsOf(
+            `${model}\nquery: q is comp -> { group_by: twice }`,
+            new Set(),
+         ),
+      ).toEqual({
+         "lake customers": [],
+         "lake orders": ["amount"],
+      });
+   });
+
    it("surfaces a joined source's fields through the surfaced one", async () => {
       expect(
          await readsOf(
