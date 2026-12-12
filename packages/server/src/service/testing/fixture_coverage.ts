@@ -17,8 +17,24 @@
  * joins read. A statement that reads a handle the set has no fixture for is
  * blanked from the fixture load (its lines kept, emptied), with every
  * statement that reads it, so the sources the set does cover still compile
- * and run. It over-approximates: a name mentioned in a statement counts as
- * read, so a statement is blanked more readily than a compile would need.
+ * and run.
+ *
+ * Its limits, each the price of reading text rather than the compiled model:
+ *  - A `conn.sql("…")` read on a swapped connection is not counted. Its SQL
+ *    names tables the reader cannot see, so its source counts as covered;
+ *    when the set lacks a table it reads, the file fails to compile on
+ *    fixtures and its tests are `test-not-run` (with the missing table
+ *    named), as before this module. Counting every such read as uncovered
+ *    would blank a `.sql()` source that runs on fixtures today.
+ *  - Any mention of an uncovered name counts as a read: a field, a view or
+ *    a join alias that shares a source's name blanks its statement too, so
+ *    `fixture-set-incomplete` can name a source that reads nothing missing.
+ *  - A statement starts only at column 0 (`source:`, `query:`, `run:`, …,
+ *    or a note line before one). An indented top-level statement is read as
+ *    part of the one above it.
+ * Reading handles from the compiled model (its tables per source) would
+ * end all three; the fixture binding through the contract-backed connection
+ * replaces this module.
  */
 
 /** A top-level statement of a model file, as the coverage read sees it. */

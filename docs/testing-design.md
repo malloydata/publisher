@@ -79,8 +79,9 @@ SPDX-License-Identifier: MIT
   for data tests are set in `publisher.json`. A `test-runs` request may supply givens of its own,
   since deployment configuration usually lives with the host, and they reach the tests that run as
   the caller only, never a system test. Consequences: a result never carries row values, and a
-  shared read (`test-results`, the package warnings, `get_context`) withholds a gated source's
-  counts from a reader who does not pass its gate; `test-runs`, its `givens` and MCP `run_tests`
+  shared read withholds a gated source's counts: `test-results` and another reader's view of a
+  run from every request without the bypass header, the package warnings from everyone, and
+  `get_context` from a caller whose `#(secure)` givens do not pass the source's lock; `test-runs`, its `givens` and MCP `run_tests`
   join the requests a gateway must restrict, like the bypass header and a query's givens
   ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway));
   MCP accepts no bypass, so `run_tests` over MCP runs a system test on an ungated source and a
@@ -805,9 +806,14 @@ warehouse. The checks below are proposed.
   `test-failed` with the build's refusal (D8): `SourceFailure.code` `tests_failed`, with
   `failedTests` naming each test with its counts. A run that rebuilds a source anyway
   (`forceRefresh`, or a table stored as of its build) carries the source's previous entry
-  forward, so the gate never sends a source live. A `warn` test on the output runs and reports,
+  forward, so the gate never sends a source live, and so does a host's orchestrated run, into the
+  manifest it hands the host. A run in which every source fails builds nothing and fails whole,
+  so the manifest bound before stands. A source with no previous entry at its address (its first
+  build, or a definition change that moved its address) has nothing to carry: it is refused, and
+  answers by its tier's rule for a table not built. A `warn` test on the output runs and reports,
   and never holds the build. A materialization request may set `skipTestGate` to build past the
-  gate for that run, which its metadata records (`testGateSkipped`); it is an operator's switch,
+  gate for that run, which its metadata records (`testGateSkipped`), as does each manifest entry
+  it built past the gate, which the package warns about while bound; it is an operator's switch,
   as the route is. The new table isn't bound to a model yet, so the gate runs SQL over the
   table's own columns. That covers the checks a table can answer on its own - `unique`,
   `not_null`, `accepted_values`, `range`, `rows` and `recency`. A check that reads another source
@@ -833,8 +839,9 @@ warehouse. The checks below are proposed.
   failure, 0 or 1); or `outcome`, a refusal an access test expects. A test that did not run says
   why in `reason`, lower_snake (`no_bypass`, `clock`, `fixture_set_incomplete`, or a refused
   query's access outcome such as `denied_lock`). A source gated by `#(authorize)` or
-  `#(access_filter)` shows its counts (`failures`, `actual`, the counts in the message) only to a
-  reader who passes its gate; anyone else reads the result with `withheld` set. A test on an
+  `#(access_filter)` shows its counts (`failures`, `actual`, the counts in the message) here only
+  to a request with the bypass header, so every other reader reads the result with `withheld`
+  set, even one whose givens would pass the gate: a GET carries no givens to judge. A test on an
   object outside the published set is not listed here, as discovery hides the object; it is
   `test-not-applicable` in the run's own detail (D7). Results are per package version, never mixed
   across packages or versions.
@@ -959,7 +966,7 @@ The rest land later:
 |---|---|---|---|
 | **T1 the route and the hermetic runner** | `test` un-reserved: attaches to source, named query, dimension and measure, keys checked per placement, sub-keys (`expect.*`, `range.*`, `recency.*`, `rows.*`, `givens.*`, `tolerance.*`) and the keys `cases`, `fixture_rows`, `skip`, `xfail`, `now`, `timezone`, `max_failures`, `description`, `name`, `audience` and `run_as` checked too; each `#(test)` line read as its own test; derived test names, a duplicate name `test-invalid` (D4); composite `unique=[…]` and `relationships.fields`/`relationships.to` on a source; a `#(test)` note above `primary_key:` `test-invalid`; a `#(secure)` given on a `run_as="system"` test `test-invalid` (D6); the fixture connection and sets, all or nothing per tested source (a partial set is a test-setup error naming the missing fixtures); unit, field, source, `use=` and access tests **on fixtures**; the skip rule (`*.test.malloy` and `tests/`); check mode's `--check-tests`; the check format's JSON document; a fixture run runs an extract target's query live; `cases=` as a list of tag objects, each with an `id`, run and reported in the order written (a repeated `id` is `test-invalid`; the `test-unparseable` message for a `cases=` note says list elements need commas); `expect.refused` and `expect.error` (run-time only); `now=` and `timezone=`, and a test that reads the clock without `now=` reported as `test-not-run` naming `now=` (Malloy's `now` found in the compiled SQL, a `.sql()` source's current-time call best effort); `tolerance.*`; `skip=` and strict `xfail=`; `fixture_rows=` | the hosted service's scan of its deployed packages; open questions 4 and 7; the check format's JSON document | **yes**: a deployed `#(test)` note that is misplaced, does not parse, has an unknown key or covers two or more fields stops loading; so does a near miss such as `#(tests)`, if open question 10 is accepted. Scan first |
 | **T1b runner practices** | random order with a printed seed and per-test isolated state, no retries; key-aligned row diffs; `--format junit`; golden-file review (`--update` writing `.new` files, `review`, `--update` refused in CI, orphans failing, inline rewrite of `expect.rows`); `fixture-set.json` table defaults, each set loaded once per run | T1's fixture connection and runner only: not the route's load checks, so not the hosted scan | nothing: runner behaviour, no load check |
-| **T2 data runs and surfacing** | `on="data"` through the serve path, run as `run_as=` says, with default givens from `publisher.json` and the request (D6); the run identity; `test-runs`, its run-all form, and MCP `run_tests`; the results read, `test-results`, per package version, with `affects` reserved; `test-failed` and `test-not-run` as package warnings, and on `get_context` for reader-facing results only (D5); `test-not-applicable` in the run's detail and the results read, never a warning (D7); per-test overrides in `publisher.json` (D4); tests in the access record; the results channel for hosted deployments | T1; open questions 6 and 8 | nothing: new warning codes only |
+| **T2 data runs and surfacing** | `on="data"` through the serve path, run as `run_as=` says, with default givens from `publisher.json`, and the request's givens for caller tests only (D6); the run identity; `test-runs`, its run-all form, and MCP `run_tests`; the results read, `test-results`, per package version, with `affects` reserved; `test-failed` and `test-not-run` as package warnings, and on `get_context` for reader-facing results only (D5); `test-not-applicable` in the run's detail, never in the results read or a warning (D7); per-test overrides in `publisher.json` (D4); tests in the access record; the results channel for hosted deployments | T1; open questions 6 and 8 | nothing: new warning codes only |
 | **T2b the build gate** | an `error`-severity data test on an extract's or a stored table's output runs after the build and before the bind; a failure keeps the previous generation serving and reports `test-failed` with the build's refusal (D8) | T2; the extract and stored-table build path (on main) | nothing: a build that fails its tests is refused as a build is today, and the serving table stays |
 | **T3 declared shapes** | declared shapes for sources, each source's implementation injected on its own: a `conn.table()` handle by a fixture binding, resolved first and compiled through the contract-backed connection ([inputs §8](inputs.md#8-how-publisher-builds-it)), and only a literal `conn.virtual('h')::T` handle through the virtual form; the resolver, with all four steps of [inputs](inputs.md#the-resolution-order) (test fixture, the package's own provider, environment binding, identity default); every binding (fixture table, warehouse relation, ingested or dbt table) checked by the load worker's contract check ([inputs §4](inputs.md#4-the-binding-check)), with its `load-*` codes; fixtures checked against shapes (`fixture-*`); the offline compile check | for literal `virtual()` handles only, the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing |
 | **T4 contracts and coverage** | `#(contract)` downstream contracts, breaking-change classes, docs and test coverage; logic coverage (`pick` and `case` arms, filter predicates); mutation testing; doc tests from `#(doc)` examples | T3 for contracts; T1 alone for logic coverage, mutation testing and doc tests | `contract` un-reserved: the same scan as T1 |

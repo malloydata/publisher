@@ -222,9 +222,18 @@ not run: a set covers a tested source whole. Add tests/fixtures/small_shop/shop.
 resolved before compile through the contract-backed connection ([inputs
 §3](inputs.md), [testing design §3.2](testing-design.md#32-fixtures-the-hermetic-mechanism)).
 That connection does not re-path a handle yet, so a fixture run swaps whole
-connections, and reads each source's handles from its text. The text read
-counts a name a source mentions as one it reads, so it may leave out more
-than a compile would. The observable rule, above, is the decided one.
+connections, and reads each source's handles from its text. The observable
+rule, above, is the decided one. The text read has three limits:
+
+- A `conn.sql("…")` read on a swapped connection is not counted, so its
+  source counts as covered. When the set lacks a table its SQL reads, the
+  file does not compile on fixtures, and its tests are `test-not-run`,
+  naming the missing table.
+- Any mention of an uncovered name counts as a read, so a field, view or
+  join alias that shares a source's name leaves its statement out too, and
+  `fixture-set-incomplete` can name a source that reads nothing missing.
+- A statement starts only at column 0. An indented top-level statement is
+  read as part of the one above it.
 
 `fixture-set.json` holds the set's frozen clock and per-table column defaults:
 
@@ -560,14 +569,27 @@ question too.
 
 A run that rebuilds a source anyway (`forceRefresh`, or a table stored as of
 its build) keeps the source's previous entry when the gate refuses it, so the
-previous table serves, never a live answer. A refused source's failure
-carries `failedTests`, each test's name and counts.
+previous table serves, never a live answer. A host's orchestrated run does
+the same: the manifest it hands the host carries the previous entry, from
+the package's most recent run at that address. A run in which every source
+fails builds nothing and fails whole, so whatever was bound before stays
+bound. A source with no previous entry at its address, on its first build or
+after a definition change moved its address, has nothing to carry: it is
+refused, and answers by its tier's rule for a table not built (live for a
+stored table, `EXTRACT_AWAITING_BUILD` for an extract). A refused source's
+failure carries `failedTests`, each test's name and counts.
 
 **Building past the gate.** A materialization request with
 `"skipTestGate": true` builds that run with no gate, the way past a blocking
 test without a new package version. It is an operator's switch, as the
 materialization route is. The run records it (`metadata.testGateSkipped`)
-and the server logs a warning naming the package and version.
+and the server logs a warning naming the package and version. Each table it
+built for a source with gated tests is marked `testGateSkipped` on its
+manifest entry, and the package warns `test-gate-skipped` on that source
+while the entry is bound, so a reader can tell it serves untested. An
+unchanged entry a later run carries keeps the mark, until a build with the
+gate replaces the table. An extract's entry carries the mark, and is not
+warned about yet.
 
 A stored table built from a query holds the query's output columns, which no
 field declares. Test them on the source: `#(test) not_null=["id", "amt"]`
@@ -650,6 +672,7 @@ The check format's `--check-format json|junit` would replace
 | `test-golden-orphan`, `test-golden-pending` | a golden no test names; an unreviewed `.new` under CI |
 | `test-override-unmatched` | a `publisher.json` override that names no test |
 | `fixture-*` | a fixture file or `fixture-set.json` that cannot be read |
+| `test-gate-skipped` | a package warning: a source serves a table a run built with `skipTestGate` |
 | `tests_failed` | a build the gate refused: the source's `SourceFailure.code` on the materialization run, with `failedTests`. snake_case, like every `SourceFailure.code` before it |
 
 A misspelled route (`#(tests)`) fails the load: a test that silently checks

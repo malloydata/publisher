@@ -69,6 +69,10 @@ stands in front of Publisher and does all of the following:
      the stats route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
+   - `skipTestGate` on a materialization create, which builds the run without the build gate,
+     so a table whose data tests fail can serve. It rides the materialization routes below,
+     which the gateway restricts to operators; the run records it and its tables' entries
+     carry `testGateSkipped`;
    - the test-run routes (`POST …/packages/{packageName}/test-runs`) and the MCP `run_tests`
      tool, with their `givens`. A run's `givens` reach the tests that run as the caller, as a
      query's givens do, so the gateway sets or strips the secure ones the same way; a run with the
