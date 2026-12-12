@@ -1,7 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs/promises";
+import * as os from "os";
+import * as path from "path";
 import type { ManifestEntry } from "../domain/types";
 import {
    ManifestCommitter,
@@ -131,5 +134,64 @@ describe("a reference's ledger over this worker's own entry", () => {
          "this-run",
       );
       expect(carried.up.builtAt).toBe(local.builtAt);
+   });
+});
+
+describe("a bound manifest's repeated merge key on an entry a run carries", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), "bound-carry-"));
+   });
+   afterEach(async () => {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+   });
+
+   /** `carried` after seeding from a bound manifest holding `up`. */
+   async function seeded(
+      carried: Record<string, ManifestEntry>,
+      building: string[] = [],
+   ): Promise<Record<string, ManifestEntry>> {
+      const file = path.join(dir, "manifest.json");
+      await fs.writeFile(
+         file,
+         JSON.stringify({
+            entries: {
+               up: {
+                  sourceEntityId: "up",
+                  physicalTableName: "up_t",
+                  connectionName: "warehouse",
+                  builtAt: "2026-11-19T00:00:00.000Z",
+                  mergeKeyNotUnique: { mergeKeys: ["id"] },
+               },
+            },
+         }),
+         "utf8",
+      );
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         { getPackageMetadata: () => ({ manifestLocation: file }) },
+         building.map((sourceEntityId) => ({ sourceEntityId }) as never),
+      );
+      return carried;
+   }
+
+   it("keeps it on a source the run does not build, so every replica still warns", async () => {
+      const carried = await seeded({}, ["other"]);
+      expect(carried.up?.mergeKeyNotUnique).toEqual({ mergeKeys: ["id"] });
+   });
+
+   it("drops it when the host's reference names another build of the table", async () => {
+      const carried = await seeded(
+         referenceManifestToEntries([
+            {
+               sourceEntityId: "up",
+               physicalTableName: "up_t",
+               connectionName: "warehouse",
+               builtAt: "2026-11-20T00:00:00.000Z",
+            },
+         ]),
+      );
+      expect(carried.up?.builtAt).toBe("2026-11-20T00:00:00.000Z");
+      expect(carried.up?.mergeKeyNotUnique).toBeUndefined();
    });
 });

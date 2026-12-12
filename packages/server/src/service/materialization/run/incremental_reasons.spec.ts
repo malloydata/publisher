@@ -537,7 +537,12 @@ describe("incremental refresh fallback reasons", () => {
          strategy: "merge",
       } as unknown as typeof LINEAGE;
       const prior = new Map([["sid", { mergeKeys: ["id"] }]]);
-      const ctx = { ...context(), priorMergeKeysNotUnique: prior };
+      // Its refresh starts from the build the bound entry describes.
+      const ctx = {
+         ...context(),
+         priorMergeKeysNotUnique: prior,
+         boundIsPriorBuild: new Set(["sid"]),
+      };
       // A skip checks nothing: the bound finding stands.
       const skipped = await applyIncrementalStep({
          context: ctx,
@@ -557,6 +562,14 @@ describe("incremental refresh fallback reasons", () => {
       });
       // A source with no merge key carries none, whatever is bound.
       expect(mergeKeyNotUniqueFields(ctx, LINEAGE)).toEqual({});
+      // Nor does a refresh from another build (a newer one a caller's
+      // ledger names, whose check may have passed).
+      expect(
+         mergeKeyNotUniqueFields(
+            { ...ctx, boundIsPriorBuild: new Set<string>() },
+            merge,
+         ),
+      ).toEqual({});
 
       // A delta that commits passes the check, which clears it.
       await applyIncrementalStep({

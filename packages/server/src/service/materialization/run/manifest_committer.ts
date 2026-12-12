@@ -523,6 +523,11 @@ export class ManifestCommitter {
                ...(e.ledger ? { ledger: e.ledger } : {}),
                // How old its rows are, for an extract built over it.
                ...(e.dataAsOf ? { dataAsOf: e.dataAsOf } : {}),
+               // A repeated merge_key= its build found, so a run that does
+               // not build it does not drop the warning every replica shows.
+               ...(e.mergeKeyNotUnique
+                  ? { mergeKeyNotUnique: e.mergeKeyNotUnique }
+                  : {}),
             };
          }
       }
@@ -718,7 +723,8 @@ export function referenceManifestToEntries(
 
 /**
  * `base` without the facts that name one build of the table when `ref` names
- * another: its `ledger` when `ref` carries another `builtAt`, and its
+ * another: its `ledger` and `mergeKeyNotUnique` when `ref` carries another
+ * `builtAt`, and its
  * `builtAt` when `ref` carries a ledger entry another run advanced. The
  * merged entry would otherwise carry one build's boundary beside another's
  * `builtAt`, and an extension over it would read that boundary as the build
@@ -729,8 +735,10 @@ function withoutForeignBuild(
    ref: ManifestEntry,
 ): ManifestEntry {
    const out = { ...base };
-   if (out.ledger && ref.builtAt !== undefined && ref.builtAt !== out.builtAt) {
+   if (ref.builtAt !== undefined && ref.builtAt !== out.builtAt) {
       delete out.ledger;
+      // A finding of the bound build, not of the one `ref` names.
+      delete out.mergeKeyNotUnique;
    }
    if (
       out.builtAt !== undefined &&

@@ -188,8 +188,17 @@ export interface IncrementalRunContext {
     * that does not check the key again carries it onto its entry, so the
     * warning, built from the bound manifest on every replica, stays until a
     * check passes. Read from the BOUND manifest, as {@link priorLateRows} is.
+    * Carried only for a source in {@link boundIsPriorBuild}.
     */
    priorMergeKeysNotUnique?: ReadonlyMap<string, MergeKeyNotUnique>;
+   /**
+    * The sources whose refresh starts from the build the bound manifest
+    * names (its entry's `ledger.advancedBy` is the recorded boundary's), by
+    * content address, filled as each is planned. A caller's ledger can name
+    * a newer build than the one this worker binds, whose check may have
+    * passed, so a bound finding is carried only for these.
+    */
+   boundIsPriorBuild?: Set<string>;
    /**
     * Each incremental source's step in this run, by content address, filled
     * as it is planned: what an extension over it reads to follow it
@@ -673,6 +682,9 @@ function noteStep(
    const boundIsPrior =
       priorAdvancedBy !== undefined &&
       bound?.ledger?.advancedBy === priorAdvancedBy;
+   if (boundIsPrior) {
+      (context.boundIsPriorBuild ??= new Set()).add(lineage.sourceEntityId);
+   }
    // The caller's echoed entry carries its history; the local store keeps
    // none, so a standalone run reads it off the bound entry.
    const priorChain = recorded
@@ -907,8 +919,9 @@ function noteMergeKeyChecked(
  * newest check of the source's `merge_key=` found a key repeated in its
  * rows (its delta rolled back, or its rebuilt table holding a key twice),
  * the finding the `incremental-merge-key-not-unique` warning names. A run
- * that did not check the key (a skip) carries the bound entry's forward, so
- * the warning stays until a check passes; one whose check could not run
+ * that did not check the key (a skip) carries the bound entry's forward when
+ * it refreshed from the build that entry describes, so the warning stays
+ * until a check passes; one whose check could not run
  * reports none, as the warning it raises instead says.
  */
 export function mergeKeyNotUniqueFields(
@@ -921,6 +934,9 @@ export function mergeKeyNotUniqueFields(
       return { mergeKeyNotUnique: { mergeKeys: [...lineage.mergeKeys] } };
    }
    if (context.checkedMergeKeys?.has(id)) return {};
+   // Only over the build the bound finding is of: a refresh from another
+   // (a newer one a caller's ledger names) does not inherit it.
+   if (!context.boundIsPriorBuild?.has(id)) return {};
    const carried = context.priorMergeKeysNotUnique?.get(id);
    return carried ? { mergeKeyNotUnique: carried } : {};
 }
