@@ -73,6 +73,17 @@ export function registerVersionRoutes(
          ),
       ),
    );
+   app.put(
+      `${pkg}/versions/:version/inputs`,
+      route((req) =>
+         controller.putInputs(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.version,
+            req.body,
+         ),
+      ),
+   );
    app.post(
       `${pkg}/versions/:version/checks`,
       route((req) =>

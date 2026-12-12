@@ -1,0 +1,352 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// A host's push of a version's binding record (docs/inputs.md, §3, I13):
+// refuse and heal as flags with no reload, a generation that refuses a stale
+// push, and a compile started under a superseded generation that never
+// becomes active.
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import { BadRequestError, InputsGenerationStaleError } from "../../errors";
+import { VersionController } from "../../controller/version.controller";
+import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import type {
+   ResourceRepository,
+   VersionContractStore,
+} from "../../storage/DatabaseInterface";
+import {
+   disposeTempStorage,
+   openTempStorage,
+} from "../../test_helpers/temp_storage";
+import { writePackageFiles } from "../../test_helpers/temp_package";
+import { Environment } from "../environment";
+import { parsePackageName, VersionRef } from "../identity";
+import { Package } from "../package";
+import { parseBindingRecord } from "./binding_record";
+import type { LoadFinding } from "./binding_check";
+
+const ENV_ID = "env-1";
+const ENV_NAME = "testEnv";
+const PKG = "sales";
+
+let root: string;
+let envPath: string;
+let db: DuckDBConnection;
+let repo: ResourceRepository;
+let store: VersionContractStore;
+const opened: Environment[] = [];
+
+/** A package over a CSV in its own folder. */
+function csvSource(version: string): string {
+   const dir = path.join(root, "sources", `csv-${version}`);
+   writePackageFiles(
+      dir,
+      {
+         "data/t.csv": "id,label,extra\n1,a,x\n",
+         "model.malloy": "source: t is duckdb.table('data/t.csv')\n",
+      },
+      { manifest: { name: PKG, version } },
+   );
+   return dir;
+}
+
+async function newEnvironment(): Promise<Environment> {
+   const env = await Environment.create(ENV_NAME, envPath, []);
+   env.bindVersions(repo, ENV_ID, {
+      downloaderFor: (_packageName, location) => async (stagingPath) => {
+         await fs.promises.cp(location, stagingPath, { recursive: true });
+      },
+      contracts: store,
+   });
+   opened.push(env);
+   return env;
+}
+
+async function publish(env: Environment, location: string): Promise<Package> {
+   return (
+      await env.getVersionService()!.publish(
+         PKG,
+         async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+         },
+         { sourceLocation: location, promotion: "on-publish" },
+      )
+   ).loaded;
+}
+
+async function version(env: Environment, versionId: string): Promise<Package> {
+   return env.getPackage(parsePackageName(PKG), false, {
+      versionId: VersionRef.parse(versionId),
+   });
+}
+
+/** A published, loaded version 1.0.0 and the handle its source reads. */
+async function served(): Promise<{
+   env: Environment;
+   loaded: Package;
+   connectionName: string;
+   handle: string;
+}> {
+   await publish(await newEnvironment(), csvSource("1.0.0"));
+   // A restart: the version loads from its row, against its stored contract.
+   const env = await newEnvironment();
+   const loaded = await version(env, "1.0.0");
+   const row = loaded.inputsAnswer().inputs![0];
+   expect(row.verdict).toBe("bound");
+   return {
+      env,
+      loaded,
+      connectionName: row.connectionName,
+      handle: row.handle,
+   };
+}
+
+function finding(): LoadFinding {
+   return {
+      id: "0123456789abcdef",
+      scope: "source",
+      cause: "origin",
+      code: "load-table-missing",
+      severity: "error",
+      message: "The input of source t does not exist.",
+      why: "Found by another replica.",
+      phase: "load",
+      detectedAt: "2026-12-12T00:00:00.000Z",
+   };
+}
+
+function record(
+   generation: number,
+   connectionName: string,
+   handle: string,
+   verdict: "bound" | "refused",
+   extra: Record<string, unknown> = {},
+) {
+   return parseBindingRecord({
+      generation,
+      handles: [
+         {
+            connectionName,
+            handle,
+            verdict,
+            reason: verdict === "refused" ? "refused" : "healed",
+            ...(verdict === "refused" ? { findings: [finding()] } : {}),
+            ...extra,
+         },
+      ],
+   });
+}
+
+/** The controller over `env`, as the routes call it. */
+function controllerFor(env: Environment): VersionController {
+   return new VersionController({
+      publisherConfigIsFrozen: false,
+      getEnvironment: async () => env,
+   } as never);
+}
+
+beforeEach(async () => {
+   ({ root, envPath, db, repo } = await openTempStorage("binding-record-", {
+      id: ENV_ID,
+      name: ENV_NAME,
+   }));
+   store = repo as VersionContractStore;
+});
+
+afterEach(async () => {
+   for (const env of opened.splice(0)) await env.closeAllConnections();
+   await disposeTempStorage({ db, root });
+});
+
+describe("a binding record's body", () => {
+   it("refuses a generation that is not a non-negative integer, a refusal with no findings, and a reason only a provider sets", () => {
+      const handle = {
+         connectionName: "duckdb",
+         handle: "t",
+         verdict: "bound",
+         reason: "runtime-default",
+      };
+      for (const body of [
+         { handles: [handle] },
+         { generation: -1, handles: [handle] },
+         { generation: 1.5, handles: [handle] },
+         { generation: 1, handles: [{ ...handle, verdict: "refused" }] },
+         {
+            generation: 1,
+            handles: [{ ...handle, verdict: "refused", reason: "refused" }],
+         },
+         { generation: 1, handles: [{ ...handle, reason: "environment" }] },
+         { generation: 1, handles: [handle, handle] },
+         { generation: 1, handles: [handle], extra: true },
+      ]) {
+         expect(() => parseBindingRecord(body)).toThrow(BadRequestError);
+      }
+      expect(parseBindingRecord({ generation: 0, handles: [handle] })).toEqual({
+         generation: 0,
+         handles: [handle as never],
+      });
+   });
+});
+
+describe("a host's push of a version's binding record", () => {
+   it("refuses and heals a handle as a flag, with no reload", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const creates = spyOn(Package, "create");
+      try {
+         const controller = controllerFor(env);
+         const refused = await controller.putInputs(
+            ENV_NAME,
+            PKG,
+            "1.0.0",
+            record(1, connectionName, handle, "refused"),
+         );
+         expect(refused.appliedGeneration).toBe(1);
+         expect(refused.inputs[0]).toMatchObject({
+            verdict: "refused",
+            reason: "refused",
+         });
+         expect(refused.inputs[0].findings?.map((f) => f.id)).toEqual([
+            finding().id,
+         ]);
+         // The copy served is the one loaded before: nothing compiled.
+         expect(await version(env, "1.0.0")).toBe(loaded);
+         expect(loaded.refusedInputCount()).toBe(1);
+         expect(env.degradedForStatus()).toEqual([
+            expect.objectContaining({
+               versionId: "1.0.0",
+               refused: [
+                  expect.objectContaining({
+                     source: "t",
+                     findingId: finding().id,
+                  }),
+               ],
+               appliedGeneration: 1,
+            }),
+         ]);
+         // A heal serves the source again.
+         const healed = await controller.putInputs(
+            ENV_NAME,
+            PKG,
+            "1.0.0",
+            record(2, connectionName, handle, "bound"),
+         );
+         expect(healed.inputs[0]).toMatchObject({
+            verdict: "bound",
+            reason: "healed",
+         });
+         expect(loaded.refusedInputCount()).toBe(0);
+         expect(env.degradedForStatus()).toEqual([]);
+         expect(creates).toHaveBeenCalledTimes(0);
+         // The applied generation, on GET …/inputs and the status entry.
+         expect(
+            (await controller.getInputs(ENV_NAME, PKG, "1.0.0"))
+               .appliedGeneration,
+         ).toBe(2);
+         const entry = env
+            .describeForStatus()
+            .packages?.find((p) => p.versionId === "1.0.0");
+         expect(entry).toMatchObject({ appliedGeneration: 2 });
+      } finally {
+         creates.mockRestore();
+      }
+   });
+
+   it("answers 409 to a push no newer than the applied generation, and applies nothing", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const controller = controllerFor(env);
+      await controller.putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(5, connectionName, handle, "bound"),
+      );
+      for (const generation of [5, 4]) {
+         const error = await controller
+            .putInputs(
+               ENV_NAME,
+               PKG,
+               "1.0.0",
+               record(generation, connectionName, handle, "refused"),
+            )
+            .catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(InputsGenerationStaleError);
+         expect((error as InputsGenerationStaleError).appliedGeneration).toBe(
+            5,
+         );
+      }
+      expect(loaded.refusedInputCount()).toBe(0);
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(5);
+   });
+
+   it("refuses a handle the version does not read, and a binding-target change, applying nothing", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const controller = controllerFor(env);
+      await expect(
+         controller.putInputs(
+            ENV_NAME,
+            PKG,
+            "1.0.0",
+            record(1, connectionName, "no_such_table", "refused"),
+         ),
+      ).rejects.toThrow(/reads no handle no_such_table/);
+      await expect(
+         controller.putInputs(
+            ENV_NAME,
+            PKG,
+            "1.0.0",
+            record(1, connectionName, handle, "bound", {
+               target: "data/other.csv",
+            }),
+         ),
+      ).rejects.toThrow(/not available in this release/);
+      // The handle's own path is its current target: accepted.
+      await controller.putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "refused", { target: handle }),
+      );
+      expect(loaded.refusedInputCount()).toBe(1);
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(1);
+   });
+
+   it("never makes active a compile started under a generation a newer push superseded", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const versions = env.getVersionService()!;
+      versions.cache.evict(PKG, "1.0.0");
+      const original = Package.create.bind(Package);
+      const made: Package[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const creates = spyOn(Package, "create").mockImplementation(
+         async (...args: Parameters<typeof Package.create>) => {
+            const pkg = await original(...args);
+            made.push(pkg);
+            // The first compile waits while a push lands.
+            if (made.length === 1) await gate;
+            return pkg;
+         },
+      );
+      try {
+         const loading = version(env, "1.0.0");
+         while (made.length === 0) await new Promise((r) => setTimeout(r, 5));
+         // No copy is served while it compiles: the push is kept for the
+         // load, and its generation applied.
+         await env.pushBindingRecord(
+            PKG,
+            "1.0.0",
+            record(1, connectionName, handle, "refused"),
+            loaded,
+         );
+         release();
+         const now = await loading;
+         expect(creates).toHaveBeenCalledTimes(2);
+         expect(now).toBe(made[1]);
+         expect(now).not.toBe(made[0]);
+         expect(versions.cache.peek(PKG, "1.0.0")).toBe(made[1]);
+      } finally {
+         creates.mockRestore();
+      }
+   });
+});

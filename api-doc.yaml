@@ -2482,7 +2482,11 @@ paths:
         it resolved to, why, its contract's origin, its verdict (`bound`, or `refused` when its
         binding check fails, which refuses the sources that read it with 409 `SOURCE_REFUSED`),
         and the binding check's findings. Empty for a version with no contract yet. Loads the
-        version when it is not loaded.
+        version when it is not loaded. `appliedGeneration` is the generation of the binding
+        record this server has applied to the version (`PUT …/inputs`), or null when none has
+        been applied since it started: a refusal or heal this server reached itself, on a load
+        or a re-check, is reported beside it, so the host can record it before it converges
+        other replicas.
       parameters:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
@@ -2493,17 +2497,77 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [inputs]
-                properties:
-                  inputs:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/PackageInput"
+                $ref: "#/components/schemas/VersionInputs"
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    put:
+      tags:
+        - versions
+      operationId: put-package-version-inputs
+      summary: Apply a host's binding record to a published version
+      description: |
+        A host's push of the version's binding record (docs/inputs.md, §3, "The binding record";
+        I13). The body is `{generation, handles}`: `generation` is the host's, a monotonic
+        integer per version; each handle names a `{connectionName, handle}` the version reads
+        (as `GET …/inputs` lists it) with its `verdict`. Refused, and bound again (`healed`), is
+        a flag on the copy this server serves, set with no reload and no recompile: a refused
+        handle's sources answer 409 `SOURCE_REFUSED`, with the first of the `findings` the push
+        carries, and a healed one's answer again. Handles the push does not name keep their
+        verdict. Under observe mode (`refuseOnDrift=false`) the generation is applied and
+        nothing is refused.
+
+        A push whose `generation` is not newer than the one applied answers 409
+        `INPUTS_GENERATION_STALE` with `appliedGeneration`, and applies nothing. A handle the
+        version does not read is refused with 400, and so is a binding-target change: a
+        `target` other than the relation the handle resolves to now (in this release a
+        `table()` handle's own path; an `.sql()` read has none) is not available in this
+        release, and nor is a `reason` other than `runtime-default`, `healed` or `refused`.
+
+        A later load or re-check of the version reads each input fresh: it decides a handle it
+        can read, and reports that refusal or heal on `GET …/inputs` beside `appliedGeneration`;
+        a handle it cannot fully read keeps the verdict the record set. A load that started
+        before a newer record was applied compiles again rather than serving under the older one.
+
+        Publisher authenticates no one and cannot tell a host's call from a client's: this is a
+        governance write, so the gateway admits it on the host's path only, never from a client
+        (docs/inputs.md, §3, "Who may rebind"). Refused with 403 under `frozenConfig`. Loads the
+        version when it is not loaded.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BindingRecord"
+      responses:
+        "200":
+          description: The version's inputs after the push, with the generation now applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionInputs"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: >-
+            `INPUTS_GENERATION_STALE`: the push's `generation` is not newer than
+            the applied one, which the body's `appliedGeneration` gives. Nothing
+            was applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}/checks:
@@ -2537,17 +2601,13 @@ paths:
                   enum: [refused, gates]
       responses:
         "200":
-          description: The version's inputs after the check.
+          description: >-
+            The version's inputs after the check, with the generation of the
+            binding record applied (see `GET …/inputs`).
           content:
             application/json:
               schema:
-                type: object
-                required: [inputs]
-                properties:
-                  inputs:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/PackageInput"
+                $ref: "#/components/schemas/VersionInputs"
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
@@ -5670,6 +5730,13 @@ components:
               refusedInputs:
                 type: integer
                 description: The version's inputs bound to the refusal provider.
+              appliedGeneration:
+                type: integer
+                description: >-
+                  The generation of the binding record the version has applied
+                  (`PUT …/versions/{versionId}/inputs`); absent when none has
+                  been applied since the server started. The version's entry
+                  under `environments` carries it too.
         inputFindings:
           type: array
           description: >-
@@ -6448,6 +6515,78 @@ components:
             connection, handle, kind, origin, columns (Malloy type, number kind,
             native type) and the serialized schema Malloy compiled against when
             it was captured. Opaque to a host, which stores it as returned.
+    VersionInputs:
+      type: object
+      description: >-
+        A published version's inputs (docs/inputs.md, §7), with the generation
+        of the binding record this server has applied to it.
+      required: [inputs, appliedGeneration]
+      properties:
+        inputs:
+          type: array
+          items:
+            $ref: "#/components/schemas/PackageInput"
+        appliedGeneration:
+          type: ["integer", "null"]
+          description: >-
+            The generation of the binding record applied (`PUT …/inputs`), or
+            null when none has been applied since the server started. A refusal
+            or heal this server reached itself is reported in `inputs` beside
+            it.
+    BindingRecord:
+      type: object
+      description: >-
+        A version's binding record, as its host keeps it (docs/inputs.md, §3,
+        "The binding record"): the host's `generation` and a verdict per handle.
+      required: [generation, handles]
+      additionalProperties: false
+      properties:
+        generation:
+          type: integer
+          minimum: 0
+          description: >-
+            The host's, a monotonic integer per version. A record no newer than
+            the one applied is stale.
+        handles:
+          type: array
+          items:
+            type: object
+            required: [connectionName, handle, verdict, reason]
+            properties:
+              connectionName:
+                type: string
+                minLength: 1
+              handle:
+                type: string
+                minLength: 1
+                description: The handle as `GET …/inputs` lists it.
+              verdict:
+                type: string
+                enum: [bound, refused]
+              reason:
+                type: string
+                enum: [fixture, provider, environment, runtime-default, refused, healed]
+                description: >-
+                  `refused` with `verdict: refused`. With `bound`, only
+                  `runtime-default` or `healed` in this release: the runtime
+                  binds every handle.
+              target:
+                type: string
+                minLength: 1
+                description: >-
+                  The relation the handle is bound to. In this release only the
+                  one it resolves to now (a `table()` handle's own path); any
+                  other is refused with 400, since a binding-target change is
+                  not available yet.
+              findings:
+                type: array
+                description: >-
+                  With `verdict: refused`, required and not empty: the error
+                  findings that refused it, as `GET …/inputs` answers them. The
+                  first is what a refused query's `finding` carries. Absent or
+                  empty with `bound`.
+                items:
+                  $ref: "#/components/schemas/LoadFinding"
     LoadFinding:
       type: object
       description: >-
@@ -7186,6 +7325,14 @@ components:
             `boundManifestUri` is. What confirms a bind: `bound` and this equal
             to the sha256 of the bytes the host wrote. See
             `PackageServingState.boundManifestDigest`.
+        appliedGeneration:
+          type: integer
+          description: >-
+            Set only on a version's entry: the generation of the binding record
+            this server has applied to the version (docs/inputs.md, §3; `PUT
+            …/versions/{versionId}/inputs`). A host routes to a replica once it
+            reports the generation the host sent. Absent when none has been
+            applied since the server started.
         extracts:
           type: array
           description: >-
@@ -12491,6 +12638,12 @@ components:
             load, in the caller's form. Absent otherwise.
           items:
             $ref: "#/components/schemas/LoadFinding"
+        appliedGeneration:
+          type: integer
+          description: >-
+            With `reason: INPUTS_GENERATION_STALE` (a 409): the generation of
+            the binding record the version has applied, which the refused push
+            was not newer than. Absent otherwise.
         finding:
           $ref: "#/components/schemas/LoadFinding"
           description: >-
@@ -12900,7 +13053,7 @@ components:
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            SOURCE_REFUSED, INPUTS_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
+            SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,

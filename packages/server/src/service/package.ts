@@ -2481,16 +2481,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                     verdict: verdict.verdict,
                  }
                : row;
-            return checked
-               ? {
-                    ...bound,
-                    findings: this.inputFindings.filter(
-                       (f) =>
-                          f.detail?.virtualName === row.handle &&
-                          f.detail?.connection === row.connectionName,
-                    ),
-                 }
-               : bound;
+            if (!checked && !verdict) return bound;
+            const own = this.inputFindings.filter(
+               (f) =>
+                  f.detail?.virtualName === row.handle &&
+                  f.detail?.connection === row.connectionName,
+            );
+            // A refusal a host's binding record set carries its own findings.
+            const recorded = (verdict?.findings ?? []).filter(
+               (f) => !own.some((o) => o.id === f.id),
+            );
+            return { ...bound, findings: [...own, ...recorded] };
          }),
          // The load that captured it returns it in both forms, for a host
          // to keep (docs/inputs.md, §2).
@@ -2567,6 +2568,44 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             },
          );
       }
+   }
+
+   /**
+    * Apply the verdicts a host's binding record sets (docs/inputs.md, §3,
+    * I13): a flag per handle, with no reload and no recompile; handles it
+    * does not name keep theirs. Under observe nothing is refused, so nothing
+    * is applied. Returns whether anything was applied.
+    */
+   public applyRecordedVerdicts(
+      recorded: ReadonlyMap<string, InputVerdict>,
+      at: Date,
+   ): boolean {
+      const contract = this.inputs?.contract;
+      if (!contract || inputCheckMode() !== "enforce") return false;
+      // A new map: the copy this one replaced, and a re-check under way,
+      // hold the old one.
+      const next = new Map(
+         this.inputVerdicts ?? verdictsOf(contract, [], undefined, at),
+      );
+      for (const [key, verdict] of recorded) next.set(key, verdict);
+      this.inputVerdicts = next;
+      this.inputFindings = this.inputFindings.filter(
+         (f) => f.code !== "load-nothing-servable",
+      );
+      if (this.refusedInputCount() > 0 && this.servesNothing()) {
+         this.inputFindings.push(
+            finishFinding(
+               nothingServable(),
+               {
+                  environment: this.environmentName,
+                  package: this.packageName,
+                  versionId: this.getVersionId(),
+               },
+               at,
+            ),
+         );
+      }
+      return true;
    }
 
    /** Whether every source and named query of this copy's models is refused. */

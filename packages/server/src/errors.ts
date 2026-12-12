@@ -248,6 +248,9 @@ export type ErrorReason =
    // 424: a strict publish whose inputs fail their binding check (docs/
    // inputs.md, §4), with every finding.
    | "INPUTS_REFUSED"
+   // 409: a host's binding-record push no newer than the generation the
+   // version has applied (docs/inputs.md, §3, I13); nothing was applied.
+   | "INPUTS_GENERATION_STALE"
    // A build manifest a request named could not be fetched or bound, and
    // nothing of it was applied (ManifestBindFailedError). The status says
    // whose it is: 400 nothing is at the location, 422 what is there does not
@@ -712,6 +715,8 @@ export interface ErrorDetailFields {
    finding?: LoadFinding;
    /** With `INPUTS_REFUSED`: every finding of the strict load. */
    inputFindings?: LoadFinding[];
+   /** With `INPUTS_GENERATION_STALE`: the generation the version has applied. */
+   appliedGeneration?: number;
    /** A refused package's `#(extract)` declaration findings. */
    extractFindings?: ExtractDeclarationFinding[];
    /** Query text that does not compile: the compiler's located problems. */
@@ -877,6 +882,10 @@ export function errorDetailFields(
    if (finding !== undefined) fields.finding = finding;
    const inputFindings = row.inputFindings?.(e);
    if (inputFindings !== undefined) fields.inputFindings = inputFindings;
+   const appliedGeneration = row.appliedGeneration?.(e);
+   if (appliedGeneration !== undefined) {
+      fields.appliedGeneration = appliedGeneration;
+   }
    const extractFindings = row.extractFindings?.(e);
    if (extractFindings !== undefined) {
       fields.extractFindings = [...extractFindings];
@@ -2657,6 +2666,27 @@ export class InputsRefusedError extends Error {
    }
 }
 
+/**
+ * A host's binding-record push no newer than the generation the version has
+ * applied (docs/inputs.md, §3, I13): 409 `INPUTS_GENERATION_STALE`, with the
+ * applied generation. Nothing was applied.
+ */
+export class InputsGenerationStaleError extends Error {
+   get kind(): "inputs_generation_stale" {
+      return "inputs_generation_stale";
+   }
+
+   constructor(
+      readonly appliedGeneration: number,
+      readonly pushedGeneration: number,
+   ) {
+      super(
+         `The binding record's generation ${pushedGeneration} is not newer than the generation this version has applied, ${appliedGeneration}; nothing was applied. Send the record as it now stands, with a newer generation.`,
+      );
+      this.name = "InputsGenerationStaleError";
+   }
+}
+
 export class MaterializationConflictError extends Error {
    get kind(): "materialization_conflict" {
       return "materialization_conflict";
@@ -3413,6 +3443,7 @@ interface ErrorByKind {
    extract_unavailable: ExtractUnavailableError;
    source_refused: SourceRefusedError;
    inputs_refused: InputsRefusedError;
+   inputs_generation_stale: InputsGenerationStaleError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
    write_conflict: WriteConflictError;
    installed_from_location: InstalledFromLocationError;
@@ -3539,6 +3570,7 @@ const ERROR_CLASSES: {
    extract_unavailable: ExtractUnavailableError,
    source_refused: SourceRefusedError,
    inputs_refused: InputsRefusedError,
+   inputs_generation_stale: InputsGenerationStaleError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
    write_conflict: WriteConflictError,
    installed_from_location: InstalledFromLocationError,
@@ -3654,6 +3686,8 @@ export interface ErrorMapping<E> {
    inputFindings?: (error: E) => LoadFinding[] | undefined;
    /** The HTTP body's `finding`, beside `reason: SOURCE_REFUSED`. */
    finding?: (error: E) => LoadFinding | undefined;
+   /** The HTTP body's `appliedGeneration`, beside `reason: INPUTS_GENERATION_STALE`. */
+   appliedGeneration?: (error: E) => number | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -4314,6 +4348,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "The package text compiles; the tables it reads do not match what it needs. The findings say which.",
             "Fix those tables, or publish without strict to accept the version with those sources refused.",
+         ],
+      },
+   },
+   inputs_generation_stale: {
+      status: 409,
+      reason: "INPUTS_GENERATION_STALE",
+      appliedGeneration: (error) => error.appliedGeneration,
+      // Raised by a host's route, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation.",
          ],
       },
    },

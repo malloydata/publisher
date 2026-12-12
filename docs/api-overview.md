@@ -253,6 +253,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `EXTRACT_REFUSED`                 | 409                | The extract the query read was refused when the package loaded. |
 | `EXTRACT_EXPIRED`                 | 409                | The extract the query read is older than its `freshness.max=`. |
 | `INPUTS_REFUSED`                  | 424                | A strict publish whose inputs fail their binding check ([inputs](inputs.md#4-the-binding-check)); `inputFindings` lists every finding. |
+| `INPUTS_GENERATION_STALE`         | 409                | A host's binding-record push (`PUT …/versions/{v}/inputs`) no newer than the generation the version has applied ([inputs](inputs.md#the-binding-record)); `appliedGeneration` gives it, and nothing was applied. |
 | `SOURCE_REFUSED`                  | 409                | An input the queried source reads fails its binding check ([inputs](inputs.md#5-serving-and-refusal)); `finding` says which. The rest of the package serves. |
 | `EXTRACT_TARGET_REFUSED`          | 400                | A package-scoped read of a table the package declares an extract target. |
 | `EXTRACT_REFINEMENT_REFUSED`      | 400                | A refinement of an extract's target that its stored copy cannot answer. |

@@ -277,21 +277,50 @@ or refused.
   never reverts a refusal or heal newer than the record. With I16, a new replica's first compile
   resolves its environment-bound handles through the targets its placement carries, so it never
   compiles one against the runtime default while it waits for the push.
-- **Standalone,** with no host, Publisher keeps the record itself, per version.
+- **Standalone,** with no host, Publisher keeps the record itself, per version: it is recomputed
+  on each load, which checks anyway, and kept in no table ([§9](#9-decided-and-open), item 34).
+
+**The push, as built in 0.25.0** (I13): `PUT …/versions/{v}/inputs` with
+`{generation, handles: [{connectionName, handle, verdict, reason, target?, findings?}]}`.
+
+- **`generation`** is the host's, a monotonic integer per version. A push whose generation is not
+  newer than the one applied answers `409 INPUTS_GENERATION_STALE` with `appliedGeneration`, and
+  applies nothing.
+- **A verdict is a flag** on the copy served: `refused` (with `reason: refused` and the
+  `findings` that refused it, the first of which a refused query answers with) or `bound` again
+  (`reason: healed` or `runtime-default`). Nothing reloads or recompiles. A handle the push does
+  not name keeps its verdict; one the version does not read is a 400. Under observe mode the
+  generation is applied and nothing is refused.
+- **A binding-target change is not built yet.** A `target` other than the relation the handle
+  resolves to now (a `table()` handle's own path; an `.sql()` read has none), and a `reason` only
+  a provider, fixture or environment binding sets, answer 400. The re-path the recompile needs
+  ([below](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)) must first reach column
+  reads, the refusal walk and the binding check ([Appendix B](#appendix-b-where-bindings-and-contracts-must-reach)).
+- **A local refuse or heal is reported with the applied generation.** A later load or re-check
+  reads each input fresh: it decides each handle it can read, and a handle it cannot fully read
+  keeps the verdict the record set. `GET …/inputs` and `POST …/checks` answer `appliedGeneration`
+  beside the rows, and `/status` carries it on each version's entry and each `degraded` entry,
+  so the host records the replica's report and routes to a replica once it reports the generation
+  it sent ([§9](#9-decided-and-open), item 30).
+- **A compile started under a superseded generation never becomes active.** A load compares the
+  generation applied when it started with the one applied when it finishes, and compiles again
+  when a push landed in between.
+- **The applied generation is in memory,** per version, beside the verdicts a later load keeps:
+  it outlasts an eviction, and a restart starts over at none.
 
 ### Refusal is a flag; a rebind is treated like a republish
 
 - **Refused and back is a flag.** Binding a handle to the refusal provider, or back to the target
   the resolution order chose, changes no path. It is a flag a query reads when it is pinned to the
   version, set with no reload and no recompile. Behind a host, I13
-  ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) applies refuse and heal without a
-  reload; without it, a refusal costs a reload, which defeats the flag. Queries already pinned
-  finish as they started.
+  ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)), built in 0.25.0, applies refuse and
+  heal without a reload ([the push](#the-binding-record)). Queries already pinned finish as they
+  started.
 - **A rebind is treated like a republish.** A `table()` path is fixed at compile, so moving a handle
   to a different target (an environment binding, a provider, a fixture) recompiles that version
   against the new target, which is checked against the same contract. I13 applies the binding-target
   change without a reload; the target change then starts this recompile, which the host coordinates
-  as it coordinates a reload. The stored tables, rollups and extracts over that handle are
+  as it coordinates a reload. Not built in 0.25.0: the push refuses a target change with 400. The stored tables, rollups and extracts over that handle are
   invalidated and rebuilt, since their input changed and so did their build identity, and the values
   index for those sources is rebuilt. Until a rebuild lands, those sources follow
   [§5](#5-serving-and-refusal)'s rule for a source no stored table satisfies, and are never served
@@ -308,7 +337,10 @@ or refused.
   environment configuration already holds (I16,
   [Appendix D](#appendix-d-publisher-work-and-malloy-asks)). That relays an admin's write; it is
   not a new one. Publisher cannot tell a host's call from a client's, so the gateway is the sole
-  control: it admits the targets on the host's path alone. The client reload,
+  control: it admits the targets on the host's path alone. The same holds for the push,
+  `PUT …/versions/{v}/inputs` (I13): it refuses and heals a version's sources, so the gateway
+  admits it on the host's path only, never from a client
+  ([security posture](security-posture.md)). The client reload,
   `GET …/packages/{pkg}?reload=true`, is unchanged: it carries no targets.
 
 **Environment bindings are governance configuration.** A rebind changes which rows a source's gates
@@ -1006,7 +1038,7 @@ sized yet.
 | I10 | **Builds over a joined `#(materialize)` side.** A chained build re-roots only its parent (`buildsOver`). A `#(materialize)` source it joins, rather than extends, is read from that source's origin, so its build recomputes the joined side from raw data. (A joined `#@ persist` source is already read as its persisted table, and a rollup over a `#(materialize)` base already compiles over the base's re-rooted copy.) Re-root a joined `#(materialize)` side on its table too, and treat a plan with one as needing a build copy. A join stored with `inline=` on another connection is already refused at plan, because the check compares the join's connection with the source's (`inlineRefusal`, `plan/materialize_plan.ts`: "reads another connection than the source, so one build query cannot read both"). **Built in 0.25.0:** a join the build reads (`inline=`, a `where:` through it, any join of a query source) to a planned side in the same file is recorded on the plan (`joinedStored`) and re-rooted on that side's build source, which the reader's SQL, and so its address, then contains. The same holds for a `#@ persist` side, which a `#(materialize)` build had also read from its origin. A side in another file, a pair-table side, and a join with arguments stay on the origin | I8 | built |
 | I11 | **Level order over joined sides.** `chainLevels` assigns the level files and the build-copy visit by parent only (Malloy's planner decides execution order), so a joined `#(materialize)` side need not be at a lower level than the build that reads it. Level by parents and every joined stored side, and refuse a cycle at plan, with the plan code `stored_join_cycle` (decided 2026-12-12). **Built in 0.25.0:** `chainLevels` levels each plan above its parent and every `joinedStored` side, and the build-copy visit and the dot-directory selection follow both; every plan on a cycle is refused at plan as `RefusedSource.reason` `stored_join_cycle`, its message listing the cycle | I10 | built |
 | I12 | **Builds that span warehouse locations.** No plan check compares the locations of the sides a database build reads (only a `name=` container's location is checked), so a BigQuery build reading datasets in two locations fails at the warehouse. Read each side's dataset location at plan and refuse a build that spans two, with the proposed plan code `cross_connection_location` (name pending), advising an extract of each side into one database. Publisher never moves a database-tier source on its own: the refusal advises, and the author declares the extract | — | not sized |
-| I13 | **A per-version push of bindings and flags.** It applies refuse, heal and a binding-target change without a reload; a target change then starts the recompile ([§3](#3-resolution-and-binding)), which the host coordinates. The host uses it to converge every replica on the binding record and to apply environment bindings; without it a refusal costs a reload, which defeats the pin-time flag | I7 | not sized |
+| I13 | **A per-version push of bindings and flags.** Built in 0.25.0 for flags, with the generation ([§3](#the-binding-record)); a binding-target change answers 400 until the re-path is built. It applies refuse, heal and a binding-target change without a reload; a target change then starts the recompile ([§3](#3-resolution-and-binding)), which the host coordinates. The host uses it to converge every replica on the binding record and to apply environment bindings; without it a refusal costs a reload, which defeats the pin-time flag | I7 | not sized |
 | I14 | **The contract from the host:** the strict load returns the contract in both forms, `contracts.malloy` and the machine form; accept it on placement, bind and reload (`contractLocation`) and read it in place of inference; a pre-contract version captured once, by the host's capture load (a reload with `strict=true`, allowed only for a version with no contract); standalone, the contract kept in `publisher.db`. Publisher never writes the package format | I3, I4 | not sized |
 | I15 | **A dialect-rebind probe:** compile and run a source bound through the contract-backed connection to a fixture of another dialect (Snowflake to DuckDB, say), and record what holds, what fails to compile and what answers differently | I4 | not sized |
 | I16 | **Environment-binding targets on the placement.** Requested by the host; not built. The placement body carries the version's environment-binding targets, one per `{connection, handle}` → target path, for every handle whose resolution-order step 3 matched an environment binding, taken from the environment configuration, whatever the record's current reason (a refused handle's record may name the refusal provider as its target, so the target cannot be read back from the record): a handle since refused or `healed` keeps its environment target, and its refused flag still arrives by I13. They travel as a field beside `contractLocation` (`environmentBindings`, name pending: Kyle), on every placement, bind and reload. The field comes from the host alone: it relays the targets the environment configuration already holds and creates no binding. Publisher authenticates no one and cannot tell a host's call from a client's, so the gateway is the sole control: it admits the field only on the host's path, never from a client ([§3](#who-may-rebind)). On a reload the targets travel on the host's own reload call, which the API spec names beside `contractLocation`'s carriers (below the table), not on the manifest bind; the client `GET …?reload=true` takes no body and carries no targets. On the manifest bind the field widens a shipped contract without breaking it: today the native `PUT …/manifest` takes only `manifestLocation`, refuses any other field with 400 and reads an absent `manifestLocation` as a clear (the legacy combined `PATCH` requires `manifestLocation`). Under I16 the `PUT` also takes the targets (as it must `contractLocation` under I14), and absent still clears, so a host applying targets to a bound version resends its `manifestLocation` in the same body; a body with only the targets clears the manifest and applies the targets. A body that omits the targets leaves them as they are; only a body that carries them changes them, so a manifest-only PUT never clears the targets. The host serializes its own writes to one version's binding (manifest and targets), as it already does for manifest binds, so a resend never reverts a newer write; the exact precondition (for example an expected-version check) is the API spec's. The placement carries the targets current when it is sent; a binding-target change the host pushes after the placement (I13) supersedes them: a compile started under a superseded target never becomes active, and the replica serves the pushed target once its recompile lands, per [§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)'s rebind rule. A new replica's first compile resolves those handles through them ([§3](#the-resolution-order), step 3), answering each `conn.table()` handle through the contract-backed connection with the target's path, and building a literal `conn.virtual()` handle's `virtualMap` entry from its target before that compile ([§8](#8-how-publisher-builds-it)); an environment binding on a `virtual()` handle waits on [Malloy ask 5](#appendix-d-publisher-work-and-malloy-asks), so until then I16 serves the `table()` handles only. Without I16, a placement carries `contractLocation` (I14, itself proposed) and no bindings, so a new replica compiles those handles against the runtime default until the binding push (I13) arrives, and can report a refusal that is spurious: it checked the default path, not the bound target. Until I16 lands, the host ignores refusal reports from a replica it has not yet sent the binding record to. **Decided 2026-12-12** (§9, items 29, 30 and 33): the placement carries the version's whole binding record with its generation, not only the environment targets; `/status` reports each version's `appliedGeneration`, which the host waits for before routing to a replica; a compile started under a superseded generation never becomes active; and a push older than the applied generation answers `409 INPUTS_GENERATION_STALE` | I13, I14 | not sized |

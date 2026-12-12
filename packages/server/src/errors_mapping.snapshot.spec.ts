@@ -60,6 +60,7 @@ import {
    ExtractUnavailableError,
    SourceRefusedError,
    InputsRefusedError,
+   InputsGenerationStaleError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
@@ -699,6 +700,7 @@ const CASES: Array<[string, () => unknown]> = [
             },
          ]),
    ],
+   ["InputsGenerationStaleError", () => new InputsGenerationStaleError(7, 6)],
    [
       "SourceRefusedError",
       () =>

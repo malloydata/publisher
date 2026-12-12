@@ -4020,6 +4020,47 @@
       ]
     }
   },
+  "InputsGenerationStaleError": {
+    "class": "InputsGenerationStaleError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "The binding record's generation 6 is not newer than the generation this version has applied, 7; nothing was applied. Send the record as it now stands, with a newer generation.",
+        "reason": "INPUTS_GENERATION_STALE",
+        "appliedGeneration": 7
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The binding record's generation 6 is not newer than the generation this version has applied, 7; nothing was applied. Send the record as it now stands, with a newer generation.",
+      "suggestions": [
+        "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation."
+      ],
+      "reason": "INPUTS_GENERATION_STALE",
+      "details": {
+        "appliedGeneration": 7
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The binding record's generation 6 is not newer than the generation this version has applied, 7; nothing was applied. Send the record as it now stands, with a newer generation.",
+      "suggestions": [
+        "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation."
+      ],
+      "reason": "INPUTS_GENERATION_STALE",
+      "details": {
+        "appliedGeneration": 7
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "SourceRefusedError": {
     "class": "SourceRefusedError",
     "http": {
