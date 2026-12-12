@@ -43,7 +43,7 @@ not grouped.
     "subject": "what the cause is about: the field, term or source",
     "codes": ["the primary codes present"],
     "rootCause": "one or two sentences: the ONE thing explaining all of them",
-    "evidence": "why these belong together, and what would prove it wrong",
+    "evidence": "primary, contributing or unfalsified (Step 5), then why these belong together, and what would prove it wrong",
     "confidence": "high | medium | low"}
  ],
  "reasoning": "what you considered merging and chose not to, and why"}

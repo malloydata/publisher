@@ -6,7 +6,8 @@ description: 'Make the smallest safe edit that closes a diagnosed gap the model 
 # Improve the Model
 
 Takes an issue with `owner: model` or `owner: package-skill` and makes **one
-smallest edit** that closes the gap. Every factual claim is backed by a query
+smallest edit** that closes the gap: one edit for the cluster's shared cause,
+not one per case. Every factual claim is backed by a query
 you ran.
 
 - **`model`** changes what the data means or how it is described: a `.malloy`
@@ -22,7 +23,13 @@ Both live in the model repo, so one git commit checkpoints or rolls back either.
 **Two hard boundaries:**
 
 1. **No diagnosis evidence, no edit.** If the issue cannot name a concrete gap
-   with a trace or probe, record that and stop.
+   with a trace or probe, record that and stop. A cluster whose `sufficiency` is
+   `insufficient` or `unknown` was not probed: probe the claim yourself first,
+   and make no edit if your probe does not reproduce it. Treat a finding from
+   eval-transcript-review (`primary_code` `REVIEW-...`) the same way: it was
+   judged from transcripts, not probed. A cluster marked `contributing` or
+   `unfalsified` (eval-diagnose Step 5) is not a root cause: do not edit for it
+   alone.
 2. **Never accept your own edit.** You propose and verify; the acceptance check
    (the eval-loop skill) keeps or drops it. Writing the query you already know
    proves the fix is possible, not that the next blind agent will find it.
@@ -149,24 +156,12 @@ You write the annotation into the model yourself, then compile-check it
 <copy dir>`), and fix any error either reports. The acceptance check then
 requires the targeted queries to be answered by your table.
 
-Pick the annotation from each query's `shape` (its path report: `groupedBy`,
-`filteredBy`, `measures`):
-
-- **`#(rollup) grain=[...]` on the measures** when the queries aggregate. The
-  grain holds every field the queries group or filter by, and every measure must
-  be one a rollup can merge (sum, count, min, max and arithmetic over them; not
-  `avg`, `count(distinct)` or `stddev`). One grain that covers several queries
-  beats one table per query.
-- **`#(materialize)` on the source** when the queries read rows, or the source is
-  slow to compute. Not over a base that declares measures, views or joins: that
-  table is built and never read (`fields_not_carried`).
-- **`#@ persist` on a view or a named query** when one call dominates. Only
-  there: a source takes `#(materialize)`, never `#@ persist`, and a rollup is
-  always `#(rollup)`, never `#@ preaggregate`. Improve mode and
-  `simulate --candidate` refuse an edit that adds either.
-
-That list is the rule when `[performance] table_storage` is `warehouse`. The rule
-for every mode is in the eval-loop skill's `reference/latency-concepts.md`.
+Which annotation to write, for each `[performance] serving` mode, is one rule:
+the eval-loop skill's `reference/latency-concepts.md`, "Which table to propose".
+Read each query's `shape` (its path report: `groupedBy`, `filteredBy`,
+`measures`) against it. In every mode: never `storage=`, never `#@ persist` on a
+source, never `#@ preaggregate` (write `#(rollup)`). Improve mode and
+`simulate --candidate` refuse an edit that adds one.
 
 **Annotations first.** A change to the model's shape (a new, split or extracted
 source, a restructured join, a moved field) is the last resort: propose it with
@@ -187,7 +182,9 @@ Two differences from other edits:
 1. **Propose it, then wait for the user.** A stored table costs storage and a
    rebuild on every refresh. Show the annotation, the issue's queries and their
    times, and the source's build cost from its materialization history, and edit
-   only when they say yes. `TABLE-NOT-BUILT` needs no edit: build and replay.
+   only when they say yes. `TABLE-NOT-BUILT` and `LIVE-FALLBACK` need no edit
+   (`improve.py` skips both): build and replay, or read the server's log for the
+   failed read.
    When the prompt says nobody is here to ask (the routine's improve mode), make
    the edit: it is measured, left on a branch with its speedup and build cost in
    the commit message, and approved by whoever merges it.
@@ -243,12 +240,15 @@ do steps 1 to 3 below. Instead:
 - Put the list in the candidate's note (`<out>/notes/<candidate>.md`).
 - Measure the candidate on every question (`R measure` with no `--select`), not
   on `focus`, which may not ask a question that reads the changed entity.
-- Read what `R check` and `R decide` print. A flip classed `key_wrong`, or a
-  question `R decide` holds for repair, is a golden that encodes the old meaning:
-  start the repair agent for it (`concepts.md`, "When something is stuck").
+- Read what `R check` and `R decide` print. A question `R decide` holds for
+  repair may have a golden that encodes the old meaning: start the repair agent
+  for it (`concepts.md`, "When something is stuck"). A flip classed `key_wrong`
+  is a lead for the same check; diagnose's owner still decides.
 
 **You were started by `improve.py`** (a plain local run). Your prompt names the
-case file. Search it for each entity on your list: every case whose rubric,
+case file. It can hold holdout and test goldens, so open it only once your edit
+is final, and do not change the edit after reading it. Search it for each entity
+on your list: every case whose rubric,
 `canonicalQuery` or stated value mentions one is in question. Report each as
 `golden_suspect` with the entity and the case. Do not re-derive or repair the
 golden yourself: deriving a golden is the Golden step's job (the eval-import

@@ -101,8 +101,9 @@ Owners are eval-diagnose's (its SKILL.md, "Components, in order"), plus
 - **N/a:** The question has no such term.
 - **Evidence:** The term, the answer's words about it, and the get_context
   result that shows what the model says.
-- **Owner:** `agent-skill` for how the answer handled it. Also report the term
-  as a gap for `model`: a definition the model should add.
+- **Owner:** `agent-skill`. Name the undefined term in `reason` whatever the
+  result: that gap is the model's, and eval-diagnose files it (`UNDEFINED-TERM`),
+  not this review.
 
 ## refusal
 
@@ -115,5 +116,6 @@ Owners are eval-diagnose's (its SKILL.md, "Components, in order"), plus
 - **N/a:** The answer neither declined nor gave a number it should not have.
 - **Evidence:** The answer's words, and the get_context results that show what
   was or was not available.
-- **Owner:** `agent-skill`. `model` when the model lacks what the question
-  needs (then the refusal is right and the gap is the model's).
+- **Owner:** `agent-skill`. `model` when a doc led the agent to decline or to
+  answer wrongly. A right refusal is a pass: name what the model lacks in
+  `reason`.

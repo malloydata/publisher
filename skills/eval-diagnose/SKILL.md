@@ -25,8 +25,9 @@ attempt or an environment failure: those are the harness's or operations'.
   inline, which holds only until the measure carries a rule.
   `--no-retrieval-misses` opts out.
 - A passing case that took far too many calls (see "Effort" below).
-- Holdout cases are not diagnosed, so the acceptance check keeps something
-  improve never saw. A measure-only run never reaches improve: pass
+- Test cases are never diagnosed, and no flag changes that. Holdout cases are
+  not diagnosed either, so the acceptance check keeps something improve never
+  saw. A measure-only run never reaches improve: pass
   `--include-holdout` there. The script refuses it on a run that already has a
   `candidate`.
 
@@ -123,6 +124,12 @@ For each `get_context` call, write down, before you interpret anything:
   `traceId` on the `tool_call` event.
 - **Used:** sources and fields the final query referenced, and needed entities
   returned and then unused.
+
+How an entity was delivered is eval-answer's (SKILL.md, Step 4): `exact`,
+`alias` (same name on a sibling source) or `in_docs` (named only in a returned
+source's doc). Code a needed entity that came back only as `alias` as
+`AMBIGUOUS`, and one named only `in_docs` as `NOT-RETURNED`: the field itself
+did not come back. The search check's Diagnose uses the same mapping.
 
 Resolve aliases to the real source (`join_one: bldg is fac_building` uses
 `fac_building`). Count from the trace, never from recollection. The needed set
@@ -323,7 +330,10 @@ improve step is the cluster, and one issue event covers all of its cases.
   targets with no `search_text`, queries, skills opened, turns) on the cases that
   passed. If the behaviour occurs at a similar rate there, it does not separate
   the groups: mark the cluster `contributing`, not `primary`, and do not route it
-  to an edit as the root cause. With no controls, say the cluster is untested.
+  to an edit as the root cause. With no controls, mark it `unfalsified`. Write
+  the mark as the first word of the cluster's `evidence`. No script reads it:
+  the conductor does, before choosing what to edit. A cluster resting on a
+  model fact (a missing entity, a wrong measure) needs no controls.
 - Still no patch. Name the root cause precisely enough that someone else can
   design the edit. An honest open question beats an unprobed remedy.
 

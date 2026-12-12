@@ -39,8 +39,10 @@ python3 $S/review_transcripts.py --out /tmp/review --run <run-dir> --set <set-di
 
 It writes `facts.jsonl`, `reviews.jsonl`, `summary.json` and `summary.md` to
 `--out`. `--findings <run>` also writes one open `issue` event per failed check
-and owner into the run's `findings.jsonl`, so the improve step reads model
-findings the same way it reads eval-diagnose's.
+and owner (not `platform`) into the run's `findings.jsonl`, with `primary_code`
+`REVIEW-<CHECK>`. `improve.py` picks up a `model` or `package-skill` one like any
+other open finding, but it was judged from transcripts and not probed, so the
+improver probes it first (eval-improve, boundary 1).
 
 ## The facts come first
 
@@ -79,8 +81,8 @@ is no golden, and you must not look for one.
 7. **Reply with the JSON the prompt asks for.** Nothing after it.
 
 Be fair to a short transcript. Two calls that answer the question are efficient.
-A refusal that names what the model lacks is a pass for `refusal`, and a gap for
-the model.
+A refusal that names what the model lacks is a pass for `refusal`; name the gap
+in the reason.
 
 ## Reading the summary
 
