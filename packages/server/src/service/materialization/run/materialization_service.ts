@@ -66,6 +66,7 @@ import {
    MalformedLedgerEntry,
    ManifestEntry,
    ManifestReference,
+   MergeKeyNotUnique,
    RefusedSource,
    SourceFailure,
 } from "../domain/types";
@@ -1415,11 +1416,15 @@ export class MaterializationService {
          if (incremental) {
             const bound = pkg.boundTables?.();
             incremental.priorLateRows = bound?.boundLateRows();
-            incremental.priorMergeKeysNotUnique =
-               bound?.boundMergeKeysNotUnique();
             incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
                pkg.noteIncrementalCheck?.(sourceEntityId, finding);
             incremental.boundEntries = bound?.boundIncrementalEntries();
+            // Each finding with the build it is of, from this one snapshot:
+            // boundEntries is later merged with newer store entries.
+            incremental.priorMergeKeysNotUnique = priorMergeKeysOf(
+               bound?.boundMergeKeysNotUnique(),
+               incremental.boundEntries,
+            );
             // Standalone only: which build of its parent's table each
             // incremental extension last read, when the local ledger store
             // cannot say. A caller's ledger carries it (incremental_build.ts).
@@ -2944,4 +2949,24 @@ function untouchedEntries(
          ([address]) => !touched.has(address) && planned.has(address),
       ),
    );
+}
+
+/**
+ * Each bound `mergeKeyNotUnique` with the run that advanced the build it is
+ * of, read off the same bound snapshot (IncrementalRunContext,
+ * `priorMergeKeysNotUnique`).
+ */
+function priorMergeKeysOf(
+   findings: ReadonlyMap<string, MergeKeyNotUnique> | undefined,
+   entries: ReadonlyMap<string, Pick<ManifestEntry, "ledger">> | undefined,
+): Map<string, { finding: MergeKeyNotUnique; advancedBy?: string }> {
+   const out = new Map<
+      string,
+      { finding: MergeKeyNotUnique; advancedBy?: string }
+   >();
+   for (const [id, finding] of findings ?? []) {
+      const advancedBy = entries?.get(id)?.ledger?.advancedBy;
+      out.set(id, { finding, ...(advancedBy ? { advancedBy } : {}) });
+   }
+   return out;
 }

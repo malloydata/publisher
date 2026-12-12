@@ -184,19 +184,25 @@ export interface IncrementalRunContext {
    checkedMergeKeys?: Set<string>;
    /**
     * The `mergeKeyNotUnique` the package's bound manifest reports, by
-    * content address: a repeated key an earlier run found. A delta or skip
-    * that does not check the key again carries it onto its entry, so the
-    * warning, built from the bound manifest on every replica, stays until a
-    * check passes. Read from the BOUND manifest, as {@link priorLateRows} is.
-    * Carried only for a source in {@link boundIsPriorBuild}.
+    * content address, each with the run that advanced the build it is of
+    * (that entry's `ledger.advancedBy`), both read from one bound snapshot.
+    * A refresh that does not check the key again carries it onto its entry,
+    * so the warning, built from the bound manifest on every replica, stays
+    * until a check passes; only for a source in {@link boundIsPriorBuild}.
+    * Defensive: a repeat records no boundary, so no refresh starts from its
+    * build today.
     */
-   priorMergeKeysNotUnique?: ReadonlyMap<string, MergeKeyNotUnique>;
+   priorMergeKeysNotUnique?: ReadonlyMap<
+      string,
+      { finding: MergeKeyNotUnique; advancedBy?: string }
+   >;
    /**
-    * The sources whose refresh starts from the build the bound manifest
-    * names (its entry's `ledger.advancedBy` is the recorded boundary's), by
-    * content address, filled as each is planned. A caller's ledger can name
-    * a newer build than the one this worker binds, whose check may have
-    * passed, so a bound finding is carried only for these.
+    * The sources whose refresh starts from the build their
+    * {@link priorMergeKeysNotUnique} finding is of (that build's
+    * `advancedBy` is the recorded boundary's), by content address, filled as
+    * each is planned. A caller's ledger, or a newer store entry, can name
+    * another build, whose check may have passed, so a finding is carried
+    * only for these.
     */
    boundIsPriorBuild?: Set<string>;
    /**
@@ -682,7 +688,11 @@ function noteStep(
    const boundIsPrior =
       priorAdvancedBy !== undefined &&
       bound?.ledger?.advancedBy === priorAdvancedBy;
-   if (boundIsPrior) {
+   const finding = context.priorMergeKeysNotUnique?.get(lineage.sourceEntityId);
+   if (
+      priorAdvancedBy !== undefined &&
+      finding?.advancedBy === priorAdvancedBy
+   ) {
       (context.boundIsPriorBuild ??= new Set()).add(lineage.sourceEntityId);
    }
    // The caller's echoed entry carries its history; the local store keeps
@@ -937,7 +947,7 @@ export function mergeKeyNotUniqueFields(
    // Only over the build the bound finding is of: a refresh from another
    // (a newer one a caller's ledger names) does not inherit it.
    if (!context.boundIsPriorBuild?.has(id)) return {};
-   const carried = context.priorMergeKeysNotUnique?.get(id);
+   const carried = context.priorMergeKeysNotUnique?.get(id)?.finding;
    return carried ? { mergeKeyNotUnique: carried } : {};
 }
 

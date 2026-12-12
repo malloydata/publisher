@@ -222,6 +222,29 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
       },
    );
 
+   it("drops it when the host's reference names another table or connection", async () => {
+      for (const ref of [
+         { physicalTableName: "up_t2", connectionName: "warehouse" },
+         { physicalTableName: "up_t", connectionName: "other" },
+      ]) {
+         const carried = await seeded(
+            referenceManifestToEntries([{ sourceEntityId: "up", ...ref }]),
+         );
+         expect(carried.up?.mergeKeyNotUnique).toBeUndefined();
+      }
+      // The same table and connection, no build named: kept.
+      const same = await seeded(
+         referenceManifestToEntries([
+            {
+               sourceEntityId: "up",
+               physicalTableName: "up_t",
+               connectionName: "warehouse",
+            },
+         ]),
+      );
+      expect(same.up?.mergeKeyNotUnique).toEqual({ mergeKeys: ["id"] });
+   });
+
    it("drops it when the host's reference names another build of the table", async () => {
       const carried = await seeded(
          referenceManifestToEntries([

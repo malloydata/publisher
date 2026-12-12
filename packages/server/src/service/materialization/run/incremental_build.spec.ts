@@ -263,7 +263,7 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
    });
 });
 
-describe("planSourceRefresh: whether the bound entry is the build a refresh starts from", () => {
+describe("planSourceRefresh: whether a bound merge-key finding is of the build a refresh starts from", () => {
    const lineage = {
       physicalTableName: "daily",
       connectionName: "wh",
@@ -298,7 +298,12 @@ describe("planSourceRefresh: whether the bound entry is the build a refresh star
          ledger: {
             getIncrementalLedgerEntry: async () => recorded(advancedBy),
          },
-         boundEntries: new Map([["addr", { ledger: { advancedBy: "run-1" } }]]),
+         // The finding's build, from the bound snapshot; boundEntries,
+         // merged with a newer store entry, names another build.
+         priorMergeKeysNotUnique: new Map([
+            ["addr", { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" }],
+         ]),
+         boundEntries: new Map([["addr", { ledger: { advancedBy: "run-2" } }]]),
       } as unknown as IncrementalRunContext;
       await planSourceRefresh({
          context,
@@ -313,7 +318,7 @@ describe("planSourceRefresh: whether the bound entry is the build a refresh star
       return context.boundIsPriorBuild?.has("addr") ?? false;
    };
 
-   it("notes the source when the recorded boundary is the bound build's, and not when another run advanced it", async () => {
+   it("notes the source when the recorded boundary is the finding's build, and not when another run advanced it, whatever boundEntries names", async () => {
       expect(await startsFromBound("run-1")).toBe(true);
       expect(await startsFromBound("run-2")).toBe(false);
    });

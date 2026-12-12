@@ -1423,7 +1423,10 @@ describe("runBuild (branch behavior)", () => {
       });
       const standalone = await contextFor();
       expect(standalone.priorLateRows).toBe(lateRows);
-      expect(standalone.priorMergeKeysNotUnique).toBe(notUnique);
+      // Each with the build it is of, from the same bound snapshot.
+      expect(standalone.priorMergeKeysNotUnique).toEqual(
+         new Map([["build-orders", { finding: { mergeKeys: ["id"] } }]]),
+      );
       // The run merges each with what its own store holds (none here), so
       // they arrive as copies.
       expect(standalone.boundEntries).toEqual(entries);

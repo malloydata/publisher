@@ -536,7 +536,9 @@ describe("incremental refresh fallback reasons", () => {
          mergeKeys: ["id"],
          strategy: "merge",
       } as unknown as typeof LINEAGE;
-      const prior = new Map([["sid", { mergeKeys: ["id"] }]]);
+      const prior = new Map([
+         ["sid", { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" }],
+      ]);
       // Its refresh starts from the build the bound entry describes.
       const ctx = {
          ...context(),

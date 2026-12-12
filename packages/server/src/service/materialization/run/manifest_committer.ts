@@ -728,8 +728,9 @@ export function referenceManifestToEntries(
  * merged entry would otherwise carry one build's boundary beside another's
  * `builtAt`, and an extension over it would read that boundary as the build
  * it is (incremental_upstream.ts). Its `mergeKeyNotUnique`, a finding of one
- * build, goes whenever `ref` names a build not shown to be `base`'s: another
- * `builtAt`, or a ledger entry another run (or no named run) advanced.
+ * build of one table, goes whenever `ref` names a build not shown to be
+ * `base`'s: another `builtAt`, a ledger entry another run (or no named run)
+ * advanced, or another table or connection.
  */
 function withoutForeignBuild(
    base: ManifestEntry,
@@ -746,7 +747,14 @@ function withoutForeignBuild(
    if (out.builtAt !== undefined && ref.builtAt === undefined && otherAdvance) {
       delete out.builtAt;
    }
-   if (otherBuiltAt || otherAdvance) delete out.mergeKeyNotUnique;
+   const otherTable =
+      (ref.physicalTableName !== undefined &&
+         ref.physicalTableName !== base.physicalTableName) ||
+      (ref.connectionName !== undefined &&
+         ref.connectionName !== base.connectionName);
+   if (otherBuiltAt || otherAdvance || otherTable) {
+      delete out.mergeKeyNotUnique;
+   }
    return out;
 }
 
