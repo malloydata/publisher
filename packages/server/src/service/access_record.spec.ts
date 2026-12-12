@@ -426,6 +426,27 @@ describe("withAccessRecord", () => {
       }
    });
 
+   it("records a run that resolved after its client left as cancelled, not ok", async () => {
+      const { info, records } = emitted();
+      try {
+         const client = new AbortController();
+         const answer = await withAccessRecord(
+            base,
+            client.signal,
+            async () => {
+               client.abort(new Error("client disconnected"));
+               return "unread";
+            },
+         );
+         expect(answer).toBe("unread");
+         expect(records()).toMatchObject([
+            { outcome: "cancelled", status: 499 },
+         ]);
+      } finally {
+         info.mockRestore();
+      }
+   });
+
    it("marks a record whose path report could not be assembled, and only that one", async () => {
       const { info, records } = emitted();
       try {

@@ -5188,6 +5188,39 @@
       ]
     }
   },
+  "QueryCancelledError": {
+    "class": "QueryCancelledError",
+    "http": {
+      "status": 499,
+      "json": {
+        "code": 499,
+        "message": "Query cancelled: client disconnected"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: Query cancelled: client disconnected",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Query cancelled: client disconnected",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "AuthorizeGrammarError (service/authorize_grammar.ts)": {
     "class": "AuthorizeGrammarError",
     "http": {

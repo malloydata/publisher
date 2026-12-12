@@ -298,12 +298,14 @@ export function registerLegacyRoutes(
       app.post(
          `${prefix}/sqlSource`,
          querySlots.middleware,
-         apiRoute((req) =>
+         apiRoute((req, res) =>
             connectionController.getConnectionSqlSource(
                req.params.projectName,
                req.params.connectionName,
                req.body.sqlStatement as string,
                packageName(req),
+               undefined,
+               disconnectSignal(res),
             ),
          ),
       );
@@ -311,7 +313,7 @@ export function registerLegacyRoutes(
       app.get(
          `${prefix}/queryData`,
          querySlots.middleware,
-         apiRoute((req) =>
+         apiRoute((req, res) =>
             connectionController.getConnectionQueryData(
                req.params.projectName,
                req.params.connectionName,
@@ -321,13 +323,14 @@ export function registerLegacyRoutes(
                undefined,
                undefined,
                accessIdentityOf(req.headers),
+               disconnectSignal(res),
             ),
          ),
       );
       app.post(
          `${prefix}/sqlQuery`,
          querySlots.middleware,
-         apiRoute((req) =>
+         apiRoute((req, res) =>
             connectionController.getConnectionQueryData(
                req.params.projectName,
                req.params.connectionName,
@@ -337,13 +340,14 @@ export function registerLegacyRoutes(
                undefined,
                undefined,
                accessIdentityOf(req.headers),
+               disconnectSignal(res),
             ),
          ),
       );
       app.post(
          `${prefix}/sqlTemporaryTable`,
          querySlots.middleware,
-         apiRoute((req) =>
+         apiRoute((req, res) =>
             connectionController.getConnectionTemporaryTable(
                req.params.projectName,
                req.params.connectionName,
@@ -351,6 +355,7 @@ export function registerLegacyRoutes(
                packageName(req),
                undefined,
                accessIdentityOf(req.headers),
+               disconnectSignal(res),
             ),
          ),
       );

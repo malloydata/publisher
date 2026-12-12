@@ -100,6 +100,8 @@ export interface ModelQueryRequest {
    clientSignal?: AbortSignal;
    /** Overrides PUBLISHER_QUERY_TIMEOUT_MS for this query. */
    timeoutMs?: number;
+   /** The surface publisher_query_cancelled_total names a cancelled query by; REST's `model` when absent. */
+   surface?: "model" | "mcp";
 }
 
 /** Run a query under its timeout (PUBLISHER_QUERY_TIMEOUT_MS unless the request names one) and read the render tags it carries. */
@@ -133,6 +135,8 @@ export async function runModelQuery(
          ),
       request.timeoutMs ?? getQueryTimeoutMs(),
       request.clientSignal,
+      // Malloy's runner hands the signal to the driver's `runSQL`.
+      { surface: request.surface ?? "model", signalReachesDriver: true },
    );
    // Render-tag validation reads the FULL Malloy result: the tags live in its
    // schema annotations, which the flat rows do not carry.

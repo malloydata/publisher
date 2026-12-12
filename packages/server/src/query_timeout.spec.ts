@@ -3,11 +3,12 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
-import { QueryTimeoutError } from "./errors";
+import { QueryCancelledError, QueryTimeoutError } from "./errors";
 import {
    PUBLISHER_QUERY_TIMEOUT_REASON,
    runWithQueryTimeout,
 } from "./query_timeout";
+import { noteQueryDialect } from "./service/statement_cancel";
 import { resetInstrumentsForTesting } from "./telemetry";
 import {
    startMetricsHarness,
@@ -41,13 +42,16 @@ describe("runWithQueryTimeout", () => {
       const client = new AbortController();
       client.abort(new Error("gone"));
       let aborted: boolean | undefined;
-      await runWithQueryTimeout(
-         async (signal) => {
-            aborted = signal.aborted;
-         },
-         60_000,
-         client.signal,
-      );
+      // Answered as cancelled even though fn resolved: nobody reads it.
+      await expect(
+         runWithQueryTimeout(
+            async (signal) => {
+               aborted = signal.aborted;
+            },
+            60_000,
+            client.signal,
+         ),
+      ).rejects.toBeInstanceOf(QueryCancelledError);
       expect(aborted).toBe(true);
    });
 
@@ -144,6 +148,31 @@ describe("runWithQueryTimeout", () => {
       ).rejects.toBe(fakeAbort);
    });
 
+   it("answers a timeout 504 when the driver ignores the signal and finishes late (no late 200)", async () => {
+      // A driver whose runSQL ignores abortSignal (MySQL, Trino, Postgres
+      // before #2461, DuckDB before its interrupt) resolves after the timer.
+      await expect(
+         runWithQueryTimeout(async () => {
+            await new Promise((r) => setTimeout(r, 60));
+            return "late rows";
+         }, 15),
+      ).rejects.toBeInstanceOf(QueryTimeoutError);
+   });
+
+   it("answers a client abort as cancelled when the driver ignores the signal and finishes", async () => {
+      const client = new AbortController();
+      const running = runWithQueryTimeout(
+         async () => {
+            await new Promise((r) => setTimeout(r, 40));
+            return "unread rows";
+         },
+         60_000,
+         client.signal,
+      );
+      client.abort(new Error("client disconnected"));
+      await expect(running).rejects.toBeInstanceOf(QueryCancelledError);
+   });
+
    describe("telemetry", () => {
       let harness: MetricsHarness;
       /** Puts back a case's settings; the gauge reads them per scrape. */
@@ -189,6 +218,74 @@ describe("runWithQueryTimeout", () => {
          ).rejects.toBeInstanceOf(QueryTimeoutError);
          expect(
             await harness.collectCounter("publisher_query_timeout_total"),
+         ).toBe(1);
+      });
+
+      it("publisher_query_cancelled_total counts a timeout and a client abort, with the driver's part", async () => {
+         const never = (signal: AbortSignal) =>
+            new Promise<never>((_resolve, reject) => {
+               signal.addEventListener("abort", () =>
+                  reject(new Error("driver aborted")),
+               );
+            });
+         await expect(
+            runWithQueryTimeout(never, 10, undefined, {
+               surface: "connection_sql",
+               dialect: "snowflake",
+               signalReachesDriver: true,
+            }),
+         ).rejects.toBeInstanceOf(QueryTimeoutError);
+         const client = new AbortController();
+         const running = runWithQueryTimeout(never, 0, client.signal, {
+            surface: "mcp",
+            dialect: "mysql",
+            signalReachesDriver: true,
+         });
+         client.abort(new Error("client disconnected"));
+         await expect(running).rejects.toBeInstanceOf(QueryCancelledError);
+         // Unlabelled callers are not counted.
+         await expect(runWithQueryTimeout(never, 10)).rejects.toBeInstanceOf(
+            QueryTimeoutError,
+         );
+         expect(
+            await harness.collectAttributes("publisher_query_cancelled_total"),
+         ).toEqual([
+            {
+               reason: "timeout",
+               surface: "connection_sql",
+               dialect: "snowflake",
+               cancelled_at_driver: "true",
+            },
+            {
+               reason: "client",
+               surface: "mcp",
+               dialect: "mysql",
+               cancelled_at_driver: "false",
+            },
+         ]);
+      });
+
+      it("publisher_query_cancelled_total reads a model query's dialect from the run", async () => {
+         await expect(
+            runWithQueryTimeout(
+               async (signal) => {
+                  noteQueryDialect(async () => "duckdb");
+                  await new Promise((r) => setTimeout(r, 30));
+                  signal.throwIfAborted();
+               },
+               10,
+               undefined,
+               { surface: "model", signalReachesDriver: true },
+            ),
+         ).rejects.toBeInstanceOf(QueryTimeoutError);
+         // The dialect is read off the answer's path.
+         await new Promise((r) => setTimeout(r, 0));
+         expect(
+            await harness.collectCounter("publisher_query_cancelled_total", {
+               surface: "model",
+               dialect: "duckdb",
+               cancelled_at_driver: "false",
+            }),
          ).toBe(1);
       });
 

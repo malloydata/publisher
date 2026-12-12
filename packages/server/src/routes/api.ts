@@ -465,18 +465,28 @@ function registerConnectionRoutes(
          req: express.Request,
          packageName: string | undefined,
          versionId: VersionRef,
+         signal: AbortSignal,
       ) => Promise<unknown>,
    ) => {
+      // A client that goes away cancels the statement it started, where the
+      // driver allows: the slot is released on `close`.
       app.post(
          `${conn}${suffix}`,
          querySlots.middleware,
-         apiRoute((req) => handler(req, undefined, VersionRef.LATEST)),
+         apiRoute((req, res) =>
+            handler(req, undefined, VersionRef.LATEST, disconnectSignal(res)),
+         ),
       );
       app.post(
          `${pkgConn}${suffix}`,
          querySlots.middleware,
-         apiRoute((req) =>
-            handler(req, req.params.packageName, versionRefOf(req)),
+         apiRoute((req, res) =>
+            handler(
+               req,
+               req.params.packageName,
+               versionRefOf(req),
+               disconnectSignal(res),
+            ),
          ),
       );
    };
@@ -494,16 +504,17 @@ function registerConnectionRoutes(
          ),
       ),
    );
-   bothScopes("/sqlSource", (req, packageName, versionId) =>
+   bothScopes("/sqlSource", (req, packageName, versionId, signal) =>
       connectionController.getConnectionSqlSource(
          req.params.environmentName,
          req.params.connectionName,
          req.body.sqlStatement as string,
          packageName,
          versionId,
+         signal,
       ),
    );
-   bothScopes("/sqlQuery", (req, packageName, versionId) =>
+   bothScopes("/sqlQuery", (req, packageName, versionId, signal) =>
       connectionController.getConnectionQueryData(
          req.params.environmentName,
          req.params.connectionName,
@@ -516,9 +527,10 @@ function registerConnectionRoutes(
          },
          versionId,
          accessIdentityOf(req.headers),
+         signal,
       ),
    );
-   bothScopes("/sqlTemporaryTable", (req, packageName, versionId) =>
+   bothScopes("/sqlTemporaryTable", (req, packageName, versionId, signal) =>
       connectionController.getConnectionTemporaryTable(
          req.params.environmentName,
          req.params.connectionName,
@@ -526,6 +538,7 @@ function registerConnectionRoutes(
          packageName,
          versionId,
          accessIdentityOf(req.headers),
+         signal,
       ),
    );
 }
