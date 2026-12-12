@@ -732,7 +732,9 @@ describe("Malloy's SQL Server connection over the broker", () => {
          expect(fake.resets).toBe(2);
          const status = sessionBroker()
             .status()
-            .find((d) => d.connections.includes("mssql_spec"));
+            .find((d) =>
+               d.connections.some((c) => c.connection === "mssql_spec"),
+            );
          expect(status).toMatchObject({ open: 1, inUse: 0 });
          // Malloy's own cancel (a stream it stops reading) destroys it.
          fake.hangBatches = true;
@@ -761,7 +763,9 @@ describe("Malloy's SQL Server connection over the broker", () => {
       expect(
          sessionBroker()
             .status()
-            .some((d) => d.connections.includes("mssql_spec")),
+            .some((d) =>
+               d.connections.some((c) => c.connection === "mssql_spec"),
+            ),
       ).toBe(false);
       // Closed for good: a statement after it is refused, and joins nothing.
       const err = await connection.runRawSQL("SELECT 3").catch((e: Error) => e);
@@ -769,7 +773,9 @@ describe("Malloy's SQL Server connection over the broker", () => {
       expect(
          sessionBroker()
             .status()
-            .some((d) => d.connections.includes("mssql_spec")),
+            .some((d) =>
+               d.connections.some((c) => c.connection === "mssql_spec"),
+            ),
       ).toBe(false);
    });
 
@@ -1091,7 +1097,9 @@ describe.skipIf(!sqlserverUrl)(
                   const status = sessionBroker()
                      .status()
                      .find((d) =>
-                        d.connections.includes("mssql_real_deadline_paused"),
+                        d.connections.some(
+                           (c) => c.connection === "mssql_real_deadline_paused",
+                        ),
                      );
                   expect(status?.inUse ?? 0).toBe(0);
                   try {
@@ -1184,8 +1192,11 @@ describe.skipIf(!sqlserverUrl)(
             const logins = () =>
                sessionBroker()
                   .status()
-                  .find((d) => d.connections.includes("mssql_real_live_probe"))
-                  ?.open;
+                  .find((d) =>
+                     d.connections.some(
+                        (c) => c.connection === "mssql_real_live_probe",
+                     ),
+                  )?.open;
             expect(logins()).toBe(1);
             const result = await testConnectionConfig({
                name: "mssql_real_probe_fresh",

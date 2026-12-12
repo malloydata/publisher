@@ -505,7 +505,8 @@ export function registerLegacyRoutes(
                query: req.body.query,
                compactJson: req.body.compactJson === true,
                filterParams: req.body.filterParams ?? req.body.sourceFilters,
-               bypassFilters: req.body.bypassFilters === true ? true : undefined,
+               bypassFilters:
+                  req.body.bypassFilters === true ? true : undefined,
                versionId: queryVersionRefOf(req),
                identity: accessIdentityOf(req.headers),
                ...(timeoutMs !== undefined ? { timeoutMs } : {}),

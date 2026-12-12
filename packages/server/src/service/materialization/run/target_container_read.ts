@@ -98,16 +98,17 @@ export async function readTargetContainerOrUnread(
    } = {},
 ): Promise<TargetContainerReading> {
    try {
-      // Counted for the memory governor until the read itself settles: the
-      // timeout answers without cancelling it.
+      // Counted for the memory governor until the read itself settles, which
+      // can be after the timeout has answered.
       return await withTimeout(
-         trackBackgroundWork(async () =>
-            readTargetContainer(
-               await connection(),
-               target.container,
-               options.runOptions,
+         () =>
+            trackBackgroundWork(async () =>
+               readTargetContainer(
+                  await connection(),
+                  target.container,
+                  options.runOptions,
+               ),
             ),
-         ),
          options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS,
       );
    } catch (err) {
