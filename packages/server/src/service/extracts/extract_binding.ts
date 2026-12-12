@@ -1196,6 +1196,26 @@ function generationOf(
    };
 }
 
+/**
+ * Whether `entries` bind a generation of `planned` that its readers accept
+ * ({@link generationOf}): what a package's materialization summary reads
+ * as bound.
+ */
+export function plannedExtractGenerationBound(
+   entries: readonly ExtractManifestEntry[],
+   planned: { target: string; address: string; destination?: { name: string } },
+): boolean {
+   return (
+      !!planned.destination &&
+      "table" in
+         generationOf(
+            entries,
+            { declared: planned.target, address: planned.address },
+            planned.destination.name,
+         )
+   );
+}
+
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
 const ISO_TIMESTAMP =
    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;

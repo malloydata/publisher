@@ -2154,4 +2154,36 @@ query: m13b is pg.table('main.src_orders_r') -> {
          'm.malloy:11: [column-invalid] #(extract) on m13b: `#(column) compare="nocase"`: compare="nocase" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note',
       ]);
    });
+
+   it("M-13: reports one before a select: *, and one written as a block", async () => {
+      const message = await loadError(
+         binderFor({
+            "m.malloy": `#(extract) into="credible.m13c"
+query: m13c is pg.table('main.src_orders_r') -> {
+  #(column) compare="bogus"
+  select: *
+}
+
+#(extract) into="credible.m13d"
+query: m13d is pg.table('main.src_orders_r') -> {
+  select:
+    id
+    #|(column)
+      compare="bogus"
+    |#
+    name
+}
+`,
+         }).scan(),
+      );
+      expect(
+         message
+            .split("\n")
+            .filter((l) => l.includes("column-"))
+            .map((l) => l.split(" #(extract)")[0]),
+      ).toEqual([
+         "m.malloy:3: [column-invalid]",
+         "m.malloy:11: [column-invalid]",
+      ]);
+   });
 });

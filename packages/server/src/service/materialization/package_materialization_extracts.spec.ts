@@ -11,6 +11,10 @@
 import { describe, expect, it } from "bun:test";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { PackageMaterialization } from "./package_materialization";
+import {
+   plannedExtractGenerationBound,
+   type ExtractManifestEntry,
+} from "../extracts/extract_binding";
 
 function facade(
    surface?: { modelPath: string; names: string[] }[],
@@ -26,6 +30,11 @@ function facade(
       connection: async () => ({}) as never,
       buildPlanPackage: {} as never,
       publishedSurface: () => surface,
+      extractGenerationBound: (entries, planned) =>
+         plannedExtractGenerationBound(
+            entries as readonly ExtractManifestEntry[],
+            planned,
+         ),
    });
 }
 
@@ -149,30 +158,57 @@ describe("a package whose only stored sources are extracts", () => {
       ]);
    });
 
-   it("M-15: reads an extract with a generation bound as bound, and serving from it", async () => {
-      const m = await planned();
-      // The bound generation, as a bind leaves it.
+   it("M-15: reads an extract as bound only when its readers accept the generation bound: one with no snapshot awaits its build", async () => {
+      const m = facade();
+      const destination = { name: "lake_dest", schema: "extracts" };
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), destination },
+         { ...extract("items"), destination },
+      ]);
+      const entry = (name: string, snapshot?: number) => ({
+         physicalTableName: `${name}__x0123456789abcdef__g1`,
+         destination: "lake_dest",
+         dataAsOf: "2026-12-01T00:00:00Z",
+         extract: {
+            target: `lake.${name}`,
+            address: `${name}__x0123456789abcdef`,
+            generation: 1,
+            ...(snapshot !== undefined ? { snapshot } : {}),
+         },
+      });
+      // The bound generations, as a bind leaves them.
       (
          m as unknown as {
             binding: { extractEntries: Record<string, unknown> };
          }
       ).binding.extractEntries = {
-         orders__x0123456789abcdef__g1: {
-            physicalTableName: "orders__x0123456789abcdef__g1",
-            extract: {
-               target: "lake.orders",
-               address: "orders__x0123456789abcdef",
-               generation: 1,
-            },
-         },
+         a: entry("orders", 3),
+         b: entry("items"),
       };
-      const orders = m
-         .materializationSummary()
-         ?.items.find((i) => i.name === "orders_extract");
-      expect(orders).toMatchObject({ state: "bound", serves: "serves" });
+      expect(
+         m
+            .materializationSummary()
+            ?.items.map((i) => [i.name, i.state, i.serves]),
+      ).toEqual([
+         ["orders_extract", "bound", "serves"],
+         ["items_extract", "awaiting_build", "after_build"],
+      ]);
       expect(
          (await m.previewServeVerdicts()).map((v) => [v.sourceName, v.verdict]),
-      ).toEqual([["orders_extract", "serves"]]);
+      ).toEqual([
+         ["orders_extract", "serves"],
+         ["items_extract", "awaiting_build"],
+      ]);
+   });
+
+   it("M-15: joins its extracts into the served build plan, with no persist plan", async () => {
+      const served = (await planned()).getServedBuildPlan();
+      expect(Object.keys(served.sources ?? {})).toEqual([
+         "orders_extract@a.malloy",
+      ]);
+      expect(Object.keys(served.refusedSources ?? {})).toEqual([
+         "geo_extract@a.malloy",
+      ]);
    });
 });
 

@@ -14,7 +14,9 @@ import type { BoundTables, OriginDescribe } from "./materialization";
 import {
    ExtractBinder,
    extractBinderOf,
+   plannedExtractGenerationBound,
    type ExtractEnvironment,
+   type ExtractManifestEntry,
 } from "./extracts/extract_binding";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
@@ -735,6 +737,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       connection: (name) => this.getMalloyConnection(name),
       buildPlanPackage: this,
       publishedSurface: () => this.publishedSurface(),
+      extractGenerationBound: (entries, planned) =>
+         plannedExtractGenerationBound(
+            entries as readonly ExtractManifestEntry[],
+            planned,
+         ),
    });
    /**
     * The package's materialization: its plan, bindings, verdicts and

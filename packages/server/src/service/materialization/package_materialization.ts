@@ -155,6 +155,15 @@ export interface PackageMaterializationOwner {
    publishedSurface():
       | { modelPath: string; names: string[]; queries?: string[] }[]
       | undefined;
+   /**
+    * Whether `entries` bind a generation of `extract` that its readers
+    * accept (the extract binding's own check). Absent: no extract reads as
+    * bound.
+    */
+   extractGenerationBound?(
+      entries: readonly ManifestEntry[],
+      extract: PlannedExtract,
+   ): boolean;
 }
 
 /** How long a `/status` digest is reused while what it reads stands. */
@@ -906,7 +915,10 @@ export class PackageMaterialization {
             ),
          }),
          ...(extracts.length > 0 && {
-            extracts: { planned: extracts, bound: this.boundExtracts() },
+            extracts: {
+               planned: extracts,
+               bound: this.boundExtracts(extracts),
+            },
          }),
          bound: { database: this.binding.boundDatabaseEntries() ?? {} },
          failures: this.buildFailures,
@@ -1095,13 +1107,20 @@ export class PackageMaterialization {
       }
    }
 
-   /** The extracts with a generation bound now, by `extractBoundKey`. */
-   private boundExtracts(): Set<string> {
+   /**
+    * Which of `extracts` have a generation bound now that their readers
+    * accept (the read path's own check, `generationOf`), by
+    * `extractBoundKey`: an entry it rejects, such as one with no snapshot,
+    * is not bound.
+    */
+   private boundExtracts(extracts: readonly PlannedExtract[]): Set<string> {
+      const entries = this.binding.boundExtractEntries();
       const out = new Set<string>();
-      for (const entry of this.binding.boundExtractEntries()) {
-         const { target, address } = entry.extract ?? {};
-         if (typeof target === "string" && typeof address === "string") {
-            out.add(extractBoundKey(target, address));
+      const accepts = this.owner.extractGenerationBound;
+      if (entries.length === 0 || !accepts) return out;
+      for (const p of extracts) {
+         if (accepts.call(this.owner, entries, p)) {
+            out.add(extractBoundKey(p.target, p.address));
          }
       }
       return out;
@@ -1119,7 +1138,7 @@ export class PackageMaterialization {
    ): ServeVerdict[] {
       if (extracts.length === 0) return verdicts;
       const judged = new Set(verdicts.map((v) => v.sourceID));
-      const bound = this.boundExtracts();
+      const bound = this.boundExtracts(extracts);
       const added: ServeVerdict[] = [];
       for (const p of extracts) {
          if (p.refusal || judged.has(p.sourceID)) continue;

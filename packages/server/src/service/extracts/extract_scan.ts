@@ -2168,9 +2168,8 @@ function compareDeclarations(
    findings: { line: number; finding: AnnotationFinding }[];
 } {
    const out: { field: string; compare: string }[] = [];
-   const findings: { line: number; finding: AnnotationFinding }[] = [];
-   if (!node.start || !node.stop) return { declared: out, findings };
-   const reported = new Set<number>();
+   if (!node.start || !node.stop) return { declared: out, findings: [] };
+   const findings = malformedColumnNotes(file, node);
    let pending: Note[] = [];
    // A field statement's notes, and the depth its fields are named at.
    let block: Note[] = [];
@@ -2224,14 +2223,6 @@ function compareDeclarations(
          (n) => routeOfNote(n.text) === "column",
       );
       const read = columnNotes.map((n) => readColumnNote(n.text));
-      // Each malformed note once, though a statement's note reads on each
-      // of its fields.
-      read.forEach((r, i) => {
-         const at = columnNotes[i].line;
-         if (r.findings.length === 0 || reported.has(at)) return;
-         reported.add(at);
-         for (const finding of r.findings) findings.push({ line: at, finding });
-      });
       if (read.length === 0 || read.some((r) => r.findings.length > 0)) {
          continue;
       }
@@ -2245,6 +2236,49 @@ function compareDeclarations(
       });
    }
    return { declared: out, findings };
+}
+
+/**
+ * Each `#(column)` note in `node` that does not read cleanly, line or block
+ * form, wherever it sits (before a field, a field statement, or a `select:
+ * *`), once each, at its 0-based line: the findings the `#(column)` check
+ * would report.
+ */
+function malformedColumnNotes(
+   file: ParsedFile,
+   node: ParseNode,
+): { line: number; finding: AnnotationFinding }[] {
+   const out: { line: number; finding: AnnotationFinding }[] = [];
+   for (let i = node.start!.tokenIndex; i <= node.stop!.tokenIndex; i++) {
+      const token = file.tokens[i];
+      if (!token) continue;
+      const symbol = file.symbol(token);
+      let text: string;
+      if (symbol === "ANNOTATION") {
+         text = token.text ?? "";
+      } else if (symbol === "BLOCK_ANNOTATION_BEGIN") {
+         const body: string[] = [];
+         let j = i + 1;
+         for (; j <= node.stop!.tokenIndex; j++) {
+            const next = file.tokens[j];
+            if (!next) continue;
+            const kind = file.symbol(next);
+            if (kind === "BLOCK_ANNOTATION_TEXT") body.push(next.text ?? "");
+            else break;
+         }
+         text = ((token.text ?? "") + dedentBlockLines(body))
+            .replace(/\r?\n$/, "")
+            .replace(/\r\n/g, "\n");
+         i = j - 1;
+      } else {
+         continue;
+      }
+      if (routeOfNote(text.trimStart()) !== "column") continue;
+      for (const finding of readColumnNote(text).findings) {
+         out.push({ line: token.line - 1, finding });
+      }
+   }
+   return out;
 }
 
 /** A note before a field or field statement: its text and 0-based line. */

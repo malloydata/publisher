@@ -1527,6 +1527,8 @@ describe("PackageController.dryRunPackage", () => {
       getPackageMetadata: () => ({ name: "pkg", warnings: [] }),
       ...facade(),
       getBuildPlan: () => null,
+      getExtractPlan: () => [],
+      isBuildPlanUnavailable: () => false,
    };
    const body = { name: "pkg", location: "gs://bucket/pkg.zip" };
 
@@ -1618,6 +1620,41 @@ describe("PackageController.dryRunPackage", () => {
       );
       const answer = await controller.dryRunPackage("env", body);
       expect((answer as { buildPlan?: unknown }).buildPlan).toBe(served);
+   });
+
+   it("M-15: answers no plan when the persist plan could not be derived, though extracts are planned", async () => {
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            {
+               ...loadedPackage,
+               getBuildPlan: () => null,
+               isBuildPlanUnavailable: () => true,
+               getExtractPlan: () => [{ sourceID: "q@file:///pkg/m.malloy" }],
+               getServedBuildPlan: () => ({ graphs: [], sources: {} }),
+            },
+            undefined,
+         ),
+      );
+      const answer = await controller.dryRunPackage("env", body);
+      expect((answer as { buildPlan?: unknown }).buildPlan).toBeUndefined();
+   });
+
+   it("M-15: lets an extract plan still being made reach the caller, never reading as no extracts", async () => {
+      const refreshing = new Error("refreshing");
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            {
+               ...loadedPackage,
+               getExtractPlan: () => {
+                  throw refreshing;
+               },
+            },
+            undefined,
+         ),
+      );
+      await expect(controller.dryRunPackage("env", body)).rejects.toBe(
+         refreshing,
+      );
    });
 
    it("with versioning on, reads the tree's version and names it in the answer", async () => {
