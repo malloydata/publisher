@@ -1412,41 +1412,11 @@ export class MaterializationService {
 
          const target = await this.loadRunPackage(run, state);
          state.target = target;
-         const { environmentId, pkg, compiled } = target;
+         const { pkg, compiled } = target;
 
          // Assembled BEFORE the instructions because skip-if-unchanged consults
          // it: an incremental source is exempt from the carry-forward below.
-         const incremental = this.collaborators.incrementalRunContext(
-            compiled,
-            {
-               environmentId,
-               packageName,
-               materializationId: id,
-               // `reseed`, never `forceRefresh`: every scheduled fire sets
-               // forceRefresh, which would make a schedule all full rebuilds.
-               forceRefresh: opts.reseed ?? false,
-               now: new Date(startedAt),
-               ledger: opts.ledger,
-               ...(opts.malformedLedger
-                  ? { malformedLedger: opts.malformedLedger }
-                  : {}),
-            },
-         );
-         // What earlier deltas found missing, from the manifest bound now;
-         // a delta or skip carries it until a rebuild.
-         if (incremental) {
-            const bound = pkg.boundTables?.();
-            incremental.priorLateRows = bound?.boundLateRows();
-            incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
-               pkg.noteIncrementalCheck?.(sourceEntityId, finding);
-            incremental.boundEntries = bound?.boundIncrementalEntries();
-            // Standalone only: which build of its parent's table each
-            // incremental extension last read, when the local ledger store
-            // cannot say. A caller's ledger carries it (incremental_build.ts).
-            if (opts.ledger === undefined) {
-               incremental.boundParentReads = bound?.boundParentReads();
-            }
-         }
+         const incremental = this.incrementalContextOf(run, target);
 
          const derived = await this.withUntouchedCarried(
             run,
@@ -1573,6 +1543,44 @@ export class MaterializationService {
       } finally {
          this.buildsInFlight.delete(id);
       }
+   }
+
+   /**
+    * The incremental context a run's instructions and builds read: the
+    * ledger, and what the manifest bound now says about earlier deltas.
+    */
+   private incrementalContextOf(run: RunScope, target: RunTarget) {
+      const { id, packageName, opts, startedAt } = run;
+      const { environmentId, pkg, compiled } = target;
+      const incremental = this.collaborators.incrementalRunContext(compiled, {
+         environmentId,
+         packageName,
+         materializationId: id,
+         // `reseed`, never `forceRefresh`: every scheduled fire sets
+         // forceRefresh, which would make a schedule all full rebuilds.
+         forceRefresh: opts.reseed ?? false,
+         now: new Date(startedAt),
+         ledger: opts.ledger,
+         ...(opts.malformedLedger
+            ? { malformedLedger: opts.malformedLedger }
+            : {}),
+      });
+      // What earlier deltas found missing, from the manifest bound now;
+      // a delta or skip carries it until a rebuild.
+      if (incremental) {
+         const bound = pkg.boundTables?.();
+         incremental.priorLateRows = bound?.boundLateRows();
+         incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
+            pkg.noteIncrementalCheck?.(sourceEntityId, finding);
+         incremental.boundEntries = bound?.boundIncrementalEntries();
+         // Standalone only: which build of its parent's table each
+         // incremental extension last read, when the local ledger store
+         // cannot say. A caller's ledger carries it (incremental_build.ts).
+         if (opts.ledger === undefined) {
+            incremental.boundParentReads = bound?.boundParentReads();
+         }
+      }
+      return incremental;
    }
 
    /** Record that `run` started writing `table` (see buildsInFlight). */
