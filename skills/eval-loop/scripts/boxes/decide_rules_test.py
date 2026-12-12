@@ -1,0 +1,195 @@
+"""The homes of Compare's and Decide's rules, and the loop's stops: each rule once, and no second copy."""
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import unittest
+
+import boxes  # noqa: F401
+from boxes import compare_rules as cr
+from boxes import decide_rules as dr
+from boxes import loop_rules as lr
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
+
+
+def src(name: str) -> str:
+    return (SCRIPTS / name).read_text()
+
+
+class CompareRules(unittest.TestCase):
+    def test_a_stable_pass_and_a_regression(self):
+        self.assertTrue(cr.stable_pass((3, 0, 3)))
+        self.assertFalse(cr.stable_pass((2, 0, 2)))       # too few base tries
+        self.assertFalse(cr.stable_pass((3, 0, 4)))       # one try was neither
+        self.assertTrue(cr.regression((3, 0, 3), (1, 2, 3)))
+        self.assertFalse(cr.regression((3, 0, 3), (1, 1, 3)))      # one fail is noise
+        self.assertFalse(cr.regression((3, 0, 3), (0, 0, 3)))      # neither is no fail
+        self.assertTrue(cr.went_neither((3, 0, 3), (0, 0, 3)))
+        self.assertFalse(cr.went_neither((3, 0, 3), (0, 2, 3)))    # a regression, not "neither"
+
+    def test_neither_is_in_no_rate(self):
+        self.assertEqual(cr.tally(["pass", "neither", "fail", None]), (1, 1, 3))
+        self.assertEqual(cr.share((1, 1, 3)), 0.5)
+        self.assertIsNone(cr.share((0, 0, 2)))
+        self.assertEqual((cr.moved((1, 1, 2), (2, 0, 3)), cr.moved((0, 0, 2), (1, 0, 1))), ("gained", ""))
+
+    def test_a_query_on_a_moved_source_is_set_aside(self):
+        self.assertEqual(cr.set_aside({"a": "orders", "b": "users", "c": None}, {"orders": [1, 2]}), ["a"])
+
+
+class LatencyKeep(unittest.TestCase):
+    OK = {"compared": 3, "rows_changed": [], "broke": [], "slower": [], "missing": [], "rows_unverifiable": []}
+    TABLE = {"a": "table", "b": "live"}
+
+    def test_each_branch_in_order(self):
+        k = dr.latency_keep
+        cases = [
+            (k(self.OK, answered=self.TABLE, aimed=["a"], aborted=True), ("undecided", "aborted")),
+            (k(self.OK, answered=self.TABLE, simulated=True), ("undecided", "simulated")),
+            (k(self.OK, answered={"a": "live"}, aimed=["a"]), ("undecided", "none_from_storage")),
+            (k({}, answered=self.TABLE), ("undecided", "compare_unreadable")),
+            (k({**self.OK, "rows_changed": ["a"], "slower": [1]}, answered=self.TABLE), ("dropped", "rows_changed")),
+            (k({**self.OK, "broke": ["a"]}, answered=self.TABLE), ("dropped", "query_failed")),
+            (k({**self.OK, "slower": [{"qid": "b"}], "missing": ["c"]}, answered=self.TABLE), ("dropped", "slower")),
+            (k({**self.OK, "missing": ["c"]}, answered=self.TABLE), ("undecided", "answers_unchecked")),
+            (k({**self.OK, "rows_capped": ["c"]}, answered=self.TABLE), ("undecided", "answers_unchecked")),
+            (k({**self.OK, "set_aside": ["a"]}, answered=self.TABLE, aimed=["a"]), ("undecided", "data_moved")),
+            (k({**self.OK, "set_aside": ["b"]}, answered=self.TABLE, aimed=["a"]), ("kept", None)),
+            (k({**self.OK, "compared": 0}, answered=self.TABLE), ("undecided", "nothing_compared")),
+            (k(self.OK, answered={"a": None}, aimed=["a"]), ("undecided", "answerer_unknown")),
+            (k(self.OK, answered={"a": "table", "b": None}, aimed=["a", "b"]), ("undecided", "answerer_unknown")),
+            (k(self.OK, answered={"a": "table", "b": None}), ("kept", None)),
+            (k(self.OK, answered=self.TABLE, aimed=["a"]), ("kept", None)),
+        ]
+        for got, want in cases:
+            self.assertEqual(got, want)
+
+    def test_the_speed_test(self):
+        self.assertEqual([dr.speed(100, 125), dr.speed(100, 115), dr.speed(25, 30), dr.speed(100, 70)],
+                         ["slower", "within", "within", "faster"])
+
+
+class DecideQuality(unittest.TestCase):
+    KEPT = {"result": "kept", "reason": None, "rules": {"twice": {"ok": True, "detail": "2"}}, "explain": {}}
+
+    def test_each_branch(self):
+        d = dr.decide_quality
+        self.assertEqual(d(self.KEPT, golden_read=["t.jsonl:4 read held-out"])["reason"], "golden_read")
+        self.assertEqual(d(self.KEPT, checks=[("base", "INVALID")])["reason"], "check_invalid")
+        rej = {"result": "dropped", "reason": "score_rises", "rules": {"score rises": {"ok": False, "detail": "net 0"}}}
+        self.assertEqual((d(rej)["result"], d(rej)["reason"], d(rej)["failed"]), ("dropped", "score_rises", ["score_rises"]))
+        halt = {"result": "undecided", "reason": "doubted_golden", "doubtedGoldens": ["q7"], "haltWhy": "it hinges",
+                "rules": {}}
+        self.assertEqual((d(halt)["result"], d(halt)["reason"], d(halt)["detail"]), ("undecided", "doubted_golden", "it hinges"))
+        more = {"result": "undecided", "reason": "more_runs", "rules": {"targets tried": {"ok": None, "detail": "x"}}}
+        self.assertEqual((d(more)["result"], d(more)["reason"]), ("undecided", "more_runs"))
+        fired = {**self.KEPT, "explain": {"movement": ["q3"]}}
+        self.assertEqual(d(fired)["reason"], "needs_reason")                       # nobody to write it
+        self.assertEqual(d(fired, explanation="too short")["reason"], "needs_reason")
+        self.assertEqual(d(fired, explanation="the loss is a judge that flips on q3")["result"], "kept")
+        self.assertEqual(d(self.KEPT, flips={"q1": "gained by c1"})["explain"], {"flip": ["q1"]})
+        self.assertEqual(d(self.KEPT, flips={"q1": "gained by c1"})["reason"], "needs_reason")
+
+    def test_rerun_plan_is_one_for_both_paths(self):
+        self.assertEqual(dr.rerun_plan({"a": 4, "b": 1}), [["a", "b"], ["a"], ["a"]])
+        self.assertEqual(dr.rerun_plan({}), [])
+
+
+class LoopRules(unittest.TestCase):
+    def test_undecided_is_tried_and_not_a_drop(self):
+        self.assertEqual(lr.dropped_in_a_row(["dropped", "undecided", "dropped"]), 2)
+        self.assertEqual(lr.dropped_in_a_row(["dropped", "kept", "dropped"]), 1)
+        self.assertEqual(lr.stops(tried=3, results=["dropped"] * 3, max_candidates=3, max_dropped=3),
+                         ["candidates", "dropped"])
+        self.assertEqual(lr.stops(tried=1, findings=[{"owner": "retrieval"}]), ["nothing_left"])
+        self.assertEqual(lr.stops(tried=1, findings=[{"owner": "model"}], spent=5, cap=5), ["cost"])
+
+
+class OneHome(unittest.TestCase):
+    def test_no_second_copy_of_a_rule_or_its_numbers(self):
+        # Each pattern was a copy that now lives in the home: it must not come back.
+        gone = {"query_replay.py": [r"DEFAULT_MIN_DELTA_MS", r"--repeats 5", r"repeats, 5"],
+                "improve_mode.py": [r"RERUN_TRIES_MAX", r"total_ratio.*band", r"or 0\.2"],
+                "flip_table.py": [r"or 0\.2\b"],
+                "record.py": [r"^MAX_TRIES = ", r"^RERUNS = ", r"^MAX_RERUN_ROUNDS = ", r"^EXPLAIN_WORDS",
+                              r"def accept_reasons"],
+                "optimize.py": [r">= 20\b"],
+                "routine.py": [r"default=3,", r"default=1,"],
+                "boxes/keep_answer.py": [r"^MIN_ATTEMPTS", r"^REGRESSION_", r"^CHURN_LOST_PER_NET", r"^NUMBERS ="],
+                "boxes/decide.py": [r"def speed\(", r"0\.2, 10\.0"],
+                "boxes/search_loop.py": [r'"max_candidates": 10'],
+                "boxes/loop_rules.py": [r"MODEL_OWNERS"],
+                "../../eval-transcript-review/scripts/review_transcripts.py": [r'"platform"\)$'],
+                "../../eval-answer/scripts/score_retrieval.py": [r'"(agent-skill|model)", "']}
+        for f, patterns in gone.items():
+            text = src(f)
+            for pat in patterns:
+                self.assertIsNone(re.search(pat, text, re.M), f"{f} holds a second copy: {pat}")
+
+    def test_no_band_floor_or_tries_typed_outside_their_home(self):
+        # Any script that mentions the band or the floor next to the built-in
+        # 0.2 or 10 retyped it (box.py, build_speed_package.py and run_index.py
+        # once did); and the app says the keep rule's tries from rules.json.
+        literal = re.compile(r"(?<![\w.])(0\.2|10(\.0)?)(?![\w.])")
+        files = [f for f in [*SCRIPTS.glob("*.py"), *SCRIPTS.glob("boxes/*.py")]
+                 if not f.name.endswith("_test.py") and f.name not in ("decide_rules.py", "set_audit.py")]
+        found = [f"{f.name}:{i}" for f in files for i, line in enumerate(f.read_text().splitlines(), 1)
+                 if re.search(r"(?i)latency_?band|min_?delta", line) and literal.search(line)]
+        self.assertEqual(found, [], "the band or the floor is typed outside boxes/decide_rules.py")
+        public = SCRIPTS.parent / "templates" / "history-package" / "public"
+        for name in ("app.js", "words.js", "guide.js"):
+            text = (public / name).read_text()
+            self.assertIsNone(re.search(r"\d+ tries a side|\(\d+ for a single target\)|\d+ tries here", text),
+                              f"{name} types the keep rule's tries: read rule('min_tries')")
+
+    @unittest.skipUnless(shutil.which("duckdb"), "duckdb is not installed")
+    def test_the_sql_speed_is_the_speed(self):
+        # The history model reads "within the noise" from move_sql: it must say what speed says.
+        cases = [(100, 125, 0.2, 10), (100, 119, 0.2, 10), (100, 79, 0.2, 10), (100, 81, 0.2, 10),
+                 (5, 14, 0.2, 10), (5, 16, 0.2, 10), (0, 50, 0.2, 10), (1000, 1250, 0.3, 10),
+                 (1000, 1301, 0.3, 10), (40, 20, 0.2, 25)]
+        rows = " union all ".join(f"select {i} as i, {dr.move_sql(str(b), str(a), str(band), str(f))} as m"
+                                  for i, (b, a, band, f) in enumerate(cases))
+        out = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select m from ({rows}) order by i"],
+                             capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(out, [dr.speed(b, a, band, f) for b, a, band, f in cases])
+        self.assertEqual(out[:4], ["slower", "within", "faster", "within"])
+
+    def test_the_app_shows_the_numbers_the_set_uses(self):
+        class Cfg:
+            def get(self, section, key):
+                return {"repeats": 5, "latency_band": 0.3, "min_delta_ms": 25}.get(key)
+        got = dr.app_rules(Cfg())["numbers"]
+        self.assertEqual((got["timed_repeats"], got["latency_band"], got["min_delta_ms"]), (5, 0.3, 25.0))
+        plain = dr.app_rules()["numbers"]
+        self.assertEqual((plain["latency_band"], plain["min_delta_ms"]), (dr.LATENCY_BAND, dr.MIN_DELTA_MS))
+
+    def test_the_app_reads_the_rules_the_homes_write(self):
+        committed = SCRIPTS.parent / "templates" / "history-package" / "public" / dr.APP_RULES_FILE
+        self.assertEqual(committed.read_text(), dr.app_rules_text(),
+                         "templates/history-package/public/rules.json is stale: write it again from "
+                         "boxes/decide_rules.app_rules_text()")
+        got = json.loads(committed.read_text())
+        self.assertEqual((got["numbers"]["latency_band"], got["numbers"]["min_delta_ms"]),
+                         (dr.LATENCY_BAND, dr.MIN_DELTA_MS))
+        self.assertEqual(set(got["outcomes"]), set(dr.OUTCOMES))
+
+    def test_the_app_says_the_search_rule_in_its_homes_words(self):
+        from boxes import decide, loop_rules, score_rules, search_loop
+        got = dr.app_rules()
+        # Every condition of the search rule a decision can stop at has words, as R's events store its name.
+        for cond in decide.SEARCH_RULE["conditions"]:
+            self.assertIn(cond["name"], got["reasons"])
+        self.assertEqual(got["reasons"]["search_undecided"]["result"], "undecided")
+        s = got["search"]
+        self.assertEqual(s["bar"], {k: loop_rules.SEARCH[k] for k in ("gain_points", "gain_items")})
+        self.assertEqual((s["max_candidates"], s["dropped_in_a_row"]),
+                         (loop_rules.SEARCH["max_candidates"], loop_rules.SEARCH["dropped_in_a_row"]))
+        self.assertEqual(s["found"], list(search_loop.FOUND))
+        self.assertEqual(s["statuses"], score_rules.SEARCH_STATUS_WORDS)
+
+
+if __name__ == "__main__":
+    unittest.main()
