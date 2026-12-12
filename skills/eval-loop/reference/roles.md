@@ -88,5 +88,47 @@ Each rule is stated in one file. Every other file points there.
 - Which finding to act on next: `workflows/improve-quality.md` step 2.
 - The record (`R` and its tables): `reference/recording.md`. Ledger fields: eval-answer
   `reference/ledger-schema.md`.
-- Who does each step, an agent or a script: `reference/boxes.md`.
+- Who does each step, an agent or a script: the last section of this file.
 - The report: skill:eval-report.
+
+## Who does each step: an agent or a script
+
+An agent does a step that needs judgement: what a question means, whether an answer is right, why it
+failed, what edit fixes it. A script does a step whose answer follows from stored data by a rule. When a
+step changes the model's code, an agent makes the change and a script checks it. This is what runs today.
+
+| Step | What it does | Done by | Why |
+| --- | --- | --- | --- |
+| Collect | Sort logged texts into questions and the rest (labels, instructions, discovery, follow-ups) | Script, by regular expressions (`collect_rules.kind_of`) | A first pass. A person or the conductor reviews what was set aside in `set_aside.jsonl` and adds one back with `sample_logs.py add-back`. |
+| Collect | Merge near-duplicates; drop a question the set already covers | Script, by word overlap (`collect_rules.near_duplicate`) | A first pass. A false match drops a real question without a trace. |
+| Collect | Sample size, window, draw, group (working, holdout, test), set audit | Script (`collect_rules`, `set_audit.py`) | Rules over stored data. |
+| Golden | Derive a golden: query, value, second query | Agent (`derive_keys.py`, or the importer by hand) | What a question means is judgement. |
+| Golden | Promote a golden to verified when its two queries return the same rows | Script (`verify_goldens.py --promote`, `golden_rules.rows_agree`) | Row comparison. Both queries come from one agent, so they agree with each other, not with an independent reading. |
+| Golden | What search must find (`expectedEntities`) | Agent writes it; script checks it against the compiled model (`check_findable`, `run_baseline.expected_entity_lint`) | The agent types what the golden query already names. |
+| Golden | Search targets (`searchTargets`) | Agent (the importer); or a script copies one blind run's searches (`targets_from_run.py`) | How a question splits into searches is judgement. The copy is a replay fixture only. |
+| Golden | Re-derive values, find drift, check rubric numbers and names | Script (`verify_goldens.py`) | Row and text checks. |
+| Golden | Check a figure quoted in a prose golden | Agent, when asked (`eval.py verify --verify-figures`, the figure model) | The figure carries no query, so something must read the prose. |
+| Golden | Can the model express the answer (coverage) | Agent (`check_coverage.py`) | Judgement over the model text. |
+| Golden | Repair a doubted golden | Agent (the repair agent); script checks the derivations agree (`R repair`) | Judgement, then a row comparison. |
+| Pin | Pins, readiness, staleness, hashes | Script (`pin.py`, `pin_rules`) | Facts. |
+| Measure | Answer each question | Agent (the blind answerer, `run_baseline.py`) | It is what is under test. |
+| Measure | Voids, contamination, re-running the final query, retries, timing | Script (`measure_rules`, `check_contamination.py`, `measure_replay.py`) | Facts about the attempt. |
+| Score | A golden of a few plain numbers | Script (`run_baseline.code_score`): it can only pass; a miss goes to the judge | Number comparison. |
+| Score | Every other answer | Agent (the judge, with votes) | Judgement. |
+| Score | Ask two more judges when a fail's reason reads as agreement | Script, by six fixed phrases (`score_answer.contradicts`, `score_rules.rejudge_reason`); the majority decides | The phrases only choose who is asked again. |
+| Score | Pass, fail or neither; pass rate; what search delivered; the mustNotUse veto; replay rows; simulation | Script (`score_rules`, `check_must_not_use.py`, `score_replay`, `score_simulation`) | Rules over stored verdicts and rows. |
+| Score | Check the judge | Script runs the fixtures and re-judging (`check_judge.py`); the judge is an agent | |
+| Diagnose | Why one answer failed | Agent per failure (`diagnose.py`); script checks its codes and owner (`diagnose_rules`) | Judgement. |
+| Diagnose | Group failures by cause | Agent (the cluster agent); script checks each failure is in one group (`diagnose_rules.check_groups`). `cluster_failures.py` also groups by rule, when run by hand. | Judgement. |
+| Diagnose | Search-check and latency findings | Script (`diagnose_search.py`, `perf_findings.py`) | Causes read off stored data. |
+| Diagnose | Why an answer flipped between two runs | Script for "the run failed" (`diagnose_rules.failed_run`); agent for the rest (`flip_triage.py`) | Which reading an answer took is judgement; a failed run is a fact. |
+| Propose | Edit the model or a package skill for quality | Agent (the conductor, or `eval.py improve`); script checks the candidate (`propose_rules.check_candidate`) | An edit is judgement. |
+| Propose | Choose which stored tables to try | Script (`simulate.py`) | A forecast from timings and sizes. |
+| Propose | Write the stored-table annotation into the model | Agent, which then loads the package without building (`eval.py simulate --candidate`) and fixes what it names; `R candidate --option` checks only that the option exists. `propose_rules.option_mismatch` compares the tables the edit declares with the option's kind, source and grain; R does not call it yet | An edit to model code. |
+| Compare | Pair, pool, set aside, stable pass, regression | Script (`compare.py`, `compare_rules`) | Rules. |
+| Decide | Keep, drop or undecided | Script (`keep_answer.py`, `decide_rules`) | Rules. |
+| Decide | The written reason the keep rule sometimes asks for | Agent or person (`R decide --explain`); script checks only its length | A judgement on a trade. |
+| The loop | Which finding to act on next | Agent (the conductor) | Judgement. |
+| The loop | When to stop | Script (`loop_rules`, the budget in `optimize.py`); the conductor may also stop | Rules. |
+| The report | Tables, case matrix, recall numbers, history app | Script (`eval.py package`, `eval.py history`) | Computed. |
+| The report | The written summary and "What to do next" | Agent (skill:eval-report) | Writing; the next-step table is a fixed list the writer applies by hand. |

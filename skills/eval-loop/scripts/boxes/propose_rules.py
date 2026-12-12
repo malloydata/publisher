@@ -278,7 +278,7 @@ def option_mismatch(option: dict[str, Any], before: dict[str, Any], after: dict[
     writes them: comma-joined, rollup grains joined by "; "). `before` and
     `after` are simulate.declared_tables of the model and of the edit; only
     what the edit adds is compared. Empty when they agree. The agent writes the
-    annotation; this only checks it (boxes.md, "Who does each step")."""
+    annotation; this only checks it (roles.md, "Who does each step")."""
     name = option.get("option") or "?"
     kinds = {k for k in str(option.get("kind") or "").split(",") if k}
     sources = {x for x in str(option.get("source") or "").split(",") if x}
