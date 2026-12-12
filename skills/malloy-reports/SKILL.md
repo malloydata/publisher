@@ -206,7 +206,7 @@ source: recalls_tiles is recalls extend {
 }
 ```
 
-A tile view takes a name of its own: `view: by_year is by_year + { … }` is "Cannot redefine 'by_year'". Each tile binds only the givens it should answer to: `recalls_by_manufacturer` leaves the manufacturer filter off, since it is the breakdown by manufacturer. Every given here is a `filter<…>`, so each binds with `~`; a plain `date` or `number` given binds with `>=`, `<=` or `=` (step 4).
+A tile view takes a name of its own: `view: by_year is by_year + { … }` is "Cannot redefine 'by_year'". A source has one namespace for its joins, dimensions, measures and views, so name a view for what it shows (`top_species`, `by_state`), never the bare name of a join or field the source already has: a view `species` beside a join `species` fails the same way. Each tile binds only the givens it should answer to: `recalls_by_manufacturer` leaves the manufacturer filter off, since it is the breakdown by manufacturer. Every given here is a `filter<…>`, so each binds with `~`; a plain `date` or `number` given binds with `>=`, `<=` or `=` (step 4).
 
 A given has to be in the report file's own scope to be bindable: declared there or imported. Never add a `#(filter)` annotation: it is deprecated, a report renders no control for it, and every use has a `given:` form (`malloy-model` covers the migration). `malloy-model` and `docs/givens.md` cover givens themselves.
 

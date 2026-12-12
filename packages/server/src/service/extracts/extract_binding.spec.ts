@@ -1032,7 +1032,7 @@ query: sibling_extract is pg.table('main.src_orders') -> { select: id }
             modelPath: "r.malloy",
             subject: "tagged_extract",
             message:
-               "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is MAP on pg; no DuckDB type holds it exactly: it keeps serving the generation it has, and its next build fails until this is fixed",
+               'r.malloy:2: [extract-type-unmapped] tagged_extract.tags is MAP on pg; no DuckDB type holds it exactly: it keeps serving the generation it has for now; until this is fixed a build may not replace it, and a standalone run of every source may leave it refused (docs/extracts.md, "Findings")',
          },
       ]);
    });
@@ -2717,42 +2717,169 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       }
    });
 
-   it("reads an edited package file again: its address moves in the same binding", async () => {
+   it("reads a package file once per load: an edit moves its address at the next load, never within one", async () => {
       const dir = writePackage("edited", {
          "q.malloy": `#(extract) into="credible.q"
 query: q_extract is pg.table('data/a.csv') -> { select: * }
 `,
          "data/a.csv": "id\n1\n",
       });
-      const binder = binderFor("edited", dir);
-      const first = [
-         ...((await binder.lookup("credible")) as ExtractBoundConnection)
-            .addresses,
-      ][0];
+      const addressOf = async (binder: ExtractBinder) =>
+         [
+            ...(
+               (await binder.lookup(
+                  "credible",
+                  await binder.scan(),
+               )) as ExtractBoundConnection
+            ).addresses,
+         ][0];
+      const load = binderFor("edited", dir);
+      const first = await addressOf(load);
+      expect(load.hashedFiles()).toEqual(["data/a.csv"]);
+      expect(load.readsFile("data/a.csv")).toBe(true);
+      expect(load.readsFile("data/b.csv")).toBe(false);
       fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n1\n2\n3\n");
-      const second = [
-         ...(
-            (await binder.lookup(
-               "credible",
-               await binder.scan(),
-            )) as ExtractBoundConnection
-         ).addresses,
-      ][0];
+      // A later compile of the same load (a run's commit) hashes what the
+      // load's build plan hashed.
+      expect(await addressOf(load)).toBe(first);
+      const second = await addressOf(binderFor("edited", dir));
       expect(second).not.toBe(first);
       // Edited in place to the same size and modification time: its
-      // change time still moves, and it is read again.
+      // change time still moves, and the next load reads it again.
       const stats = fs.statSync(path.join(dir, "data/a.csv"));
       fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n9\n9\n9\n");
       fs.utimesSync(path.join(dir, "data/a.csv"), stats.atime, stats.mtime);
-      const third = [
-         ...(
-            (await binder.lookup(
-               "credible",
-               await binder.scan(),
-            )) as ExtractBoundConnection
-         ).addresses,
-      ][0];
+      const third = await addressOf(binderFor("edited", dir));
       expect(third).not.toBe(second);
+   });
+
+   it("names a package file that changed since the load hashed it, and none once it holds what the load read", async () => {
+      const dir = writePackage("drifted", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/a.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("drifted", dir);
+      await binder.lookup("credible", await binder.scan());
+      expect(await binder.packageFilesChanged(["data/a.csv"])).toBeUndefined();
+      fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n1\n2\n");
+      expect(await binder.packageFilesChanged(["data/a.csv"])).toBe(
+         "data/a.csv",
+      );
+      fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n1\n");
+      expect(await binder.packageFilesChanged(["data/a.csv"])).toBeUndefined();
+   });
+
+   it("names a pattern whose files changed: one added under it, or one removed", async () => {
+      const dir = writePackage("globdrift", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("globdrift", dir);
+      await binder.lookup("credible", await binder.scan());
+      expect(await binder.packageFilesChanged(["data/*.csv"])).toBeUndefined();
+      fs.writeFileSync(path.join(dir, "data/b.csv"), "id\n2\n");
+      expect(await binder.packageFilesChanged(["data/*.csv"])).toBe(
+         "data/*.csv",
+      );
+      // Every file the load read, removed: the pattern matches none.
+      fs.rmSync(path.join(dir, "data/b.csv"));
+      fs.rmSync(path.join(dir, "data/a.csv"));
+      expect(await binder.packageFilesChanged(["data/*.csv"])).toBe(
+         "data/*.csv",
+      );
+   });
+
+   it("names a pattern whose files cannot be read again, never the filesystem's absolute path, and lets any other error through", async () => {
+      const dir = writePackage("unreadable", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("unreadable", dir);
+      await binder.lookup("credible", await binder.scan());
+      // A file removed between the listing and its open, or one unreadable
+      // now: the filesystem's error names its absolute path.
+      for (const code of ["ENOENT", "ENOTDIR", "EACCES", "EIO"]) {
+         const failing = async (): Promise<never> => {
+            throw Object.assign(
+               new Error(`${code}: open '${path.join(dir, "data/a.csv")}'`),
+               { code, syscall: "open" },
+            );
+         };
+         expect(await binder.packageFilesChanged(["data/*.csv"], failing)).toBe(
+            "data/*.csv",
+         );
+      }
+      const bug = async (): Promise<never> => {
+         throw new TypeError("not the filesystem's");
+      };
+      await expect(
+         binder.packageFilesChanged(["data/*.csv"], bug),
+      ).rejects.toThrow("not the filesystem's");
+   });
+
+   it("names the pattern when the load's own copy of its files rejects at check time, as when the files cannot be read again", async () => {
+      const dir = writePackage("loadcopy", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("loadcopy", dir);
+      await binder.lookup("credible", await binder.scan());
+      // The load's read is cached as a promise; one that rejects when the
+      // check awaits it is guarded as the read of the files now is: the
+      // same package-relative pattern, so the build's refusal
+      // (extract_build.ts, checkFiles) is the same non-retryable
+      // ExtractBuildRefusedError, never the filesystem's absolute path.
+      const loadFiles = (
+         binder as unknown as { loadFiles: Map<string, Promise<unknown>> }
+      ).loadFiles;
+      expect(loadFiles.has("data/*.csv")).toBe(true);
+      // The load's copy is awaited first, so this is never reached.
+      const notReached = async (): Promise<never> => {
+         throw new TypeError("read the files now before the load's copy");
+      };
+      for (const code of ["ENOENT", "EACCES", "EIO"]) {
+         const rejected = Promise.reject(
+            Object.assign(
+               new Error(`${code}: open '${path.join(dir, "data/a.csv")}'`),
+               { code, syscall: "open" },
+            ),
+         );
+         rejected.catch(() => undefined);
+         loadFiles.set("data/*.csv", rejected);
+         expect(
+            await binder.packageFilesChanged(["data/*.csv"], notReached),
+         ).toBe("data/*.csv");
+      }
+      // Any other rejection is a bug, and is let through.
+      const bug = Promise.reject(new TypeError("not the filesystem's"));
+      bug.catch(() => undefined);
+      loadFiles.set("data/*.csv", bug);
+      await expect(
+         binder.packageFilesChanged(["data/*.csv"], notReached),
+      ).rejects.toThrow("not the filesystem's");
+   });
+
+   it("reads a file added under a pattern it reads as one of its files", async () => {
+      const dir = writePackage("globbed", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("globbed", dir);
+      await binder.lookup("credible", await binder.scan());
+      expect(binder.hashedFiles()).toEqual(["data/a.csv"]);
+      expect(binder.readsFile("data/b.csv")).toBe(true);
+      expect(binder.readsFile("data/nested/b.csv")).toBe(false);
+      expect(binder.readsFile("data/b.parquet")).toBe(false);
    });
 
    it("binds a table named in full, or a file by URL or a path inside the package", async () => {

@@ -36,7 +36,14 @@ export { snapshotsChangingTables } from "./run/extract_catalog";
 export { gateReadsOfSource, queryFilterReadsOfQuery } from "./reads/gate_reads";
 // The package supplies the describe a staged extract build reads.
 export type { OriginDescribe } from "./host";
-export { isUsableTableName } from "./run/manifest_loader";
+export {
+   isUsableTableName,
+   LocationTooLargeError,
+   readLocationBounded,
+   readManifestBytes,
+} from "./run/manifest_loader";
+// The admin API refuses a write into a table a build marked as its own.
+export { parseOwnedTableComment } from "./run/table_mark_sql";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
 // The statements the raw-SQL route tries, in order (Postgres needs row_to_json).
 export {
@@ -71,3 +78,5 @@ export {
    dryRunResult,
 } from "./serve/collation/bigquery";
 export { unfinalizedPostgresSQL } from "./serve/collation/postgres";
+export { typeDeclaration } from "./serve/served_copy";
+export type { ServedColumn } from "./serve/served_copy";

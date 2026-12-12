@@ -26,7 +26,6 @@ ORDER BY 2 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -37,6 +36,9 @@ source: split_daily is orders_raw -> {
   aggregate: total is amount.sum()
 }
 
-#@ persist
-#@ name="split_daily"
-source: split_daily__persist is split_daily
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { split_daily__mat__base is split_daily } from 'm.malloy'
+
+#@ persist name="split_daily"
+source: split_daily__mat is split_daily__mat__base

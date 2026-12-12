@@ -7,11 +7,10 @@
  * exported from `@malloydata/malloy`.
  *
  * Malloy issue: none filed yet.
- * Publisher's `source_extraction.ts collectSourceInfos` widens `exports` to
- * reach `modelDefToModelInfo`, under a comment that `sourceDefToSourceInfo` is
- * not exported, so its `sourceInfos` lists named queries as sources. The fix
- * (map each source through `sourceDefToSourceInfo`) needs no Malloy change;
- * this pins the two facts it rests on.
+ * Publisher's `source_extraction.ts collectSourceInfos` maps each source
+ * through `sourceDefToSourceInfo`, so its `sourceInfos` lists sources only;
+ * `modelDefToModelInfo` would list named queries as sources too. This pins
+ * the two facts that choice rests on.
  */
 
 import {

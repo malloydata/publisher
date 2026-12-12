@@ -28,6 +28,7 @@ import { DuckDBInstanceReplacingError } from "../errors";
 import { INTERNAL_ERROR } from "../test_helpers/duckdb_fatal_fake";
 import { withNativeSchema } from "../test_helpers/host_manifest";
 import { writePackageFiles } from "../test_helpers/temp_package";
+import { backgroundWorkInFlight } from "./background_work";
 import { unrecordedAudit } from "./access_record";
 import { Environment } from "./environment";
 import { packageLoadProblems } from "./environment_store";
@@ -81,6 +82,7 @@ describe("a manifest bind a transient error stopped", () => {
    let reload: Mock<Package["reloadAllModels"]>;
    /** The bind's recompile throws a transient error this many times first. */
    let failures = 0;
+   let workDuringReload: number[] = [];
    /** What the recompile throws while it fails. */
    let failWith: () => Error;
 
@@ -143,6 +145,7 @@ describe("a manifest bind a transient error stopped", () => {
       failWith = tooManyClients;
       reload = spyOn(pkg, "reloadAllModels").mockImplementation(
          async (...args) => {
+            workDuringReload.push(backgroundWorkInFlight());
             if (failures > 0) {
                failures--;
                throw failWith();
@@ -176,6 +179,25 @@ describe("a manifest bind a transient error stopped", () => {
       );
       expect(status()).toBe("bound");
       expect(problems()).toEqual([]);
+   });
+
+   it("counts the bind and its retry as background work, for the memory governor", async () => {
+      workDuringReload = [];
+      // Relative to what else in this process is counted: the tally is
+      // process-wide, and other specs may share the process.
+      const before = backgroundWorkInFlight();
+      failures = 1;
+      await bind();
+      await eventually("a retry ran", async () => reload.mock.calls.length > 1);
+      // Settled before teardown closes what the retried bind compiles with:
+      // the retried bind serves the table.
+      await eventually(
+         "the retried bind serves the table",
+         async () => (await total(pkg)) === 42,
+      );
+      expect(workDuringReload.length).toBeGreaterThan(1);
+      for (const count of workDuringReload)
+         expect(count).toBeGreaterThan(before);
    });
 
    it("is reported transient, still serving, once its retry window passes", async () => {

@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { trackBackgroundWork } from "../../background_work";
 import { internalErrorToHttpError } from "../../../errors";
 import { unrecordedAudit } from "../../access_record";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -1448,10 +1449,13 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          // Archiving a version reclaims the tables it alone owns, in the background.
          environmentStore.setVersionArchivedHook(
             (environmentName, packageName, versionId) => {
-               void materializationService.reclaimer.reclaimVersionTables(
-                  environmentName,
-                  packageName,
-                  versionId,
+               // Counted for the memory governor until its drops settle.
+               void trackBackgroundWork(() =>
+                  materializationService.reclaimer.reclaimVersionTables(
+                     environmentName,
+                     packageName,
+                     versionId,
+                  ),
                );
             },
          );
@@ -1459,10 +1463,12 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          // background, once its row is gone.
          environmentStore.setVersionDeletedHook(
             (environmentName, packageName, versionId) => {
-               void materializationService.reclaimer.cleanUpDeletedVersion(
-                  environmentName,
-                  packageName,
-                  versionId,
+               void trackBackgroundWork(() =>
+                  materializationService.reclaimer.cleanUpDeletedVersion(
+                     environmentName,
+                     packageName,
+                     versionId,
+                  ),
                );
             },
          );
@@ -2168,10 +2174,12 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       expect(server).toContain(
          squash(`environmentStore.setVersionArchivedHook(
             (environmentName, packageName, versionId) => {
-               void materializationService.reclaimer.reclaimVersionTables(
-                  environmentName,
-                  packageName,
-                  versionId,
+               void trackBackgroundWork(() =>
+                  materializationService.reclaimer.reclaimVersionTables(
+                     environmentName,
+                     packageName,
+                     versionId,
+                  ),
                );
             },
          );`),
@@ -2179,10 +2187,12 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       expect(server).toContain(
          squash(`environmentStore.setVersionDeletedHook(
             (environmentName, packageName, versionId) => {
-               void materializationService.reclaimer.cleanUpDeletedVersion(
-                  environmentName,
-                  packageName,
-                  versionId,
+               void trackBackgroundWork(() =>
+                  materializationService.reclaimer.cleanUpDeletedVersion(
+                     environmentName,
+                     packageName,
+                     versionId,
+                  ),
                );
             },
          );`),

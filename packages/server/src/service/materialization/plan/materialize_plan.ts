@@ -16,7 +16,9 @@
  */
 
 import { parseSourceID } from "../../source_identity";
+import { storesOwnOutput } from "../domain/identity_build";
 import { refusalKey } from "./refusal_key";
+import { isQueryShaped } from "../domain/query_shaped";
 import { freshnessValueProblem } from "../domain/freshness";
 import { createHash } from "crypto";
 import {
@@ -32,8 +34,8 @@ import {
 } from "./build_file_generator";
 import { bareFieldPath } from "../reads/gate_reads";
 import {
+   materializeNotes,
    placementOf,
-   persistAnnotationFields,
    tableOwnerOf,
    EMPTY_STORAGE_REASON,
    type RouteTag,
@@ -50,6 +52,7 @@ import {
    unboundParameterReason,
 } from "./persist_source_fields";
 import { declaredNotes } from "../../governance/ir/declared_notes";
+import { Annotations } from "@malloydata/malloy";
 import {
    routeOfNote,
    readRouteTag,
@@ -60,7 +63,6 @@ import {
    type AnnotationFinding,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { Annotations, isAtomic } from "@malloydata/malloy";
 import { hiddenAccess } from "../../governance/ir/compiled_model";
 import {
    describeKeyType,
@@ -73,7 +75,6 @@ import {
    argumentsOtherThanDefaults,
    keyColumnsOf,
 } from "../../governance/ir/source_graph";
-import { persistBuildSourceName } from "../text/persist_companion";
 import {
    SourceMap,
    type FieldJoinReads,
@@ -93,9 +94,11 @@ import {
    type KeyTypeProbe,
    type ChainMode,
    type StoredParent,
-   type PersistRerootParent,
 } from "../domain/table_plans";
-import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
+import {
+   optsOutOwn,
+   UPSTREAM_TABLE_UNUSABLE_REASON,
+} from "./downstream_upstreams";
 import {
    currentTimeFields,
    givenReadingFields,
@@ -114,7 +117,7 @@ import type { MalloyRange, TermUse } from "../domain/read_time_terms";
 import { capabilitiesOf, describeDialects } from "../domain/dialect";
 import { bigintKeySides } from "../domain/key_type_probe";
 import { dialectReadsCollations } from "../domain/column_contract";
-import { mergeKeyColumns, type RefusedReason } from "../domain/types";
+import type { RefusedReason } from "../domain/types";
 import {
    PLAIN_PROPERTY,
    readQueryMetadataGroup,
@@ -232,6 +235,33 @@ const ATOMIC_TYPES = new Set([
 ]);
 
 /**
+ * `plan`, declared with `#@ persist`: a query-shaped source stores its query's
+ * output, and its `extend` block's dimensions are computed when it is read,
+ * as its `#@ persist` table always held them. Its build is then the source
+ * itself, at the address that table has (build_file_generator.ts). Any other
+ * source, which `#@ persist` never stored, is stored as `#(materialize)`
+ * stores it.
+ */
+function asPersistSynonym(
+   plan: MaterializePlan,
+   def: SourceDefLike,
+): MaterializePlan {
+   if (
+      !isQueryShaped(def as Parameters<typeof isQueryShaped>[0]) ||
+      plan.pair ||
+      plan.pairBlocks ||
+      (plan.inline ?? []).length > 0
+   ) {
+      return plan;
+   }
+   return {
+      ...plan,
+      persistSynonym: true,
+      columns: plan.columns.filter((c) => !c.computed),
+   };
+}
+
+/**
  * The source's own `#(materialize)` declaration, read from the notes its own
  * statement declares (not inherited: an extension of a materialized source is
  * planned only when it declares its own). `contents` is the compiled model's
@@ -250,13 +280,17 @@ function readMaterializeDeclaration(
         errors: string[];
         /** A line read `@env.`, which the reader dropped. */
         readsEnv: boolean;
+        /**
+         * Read off its `#@ persist`, the synonym: that route's own closed
+         * key set has already judged its keys (`persistAnnotationFindings`).
+         */
+        persistSynonym: boolean;
         /** A retired or unknown key, from the registry's key check. */
         keyFinding?: AnnotationFinding;
      }
    | undefined {
-   const notes = declaredNotes(def, contents).filter(
-      (note) => routeOfNote(note.text) === MATERIALIZE_ROUTE,
-   );
+   const own = declaredNotes(def, contents);
+   const notes = materializeNotes(def, own);
    if (notes.length === 0) return undefined;
    const { tag, log, findings } = readRouteTag(
       new Annotations({ notes } as ConstructorParameters<
@@ -274,6 +308,9 @@ function readMaterializeDeclaration(
          .filter((entry) => entry.severity === "error")
          .map((entry) => entry.message),
       readsEnv: log.some((entry) => entry.code === "env-reference-dropped"),
+      persistSynonym: !own.some(
+         (note) => routeOfNote(note.text) === MATERIALIZE_ROUTE,
+      ),
    };
 }
 
@@ -1805,7 +1842,11 @@ export function planModelMaterialize(
                     },
          });
       } else if (planned) {
-         plans.push(planned);
+         if (readMaterializeDeclaration(def, contents)?.persistSynonym) {
+            plans.push(asPersistSynonym(planned, def));
+         } else {
+            plans.push(planned);
+         }
       }
    }
    const unbuilt = new Map(
@@ -1819,7 +1860,7 @@ export function planModelMaterialize(
             : [[r.sourceID, { name: r.sourceName, why }] as const];
       }),
    );
-   const chained = chainExtensionTables(plans, map, ctx.contents, unbuilt);
+   const chained = chainExtensionTables(plans, map, unbuilt);
    refused.push(...chained.refused);
    return { plans: chained.plans, refused };
 }
@@ -2067,7 +2108,9 @@ function materializeDeclarationOf(
    // Before any other refusal: a retired key, or one outside the closed
    // set, is malformed (it fails the load), whatever else the source would
    // be refused for.
-   const key = declaration.keyFinding;
+   // A synonym's keys were judged by the `#@` route's own closed key set
+   // (`persistAnnotationFindings`), so they are not judged twice.
+   const key = declaration.persistSynonym ? undefined : declaration.keyFinding;
    if (key) {
       return new Declined(
          `${key.message}${key.rewrite ? `; ${key.rewrite}` : ""}`,
@@ -2723,7 +2766,6 @@ const INCREMENTAL_KEYS = ["refresh", "watermark", "merge_key", "lookback"];
 function chainExtensionTables(
    plans: MaterializePlan[],
    map: SourceMap,
-   contents: Readonly<Record<string, unknown>>,
    /**
     * The `#(materialize)` sources refused for an unbound parameter or an
     * unkeyable build, by sourceID, with why: no table is built for one, so
@@ -2736,9 +2778,42 @@ function chainExtensionTables(
       declarationOf(map.node(sourceID)?.def as SourceDefLike);
    const refused: MaterializeRefusal[] = [];
    for (const plan of plans) {
+      // A query over a `#@ persist` source whose table is its own output
+      // (`b is a -> { … }`) reads that table, as Malloy's own persistence
+      // read it; the bare re-root keeps its build's SQL, so its address.
+      // Not when the parent's build leaves a current-time term out: the
+      // query would consume rows that term excludes (an aggregate keeps no
+      // column to apply it to again at read), so it builds from the
+      // warehouse, as over a `#(materialize)` parent.
+      const over = queryOverSynonym(plan, map, byID);
+      if (over) {
+         const declaration = declarationOfID(over.sourceID);
+         const own = declarationOfID(plan.sourceID);
+         const verdict = chainVerdict(plan, storedParentOf(over), {
+            own: map.node(plan.sourceID)?.def,
+            parent: map.node(over.sourceID)?.def,
+         });
+         if (
+            declaration &&
+            own?.url === declaration.url &&
+            !("refuse" in verdict) &&
+            !verdict.link.leftOutParentTerms?.length
+         ) {
+            plan.buildsOver = {
+               sourceID: over.sourceID,
+               sourceName: over.sourceName,
+               declaration,
+               mode: verdict.link,
+               path: [],
+            };
+         }
+         continue;
+      }
+      // A `#@ persist` extension is its own build from the warehouse, as its
+      // `#@ persist` table always was.
+      if (plan.persistSynonym) continue;
       const chain = map.refinementChain(plan.sourceID);
       let parent: StoredParent | undefined;
-      let persistParent: PersistRerootParent | undefined;
       let unbuiltParent: { name: string; why: string } | undefined;
       // The sources from the extension up to just below the parent.
       const below: string[] = [];
@@ -2748,11 +2823,10 @@ function chainExtensionTables(
          unbuiltParent = unbuilt.get(baseID);
          if (unbuiltParent !== undefined) break;
          const planned = byID.get(baseID);
-         const persisted = planned
-            ? undefined
-            : persistParentOf(map.node(baseID)?.def, contents);
-         parent = planned ? storedParentOf(planned) : persisted?.stored;
-         persistParent = persisted?.reroot;
+         // A source between the extension and its parent that opts out with
+         // `#@ -persist` keeps everything built on it on the warehouse.
+         if (!planned && optsOutOwn(map, baseID)) break;
+         parent = planned ? storedParentOf(planned) : undefined;
       }
       if (unbuiltParent !== undefined) {
          refused.push(
@@ -2769,7 +2843,10 @@ function chainExtensionTables(
       ) {
          continue;
       }
-      const verdict = chainVerdict(plan, parent);
+      const verdict = chainVerdict(plan, parent, {
+         own: map.node(plan.sourceID)?.def,
+         parent: map.node(parent.sourceID)?.def,
+      });
       if ("refuse" in verdict) {
          refused.push(
             extensionRefusal(plan, parent.sourceName, verdict.refuse),
@@ -2782,7 +2859,6 @@ function chainExtensionTables(
          declaration,
          mode: verdict.link,
          path: path as TermUse[],
-         ...(persistParent ? { persistParent } : {}),
       };
    }
    // A given-reading term inherited by a source with no materialized parent
@@ -2902,80 +2978,39 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
 }
 
 /**
- * The {@link StoredParent} a `#@ persist` parent gives the chain rules, and
- * how a stored chain re-roots it, when `def` is a source the persist leg
- * owns (the one ownership rule); undefined otherwise. Its table holds its
- * query's output: the fields its `extend` blocks add are computed at read,
- * so they are no column of it. It builds its query whole, so it leaves no
- * term out and reads no given at build, and it is never a pair table.
+ * The planned `#@ persist` source a `#@ persist` source's query reads
+ * (`b is a -> { … }`, or a query over an extension of `a`), when that source
+ * stores its own output: its table is what Malloy's own persistence read in
+ * `b`'s build. Undefined for any other declaration.
  */
-export function persistParentOf(
-   def: unknown,
-   contents: Readonly<Record<string, unknown>>,
-): { stored: StoredParent; reroot: PersistRerootParent } | undefined {
-   const source = def as
-      | (SourceDefLike & {
-           name?: unknown;
-           sourceID?: unknown;
-           type?: unknown;
-           fields?: unknown;
-        })
-      | undefined;
-   if (!source || typeof source.sourceID !== "string") return undefined;
-   if (tableOwnerOf(source, contents) !== "persist") return undefined;
-   const at = parseSourceID(source.sourceID);
-   if (!at) return undefined;
-   const fields = new Annotations(
-      (source.annotations ?? {}) as ConstructorParameters<
-         typeof Annotations
-      >[0],
-   );
-   const declared = persistAnnotationFields(fields);
-   const columnTypes = (
-      Array.isArray(source.fields) ? source.fields : []
-   ).flatMap((f: unknown) => {
-      const field = f as {
-         name?: unknown;
-         as?: unknown;
-         e?: unknown;
-         type?: unknown;
-      };
-      const name = typeof field.as === "string" ? field.as : field.name;
-      if (typeof name !== "string" || field.e !== undefined) return [];
-      if (!isAtomic(f as Parameters<typeof isAtomic>[0])) return [];
-      return [{ name, type: String(field.type) }];
-   });
-   const columns: MaterializeColumn[] = columnTypes.map(({ name }) => ({
-      dimension: name,
-      column: name,
-      computed: false,
-   }));
-   const incremental = INCREMENTAL_KEYS.some((k) => k in declared);
-   const mergeKeys = mergeKeyColumns(declared.merge_key);
-   return {
-      stored: {
-         sourceID: source.sourceID,
-         sourceName: at.name,
-         columns,
-         ...(incremental
-            ? {
-                 incremental: {
-                    ...(typeof declared.watermark === "string"
-                       ? { watermark: declared.watermark }
-                       : {}),
-                    ...(mergeKeys !== undefined ? { mergeKeys } : {}),
-                 },
-              }
-            : {}),
-         givenTerms: [],
-         leftOutTerms: [],
-      },
-      reroot: {
-         buildSourceName: persistBuildSourceName(at.name),
-         columns,
-         columnTypes,
-      },
-   };
+function queryOverSynonym(
+   plan: MaterializePlan,
+   map: SourceMap,
+   byID: ReadonlyMap<string, MaterializePlan>,
+): MaterializePlan | undefined {
+   const base = map.node(plan.sourceID)?.base;
+   if (!base || base.hop !== "query" || base.sourceID === undefined) {
+      return undefined;
+   }
+   if (queryHopOptsOut(map, base.sourceID)) return undefined;
+   for (const id of map.refinementChain(base.sourceID)) {
+      const planned = byID.get(id);
+      if (!planned) continue;
+      return planned.persistSynonym && storesOwnOutput(planned)
+         ? planned
+         : undefined;
+   }
+   return undefined;
+}
+
+/**
+ * Whether a source on the chain a query reads, from `sourceID` up, opts out
+ * of its stored table with its own `#@ -persist`: the query, and every
+ * source built on that one, recomputes from the warehouse, never reading a
+ * stored parent beyond it.
+ */
+export function queryHopOptsOut(map: SourceMap, sourceID: string): boolean {
+   return map.refinementChain(sourceID).some((id) => optsOutOwn(map, id));
 }
 
 /**
@@ -2991,8 +3026,9 @@ export function persistParentOf(
 export function chainVerdict(
    plan: MaterializePlan,
    parent: StoredParent,
+   defs: ChainDefs = {},
 ): ChainVerdict {
-   const incrementalMode = chainIncremental(plan, parent);
+   const incrementalMode = chainIncremental(plan, parent, defs);
    if ("refuse" in incrementalMode) return incrementalMode;
    const terms = parentTermsLeftOut(plan, parent);
    if ("refuse" in terms) return terms;
@@ -3070,6 +3106,7 @@ function isIncremental(p: MaterializePlan): boolean {
 function chainIncremental(
    plan: MaterializePlan,
    parent: StoredParent,
+   defs: ChainDefs,
 ): { incremental?: ChainMode["incremental"] } | { refuse: string } {
    const own = isIncremental(plan);
    const theirs = parent.incremental !== undefined;
@@ -3093,7 +3130,7 @@ function chainIncremental(
       incremental: {
          coordinate:
             parentWatermark !== undefined &&
-            sameStoredColumn(plan, parent, ownWatermark, parentWatermark)
+            sameStoredColumn(plan, parent, ownWatermark, parentWatermark, defs)
                ? "delta"
                : "reseed_on_parent_change",
          ...(parentWatermark !== undefined ? { parentWatermark } : {}),
@@ -3103,29 +3140,218 @@ function chainIncremental(
 }
 
 /**
+ * The compiled sources a chain's incremental rule compares a computed
+ * watermark on ({@link sameStoredColumn}): the extension's and its
+ * parent's. One that is missing proves no computed watermark the same.
+ */
+export interface ChainDefs {
+   own?: unknown;
+   parent?: unknown;
+}
+
+/**
  * Whether the extension's field `own` is its parent's field `theirs` read
  * through: one name, stored under it on both tables, computed on both or
- * neither (an extension that renames the parent's field away and declares
- * another of the name computes it). A watermark renamed on the way is not
- * proven the same column, so it reseeds: correct, at a full rebuild's cost.
+ * neither, and, when computed, defined alike ({@link sameComputedDefinition}).
+ * An extension that renames the parent's field away and declares another of
+ * the name computes it from whatever it likes: `loaded_at is event_time`
+ * over a parent's `loaded_at is ingest_time` is another column, and a delta
+ * coordinated on the parent's start would not re-read the rows the parent's
+ * refresh restated, so a late event below the extension's own start would
+ * be missed. A watermark renamed on the way, or one whose definition cannot
+ * be read, is not proven the same column, so it reseeds: correct, at a full
+ * rebuild's cost.
  */
 function sameStoredColumn(
    plan: MaterializePlan,
    parent: StoredParent,
    own: string | undefined,
    theirs: string,
+   defs: ChainDefs,
 ): boolean {
    if (own !== theirs) return false;
    const ours = plan.columns.find((c) => c.dimension === own && !c.join);
    const parents = parent.columns.find(
       (c) => c.dimension === theirs && !c.join,
    );
-   return (
-      ours !== undefined &&
-      parents !== undefined &&
-      ours.column === parents.column &&
-      ours.computed === parents.computed
-   );
+   if (
+      ours === undefined ||
+      parents === undefined ||
+      ours.column !== parents.column ||
+      ours.computed !== parents.computed
+   ) {
+      return false;
+   }
+   if (!ours.computed) return true;
+   return sameComputedDefinition(defs.own, defs.parent, own);
+}
+
+/**
+ * Whether `a` and `b` each compute the field `name` alike: the same type
+ * and expression, less where the source text wrote it, and the same for
+ * every computed field it reads by a bare name, down to the columns they
+ * read, and for every join it reads through (`j.ts`), compared whole, so a
+ * redefined input or join differs too. Each field and join is compared
+ * once, by its own definition with each field it reads named rather than
+ * unfolded, so a definition that reads one input many ways costs no more
+ * than its fields. False when either is not a computed field there.
+ */
+export function sameComputedDefinition(
+   a: unknown,
+   b: unknown,
+   name: string,
+): boolean {
+   const left = computedFields(a);
+   const right = computedFields(b);
+   if (left === undefined || right === undefined) return false;
+   if (left.get(name)?.e === undefined) return false;
+   const compared = new Set<string>();
+   const joinsCompared = new Set<string>();
+   const pending = [name];
+   while (pending.length > 0) {
+      const field = pending.pop()!;
+      if (compared.has(field)) continue;
+      compared.add(field);
+      const ours = localDefinition(left, field);
+      const theirs = localDefinition(right, field);
+      if (ours.text !== theirs.text) return false;
+      pending.push(...ours.reads);
+      const joins = [...ours.joins];
+      while (joins.length > 0) {
+         const join = joins.pop()!;
+         if (joinsCompared.has(join)) continue;
+         joinsCompared.add(join);
+         const oursJoin = joinDefinition(left, join);
+         if (oursJoin.text !== joinDefinition(right, join).text) return false;
+         // What its condition reads by name is the extension's own field
+         // or join, which may be defined differently under the same text.
+         pending.push(...oursJoin.reads);
+         joins.push(...oursJoin.joins);
+      }
+   }
+   return true;
+}
+
+/**
+ * A join's whole definition as text, less where the source text wrote it,
+ * or one marked unknown when `name` is no join of the source; with the
+ * source's fields (`reads`), computed or plain, and other joins (`joins`)
+ * it names anywhere in it, such as a condition's `j.k = key_dim`, which the
+ * caller compares by their own definitions (a plain one by the column it
+ * reads, so a rename that points the name at another column differs). A
+ * name the joined source's own fields happen to share is compared too: at
+ * worst a reseed, never a wrong delta.
+ */
+function joinDefinition(
+   fields: ReadonlyMap<string, FieldLike>,
+   name: string,
+): { text: string; reads: string[]; joins: string[] } {
+   const reads: string[] = [];
+   const joins: string[] = [];
+   const f = fields.get(name);
+   if (f === undefined || f.join === undefined) {
+      return { text: JSON.stringify({ unknown: name }), reads, joins };
+   }
+   const walk = (node: unknown): void => {
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      if (node === null || typeof node !== "object") return;
+      const n = node as Record<string, unknown>;
+      const path = n.node === "field" && Array.isArray(n.path) ? n.path : [];
+      const head = path[0];
+      if (typeof head === "string" && head !== name) {
+         const target = fields.get(head);
+         // Plain or computed: either is the extension's own field, which
+         // a rename can point at another column under the same name.
+         if (path.length === 1 && target !== undefined) reads.push(head);
+         if (path.length > 1 && target?.join !== undefined) joins.push(head);
+      }
+      Object.values(n).forEach(walk);
+   };
+   walk(f);
+   return { text: JSON.stringify(locationless(f)), reads, joins };
+}
+
+/** `node` with every `at` and `location` left out, its keys in order. */
+function locationless(node: unknown): unknown {
+   if (Array.isArray(node)) return node.map(locationless);
+   if (node === null || typeof node !== "object") return node;
+   const n = node as Record<string, unknown>;
+   const out: Record<string, unknown> = {};
+   for (const key of Object.keys(n).sort()) {
+      if (key === "at" || key === "location") continue;
+      out[key] = locationless(n[key]);
+   }
+   return out;
+}
+
+/** `def`'s fields by the name a query reads each by. */
+function computedFields(def: unknown): Map<string, FieldLike> | undefined {
+   const fields = (def as SourceDefLike | undefined)?.fields;
+   if (!Array.isArray(fields)) return undefined;
+   const byName = new Map<string, FieldLike>();
+   for (const raw of fields) {
+      const field = raw as FieldLike;
+      const as = typeof field.as === "string" ? field.as : field.name;
+      if (typeof as === "string") byName.set(as, field);
+   }
+   return byName;
+}
+
+/**
+ * One field's definition as text, with each field it reads by a bare name
+ * left named, the computed fields among those (`reads`), and the joins it
+ * reads through by a longer path (`joins`), which the caller compares
+ * whole: a plain field is the column it reads, a missing one is marked
+ * unknown.
+ */
+function localDefinition(
+   fields: ReadonlyMap<string, FieldLike>,
+   name: string,
+): { text: string; reads: string[]; joins: string[] } {
+   const reads: string[] = [];
+   const joins: string[] = [];
+   const f = fields.get(name);
+   if (f === undefined) {
+      return { text: JSON.stringify({ unknown: name }), reads, joins };
+   }
+   if (f.e === undefined) {
+      return { text: JSON.stringify({ column: f.name }), reads, joins };
+   }
+   const canonical = (node: unknown): unknown => {
+      if (Array.isArray(node)) return node.map(canonical);
+      if (node === null || typeof node !== "object") return node;
+      const n = node as Record<string, unknown>;
+      const path = n.node === "field" && Array.isArray(n.path) ? n.path : [];
+      if (path.length > 1 && typeof path[0] === "string") {
+         joins.push(path[0]);
+         return { field: path };
+      }
+      if (path.length === 1 && typeof path[0] === "string") {
+         const read = path[0];
+         const target = fields.get(read);
+         if (target?.e !== undefined) {
+            reads.push(read);
+            return { field: read };
+         }
+         return {
+            field:
+               target === undefined
+                  ? { unknown: read }
+                  : { column: target.name },
+         };
+      }
+      const out: Record<string, unknown> = {};
+      for (const key of Object.keys(n).sort()) {
+         if (key === "at" || key === "location") continue;
+         out[key] = canonical(n[key]);
+      }
+      return out;
+   };
+   const text = JSON.stringify({ type: f.type, e: canonical(f.e) });
+   return { text, reads, joins };
 }
 
 /**
@@ -3178,6 +3404,8 @@ export function crossFileEntries(
    plan: MaterializePlan;
    entry: { sourceID: string; url: string };
    path: TermUse[];
+   /** A query's base, chained only over a table of its own output. */
+   queryHop?: true;
 }[] {
    const map = SourceMap.of({ ...model, contents });
    const declarationOfID = (sourceID: string) => {
@@ -3191,6 +3419,33 @@ export function crossFileEntries(
       if (plan.buildsOver) continue;
       const own = declarationOfID(plan.sourceID);
       if (!own) continue;
+      // A `#@ persist` source is its own build (see chainExtensionTables): it
+      // reads another file's source's table only through its query.
+      // A query's base in another file: chained only over a `#@ persist`
+      // source whose table is its own output (crossFileParents), never
+      // refused for it.
+      const base = map.node(plan.sourceID)?.base;
+      if (base?.hop === "query" && base.sourceID !== undefined) {
+         // A `#@ -persist` anywhere on the chain from the query's base, in
+         // this file or beyond it, keeps the query on the warehouse.
+         if (queryHopOptsOut(map, base.sourceID)) continue;
+         for (const id of map.refinementChain(base.sourceID)) {
+            const url = parseSourceID(id)?.url;
+            if (url === undefined) break;
+            if (url !== own.url) {
+               out.push({
+                  plan,
+                  entry: { sourceID: id, url },
+                  path: [],
+                  queryHop: true,
+               });
+               break;
+            }
+            if (declares(id)) break;
+         }
+         continue;
+      }
+      if (plan.persistSynonym) continue;
       const chain = map.refinementChain(plan.sourceID);
       const below: string[] = [];
       for (let i = 1; i < chain.length; i++) {
@@ -3200,7 +3455,19 @@ export function crossFileEntries(
          if (url === undefined) break;
          if (url !== own.url) {
             const path = below.reverse().map(declarationOfID);
-            if (path.every((d) => d !== undefined && d.url === own.url)) {
+            // An opt-out from the entry up to the first stored source there
+            // keeps the extension on the warehouse.
+            const optedOut = (() => {
+               for (const id of map.refinementChain(baseID)) {
+                  if (declares(id)) return false;
+                  if (optsOutOwn(map, id)) return true;
+               }
+               return false;
+            })();
+            if (
+               !optedOut &&
+               path.every((d) => d !== undefined && d.url === own.url)
+            ) {
                out.push({
                   plan,
                   entry: { sourceID: baseID, url },
@@ -3210,6 +3477,7 @@ export function crossFileEntries(
             break;
          }
          if (declares(baseID)) break;
+         if (optsOutOwn(map, baseID)) break;
       }
    }
    return out;
@@ -3238,12 +3506,7 @@ export function chainReachesPersisted(
    for (const sourceID of chain) {
       const def = map.node(sourceID)?.def as PlannedDef | undefined;
       if (!def) return false;
-      if (
-         declaresMaterialize(map, contents, sourceID) ||
-         tableOwnerOf(def, contents) === "persist"
-      ) {
-         return true;
-      }
+      if (declaresMaterialize(map, contents, sourceID)) return true;
    }
    // Fails closed: a refinement the walk did not follow (past the hop limit,
    // or around a cycle) may reach one.
@@ -3293,6 +3556,9 @@ export function chainWithinFile(
    for (const sourceID of map.refinementChain(entrySourceID)) {
       const declaration = declarationOfID(sourceID);
       if (!declaration || declaration.url !== url) break;
+      // A source that opts out with `#@ -persist` keeps everything built on
+      // it on the warehouse: the walk never passes it to a stored parent.
+      if (optsOutOwn(map, sourceID)) break;
       out.push({ sourceID, declaration, path: [...below].reverse() });
       below.push(declaration);
    }
@@ -3503,13 +3769,45 @@ export function extensionKeepsMovedRowsFinding(
  * that table changed (`reseed_on_parent_change`), and served.
  */
 export function extensionFullRefreshFinding(
-   plan: Pick<MaterializePlan, "sourceName" | "persist" | "buildsOver">,
+   plan: Pick<
+      MaterializePlan,
+      "sourceName" | "persist" | "buildsOver" | "columns"
+   >,
    model: string,
+   /** The extension's and its parent's compiled sources, when found. */
+   defs: ChainDefs = {},
 ): PackageAnnotationFinding | undefined {
    const parent = plan.buildsOver;
    const incremental = parent?.mode.incremental;
    if (incremental?.coordinate !== "reseed_on_parent_change") return undefined;
    const own = plan.persist.watermark;
+   // The extension stores a computed watermark of the parent's name, which
+   // the parent computes too, defined differently: it declares it again,
+   // or redefines a field or join it reads (sameStoredColumn). Anything
+   // else of one name (a watermark it does not store, say) is the generic
+   // case. Worked out here from the compiled sources, so the plan carries
+   // nothing more for it.
+   const redefined =
+      own !== undefined &&
+      own === incremental.parentWatermark &&
+      plan.columns.some((c) => c.dimension === own && !c.join && c.computed) &&
+      computedFields(defs.parent)?.get(own)?.e !== undefined &&
+      !sameComputedDefinition(defs.own, defs.parent, own);
+   const why = redefined
+      ? `its watermark "${own}" has the name of the parent's watermark but ` +
+        `not its definition (the extension defines "${own}", or a field ` +
+        `or join it reads, differently), so it is another column and a ` +
+        `delta of its own cannot tell which of its rows the parent's ` +
+        `refresh moved. To refresh it by delta, its watermark must read as ` +
+        `the parent's "${own}" does: inherit "${own}", and the fields and ` +
+        `joins it reads, as the parent defines them, keeping any other ` +
+        `computation under another name.`
+      : `its watermark ${own !== undefined ? `"${own}"` : "(none)"} is not ` +
+        `the same stored column as the parent's watermark ` +
+        `"${incremental.parentWatermark ?? "(none)"}", so a delta of its own ` +
+        `cannot tell which of its rows the parent's refresh moved. Declare ` +
+        `the parent's watermark on the extension, unrenamed, to refresh it ` +
+        `by delta.`;
    return {
       route: MATERIALIZE_ROUTE,
       outcome: "unservable",
@@ -3517,13 +3815,8 @@ export function extensionFullRefreshFinding(
       message:
          `#(materialize) on source "${plan.sourceName}" declares ` +
          `refresh="incremental", but it is rebuilt in full over its parent ` +
-         `"${parent!.sourceName}"'s table whenever that table changes: its ` +
-         `watermark ${own !== undefined ? `"${own}"` : "(none)"} is not the ` +
-         `same stored column as the parent's watermark ` +
-         `"${incremental.parentWatermark ?? "(none)"}", so a delta of its own ` +
-         `cannot tell which of its rows the parent's refresh moved. Declare ` +
-         `the parent's watermark on the extension, unrenamed, to refresh it ` +
-         `by delta.`,
+         `"${parent!.sourceName}"'s table whenever that table changes: ` +
+         why,
       subject: plan.sourceName,
       model,
    };

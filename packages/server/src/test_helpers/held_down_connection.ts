@@ -13,6 +13,7 @@ import {
    installDuckDBInstanceSharing,
    withDuckDBIsolationScope,
 } from "../service/duckdb_instance_sharing";
+import { installDuckDBStatementGate } from "../service/duckdb_statement_gate";
 import { kill } from "./duckdb_fatal_fake";
 
 type Handle = {
@@ -32,7 +33,11 @@ export async function holdDownConnection(
    name: string,
    scope?: DuckDBIsolationScope,
 ) {
+   // In connection.ts's order: the statement gate replaces runSQLStream rather
+   // than wrapping it, so a hard close installed before it stops counting
+   // streams for the rest of the process.
    installDuckDBInstanceSharing();
+   installDuckDBStatementGate();
    installDuckDBHardClose();
    const file = path.join(dir, `${name}.duckdb`);
    const build = () => new DuckDBConnection({ name, databasePath: file });

@@ -177,7 +177,7 @@ What `bindings/` held is two things inputs already names: an **interface** (the 
 - **The provider tag.** Only a front end whose upstream also produces the relation has a provider:
   dbt, with `#(pipeline) dbt="<unique_id>"` on the injection-point source, never on the type
   (`#(pipeline)` is the one annotation dbt and dlt share, one key per tool, replacing the reserved
-  `#(dbt)` and `#(ingest)`) ([inputs §3](inputs.md#providers)). A Snowflake semantic view, a
+  the reserved dbt and ingest routes) ([inputs §3](inputs.md#providers)). A Snowflake semantic view, a
   Databricks metric view or an Ossie document describes tables something else built, so their
   sources are plain relations with no tag, resolved by inputs' full order
   ([section 4](#4-binding-freshness-and-drift)): including the package's own provider, where a dbt
@@ -285,8 +285,8 @@ provider instead: for dbt, the target the provider resolves for that environment
 
 **Freshness: a dbt run is the package-provider case.** Publisher can run Apache dbt-core itself, in
 a forked child, as a pipeline origin, as it runs a dlt ingest; or it can accept an external run's
-signal (the dbt direction is described in `docs/dbt.md` and `docs/external-pipelines.md`, from a
-separate docs change). Publisher's own run emits inputs'
+signal (the dbt direction is described in [dbt](dbt.md) and
+[external pipelines](external-pipelines.md)). Publisher's own run emits inputs'
 [new data arrived](inputs.md#6-drift-and-recovery) batch when it finishes; an external run, wherever
 it happened, still may, through the `table-changes` core
 ([S6](dbt-roadmap.md#the-open-source-primitives)), the one implementation of that event. A semantic view
@@ -702,7 +702,7 @@ Decided on the draft (2026-12-11), each with the reason the other options lost:
    contracts file lost to one file per connection. Inputs' §1 example now uses this layout. The
    authored `contracts/` files are distinct from the version's stored `contracts.malloy`, which
    Publisher captures or infers at publish ([inputs §2](inputs.md#2-contracts)). This is the rule
-   for every importer, dbt included: `docs/dbt.md` follows it, with no `bindings/` directory and no
+   for every importer, dbt included: [dbt](dbt.md) follows it, with no `bindings/` directory and no
    `dbt.bindings` key, whether Publisher runs dbt-core or reads an external run's artifacts.
 10. **Declared `::T` from P2, the first import;** generated and contracts files carry
     `##! experimental.virtual_source`. Waiting for P4 lost because the offline `dbt check` and

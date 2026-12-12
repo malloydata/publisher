@@ -2660,16 +2660,11 @@ function fakeDimensionField(name: string, taglines: string[] = []): Field {
          // non-hidden.
          getTaglines: () => [],
       },
-      // No location → ``extractCodeFromEntity`` returns "" → the
-      // ``is name`` detection in ``isMalloyDefined`` fails → type
-      // resolves to ``Column`` instead of ``Dimension``. The extraction
-      // reports the dim-index fingerprint regardless of which entity type
-      // was inferred — the resolver wiring is the contract under test, not
-      // the type inference.
       location: undefined,
       isAtomicField: () => true,
       isCalculation: () => false,
       isExploreField: () => false,
+      isIntrinsic: () => false,
       type: { toString: () => "string" },
       getTaglines: () => taglines,
    } as unknown as Field;

@@ -29,7 +29,6 @@ FROM public.iie_regions as base
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/iie/iie.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/iie/iie.malloy, regions_kept@<hammer>/iie/iie.malloy
 -- sourceEntityId: 33a0a8a71a03697f7e667ee6b75e9c0a964f7608fb06f7717431b5f1ce167150
 -- compiler key: 33a0a8a71a03697f7e667ee6b75e9c0a964f7608fb06f7717431b5f1ce167150 (the sourceEntityId)
 -- build SQL:
@@ -63,28 +62,10 @@ SELECT
 FROM __stage2 as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
--- build SQL with every other planned source built:
-WITH __stage0 AS (
-  SELECT 
-     r_0."region" as "region",
-     COALESCE(SUM(base."total"),0) as "total"
-  FROM built.daily as base
-   LEFT JOIN built.regions_kept AS r_0
-    ON base."region_id"=r_0."region_id"
-  GROUP BY 1
-  ORDER BY 2 desc NULLS LAST
-)
-SELECT 
-   base."region" as "region",
-   COALESCE(SUM(base."total"),0) as "grand_total"
-FROM __stage0 as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
--- ==== <hammer>/iie/iie.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/iie/iie.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.iie_orders')
@@ -112,43 +93,17 @@ source: rollup is hits -> {
   aggregate: grand_total is total.sum()
 }
 
-#@ persist name="iie_daily"
-source: daily__persist is daily
-
-#@ persist name="iie_regions_t"
-source: regions_kept__persist is regions_kept
-
-#@ persist name="iie_rollup"
-source: rollup__persist is rollup
-
--- ==== <hammer>/iie/iie.malloy (text 2 of 2)
+-- ==== <hammer>/iie/iie.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.iie_orders')
-source: regions is orders_pg.table('public.iie_regions')
+import { daily__mat__base is daily } from 'iie.malloy'
+import { regions_kept__mat__base is regions_kept } from 'iie.malloy'
+import { rollup__mat__base is rollup } from 'iie.malloy'
 
 #@ persist name="iie_daily"
-source: daily is orders -> {
-  group_by: region_id
-  aggregate: total is amount.sum()
-}
+source: daily__mat is daily__mat__base
 
 #@ persist name="iie_regions_t"
-source: regions_kept is regions -> { select: * }
-
-source: hits is (daily extend {
-  join_one: r is regions_kept on region_id = r.region_id
-}) -> {
-  group_by: region is r.region
-  aggregate: total is total.sum()
-}
-
-                            
-source: rollup is hits -> {
-  group_by: region
-  aggregate: grand_total is total.sum()
-}
+source: regions_kept__mat is regions_kept__mat__base
 
 #@ persist name="iie_rollup"
-source: rollup__persist is rollup
+source: rollup__mat is rollup__mat__base

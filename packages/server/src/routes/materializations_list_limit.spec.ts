@@ -47,15 +47,58 @@ describe("GET …/materializations ?limit", () => {
       });
    }
 
-   it("reads an empty limit as unset, as an absent one", async () => {
+   it("refuses an empty limit with a 400 quoting it", async () => {
       const { app: a, seen } = app();
-      expect((await request(a).get(`${LIST}?limit=`)).status).toBe(200);
-      expect((seen[0] as { limit?: number }).limit).toBeUndefined();
+      const res = await request(a).get(`${LIST}?limit=`);
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('""');
+      expect(seen).toHaveLength(0);
    });
 
    it("refuses a repeated limit", async () => {
       const { app: a } = app();
       expect((await request(a).get(`${LIST}?limit=1&limit=2`)).status).toBe(
+         400,
+      );
+   });
+});
+
+describe("GET …/materializations ?offset", () => {
+   it("reads an absent offset as the first page", async () => {
+      const { app: a, seen } = app();
+      expect((await request(a).get(LIST)).status).toBe(200);
+      expect((seen[0] as { offset?: number }).offset).toBeUndefined();
+   });
+
+   it("refuses an empty offset with a 400 quoting it", async () => {
+      const { app: a, seen } = app();
+      const res = await request(a).get(`${LIST}?offset=`);
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('""');
+      expect(seen).toHaveLength(0);
+   });
+
+   it("passes zero through", async () => {
+      const { app: a, seen } = app();
+      expect((await request(a).get(`${LIST}?offset=0`)).status).toBe(200);
+      expect(seen[0]).toMatchObject({ offset: 0 });
+   });
+
+   for (const bad of ["abc", "-1", "1.5", "5x", "0x10", "1e2", " 5"]) {
+      it(`refuses offset=${JSON.stringify(bad)} with a 400 quoting it, rather than the first page`, async () => {
+         const { app: a, seen } = app();
+         const res = await request(a).get(
+            `${LIST}?offset=${encodeURIComponent(bad)}`,
+         );
+         expect(res.status).toBe(400);
+         expect(res.body.message).toContain(JSON.stringify(bad));
+         expect(seen).toHaveLength(0);
+      });
+   }
+
+   it("refuses a repeated offset", async () => {
+      const { app: a } = app();
+      expect((await request(a).get(`${LIST}?offset=1&offset=2`)).status).toBe(
          400,
       );
    });

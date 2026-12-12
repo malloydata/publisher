@@ -237,7 +237,6 @@ export { customers }`,
          // the query route still refuses it.
          await expect(
             pkg.getModel("base.malloy")!.runQuery(unrecordedAudit(), {
-               sourceName: "base_source",
                query: "run: base_source -> { select: * }",
             }),
          ).rejects.toBeInstanceOf(NotQueryableError);

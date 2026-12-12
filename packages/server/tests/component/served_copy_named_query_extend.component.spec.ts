@@ -163,8 +163,10 @@ const TABLES: Record<string, string> = {
       "SELECT 1 AS user_id, DATE '2024-01-01' AS d UNION ALL SELECT 2, DATE '2024-01-08'",
    user_sessions:
       "SELECT 1 AS user_id, DATE '2024-01-01' AS d, 100::BIGINT AS n UNION ALL SELECT 2, DATE '2024-01-08', 100::BIGINT",
+   // Its own sentinel (300 per row), apart from `user_sessions`' 100, so an
+   // answer shows which of the two tables it read.
    sessions_by_user:
-      "SELECT 1 AS user_id, DATE '2024-01-01' AS d, 100::BIGINT AS n UNION ALL SELECT 2, DATE '2024-01-08', 100::BIGINT",
+      "SELECT 1 AS user_id, DATE '2024-01-01' AS d, 300::BIGINT AS n UNION ALL SELECT 2, DATE '2024-01-08', 300::BIGINT",
    mid: "SELECT 1 AS user_id, DATE '2024-01-01' AS d UNION ALL SELECT 2, DATE '2024-01-08'",
    dn: "SELECT 1 AS user_id, DATE '2024-01-01' AS d UNION ALL SELECT 2, DATE '2024-01-08'",
 };
@@ -335,7 +337,7 @@ describe("a persist declared as a refinement of a named query", () => {
          expect(answer.t).toBe(200);
          expect(answer.servedBy).toMatchObject({
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             tier: "database",
             via: "served_copy",
             tableId: entityOf.user_sessions,
@@ -365,22 +367,33 @@ describe("a persist declared as a refinement of a named query", () => {
 });
 
 describe("a persisted refinement the served copy leaves as written", () => {
-   it("read through a re-rooted base, by design: `through_base`, not a defect", async () => {
-      const { pkg } = await publishAndBind(THROUGH_BASE);
+   it("over a re-rooted base: serves from its own table, which holds the base's rows", async () => {
+      // `#@ persist` on a source is `#(materialize)`'s synonym: its own table
+      // holds the base query's output, as its base's does, so it is
+      // re-rooted on it rather than read through the base.
+      const { pkg, entityOf } = await publishAndBind(THROUGH_BASE);
       expect(verdictOf(pkg, "user_sessions").verdict).toBe("serves");
-      const verdict = verdictOf(pkg, "sessions_by_user");
-      // Its model and the importer read it through the base alike.
-      expect(verdict.notServedIn?.map((n) => n.model)).toContain(MODEL_PATH);
-      for (const n of verdict.notServedIn ?? []) {
-         expect([n.model, n.reasons]).toEqual([n.model, ["through_base"]]);
-      }
-      expect(verdict.message).not.toContain("Publisher defect");
-      expect(verdict.message).toContain("by design");
+      expect(verdictOf(pkg, "sessions_by_user").verdict).toBe("serves");
       expect(
          servedCopyWarnings(pkg).filter(
             (w) => w.subject === "sessions_by_user",
          ),
       ).toEqual([]);
+      // A query on it reads its own table's sentinel, not its base's.
+      const result = await pkg
+         .getModel(MODEL_PATH)!
+         .runQuery(
+            unrecordedAudit(),
+            { query: "run: sessions_by_user -> { aggregate: t is total }" },
+            QueryPrivileges.of({ bypassFilters: true }),
+         );
+      expect(
+         Number((result.compactResult as unknown as { t: unknown }[])[0].t),
+      ).toBe(600);
+      expect(result.path?.servedBy).toMatchObject({
+         kind: "materialized",
+         tableId: entityOf.sessions_by_user,
+      });
    }, 300_000);
 
    it("whose base a later pass dropped: says so, rather than nothing", async () => {

@@ -414,13 +414,22 @@ were too few, not that the edit was wrong.
 Latency: `open` → `predicted` or `rejected`. A `predicted` candidate is
 **proposed**: its annotations are written, with its prediction, and a person
 decides. Then `pr_opened` → `merged` → `published`, or straight to
-`published` where a person publishes the draft; then `confirmed` (a confirm
-replay over the built tables returned the same rows) or
-`answers_changed` (it did not, on the same data: refused), `slower` (the same
-rows, but a query slower beyond the band: refused too), or `undecided`
-(the replay failed, no stored table answered it, or its data moved). Each
-confirm replay records one of these four, and the latest is the
-candidate's status. On a direct connection a local server builds the
+`published` where a person publishes the draft. Then a confirm replay over
+the built tables records one of four outcomes:
+
+- `answers_changed`, refused: on the same data, a query returned other
+  rows or failed with the tables, a query is missing from the replay, a
+  result was cut off so its rows cannot be checked, or nothing was compared.
+- `slower`, refused too: the same rows, but at least one query slower by
+  more than the band (20%) and more than 10 ms.
+- `undecided`, neither kept nor refused: the replay failed on every call,
+  ran under simulated materialization, no stored table answered it, its
+  sources' data moved, or its comparison file could not be read.
+- `confirmed`, kept: none of the above. Nothing requires a query to get
+  faster: a change that makes no query faster by more than the band is
+  confirmed too, with no reason asked for.
+
+The latest confirm replay's outcome is the candidate's status. On a direct connection a local server builds the
 candidate's tables, so its confirm replay can run before anyone publishes
 it (`improve-latency.md`, step 3.7); over a proxy to a host it is measured only
 after it is published.
@@ -433,63 +442,11 @@ inconclusive one is no reason to avoid an edit.
 
 ## Set states
 
-Each move from one state to another has one writer. Every change is a new
-row with a higher revision, never an edit. `R set-rows` keeps to that when a
-set is stored again: a case or golden the same as its latest stored row is
-not written, and a changed one (a status edited by hand keeps its
-`goldenRevision`) is stored as the next revision. It knows the rows in
-`<out>` and, with local storage, in the store; with a loader command it
-cannot read the host's storage back, so bump `goldenRevision` (or
-`caseRevision`) by hand there.
-
-Each `case` and `golden` row also carries `content_sha`, a hash of its
-content, and the hash is part of its `key`. So two different contents at one
-revision (two runs that each wrote revision 2) are both kept, and the one
-written later (`at`) is read, whatever order they were loaded in. A review
-records the `golden_sha` it decided, and settles that content only: an
-accept never carries over to a key nobody reviewed. An answer records the
-`golden_revision` and `golden_sha` it was scored against.
-
-A batch is loaded once, by its name. When a step writes a batch again after
-it was loaded or flushed, and its rows changed (a confirm replay decided a
-second time, diagnose run again), `R` writes it under the next name,
-`<batch>_w2`, so the new rows reach storage. Never edit a batch file by
-hand.
-
-A question (`case.state`):
-
-- `selected`: measured. `R sample-logs keys` and `R set-rows` store a new
-  question as `selected`.
-- `retired`: kept and not measured, and not sampled from the logs again.
-  `R review --retire` moves a question there and `R review --select` brings
-  it back. A person decides both; you run the verb. A person may instead let
-  an agent decide a held question: the repair agent then retires it, or
-  rewords it when it is wrong (never because it reads two ways), with
-  `R repair --decide`, which records that the agent chose.
-
-A golden (`golden.status`):
-
-- `verified`: scored. `R sample-logs keys` stores a golden as verified only
-  when its two derivations returned the same rows on the truth model, or it
-  is a refusal that two different queries confirmed.
-- `needs_review`: not scored. Every other golden `R sample-logs keys` stores,
-  and the repair agent's `R repair --hold`: a question it could not settle,
-  which ends the workflow run "Incomplete: needs a person".
-  A person leaves this state with `R review`: `--accept` makes it read as
-  verified, `--reject` as `invalid`, which is not scored. A later review of
-  the same revision wins, so a rejection can be reversed.
-- `provisional`: not scored. Only a set stored with `R set-rows` carries it,
-  for a golden nobody has checked.
-- `repaired`: scored, and waiting for a person. The repair agent stores it
-  with `R repair` during a workflow run (`../reference/repair-agent.md`), as the
-  golden's next revision, when it repairs the key or the rubric, or rewords the
-  question (a new case revision too). `R review --accept` makes it read as verified,
-  `--reject` as `invalid`. Until then every number that counts it is also
-  reported without it.
-
-A provisional or invalid golden becomes scored only by a new revision of the
-golden. No verb writes one for a question already in the set yet: say so
-when a person asks for a golden to be derived again.
+A question and its answer key each move through states, and each move has one
+writer: a command, never a hand edit, and never a revision you number
+yourself. The states, the commands and what each number counts meanwhile are
+in `reference/set-states.md`. Read it when a set changes: a review, a repair,
+a new or a retired question.
 
 ## When something is stuck
 

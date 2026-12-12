@@ -223,6 +223,21 @@ a credential and no response returns one. The listener binds `127.0.0.1` unless 
 says otherwise (`PUBLISHER_HOST` does not move it), and it is unauthenticated: it can drop tables, so keep
 it on loopback or behind an authenticating proxy.
 
+It also refuses what a browser on another page could send. It answers only a `Host` of `localhost`,
+an address in `127.0.0.0/8`, `[::1]` or a name in `PUBLISHER_ADMIN_ALLOWED_HOSTS` (comma-separated,
+compared by name alone, in any case and with or without one trailing dot; an entry is a hostname, IPv4
+address or bracketed IPv6 address, with no scheme, port or path), and answers any other `Host`
+`403 HOST_NOT_ALLOWED`. A request with an `Origin` other
+than its own, or a `Sec-Fetch-Site` other than `same-origin` or `none`, is `403 CROSS_ORIGIN_REFUSED`;
+a request with neither header, as `curl`, a script or the control plane sends, passes. So a deployment
+that widens `PUBLISHER_ADMIN_HOST` lists the names its callers use (a Kubernetes service name, or
+`host.docker.internal` when a container reaches the host's listener); startup warns when it widens and
+lists none. An empty `Host` is refused the same way, and HTTP/1.1 with no `Host` at all gets `400` from the HTTP parser. A request to
+`/health*`, or to `/metrics` on an admin-only process, with neither header answers an IP-literal `Host`, for probes and scrapes by pod IP;
+otherwise the listener's checks apply there too, so a DNS name that is not loopback or listed is refused on them as on any route. A browser
+behind a TLS-terminating proxy is always refused, because its `Origin` is `https` and the listener's is
+`http`, and a proxy that rewrites `Host` owns the host check.
+
 **Running it on its own.** The catalog database's role reaches every catalog in it, which is fine when one
 operator owns the server and every catalog. When the server serves other people's environments, keep the
 two apart with two top-level settings, both `true` by default and given in `publisher.config.json`, as a
@@ -591,6 +606,27 @@ itself, with `400 SCHEMA_RESERVED`: every managed connection reads `main`, and a
 The target is that the check no longer depends on which process answers: a destination records its claim
 on its schema in the catalog itself, in a marker the build writes, and every writer of the catalog checks
 the marker. Until then the check is only as complete as the memory of the process that receives the write.
+
+A table a build wrote is refused whatever its schema: a table PUT that would replace a table, or a load into
+one, answers `409 TABLE_OWNED_ELSEWHERE` when the table carries the ownership mark a database-tier build
+writes as its comment ([whose table it is](materialization.md#whose-table-it-is)). The answer has no `detail`;
+its message names the package that built the table, because the admin API is the operator's surface, while the
+serving API's refusal of the same name ([the drop route](materialization.md#the-drop-route)) hides the holder.
+This holds on an admin-only listener too, because it reads the mark from the catalog, not from the loaded
+environments. Write another table. To drop the build's table, use the package's drop route on the serving
+API, which checks whether the package still serves it; a table DELETE here does not, so a DELETE followed by a
+write leaves the package serving the new rows. A table PUT that creates a table, and a table PUT or load into
+a table whose comment is not a mark (an extract's `extract <address> g<n>` comment is not one), are not
+affected.
+
+Not covered: an extract's generation tables, which carry no mark, so on an admin-only listener nothing
+protects them; a table whose build could not write its mark (the mark is best-effort); and a compaction or a
+schema DELETE, which only `SCHEMA_IS_DESTINATION` refuses. The check is not atomic with the write, in two
+ways. It is its own query before the write's transaction begins, with the session's setup (attach, settings,
+lockdown) between them, so a build that replaces the table in that window is overwritten; a build that commits
+after the transaction began fails a load with `409 LOAD_CONFLICT`, and a table PUT's commit failure answers
+500. And a database-tier build writes its mark after it commits its table, best-effort, so a write in that
+unmarked stretch passes, and the build's late mark then names the written table as the package's.
 
 A connection's `readableSchemas` may not list a schema a storage destination of its environment builds
 into, when both name the same catalog (database and metadata schema; a connection that only shares a data

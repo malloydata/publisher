@@ -129,6 +129,10 @@ export type ErrorReason =
    // 503: a query read an extract whose destination's catalog could not be
    // read here, with no generation served here before; retry shortly.
    | "EXTRACT_CATALOG_UNREADABLE"
+   // 503 (no Retry-After): the package's #(extract) declarations could not be
+   // read, so a managed connection's routes are refused; a retry fails the
+   // same way until the package reloads.
+   | "EXTRACT_DECLARATIONS_UNREADABLE"
    // 503: this server cannot reopen the connection until it restarts; other
    // connections, and other replicas, are unaffected.
    | "CONNECTION_UNRECOVERABLE"
@@ -703,6 +707,8 @@ export interface ErrorDetailFields {
    problems?: ReturnType<typeof toQueryTextProblem>[];
    /** A 413 for a result over a cap: which cap. */
    capType?: QueryCapType;
+   /** With `QUERY_RESOURCES_EXHAUSTED`: why the query did not fit. */
+   cause?: QueryResourcesExhaustedCause;
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -863,6 +869,8 @@ export function errorDetailFields(
    if (row.problems) fields.problems = row.problems(e);
    const capType = row.capType?.(e);
    if (capType !== undefined) fields.capType = capType;
+   const cause = row.cause?.(e);
+   if (cause !== undefined) fields.cause = cause;
    return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
@@ -1477,6 +1485,16 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
 }
 
 /**
+ * Why a query did not fit, the `QUERY_RESOURCES_EXHAUSTED` body's `cause`, a
+ * stable set. `memory`: DuckDB's own out-of-memory error, so the memory
+ * available to the query ran out (the instance's limit, shared by its
+ * queries), or a spill outgrew the space it may use, which DuckDB reports in
+ * the same words. `spill_refused`: the query needed to spill, and this
+ * package sandbox may not (the worker log's `spillRefused`).
+ */
+export type QueryResourcesExhaustedCause = "memory" | "spill_refused";
+
+/**
  * DuckDB could not finish a query within the memory it may use: it ran out of
  * memory, or it needed to spill to disk and could not. The query is not
  * malformed, so this is not the caller's 400: 503 with
@@ -1491,17 +1509,21 @@ export class QueryResourcesExhaustedError extends ConnectionError {
       return "query_resources_exhausted";
    }
 
-   /** True when DuckDB needed to spill and the sandbox could not write the encrypted temp file. */
-   readonly spillRefused: boolean;
+   /**
+    * Why the query did not fit, the body's `cause`. The property is named
+    * `exhaustion` because `cause` on an Error is the standard `Error.cause`,
+    * the driver error this one wraps.
+    */
+   readonly exhaustion: QueryResourcesExhaustedCause;
 
    constructor(
       message: string,
-      options?: { spillRefused?: boolean; cause?: unknown },
+      options: { exhaustion: QueryResourcesExhaustedCause; cause?: unknown },
    ) {
       super(message, { callerSafe: true });
       this.name = "QueryResourcesExhaustedError";
-      this.spillRefused = options?.spillRefused ?? false;
-      if (options?.cause !== undefined) {
+      this.exhaustion = options.exhaustion;
+      if (options.cause !== undefined) {
          (this as { cause?: unknown }).cause = options.cause;
       }
    }
@@ -2785,6 +2807,23 @@ export class ExtractCatalogUnreadableError extends ServiceUnavailableError {
    }
 }
 
+/**
+ * A route on a managed connection was refused because the package's
+ * `#(extract)` declarations could not be read: unread is never "none", so
+ * nothing is admitted. A 503 with no Retry-After: a retry fails the same
+ * way until the package reloads.
+ */
+export class ExtractDeclarationsUnreadableError extends ServiceUnavailableError {
+   override get kind(): "extract_declarations_unreadable" {
+      return "extract_declarations_unreadable";
+   }
+
+   constructor(message: string) {
+      super(message);
+      this.name = "ExtractDeclarationsUnreadableError";
+   }
+}
+
 /** Raised to the route already classified (an exhausted pool, a DuckDB instance being replaced or lost), with a message written for the caller; never the plain ConnectionError a route builds from a driver's returned text. */
 export function isRaisedRefusal(
    error: unknown,
@@ -3230,6 +3269,7 @@ type ServiceUnavailableKind =
    | "duckdb_stream_stalled"
    | "ducklake_catalog_unavailable"
    | "extract_catalog_unreadable"
+   | "extract_declarations_unreadable"
    | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
@@ -3321,6 +3361,7 @@ interface ErrorByKind {
    duckdb_stream_stalled: DuckDBStreamStalledError;
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
    extract_catalog_unreadable: ExtractCatalogUnreadableError;
+   extract_declarations_unreadable: ExtractDeclarationsUnreadableError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -3444,6 +3485,7 @@ const ERROR_CLASSES: {
    duckdb_stream_stalled: DuckDBStreamStalledError,
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
    extract_catalog_unreadable: ExtractCatalogUnreadableError,
+   extract_declarations_unreadable: ExtractDeclarationsUnreadableError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -3537,6 +3579,8 @@ export interface ErrorMapping<E> {
    extractFindings?: (error: E) => readonly ExtractDeclarationFinding[];
    /** The HTTP body's `capType`, on a 413 for a result over a cap. */
    capType?: (error: E) => QueryCapType | undefined;
+   /** The HTTP body's `cause`, beside `reason: QUERY_RESOURCES_EXHAUSTED`. */
+   cause?: (error: E) => QueryResourcesExhaustedCause | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -4059,14 +4103,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       ...CONNECTION,
       status: 503,
       reason: "QUERY_RESOURCES_EXHAUSTED",
+      cause: (error: QueryResourcesExhaustedError) => error.exhaustion,
       log: {
          summary: "Query exceeded the database engine's memory",
          level: "warn",
       },
       mcp: {
          advice: "fixed",
-         suggestions: [
-            "This is not a mistake in the query: the server's database engine ran out of memory for it, and could not spill to disk.",
+         suggestions: (error: QueryResourcesExhaustedError) => [
+            error.exhaustion === "spill_refused"
+               ? "This is not a mistake in the query: it needed more memory than the server allows, and this package's sandboxed database engine may not spill to disk to make room."
+               : "This is not a mistake in the query: the server's database engine ran out of memory for it.",
             "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory.",
          ],
       },
@@ -4280,6 +4327,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   extract_declarations_unreadable: {
+      status: 503,
+      reason: "EXTRACT_DECLARATIONS_UNREADABLE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package.",
          ],
       },
       mcpSetup: "resource",

@@ -8,10 +8,9 @@
  * `extend`, as not intrinsic.
  *
  * Malloy issue: none needed.
- * Publisher's `entities/field_helpers.ts isMalloyDefined` (a regex over text
- * sliced by UTF-16 offsets) can be deleted for `!field.isIntrinsic()`, once
- * Publisher decides whether a rename is a dimension (it calls one a dimension
- * today). This pins the public answer.
+ * Publisher's `entities/field_helpers.ts inferType` reads a field's kind from
+ * `field.isIntrinsic()`, so a rename is a `column`. This pins the public
+ * answer.
  */
 
 import { SingleConnectionRuntime } from "@malloydata/malloy";
