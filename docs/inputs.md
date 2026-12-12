@@ -574,12 +574,24 @@ the route. Only the relations in `changed[]` rebuild what reads them; a relation
 re-checked, and the stored tables over it keep serving. A failed input wins over a changed one: a
 stored table that reads any relation in `failed[]` keeps serving its last good table, even when
 another of its inputs is in `changed[]`, so a partial write never reaches a rebuild. Two
-refinements, relayed, to confirm with Kyle: the hold outlasts the batch, and stays on until the
-failed relation succeeds in a later run (a schema re-check alone does not lift it, since it cannot
-show the data is complete); and while a run of the [dbt child](dbt.md) is in progress, a stored
-table that reads any relation the run selected is not rebuilt by any event, another producer's
-included, until that run's batch arrives ([S7](dbt-roadmap.md#the-open-source-primitives)). In the dbt child's generations mode the
-batch follows the binding: a run whose generation does not bind names everything it selected in
+refinements, relayed, to confirm with Kyle:
+
+- **The hold outlasts the batch.** It stays on until the failed relation is shown complete: a
+  later run that reprocesses what failed, not merely one that succeeds. A schema re-check does not
+  lift it, and neither does an ordinary incremental run, which can succeed while earlier failed
+  microbatch batches older than its `lookback` stay unwritten. dbt's own means are `dbt retry` for
+  the failed batches, or a backfill of their time range with `--event-time-start` and
+  `--event-time-end`; who runs that recovery is open ([dbt §11](dbt.md#11-open-decisions),
+  Decision 6).
+- **A dbt child run holds what reads its relations.** Before the child writes, Publisher waits
+  for every stored-table build already in progress that reads a relation the run selected to
+  finish, so no build reads a relation while dbt writes it. While the run is in progress, such a
+  stored table is not rebuilt by any event, another producer's included, until that run's batch
+  arrives ([S7](dbt-roadmap.md#the-open-source-primitives)). An event held this way is kept, and
+  replayed when the hold clears, so a change to another input is not lost when the dbt relation
+  turns out unchanged (`no-op`).
+
+In the dbt child's generations mode the batch follows the binding: a run whose generation does not bind names everything it selected in
 `failed[]`, except a planned snapshot, which writes outside the generation and stays in
 `changed[]` when its own outcome passed ([dbt §4](dbt.md#4-plan-run-and-manifest)). Each producer emits one event, **new data
 arrived**, once per run, as a batch: `{changed[], failed[], asOf}`, each item shaped like a

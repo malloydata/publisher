@@ -481,6 +481,12 @@ the runner or process that runs it, and how its names reach the package loader. 
 decided, a hosted held package's `#(dbt)` handles keep answering as before a provider's first
 build.
 
+**Decision 6 (open, for the maintainers): recovering a partially written relation.** A relation
+dbt left partly written (a microbatch's `partial success`, or batches that failed) keeps its
+readers' stored tables held until it is shown complete ([inputs §6](inputs.md#6-drift-and-recovery)).
+Who runs the recovery (`dbt retry`, or a backfill of the failed time range with
+`--event-time-start` and `--event-time-end`), and how completeness is recorded, is open.
+
 ## 12. The names
 
 New keys, codes and fields this page introduces, each pending (name pending: Kyle):
