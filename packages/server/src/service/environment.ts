@@ -3677,6 +3677,14 @@ export class Environment {
                      ),
                   );
             },
+            applyBindingRecord: (packageName, versionId, loaded, record) =>
+               this.applyBindingRecord(
+                  packageName,
+                  versionId,
+                  record,
+                  "placement",
+                  loaded,
+               ),
             recordContractLocation: (packageName, version, location) =>
                this.recordVersionContractLocation(
                   packageName,

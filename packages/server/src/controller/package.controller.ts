@@ -6,6 +6,10 @@ import {
    strictPublishDefault,
 } from "../service/inputs/binding_check";
 import { requestContractLocation } from "../service/inputs/contract_location";
+import {
+   type BindingRecord,
+   parseBindingRecord,
+} from "../service/inputs/binding_record";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
@@ -845,12 +849,13 @@ export class PackageController {
       /** The request's `strict`; the `strictPublish` setting when absent, read only when it matters. */
       strict: boolean | undefined,
    ): Promise<Package> {
-      const { manifestLocation, contractLocation } =
+      const { manifestLocation, contractLocation, bindingRecord } =
          versionedPublishFields(body);
       const published = await versions.publish(packageName, download, {
          sourceLocation: location,
          manifestLocation,
          ...(contractLocation ? { contractLocation } : {}),
+         ...(bindingRecord ? { bindingRecord } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
          validate: (pkg) => {
@@ -1103,6 +1108,7 @@ function dryRunOutcome(error: unknown): PackageDryRunOutcome {
 function versionedPublishFields(body: ApiPackage): {
    manifestLocation: string | null | undefined;
    contractLocation: string | undefined;
+   bindingRecord: BindingRecord | undefined;
 } {
    const fields = body as Record<string, unknown>;
    if (
@@ -1115,5 +1121,11 @@ function versionedPublishFields(body: ApiPackage): {
    return {
       manifestLocation: versionManifestLocation(fields.manifestLocation),
       contractLocation: requestContractLocation(fields.contractLocation),
+      // The version's binding record, with its generation (docs/inputs.md,
+      // §3, I16), applied to the copy the placement serves.
+      bindingRecord:
+         fields.bindingRecord === undefined
+            ? undefined
+            : parseBindingRecord(fields.bindingRecord, "`bindingRecord`"),
    };
 }

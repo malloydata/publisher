@@ -2647,7 +2647,7 @@ paths:
 
         An absent `manifestLocation` (an empty body, `{}`) clears the binding too, as null does:
         a PUT replaces the binding, and many generated clients drop a null field from the JSON
-        they send. `manifestLocation` is the body's only field besides `contractLocation`, so any other field is refused
+        they send. `manifestLocation` is the body's only field besides `contractLocation` and `bindingRecord`, so any other field is refused
         with 400 naming it, rather than read as a clear.
 
         A manifest that cannot be fetched or bound is refused with `reason` `MANIFEST_UNAVAILABLE`
@@ -5578,6 +5578,18 @@ components:
             400). It is read before anything is bound, so one that holds no contract is refused
             with 400 and binds nothing; the version's next load reads it in
             place of capturing its own.
+        bindingRecord:
+          $ref: "#/components/schemas/BindingRecord"
+          description: >-
+            The version's binding record with its generation (docs/inputs.md,
+            §3, I16), applied to the version's copy before the manifest binds,
+            as a push (`PUT …/versions/{versionId}/inputs`) applies it: its
+            refused and healed flags, then its generation. A record no newer
+            than the generation applied is passed over, the applied one
+            standing; one naming a handle the version does not read, or a
+            binding-target change, is refused with 400 and binds nothing.
+            Absent leaves the record as it is. Its flags stand if the manifest
+            then fails to bind. The gateway admits it on the host's path only.
 
     PackageLatestVersion:
       type: object
@@ -7864,6 +7876,22 @@ components:
             may be. The load
             reads it in place of capturing its own, so every replica checks
             against the same capture. Anything else is refused with 400.
+        bindingRecord:
+          allOf:
+            - $ref: "#/components/schemas/BindingRecord"
+          writeOnly: true
+          description: >-
+            On a publish (`POST …/packages` with a `location`): the version's
+            binding record with its generation (docs/inputs.md, §3, I16), so a
+            new replica starts converged. It is applied to the copy the
+            placement serves, right after its load and before the publish
+            checks, as a push (`PUT …/versions/{versionId}/inputs`) applies
+            it: its refused and healed flags, then its generation. A record no
+            newer than the generation applied is passed over, the applied one
+            standing. One naming a handle the version does not read, a
+            binding-target change, or one for a version loaded with no input
+            contract is refused with 400, and the version is not published.
+            The gateway admits it on the host's path only.
         contract:
           readOnly: true
           allOf:

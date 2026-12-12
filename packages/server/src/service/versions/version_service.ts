@@ -23,6 +23,7 @@ import { VersionCache, VersionEvictedDuringLoadError } from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
 import { readPackageManifest } from "../package_manifest";
 import { refuseUnderSimulation, simulationActive } from "../simulation";
+import type { BindingRecord } from "../inputs/binding_record";
 
 /** The registry calls the version rules use. */
 export type VersionRegistry = Pick<
@@ -176,6 +177,19 @@ export interface VersionHost<P> {
       versionId: string,
    ): Promise<void>;
    /**
+    * Apply the binding record a placement or a manifest bind carries
+    * (docs/inputs.md, §3, I16) to `loaded`, the version's copy, holding the
+    * version's lock: its refused and healed flags, then its generation. A
+    * record no newer than the one applied is passed over. Throws 400 for a
+    * record naming a handle the version does not read.
+    */
+   applyBindingRecord?(
+      packageName: string,
+      versionId: string,
+      loaded: P,
+      record: BindingRecord,
+   ): void;
+   /**
     * Record where a host keeps a version's contract, named on a placement of
     * a version already published or on a manifest bind; read first, so a
     * location holding no contract is refused and records nothing. Returns
@@ -224,6 +238,11 @@ export interface PublishOptions<P> {
     * §2): the load reads it from there in place of capturing its own.
     */
    contractLocation?: string;
+   /**
+    * The version's binding record, with its generation (docs/inputs.md, §3,
+    * I16), applied to the copy the placement serves.
+    */
+   bindingRecord?: BindingRecord;
    /** A build manifest to bind the version to; null or absent serves live. */
    manifestLocation?: string | null;
    /** The create request's description: the PACKAGE's, when sent. */
@@ -777,6 +796,14 @@ export class VersionService<P = unknown> {
                     }
                   : undefined,
             );
+            if (options.bindingRecord) {
+               host.applyBindingRecord?.(
+                  packageName,
+                  versionId,
+                  loaded,
+                  options.bindingRecord,
+               );
+            }
             const refusal = options.validate?.(loaded);
             if (refusal) throw new BadRequestError(refusal);
             // A package new to this server gets its row in the same
@@ -966,6 +993,15 @@ export class VersionService<P = unknown> {
             host.boundManifestOf(loaded) !== newManifest
          ) {
             await host.bindVersionManifest(loaded, newManifest);
+         }
+         // The placement's binding record, on the copy it serves.
+         if (options.bindingRecord) {
+            host.applyBindingRecord?.(
+               packageName,
+               versionId,
+               loaded,
+               options.bindingRecord,
+            );
          }
          return loaded;
       });
@@ -1477,6 +1513,8 @@ export class VersionService<P = unknown> {
       manifestLocation: string | null,
       /** Where the version's host keeps its input contract (docs/inputs.md, §2). */
       contractLocation?: string,
+      /** The version's binding record, with its generation (docs/inputs.md, §3, I16). */
+      bindingRecord?: BindingRecord,
    ): Promise<P> {
       refuseUnderSimulation("binding a version's manifest");
       const versionId = requiredVersionId(rawVersion);
@@ -1494,6 +1532,7 @@ export class VersionService<P = unknown> {
                versionId,
                manifestLocation,
                contractLocation,
+               bindingRecord,
             ),
          ),
       );
@@ -1505,6 +1544,7 @@ export class VersionService<P = unknown> {
       versionId: string,
       manifestLocation: string | null,
       contractLocation: string | undefined,
+      bindingRecord: BindingRecord | undefined,
    ): Promise<P> {
       const host = this.requireHost();
       const current = await this.getVersion(packageName, versionId);
@@ -1536,6 +1576,18 @@ export class VersionService<P = unknown> {
          // A load already running read the row before this write and binds
          // the previous manifest, so it is brought up to the row after.
          loaded ??= await this.loadOrRefuse(packageName, versionId);
+         // The bind's binding record (docs/inputs.md, §3, I16), applied
+         // before the manifest binds: one naming a handle the version does
+         // not read is refused with nothing bound. Its flags stand if the
+         // bind then fails, as a push's would.
+         if (bindingRecord) {
+            host.applyBindingRecord?.(
+               packageName,
+               versionId,
+               loaded,
+               bindingRecord,
+            );
+         }
          if (
             resident !== undefined ||
             !host.boundManifestOf ||

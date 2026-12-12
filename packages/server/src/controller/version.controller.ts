@@ -154,6 +154,14 @@ export class VersionController {
       const contractLocation = request.legacyPatch
          ? undefined
          : requestContractLocation(named);
+      // The version's binding record, with its generation (docs/inputs.md,
+      // §3, I16): applied with the bind. Absent leaves the record as it is.
+      const recorded = (body as Record<string, unknown> | null | undefined)
+         ?.bindingRecord;
+      const bindingRecord =
+         request.legacyPatch || recorded === undefined
+            ? undefined
+            : parseBindingRecord(recorded, "`bindingRecord`");
       const { versions, environment } = await this.service(environmentName);
       // Read and recorded under the version's write lock, before anything is
       // bound, and put back if the bind fails (VersionService.setManifest).
@@ -162,6 +170,7 @@ export class VersionController {
          version,
          location as string | null,
          contractLocation,
+         bindingRecord,
       );
       return environment.describePackage(loaded);
    }
@@ -366,13 +375,16 @@ function putLocation(body: unknown, json: boolean): string | null {
    }
    const fields = (body ?? {}) as Record<string, unknown>;
    const unknownKeys = Object.keys(fields).filter(
-      (key) => key !== "manifestLocation" && key !== "contractLocation",
+      (key) =>
+         key !== "manifestLocation" &&
+         key !== "contractLocation" &&
+         key !== "bindingRecord",
    );
    if (unknownKeys.length > 0) {
       throw new BadRequestError(
          `Unknown field${unknownKeys.length > 1 ? "s" : ""} ` +
             `${unknownKeys.map((k) => `\`${k}\``).join(", ")}: the body takes ` +
-            "only `manifestLocation` and `contractLocation`.",
+            "only `manifestLocation`, `contractLocation` and `bindingRecord`.",
       );
    }
    return checkedLocation(fields.manifestLocation ?? null, "(or absent) ");

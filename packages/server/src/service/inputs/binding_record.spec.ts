@@ -350,3 +350,95 @@ describe("a host's push of a version's binding record", () => {
       }
    });
 });
+
+describe("a binding record on a placement and a manifest bind (I16)", () => {
+   /** Publish `location` with `bindingRecord`, as a host's placement does. */
+   async function place(
+      env: Environment,
+      location: string,
+      bindingRecord: ReturnType<typeof record>,
+   ): Promise<Package> {
+      return (
+         await env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, {
+                  recursive: true,
+               });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               bindingRecord,
+            },
+         )
+      ).loaded;
+   }
+
+   it("applies on a new version's first load, so the replica starts converged", async () => {
+      const { connectionName, handle } = await served();
+      const env = await newEnvironment();
+      const placed = await place(
+         env,
+         csvSource("1.1.0"),
+         record(4, connectionName, handle, "refused"),
+      );
+      expect(placed.refusedInputCount()).toBe(1);
+      expect(env.appliedGenerationOf(PKG, "1.1.0")).toBe(4);
+      expect(env.degradedForStatus()).toEqual([
+         expect.objectContaining({ versionId: "1.1.0", appliedGeneration: 4 }),
+      ]);
+   });
+
+   it("applies on a placement of a version already published, and passes over an older one", async () => {
+      const { connectionName, handle } = await served();
+      // A restart: the placement loads the version from its row.
+      const env = await newEnvironment();
+      const source = path.join(root, "sources", "csv-1.0.0");
+      const placed = await place(
+         env,
+         source,
+         record(2, connectionName, handle, "refused"),
+      );
+      expect(placed.refusedInputCount()).toBe(1);
+      // An older record on a later placement: the applied one stands.
+      const again = await place(
+         env,
+         source,
+         record(1, connectionName, handle, "bound"),
+      );
+      expect(again).toBe(placed);
+      expect(placed.refusedInputCount()).toBe(1);
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(2);
+   });
+
+   it("refuses a placement naming a handle the version does not read, publishing nothing", async () => {
+      const { connectionName } = await served();
+      const env = await newEnvironment();
+      await expect(
+         place(
+            env,
+            csvSource("1.2.0"),
+            record(1, connectionName, "no_such_table", "refused"),
+         ),
+      ).rejects.toThrow(/reads no handle no_such_table/);
+      await expect(
+         env.getVersionService()!.getVersion(PKG, "1.2.0"),
+      ).rejects.toThrow();
+      expect(env.appliedGenerationOf(PKG, "1.2.0")).toBeNull();
+   });
+
+   it("applies on a manifest bind, beside a null manifestLocation", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      await controllerFor(env).setManifest(ENV_NAME, PKG, "1.0.0", {
+         manifestLocation: null,
+         bindingRecord: record(3, connectionName, handle, "refused"),
+      });
+      expect(loaded.refusedInputCount()).toBe(1);
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(3);
+      // A bind body without one leaves the record as it is.
+      await controllerFor(env).setManifest(ENV_NAME, PKG, "1.0.0", {});
+      expect(loaded.refusedInputCount()).toBe(1);
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(3);
+   });
+});
