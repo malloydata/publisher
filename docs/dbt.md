@@ -235,7 +235,7 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   | `warn` (a test) | succeeded, with `test-failed` at warning severity ([§5](#5-tests)) |
   | `no-op` | succeeded, not named in `changed[]`: nothing was written |
   | `error`, `runtime error`, `skipped` (a model, seed or snapshot) | failed: in the manifest's `failures` and named in `failed[]` |
-  | `fail` (an error-severity test), or `error` or `skipped` on a test | the **tested model's** relation is failed: in `failures` and named in `failed[]`; the test node itself is never in either. The tested model is the test's `attached_node`; a test with none (a singular test) fails every model in its `depends_on` that the run built, and each of their dependents is held as [§5](#5-tests) says |
+  | `fail` (an error-severity test), or `error` or `skipped` on a test | the **tested model's** relation is failed: in `failures` and named in `failed[]`; the test node itself is never in either. The tested model is the test's `attached_node`; a test with none (a singular test) fails every model or snapshot in its `depends_on` that the run built, and each of their dependents is held as [§5](#5-tests) says |
   | `partial success` (a microbatch model) | failed, as above. Some batches were already written in place, so readers of the relation may see part of the new data; its dependent stored tables are not rebuilt |
 
   The outcome is per relation, and final: a relation whose node wrote successfully and whose
@@ -373,7 +373,10 @@ stale a dependent's answer may be.
   it. Other packages read it as an input, with no provider of their own.
 - **What counts as a clash.** Two packages clash when their dbt children would write overlapping
   relations: the `relation_name`s their nodes resolve to **under each package's run target**
-  intersect. A project's name and schemas alone do not decide it.
+  intersect **on the same warehouse**. The key is the warehouse the generated profile targets (its
+  host or account) together with the `relation_name`, so two packages writing the same database,
+  schema and table names on different servers do not clash. A project's name and schemas alone do
+  not decide it.
 - **Two versions of one package are one package.** They never clash with each other. They can
   still run at once, so (decided) a dbt child run claims every relation its
   parse resolves under the existing single-writer rule, that two runs never write one table at once
@@ -417,7 +420,9 @@ stale a dependent's answer may be.
   until it can run. Its committed manifest may have been parsed under another target, so
   (relayed, to confirm with Kyle) the names it binds are those its own parse-only child resolves
   under its generated target, the step [checking at run time](#10-ownership) defines, run at its
-  first load and again when its target changes; that step writes nothing. Until it has run, the
+  first load and again when its target changes; that step writes nothing. Standalone, Publisher
+  starts it as it starts any child; hosted, where it runs and how its result reaches the package
+  loader is open ([§11](#11-open-decisions), Decision 5). Until it has run, the
   package's `#(dbt)` handles answer as before a provider's first build.
 - **Ownership moves** only when the owner is unpublished, or retargeted so its relations no longer
   overlap (or switched to `external`); the second package's runs then start.
@@ -445,6 +450,13 @@ start; an external run does not, so S7's run-started signal stays open there
 
 **Decision 4 (open, for the maintainers): the snapshot marker.** Where the primary-data marker
 lives, so `persist_docs` cannot rewrite it.
+
+**Decision 5 (open, for the maintainers): the held package's load-time parse, hosted.** Parsing
+never runs on a serving worker ([§9](#9-hosted)), so a hosted held package's parse-only child
+([§10](#10-ownership), relayed, to confirm with Kyle) needs: the component that starts it at load,
+the runner or process that runs it, and how its names reach the package loader. Until this is
+decided, a hosted held package's `#(dbt)` handles keep answering as before a provider's first
+build.
 
 ## 12. The names
 
