@@ -1245,6 +1245,10 @@ source, model, table, destination, connection or query.
 | `publisher_extract_column_type_mismatch_total{stage,declared}` | Counter | Stored columns whose type does not serve as Malloy declares it: `stage` `build` with `declared` `cast_failed`, when an extract's build's cast to the declared type failed, failing the build. |
 | `publisher_extract_build_attribution_skipped_total{reason}` | Counter | Extract builds whose warehouse read ran unattributed while tagging was on: the read and the build succeeded, but the label in the warehouse's query history and the cost were lost. `reason`: `job_listing_unavailable`, `tag_failed`, `read_row_not_found`, `read_row_ambiguous`, `cost_query_failed`. |
 | `publisher_extract_refusals_total{reason}` | Counter | Queries an extract would answer, refused at serve time. `reason`: `awaiting_build`, `expired`, `refused` (the extract's state, a 409), `refinement`, `timezone` (what the query asked of the copy, a 400), or `catalog_unreadable` (the extract destination's catalog could not be read, a 503 `EXTRACT_CATALOG_UNREADABLE`). |
+| `publisher_source_refused_total{queryClass}` | Counter | Queries answered `409 SOURCE_REFUSED`: they read a source of a published version whose input fails its binding check ([inputs](inputs.md#5-serving-and-refusal)). `queryClass`: the query's class as its caller set it, `unknown` when none. |
+| `publisher_input_refused_handles` | Gauge | Inputs of the loaded published versions bound to the refusal provider: their sources answer `SOURCE_REFUSED`. Alert above 0. |
+| `publisher_input_check_duration_seconds{trigger}` | Histogram | How long a re-check of a version's inputs took (`trigger`: `recheck`). |
+| `publisher_input_check_incomplete_total` | Counter | Inputs a binding check could not fully read by its deadline (`load-check-incomplete`); each kept the verdict it had. |
 
 `table_collision_total` and `build_plan_compute_failed_total` are the ones to alert on: the first is
 two sources answering from one table's rows, the second a package whose stored tables all went live.
