@@ -131,7 +131,7 @@ describe("the pass-through copies between a model and a #@ persist base's file",
       );
       expect([...out.keys()]).toEqual([b]);
       expect(out.get(b)?.text).toContain("./a.malloy.copy.malloy");
-      expect(reads.filter((r) => r === b).length).toBeLessThan(3);
+      expect(reads.filter((r) => r === b)).toHaveLength(1);
    });
 
    it("reads each file once, though layers of files share their imports", async () => {
