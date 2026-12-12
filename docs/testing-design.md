@@ -91,8 +91,8 @@ SPDX-License-Identifier: MIT
   test's queries, a system run as bypassed.
 - **D7. A test on an unpublished object is not applicable.** A test on an object outside the
   package version's published set, curated out by `index.malloy` or absent from this build, is
-  reported as `test-not-applicable` in the run's detail and in the results read, never as a
-  package warning. A package built per deployment from a shared model, shipping only the sources
+  reported as `test-not-applicable` in the run's detail, never in the results read (which leaves
+  it out, as discovery hides its object) and never as a package warning. A package built per deployment from a shared model, shipping only the sources
   that deployment has inputs for, carries no noise for the sources it does not serve.
 - **D8. A failing test may hold a new build, never a serving table.** An `error`-severity data test
   on the output of an extract or a stored table runs after the build and before the bind. When it

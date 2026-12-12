@@ -602,8 +602,13 @@ kept entry keeps its own `dataAsOf`, and freshness and the other serving
 checks still apply to it, so a table past its freshness window with
 `freshness.fallback="live"` answers live as it would without the refused
 build. A host's orchestrated run does the same: the manifest it hands the
-host carries the previous entry, from the manifest the host bound, else the
-package's most recent run at that address. A run in which every source
+host carries the previous entry: from the manifest the host bound at its
+`manifestLocation`, else the entry the package serves now (however the host
+bound it, a posted manifest included), else this worker's most recent run at
+that address. So a worker that never built the source still keeps the
+host's table. A standalone run looks in its own run history first, then at
+what the package serves. An extract the gate refuses keeps its previous
+generation the same way. A run in which every source
 fails builds nothing and fails whole, so whatever was bound before stays
 bound. A source with no previous entry at its address, on its first build or
 after a definition change moved its address, has nothing to carry: it is
