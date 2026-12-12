@@ -545,8 +545,8 @@ def other_instrument_rows(d: pathlib.Path) -> None:
 
 # The parts that hold what the boxes wrote, or read it on purpose: every other part must not move. The
 # stored tool_call, search_target, search_hit and model_edit rows move; the parts the app reads do not.
-BOX_PARTS = {"workload", "workload_item", "subject", "subject_field", "measurement_item", "scorecard", "search_verdict", "search_need",
-             "comparison", "comparison_item", "finding", "answer_verdict", "box_verdict", "decision",
+BOX_PARTS = {"workload", "workload_item", "subject", "subject_field", "measurement_item", "scorecard", "verdict", "search_need",
+             "comparison", "comparison_item", "finding", "scorer", "decision",
              "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "box_runs",
              "tool_call_stored", "search_target_stored", "search_hit_stored", "search_scorecards",
              "search_comparisons"}
@@ -589,10 +589,11 @@ class SearchLoop(unittest.TestCase):
                 moved = sorted(n for n in before if before[n] != after[n])
                 self.assertEqual([n for n in moved if n not in BOX_PARTS], [])
                 # The boxes' own sources did see them.
-                for n in ("search_scorecards", "answer_verdict", "box_verdict", "tool_call_stored"):
+                for n in ("search_scorecards", "verdict", "tool_call_stored"):
                     self.assertIn(n, moved)
-                self.assertEqual(run_sql(d, "answer_verdict", "select count(*) from {x}"), "4")
-                self.assertEqual(run_sql(d, "box_verdict", "select count(distinct scorecard_id) from {x}"), "3")
+                self.assertEqual(run_sql(d, "verdict", "select count(*) from {x} where instrument = 'answer'"), "4")
+                self.assertEqual(run_sql(d, "verdict", "select count(distinct scorecard_id) from {x} "
+                                         "where instrument in ('replay', 'simulation')"), "3")
 
     def test_the_search_loop_sources_read_found_share_and_each_decision(self):
         with contextlib.redirect_stdout(io.StringIO()):

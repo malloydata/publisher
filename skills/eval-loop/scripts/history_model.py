@@ -93,8 +93,8 @@ views and lays out what they return:
                                     the search loop: the free search check's found share over
                                     time, each candidate it compared and why it was kept or
                                     dropped, and each Finding. No quality number reads them.
-  answer_verdicts, box_verdicts     the boxes' answer run, replay and simulation verdicts, each
-                                    joined to its scorecard. No quality or latency number reads them.
+  verdicts                          every box verdict, of all four instruments, joined to its
+                                    scorecard. No quality or latency number reads them.
 
 Views other scripts and agents read: targets -> listed_targets, next_quality,
 next_latency (which target a run that names none takes), candidates -> rejected_candidates,
@@ -148,7 +148,7 @@ KIT = next((d / "malloy-html-data-apps" / "assets" / "data-app" / "kit"
 # - the boxes' answer run reads a run run_baseline.py already finished, and
 #   R recorded that run's own measurement and answers, so counting the box
 #   row too would count the run twice;
-# - the boxes' replay keeps its times in box_verdict, not in `timing`, so a
+# - the boxes' replay keeps its times in `verdict`, not in `timing`, so a
 #   latency page would show it as a run with no numbers.
 # A box instrument moves here only once it replaces R's rows for its loop.
 FULL_INSTRUMENTS = {"quality": ("",), "latency": ("",)}
@@ -1861,7 +1861,7 @@ SEARCH_SCORECARDS = """select s.*, s.ready + s.shaky as found, (s.ready + s.shak
     from ({scorecard}) s
     left join (select v.scorecard_id, count(*) as working_items,
                       count(*) filter (where v.status in ('ready', 'shaky')) as working_found
-               from ({search_verdict}) v
+               from (select * from ({verdict}) where instrument = 'search') v
                join (select scorecard_id, workload_id from ({scorecard})) k using (scorecard_id)
                left join ({workload_item}) i on i.workload_id = k.workload_id and i.qid = v.qid
                where coalesce(json_extract_string(i.item_json, '$.split'), '') not in ({held_out})
@@ -3130,9 +3130,6 @@ source: scorers is {db}.sql(\"\"\"{scorer}\"\"\") extend {{
   primary_key: scorer_id
 }}
 
-source: search_verdicts is {db}.sql(\"\"\"{search_verdict}\"\"\") extend {{
-  primary_key: `key`
-}}
 
 source: comparisons is {db}.sql(\"\"\"{comparison}\"\"\") extend {{
   primary_key: comparison_id
@@ -3187,19 +3184,11 @@ source: search_needs is {db}.sql(\"\"\"{search_need}\"\"\") extend {{
   primary_key: `key`
 }}
 
-// The boxes' verdicts of the other instruments, each with its Scorecard. None
-// of it is in a quality or latency number above: R's own rows are those.
-//
-// The answer run's verdict on each item (boxes/score_answer.py): pass, near,
-// fail or undecided, whether its key is doubted, and the verdict whole.
-source: answer_verdicts is {db}.sql(\"\"\"{answer_verdict}\"\"\") extend {{
-  primary_key: `key`
-  join_one: scorecards on scorecard_id = scorecards.scorecard_id
-}}
-
-// The replay's and the simulation's verdict on each query (boxes/score_replay.py,
-// boxes/score_simulation.py): its status, its score (minus a time in ms) and why.
-source: box_verdicts is {db}.sql(\"\"\"{box_verdict}\"\"\") extend {{
+// Every box verdict, of all four instruments (boxes/store.py), with its
+// Scorecard: its status, its score (higher is better), its flags (`doubted`)
+// and the rest of the verdict as JSON. None of it is in a quality or latency
+// number above: R's own rows are those.
+source: verdicts is {db}.sql(\"\"\"{verdict}\"\"\") extend {{
   primary_key: `key`
   join_one: scorecards on scorecard_id = scorecards.scorecard_id
 }}
@@ -3578,7 +3567,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("query_pairs", QUERY_PAIRS, "candidate_run timing")
     part("forecast_measured", FORECAST_MEASURED, "option_rows query_pairs")
     part("domain_results", DOMAIN_RESULTS, "domain_result workflow option")
-    part("search_scorecards", SEARCH_SCORECARDS, "scorecard search_verdict workload_item subject",
+    part("search_scorecards", SEARCH_SCORECARDS, "scorecard verdict workload_item subject",
          held_out=", ".join(f"'{x}'" for x in HELD_OUT_SPLITS))
     part("search_comparisons", SEARCH_COMPARISONS, "comparison decision candidate_stored search_scorecards")
     part("prices", PRICES, "price_card workflow timing option", list_prices=", ".join(

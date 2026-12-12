@@ -4,7 +4,8 @@ The rows are record.py's: its SCHEMA, its writer (`record.write`, one CSV
 batch per value, named by the value's id) and its reader (`record.read_rows`).
 Where an existing table already holds a value it is used: a Measurement is a
 `measurement` row and its `tool_call`, `search_target` and `search_hit`
-rows; a Scorecard's needs are `search_need` rows; a Candidate is a
+rows; a Scorecard's verdicts are `verdict` rows, one table for every
+instrument, and the search check's needs are `search_need` rows too; a Candidate is a
 `candidate` row, its aims `candidate_target` rows and its diff a
 `model_edit` row; a Decision is a `decision` row. What no table held has its
 own table, appended to SCHEMA. Every row names the ids it came from.
@@ -29,8 +30,10 @@ import search_rows  # noqa: E402
 RESULT_TO_ROW = {"kept": "kept", "dropped": "rejected", "undecided": "inconclusive"}
 # Instruments whose Measurement is a `latency` measurement row.
 LATENCY_INSTRUMENTS = ("replay", "simulation")
-# Instruments whose verdicts are `box_verdict` rows, read back whole.
-OWN_VERDICTS = ("replay", "simulation")
+# A verdict's flags: each a field that is True on it (the answer run's doubted key).
+FLAGS = ("doubted",)
+# A verdict's fields with a column of their own; the rest is its `detail_json`.
+VERDICT_COLUMNS = ("qid", "status", "score", "item_sha", "key_sha")
 ROW_TO_RESULT = {v: k for k, v in RESULT_TO_ROW.items()}
 
 
@@ -149,8 +152,6 @@ class Store:
         return m.id
 
     def write_scorecard(self, sc: values.Scorecard) -> str:
-        if sc.instrument in OWN_VERDICTS:
-            return self.write_box_scorecard(sc)
         t = sc.totals
         self.put("scorecard", sc.id, [{
             "scorecard_id": sc.id, "target": self.target, "measurement_id": sc.measurement_id,
@@ -161,23 +162,18 @@ class Store:
             "ready": t.get("ready"), "shaky": t.get("shaky"), "miss": t.get("miss"),
             "undecided": t.get("undecided"), "recall_exact": t.get("recall_exact"), "at": sc.at,
             "scorer_id": sc.scorer_id, "items_version": sc.items_version, "keys_version": sc.keys_version}])
-        if sc.instrument == "answer":
-            from boxes import score_answer
-            score_answer.write_verdicts(self, sc)
-            return sc.id
-        self.put("search_verdict", sc.id, [{
-            "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target, "qid": v["qid"],
-            "seq": n, "status": v["status"], "score": v["score"], "recall": v["recall"], "why": v["why"],
-            "error": v["error"], "needs": v["needs"], "exact": v["exact"], "weaker": v["weaker"],
-            "missed": v["missed"], "first_hits": v["first_hits"], "first_hits_ok": v["first_hits_ok"],
-            "missed_needs_json": j(v["missed_needs"]), "weaker_needs_json": j(v["weaker_needs"]),
-            "targets_json": j(v.get("targets") or []), "item_sha": v.get("item_sha"), "key_sha": v.get("key_sha")}
-            for n, v in enumerate(sc.items, 1)])
-        # Keyed by the Scorecard, so two Scorecards of one Measurement keep
-        # their own needs. retrieval_need, keyed by run, is the answer run's.
-        self.put("search_need", sc.id, [{
+        self.put("verdict", sc.id, [{
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
-            "qid": v["qid"], **n} for v in sc.items for n in v["need_rows"]])
+            "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
+            "flags": ",".join(f for f in FLAGS if v.get(f)), "item_sha": v.get("item_sha"),
+            "key_sha": v.get("key_sha"), "detail_json": j({k: x for k, x in v.items() if k not in VERDICT_COLUMNS})}
+            for n, v in enumerate(sc.items, 1)])
+        if sc.instrument == "search":
+            # Keyed by the Scorecard, so two Scorecards of one Measurement keep
+            # their own needs. retrieval_need, keyed by run, is the answer run's.
+            self.put("search_need", sc.id, [{
+                "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
+                "qid": v["qid"], **n} for v in sc.items for n in v["need_rows"]])
         return sc.id
 
     def write_scorer(self, s: values.Scorer) -> str:
@@ -284,26 +280,9 @@ class Store:
 
     def scorecard(self, sid: str) -> values.Scorecard:
         r = self.one("scorecard", "scorecard", scorecard_id=sid)
-        if r["instrument"] in OWN_VERDICTS:
-            return self.box_scorecard(r)
-        if r["instrument"] == "answer":
-            from boxes import score_answer
-            return score_answer.scorecard_of(self, r)
-        needs: dict[str, list[dict[str, Any]]] = {}
-        # A Scorecard written before search_need existed kept its needs in retrieval_need.
-        for n in self.rows("search_need", scorecard_id=sid) or self.rows("retrieval_need", scorecard_id=sid):
-            needs.setdefault(n["qid"], []).append({k: n[k] for k in ("need", "kind", "found", "delivery",
-                                                                     "miss_reason", "unmeasured")})
-        items = [{"qid": v["qid"], "status": v["status"], "score": v["score"], "why": v["why"],
-                  "error": v["error"] or None, "needs": v["needs"], "exact": v["exact"], "weaker": v["weaker"],
-                  "missed": v["missed"], "first_hits": v["first_hits"], "first_hits_ok": v["first_hits_ok"],
-                  "missed_needs": json.loads(v["missed_needs_json"]),
-                  "weaker_needs": json.loads(v["weaker_needs_json"]),
-                  "need_rows": needs.get(v["qid"], []), "recall": v["recall"],
-                  # A verdict stored before targets_json existed has no `targets`, so its Scorecard keeps its id.
-                  **({"targets": json.loads(v["targets_json"])} if v.get("targets_json") else {}),
+        items = [{"qid": v["qid"], "status": v["status"], "score": v["score"], **json.loads(v["detail_json"]),
                   **({"item_sha": v["item_sha"], "key_sha": v["key_sha"]} if v.get("item_sha") else {})}
-                 for v in self.rows("search_verdict", scorecard_id=sid)]
+                 for v in self.rows("verdict", scorecard_id=sid)]
         return values.Scorecard(
             instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
             workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
@@ -344,32 +323,6 @@ class Store:
             rule=json.loads(r["rule_json"]), aims=json.loads(r["aims_json"]),
             conditions=json.loads(r["conditions_json"]),
             lost=[q for q in r["regressions"].split(",") if q], reason=r["explanation"], at=r["at"])
-
-    # ------------------------------------------------ a verdict kept whole
-    def write_box_scorecard(self, sc: values.Scorecard) -> str:
-        self.put("scorecard", sc.id, [{
-            "scorecard_id": sc.id, "target": self.target, "measurement_id": sc.measurement_id,
-            "key_id": sc.key_id, "candidate_id": sc.candidate_id, "workload_id": sc.workload_id,
-            "workload_version": sc.workload_version,
-            "subject_id": sc.subject_id, "instrument": sc.instrument, "search_mode": sc.search_mode,
-            "statuses_json": j(sc.statuses), "totals_json": j(sc.totals), "items": sc.totals.get("items"),
-            "undecided": sc.totals.get("undecided"), "at": sc.at, "scorer_id": sc.scorer_id,
-            "items_version": sc.items_version, "keys_version": sc.keys_version}])
-        self.put("box_verdict", sc.id, [{
-            "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
-            "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
-            "why": v.get("why"), "item_json": j(v)} for n, v in enumerate(sc.items, 1)])
-        return sc.id
-
-    def box_scorecard(self, r: dict[str, Any]) -> values.Scorecard:
-        items = [json.loads(v["item_json"]) for v in self.rows("box_verdict", scorecard_id=r["scorecard_id"])]
-        return values.Scorecard(
-            instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
-            workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
-            search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
-            totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
-            scorer_id=r.get("scorer_id") or "", items_version=r.get("items_version") or "",
-            keys_version=r.get("keys_version") or "")
 
     def findings(self, scorecard_id: str) -> list[values.Finding]:
         """The Findings Diagnose stored for a Scorecard, in the order it wrote them. Empty when it has not run."""

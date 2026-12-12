@@ -195,26 +195,3 @@ def line(sc: values.Scorecard) -> str:
             f"({pct(t['working_pass_rate'])}), held-out {t['held_out_passes']} of {t['held_out_tries']} "
             f"({pct(t['held_out_pass_rate'])}); pass {t['pass']}, near {t['near']}, fail {t['fail']}, "
             f"undecided {t['undecided']} of {t['items']}; doubted keys {t['doubted']}")
-
-
-# ------------------------------------------------------------ the record
-def write_verdicts(st: Any, sc: values.Scorecard) -> None:
-    """The `answer_verdict` rows: a few columns to filter on, and the verdict whole."""
-    st.put("answer_verdict", sc.id, [{
-        "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": st.target, "qid": v["qid"],
-        "seq": n, "status": v["status"], "score": v["score"], "verdict": v["verdict"],
-        "gold_status": v["gold_status"], "doubted": v["doubted"], "split": v["split"],
-        "verdict_json": json.dumps(v, sort_keys=True, ensure_ascii=False)}
-        for n, v in enumerate(sc.items, 1)])
-
-
-def scorecard_of(st: Any, r: dict[str, Any]) -> values.Scorecard:
-    """A Scorecard read back from its `scorecard` row and its `answer_verdict` rows."""
-    items = [json.loads(v["verdict_json"]) for v in st.rows("answer_verdict", scorecard_id=r["scorecard_id"])]
-    return values.Scorecard(
-        instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
-        workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
-        search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
-        totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
-        scorer_id=r.get("scorer_id") or "", items_version=r.get("items_version") or "",
-        keys_version=r.get("keys_version") or "")

@@ -394,9 +394,8 @@ import domains  # noqa: E402
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means: it passed, it failed, the judge said
 # neither (a near match, or a person must decide), or it has no verdict.
-# The boxes' instruments (reference/boxes.md), and the search check's statuses.
+# The boxes' instruments (reference/boxes.md).
 BOX_INSTRUMENTS = ("search", "answer", "simulation", "replay")
-SEARCH_STATUSES = ("ready", "shaky", "miss", "undecided")
 ANSWER_OUTCOMES = ("pass", "fail", "near", "none")
 # What the keep rule decided, as accept.py's result names it, and the part
 # each question played: a target, a regression, held for repair, set aside
@@ -1048,19 +1047,6 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("scorer_id", "varchar", V),
         # The workload's items and keys versions as Score read them.
         ("items_version", "varchar", V), ("keys_version", "varchar", V)]),
-    # The search check's verdict on one item (boxes/score_search.py): its
-    # status, its exact recall (`score`), and its needs by route. The needs
-    # themselves are retrieval_need rows with this scorecard_id.
-    "search_verdict": (("scorecard_id", "qid"), [
-        ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
-        ("target", "varchar", V), ("qid", "varchar", V), ("seq", "integer", V), ("status", "varchar", SEARCH_STATUSES),
-        ("score", "double", V), ("recall", "double", V), ("why", "varchar", V), ("error", "varchar", V),
-        ("needs", "integer", V), ("exact", "integer", V), ("weaker", "integer", V), ("missed", "integer", V),
-        ("first_hits", "integer", V), ("first_hits_ok", "integer", V),
-        ("missed_needs_json", "varchar", V), ("weaker_needs_json", "varchar", V),
-        # Each search target's own outcome against its key, as JSON: its first
-        # hit, whether that was a needed field, and the fields it missed.
-        ("targets_json", "varchar", V), ("item_sha", "varchar", V), ("key_sha", "varchar", V)]),
     # A Comparison of two Scorecards, and how each item moved (boxes/compare.py).
     "comparison": (("comparison_id",), [
         ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
@@ -1092,15 +1078,6 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("candidate_doubted", "boolean", V),
         # Why an item is set aside: its item or key changed, each hash before and after.
         ("why", "varchar", V)]),
-    # One verdict of a Scorecard whose instrument keeps no table of its own
-    # (the replay, the simulation): its status, its score (higher is better)
-    # and why, as columns, and the verdict whole in `item_json`, which is what
-    # reads back.
-    "box_verdict": (("scorecard_id", "qid"), [
-        ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
-        ("target", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS), ("qid", "varchar", V),
-        ("seq", "integer", V), ("status", "varchar", V), ("score", "double", V), ("why", "varchar", V),
-        ("item_json", "varchar", V)]),
     # Each need of a search check's Scorecard (boxes/score_search.py), keyed
     # by the Scorecard: two Scorecards of one Measurement keep their own.
     # retrieval_need is the answer run's, keyed by run, where they collided.
@@ -1118,15 +1095,15 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("instrument", "varchar", BOX_INSTRUMENTS), ("need", "varchar", V), ("cause", "varchar", V),
         ("code", "varchar", V), ("owner", "varchar", V), ("items", "integer", V), ("qids", "varchar", V),
         ("items_json", "varchar", V), ("model_json", "varchar", V), ("at", "timestamp", V)]),
-    # The answer run's verdict on one item (boxes/score_answer.py): its
-    # status, the settled judge verdict, whether the key is doubted, and the
-    # verdict whole (`verdict_json`).
-    "answer_verdict": (("scorecard_id", "qid"), [
+    # One verdict of a Scorecard, for every instrument (boxes/store.py): its
+    # status and score (higher is better), its flags (`doubted`: the judge
+    # doubts the key, still counted), its item's two hashes, and the rest of
+    # the verdict, which differs by instrument, as JSON (`detail_json`).
+    "verdict": (("scorecard_id", "qid"), [
         ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
-        ("target", "varchar", V), ("qid", "varchar", V), ("seq", "integer", V),
-        ("status", "varchar", ("pass", "near", "fail", "undecided")), ("score", "double", V),
-        ("verdict", "varchar", V), ("gold_status", "varchar", V), ("doubted", "boolean", V),
-        ("split", "varchar", V), ("verdict_json", "varchar", V)]),
+        ("target", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS), ("qid", "varchar", V),
+        ("seq", "integer", V), ("status", "varchar", V), ("score", "double", V), ("flags", "varchar", V),
+        ("item_sha", "varchar", V), ("key_sha", "varchar", V), ("detail_json", "varchar", V)]),
     # How a Scorecard's verdicts were made (boxes/values.Scorer): the
     # instrument and its settings whole, with the judge's model, the
     # simulation's method and the search check's credited routes as columns.
