@@ -66,10 +66,9 @@ from boxes import diagnose_rules  # noqa: E402
 
 DEFAULT_RUBRIC = HERE.parent / "rubric.md"
 RESULTS = ("pass", "fail", "na")
-# Diagnose's owners of a quality finding (boxes/diagnose_rules.py), and the
-# review's own `platform`: a tool or the host failed, reported and never a
-# finding.
-OWNERS = (*diagnose_rules.OWNERS_BY_KIND["quality"], "platform")
+# The owners a review may name, and the one it reports without filing
+# (boxes/diagnose_rules.py).
+OWNERS = diagnose_rules.REVIEW_OWNERS
 # A rendered call result is cut here in the prompt; the reviewer reads the
 # whole transcript file when it needs more.
 RESULT_CAP = 1500
@@ -372,7 +371,7 @@ def ledger_issues(s: dict[str, Any]) -> list[dict[str, Any]]:
     from ledger import event, now  # noqa: PLC0415
     out = []
     for g in s["failures"]:
-        if g["owner"] in ("platform", "unknown"):
+        if g["owner"] in (*diagnose_rules.REPORTED_ONLY, "unknown"):
             continue
         ex = g["examples"][0] if g["examples"] else {}
         out.append(event(

@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from boxes import decide_rules
+from boxes.propose_rules import ACTIONABLE_OWNERS
 
 # Candidates one attended improve run (optimize.py, R candidate) tries before
 # it stops; R candidate asks for --why past it. Chosen by judgement: three
@@ -38,8 +39,6 @@ ROUTINE_MAX_DROPPED_IN_A_ROW = 3
 # once the share of working items search finds rose by at least five points
 # and two items with no found item lost.
 SEARCH = {"max_candidates": 10, "dropped_in_a_row": 3, "gain_points": 5.0, "gain_items": 2}
-# The owners whose findings an edit to the model's repository can close.
-MODEL_OWNERS = ("model", "package-skill")
 
 STOP_WORDS = {"candidates": "the most candidates it may try were tried",
               "dropped": "too many candidates were dropped in a row",
@@ -62,8 +61,8 @@ def dropped_in_a_row(results: Iterable[str | None]) -> int:
 
 def open_owned(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """The findings an edit to the model's repository can close: open, and
-    owned by the model or a package skill."""
-    return [f for f in findings if f.get("owner") in MODEL_OWNERS and f.get("status", "open") == "open"]
+    owned by an owner Propose may act on (propose_rules.ACTIONABLE_OWNERS)."""
+    return [f for f in findings if f.get("owner") in ACTIONABLE_OWNERS and f.get("status", "open") == "open"]
 
 
 def stops(*, tried: int, results: Iterable[str | None] = (), max_candidates: int | None = None,

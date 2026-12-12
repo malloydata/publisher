@@ -119,7 +119,10 @@ class OneHome(unittest.TestCase):
                 "routine.py": [r"default=3,", r"default=1,"],
                 "boxes/keep_answer.py": [r"^MIN_ATTEMPTS", r"^REGRESSION_", r"^CHURN_LOST_PER_NET", r"^NUMBERS ="],
                 "boxes/decide.py": [r"def speed\(", r"0\.2, 10\.0"],
-                "boxes/search_loop.py": [r'"max_candidates": 10']}
+                "boxes/search_loop.py": [r'"max_candidates": 10'],
+                "boxes/loop_rules.py": [r"MODEL_OWNERS"],
+                "../../eval-transcript-review/scripts/review_transcripts.py": [r'"platform"\)$'],
+                "../../eval-answer/scripts/score_retrieval.py": [r'"(agent-skill|model)", "']}
         for f, patterns in gone.items():
             text = src(f)
             for pat in patterns:

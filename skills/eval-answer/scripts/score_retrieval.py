@@ -91,21 +91,20 @@ import sys
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-loop" / "scripts"))
-from boxes import score_rules  # noqa: E402
+from boxes import diagnose_rules, score_rules  # noqa: E402
 
-# eval-diagnose's taxonomy. Kept as literals so a rename there fails loudly here
-# rather than silently mislabelling every issue this script emits. The third
-# element is the human label -- "owner" reads like a person, and the value people
-# actually want from this column is where to go and fix it.
+# What happened to a case, as Score says it: (component, cause, label). The
+# cause is a code; who owns it is Diagnose's rule (diagnose_rules.answer_owner),
+# not this file's. The component codes are eval-diagnose's taxonomy, kept as
+# literals so a rename there fails loudly here. The label is where to look.
 # Delivered everything and still wrong. eval-diagnose attributes construction
 # "only after sufficiency": first establish that the docs said enough to use the
 # entity correctly. WRONG-PICK is the model's if the docs did not distinguish the
 # candidates, SCOPE is the model's if the rule was undocumented, RULE_UNWRITTEN
-# is the model's ("write the rule down"). So this row names no owner. An earlier
+# is the model's ("write the rule down"). So this cause has no owner. An earlier
 # version charged every such case to the agent, which is how a documentation gap
-# gets filed as a skills bug and never fixed. An owner nobody can name is the
-# empty owner, as a flip's is: the one list of owners is diagnose_rules.OWNERS.
-DELIVERED = ("construction", "", "delivered, wrong")
+# gets filed as a skills bug and never fixed.
+DELIVERED = ("construction", "delivered_wrong", "delivered, wrong")
 # Covered, asked for by the right KIND of search, and it still did not come
 # back. Two live causes, and this run cannot separate them: the docs do not
 # describe the entity the way the question phrases it, or the search vocabulary
@@ -118,16 +117,16 @@ DELIVERED = ("construction", "", "delivered, wrong")
 # customer's side is fixed and not the thing anyone can edit; `documentation`
 # asserts one of the two causes outright, and was contradicted on the first
 # real run.
-NOT_RETURNED = ("get_context", "", "not retrieved")
+NOT_RETURNED = ("get_context", "not_returned", "not retrieved")
 # Never issued a search for that kind of entity at all. eval-diagnose's
-# NEVER-ASKED / WRONG-TYPE-OR-SCOPE, owner agent-skill. Mechanical and certain:
-# a measure cannot be returned by a search that asked only for dimensions.
-NEVER_ASKED = ("get_context/agent-call", "agent-skill", "never asked")
-MODEL = ("get_context/model", "model", "model coverage")
+# NEVER-ASKED / WRONG-TYPE-OR-SCOPE. Mechanical and certain: a measure cannot
+# be returned by a search that asked only for dimensions.
+NEVER_ASKED = ("get_context/agent-call", "never_asked", "never asked")
+MODEL = ("get_context/model", "no_coverage", "model coverage")
 # A case whose coverage is `absent` should have been declined. Answering it is
 # the answerer's, and documentation cannot help when there is nothing to
 # document; its own label because the fix is refusal behaviour, not query-writing.
-REFUSAL = ("construction", "agent-skill", "refusal behaviour")
+REFUSAL = ("construction", "not_declined", "refusal behaviour")
 UNATTRIBUTED = ("", "", "")
 # Coverage values that were MEASURED and found nothing to surface, and the
 # measured `covered`: score_rules' (score_rules.miss_cause reads them).
@@ -137,9 +136,9 @@ MEASURED_GAPS = score_rules.MEASURED_GAPS
 # label the case fell through to MODEL with the words "coverage is unknown, so
 # the entity does not exist" -- a model gap asserted on no evidence, on exactly
 # the sets that arrive as bare questions with no labels. `unknown` as the
-# conservative reading is eval-diagnose's own convention for `sufficiency`; its
-# owner is the empty one: not a new owner, the absence of one.
-UNMEASURED = ("get_context", "", "coverage not measured")
+# conservative reading is eval-diagnose's own convention for `sufficiency`; it
+# has no owner.
+UNMEASURED = ("get_context", "coverage_unknown", "coverage not measured")
 # A case whose coverage was measured as fine and which names no required
 # entities, so retrieval was never measured for it. Its own label because both
 # neighbours assert something this row has no evidence for: REFUSAL says the
@@ -147,9 +146,9 @@ UNMEASURED = ("get_context", "", "coverage not measured")
 # used to take REFUSAL, which blamed the answerer for "not declining" a
 # perfectly answerable question purely because `expectedEntities` was left out
 # -- and case-format.md says to leave it out, so that was the ordinary case.
-# The empty owner on purpose: LEVER_BY_OWNER yields no lever for it, which is
-# the point. Nothing here knows whose fix this is.
-NO_ENTITIES = ("undecided", "", "retrieval not measured")
+# No owner on purpose: LEVER_BY_OWNER yields no lever for it, which is the
+# point. Nothing here knows whose fix this is.
+NO_ENTITIES = ("undecided", "no_entities", "retrieval not measured")
 
 
 def read_jsonl(path: str) -> list[dict[str, Any]]:
@@ -323,7 +322,17 @@ def attribute(recall: float | None, coverage: str, passed: bool | None,
               missing_kinds: set[str] | None = None,
               asked_kinds: set[str] | None = None,
               unmeasured: bool = False) -> tuple:
-    """Where to fix this outcome. Returns (component, owner, label, why).
+    """Where to fix this outcome. Returns (component, owner, label, why): what
+    happened (`what_happened`), with its owner from Diagnose's rule."""
+    component, cause, label, why = what_happened(recall, coverage, passed, missing_kinds, asked_kinds, unmeasured)
+    return component, diagnose_rules.answer_owner(cause), label, why
+
+
+def what_happened(recall: float | None, coverage: str, passed: bool | None,
+                  missing_kinds: set[str] | None = None,
+                  asked_kinds: set[str] | None = None,
+                  unmeasured: bool = False) -> tuple:
+    """What happened to this case. Returns (component, cause, label, why).
 
     EVERY failure gets attributed. An earlier version returned nothing when
     recall was null, which silently dropped the `absent`-coverage cases: they
@@ -502,8 +511,9 @@ def score_case(case: dict[str, Any], events: list[dict[str, Any]],
     unmeasured = unmeasured and recall is None
     missing_kinds = {split_entity(e)[0] for g in req_groups
                      if not any(e in delivered for e in g) for e in g}
-    component, owner, where_to_fix, why = attribute(
+    component, cause, where_to_fix, why = what_happened(
         recall, coverage, passed, missing_kinds, asked, unmeasured)
+    owner = diagnose_rules.answer_owner(cause)
     return {
         "qid": case["qid"],
         "sample": key[1],
@@ -537,6 +547,7 @@ def score_case(case: dict[str, Any], events: list[dict[str, Any]],
         "missing": missing,
         "noise": noise,
         "component": component,
+        "cause": cause,
         "owner": owner,
         "where_to_fix": where_to_fix,
         "why": why,

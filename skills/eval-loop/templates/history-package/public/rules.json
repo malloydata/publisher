@@ -52,6 +52,7 @@
   "dataset": "A person: the question, its golden or its rubric",
   "model": "The model",
   "package-skill": "The package\u2019s guide, in the model\u2019s repository",
+  "platform": "A tool or the agent\u2019s host, which failed",
   "publisher": "Publisher itself",
   "retrieval": "The search tool"
  },

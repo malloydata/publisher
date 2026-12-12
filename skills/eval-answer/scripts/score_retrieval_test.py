@@ -357,12 +357,19 @@ class Attribution(unittest.TestCase):
         self.assertNotEqual(r["where_to_fix"], "refusal behaviour")
         self.assertIn("names no required entities", r["why"])
 
-    def test_every_owner_it_names_is_in_diagnoses_one_list(self):
+    def test_score_says_a_cause_and_diagnose_names_its_owner(self):
         import score_retrieval as sr
         from boxes import diagnose_rules
-        owners = {a[1] for a in (sr.DELIVERED, sr.NOT_RETURNED, sr.NEVER_ASKED, sr.MODEL, sr.REFUSAL,
-                                 sr.UNATTRIBUTED, sr.UNMEASURED, sr.NO_ENTITIES)}
-        self.assertEqual(owners - set(diagnose_rules.OWNERS), {""})
+        said = (sr.DELIVERED, sr.NOT_RETURNED, sr.NEVER_ASKED, sr.MODEL, sr.REFUSAL, sr.UNMEASURED, sr.NO_ENTITIES)
+        # Every cause Score says is one Diagnose's rule knows, and no owner is typed in Score.
+        self.assertEqual({a[1] for a in said}, set(diagnose_rules.ANSWER_OWNER))
+        self.assertFalse({a[1] for a in said} & set(diagnose_rules.OWNERS))
+        self.assertEqual({a[1]: diagnose_rules.answer_owner(a[1]) for a in said},
+                         {"delivered_wrong": "", "not_returned": "", "never_asked": "agent-skill",
+                          "no_coverage": "model", "not_declined": "agent-skill", "coverage_unknown": "",
+                          "no_entities": ""})
+        r = score_case(case(), [], KEY, "no_match")
+        self.assertEqual((r["cause"], r["owner"]), ("never_asked", "agent-skill"))
 
     def test_it_names_no_owner_it_has_not_established(self):
         # The empty owner yields no lever in LEVER_BY_OWNER, which is the point:
@@ -671,6 +678,7 @@ class LabelsMatchTheRunPackage(unittest.TestCase):
         value nothing emits, while `get_context` and `get_context/agent-call`
         went unmentioned; `owner` claimed `retrieval` and omitted the empty
         owner."""
+        from boxes.diagnose_rules import answer_owner
         from score_retrieval import (DELIVERED, MODEL, NEVER_ASKED,
                                      NOT_RETURNED, REFUSAL, UNMEASURED)
         atts = (DELIVERED, MODEL, NEVER_ASKED, NOT_RETURNED, REFUSAL,
@@ -678,7 +686,7 @@ class LabelsMatchTheRunPackage(unittest.TestCase):
         text = self.package_file("eval_run.malloy")
         # The doc block for each column, up to the `public:` line it describes.
         for col, values in (("component", {a[0] for a in atts}),
-                            ("owner", {a[1] for a in atts})):
+                            ("owner", {answer_owner(a[1]) for a in atts})):
             block = text[:text.index(f"public: {col}")].rsplit("\n\n", 1)[-1]
             for v in values:
                 if v:

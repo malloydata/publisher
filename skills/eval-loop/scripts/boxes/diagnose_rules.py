@@ -30,18 +30,46 @@ SKILL_MD = pathlib.Path(__file__).resolve().parents[3] / "eval-diagnose" / "SKIL
 #   agent-skill    the shared answering skills, outside this repo
 #   dataset        the question, its golden or its rubric
 #   publisher      Publisher's query serving (a speed finding no edit here fixes)
-OWNERS = ("model", "package-skill", "retrieval", "agent-skill", "dataset", "publisher")
+#   platform       a tool or the agent's host failed (a transcript review's finding
+#                  only: it is reported, never filed, so nothing is aimed at it)
+OWNERS = ("model", "package-skill", "retrieval", "agent-skill", "dataset", "publisher", "platform")
 # Who fixes a finding of each owner, in the words a person reads (the
 # history app shows them, through rules.json).
 OWNER_WORDS = {"model": "The model", "package-skill": "The package’s guide, in the model’s repository",
                "retrieval": "The search tool", "agent-skill": "The agent’s guidance (a skill)",
-               "dataset": "A person: the question, its golden or its rubric", "publisher": "Publisher itself"}
+               "dataset": "A person: the question, its golden or its rubric", "publisher": "Publisher itself",
+               "platform": "A tool or the agent’s host, which failed"}
 # The owners a finding of each kind may carry.
 OWNERS_BY_KIND = {
     "quality": ("model", "package-skill", "retrieval", "agent-skill", "dataset"),
     "performance": ("model", "publisher"),
 }
 KINDS = tuple(OWNERS_BY_KIND)
+# The owners a transcript review may name (eval-transcript-review): a quality
+# finding's, and `platform`, which REPORTED_ONLY keeps out of the findings.
+REVIEW_OWNERS = (*OWNERS_BY_KIND["quality"], "platform")
+REPORTED_ONLY = ("platform",)
+
+# Who owns what Score says happened to an answer run's case
+# (eval-answer/scripts/score_retrieval.py what_happened). A cause with no
+# owner here ("") is one this run cannot pin on anyone: the diagnosing agent
+# decides it, sufficiency first.
+#   never_asked      no search of the missing kind was sent: the agent's skills
+#   no_coverage      the model has no such field: the model
+#   not_declined     answered a question the model cannot answer: the agent's skills
+#   not_returned     a search of its kind was sent and it did not come back: the
+#                    docs or the search wording, which only a diagnosis separates
+#   coverage_unknown nobody measured whether the field exists
+#   delivered_wrong  every field arrived and the answer was still wrong
+#   no_entities      the golden names no field, so search was not measured
+ANSWER_OWNER = {"never_asked": "agent-skill", "no_coverage": "model", "not_declined": "agent-skill",
+                "not_returned": "", "coverage_unknown": "", "delivered_wrong": "", "no_entities": ""}
+
+
+def answer_owner(cause: str | None) -> str:
+    """The owner of what Score says happened to a case; "" when no rule names one."""
+    return ANSWER_OWNER.get(cause or "", "")
+
 
 COMPONENTS = ("dataset", "agent-call", "get_context/model",
               "get_context/retrieval", "construction", "model-definition")
