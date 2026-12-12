@@ -161,6 +161,16 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
                   physicalTableName: "up_t",
                   connectionName: "warehouse",
                   builtAt: "2026-11-19T00:00:00.000Z",
+                  ledger: {
+                     connectionName: "warehouse",
+                     physicalTableName: "up_t",
+                     coveredThrough: "2026-11-19 00:00:00",
+                     coveredThroughType: "timestamp",
+                     watermark: "ts",
+                     strategy: "merge",
+                     sourceEntityId: "up",
+                     advancedBy: "run-1",
+                  },
                   mergeKeyNotUnique: { mergeKeys: ["id"] },
                },
             },
@@ -179,6 +189,38 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
       const carried = await seeded({}, ["other"]);
       expect(carried.up?.mergeKeyNotUnique).toEqual({ mergeKeys: ["id"] });
    });
+
+   it.each([
+      ["names the bound build's run", "run-1", true],
+      ["names another run", "run-2", false],
+      ["names no run", undefined, false],
+   ] as const)(
+      "keeps it under a reference whose ledger %s only when that is the bound build",
+      async (_label, advancedBy, kept) => {
+         const carried = await seeded(
+            referenceManifestToEntries([
+               {
+                  sourceEntityId: "up",
+                  physicalTableName: "up_t",
+                  connectionName: "warehouse",
+                  ledger: {
+                     connectionName: "warehouse",
+                     physicalTableName: "up_t",
+                     coveredThrough: "2026-11-20 00:00:00",
+                     coveredThroughType: "timestamp",
+                     watermark: "ts",
+                     strategy: "merge",
+                     sourceEntityId: "up",
+                     ...(advancedBy ? { advancedBy } : {}),
+                  },
+               },
+            ]),
+         );
+         expect(carried.up?.mergeKeyNotUnique).toEqual(
+            kept ? { mergeKeys: ["id"] } : undefined,
+         );
+      },
+   );
 
    it("drops it when the host's reference names another build of the table", async () => {
       const carried = await seeded(

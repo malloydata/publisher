@@ -723,32 +723,30 @@ export function referenceManifestToEntries(
 
 /**
  * `base` without the facts that name one build of the table when `ref` names
- * another: its `ledger` and `mergeKeyNotUnique` when `ref` carries another
- * `builtAt`, and its
+ * another: its `ledger` when `ref` carries another `builtAt`, and its
  * `builtAt` when `ref` carries a ledger entry another run advanced. The
  * merged entry would otherwise carry one build's boundary beside another's
  * `builtAt`, and an extension over it would read that boundary as the build
- * it is (incremental_upstream.ts).
+ * it is (incremental_upstream.ts). Its `mergeKeyNotUnique`, a finding of one
+ * build, goes whenever `ref` names a build not shown to be `base`'s: another
+ * `builtAt`, or a ledger entry another run (or no named run) advanced.
  */
 function withoutForeignBuild(
    base: ManifestEntry,
    ref: ManifestEntry,
 ): ManifestEntry {
    const out = { ...base };
-   if (ref.builtAt !== undefined && ref.builtAt !== out.builtAt) {
-      delete out.ledger;
-      // A finding of the bound build, not of the one `ref` names.
-      delete out.mergeKeyNotUnique;
-   }
-   if (
-      out.builtAt !== undefined &&
+   const otherBuiltAt =
+      ref.builtAt !== undefined && ref.builtAt !== base.builtAt;
+   const otherAdvance =
       ref.ledger !== undefined &&
-      ref.builtAt === undefined &&
       (ref.ledger.advancedBy === undefined ||
-         ref.ledger.advancedBy !== base.ledger?.advancedBy)
-   ) {
+         ref.ledger.advancedBy !== base.ledger?.advancedBy);
+   if (otherBuiltAt) delete out.ledger;
+   if (out.builtAt !== undefined && ref.builtAt === undefined && otherAdvance) {
       delete out.builtAt;
    }
+   if (otherBuiltAt || otherAdvance) delete out.mergeKeyNotUnique;
    return out;
 }
 
