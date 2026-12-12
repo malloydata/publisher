@@ -5,15 +5,16 @@
  * A `#(materialize)` source over a `#@ persist` source that inlines a join to
  * a second `#@ persist` source. `#@ persist` on a source is `#(materialize)`'s
  * synonym, so the inlined source is read as any inlined `#(materialize)`
- * source is: from its warehouse SQL, never its table, and the plan names no
- * edge to it. End to end on DuckDB, through a real Environment and
- * MaterializationService:
+ * source is: from its table, which the plan names as an upstream
+ * (docs/inputs.md, Appendix D, I10). End to end on DuckDB, through a real
+ * Environment and MaterializationService:
  *
  *  - a run of the `#(materialize)` source alone builds it over its parent's
- *    table, and needs no table of the joined source;
+ *    table and the joined source's, building both first;
  *  - after the joined source's raw rows change, a run that rebuilds the
  *    `#(materialize)` source past its window stores live's rows;
- *  - a joined source built over another is read from the warehouse too.
+ *  - a joined source that is not stored itself, an extension of stored
+ *    ones, is read from the warehouse, and names none of them.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -216,26 +217,31 @@ function packageOf(model: string) {
 describe("a #(materialize) source inlining a join to a #@ persist source", () => {
    const { build, sql, live, stored, upstreamsOf } = packageOf(MODEL);
 
-   it("names only the parent it extends as an upstream in the plan", () => {
-      expect(upstreamsOf("ma")).toEqual(["pa"]);
+   it("names the parent it extends and the source it inlines as upstreams in the plan", () => {
+      expect(upstreamsOf("ma")).toEqual(["pa", "pb"]);
    });
 
-   it("builds it alone over its parent's table, the joined source inlined from the warehouse", async () => {
+   it("builds it alone over its parent's table and the joined source's", async () => {
       const scoped = await build({ sourceNames: ["ma"] });
       expect([scoped.status, scoped.error]).toEqual([
          "MANIFEST_FILE_READY",
          null,
       ]);
-      expect(scoped.metadata).toMatchObject({ sourcesBuilt: 2 });
-      const [paAddress, pa] = entryNamed(scoped, "pa");
+      expect(scoped.metadata).toMatchObject({ sourcesBuilt: 3 });
       const [, ma] = entryNamed(scoped, "ma");
-      expect(ma.builtFrom).toEqual([
-         {
-            sourceEntityId: paAddress,
-            physicalTableName: pa.physicalTableName,
-            builtAt: pa.builtAt,
-         },
-      ]);
+      const upstream = (name: string) => {
+         const [sourceEntityId, e] = entryNamed(scoped, name);
+         return {
+            sourceEntityId,
+            physicalTableName: e.physicalTableName,
+            builtAt: e.builtAt,
+         };
+      };
+      const byAddress = (a: { sourceEntityId: string }, b: typeof a) =>
+         a.sourceEntityId.localeCompare(b.sourceEntityId);
+      expect([...(ma.builtFrom ?? [])].sort(byAddress)).toEqual(
+         [upstream("pa"), upstream("pb")].sort(byAddress),
+      );
       expect(await stored(scoped)).toEqual(await live());
    });
 
