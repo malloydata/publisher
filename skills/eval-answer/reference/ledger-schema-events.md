@@ -78,7 +78,7 @@ The answer judge's verdict for one attempt (protocol in
 | `scorer` | string | `llm` (the judge), `code`, or `veto`. `code`: `run_baseline.code_score` found every value of a `scalar` or `rows` golden in the re-executed rows (by the one number comparison, `score_rules.states_value`) and in the answer at the precision the answer states, with no rubric (or the golden's `"scorer": "code"`), and no judge was called. Code only ever says `match`. `veto`: a `must_not_use_hits` hit decided `no_match` before any judge was asked. |
 | `judge_votes` | string or null | Every judge vote in order, comma-joined (`no_match,match,match`), each as the judge wrote it. How many and why: skill:eval-judge, "Confidence, and being asked again" (`score_rules.rejudge_reason`); `verdict` is the majority's (`needs_human` with no majority). Null when code or the veto scored it. |
 | `judge_agree` | bool or null | The votes agreed. Null for one vote. `false` is the judge's noise, reported apart from the answer's. |
-| `rejudge_reason` | string or null | Why the judge was asked again: `low_confidence` or `verdict_changed`. |
+| `rejudge_reason` | string or null | Why the judge was asked again: `contradicted`, `low_confidence` or `verdict_changed`. |
 | `column_pairing` | object or null | The judge's named gold-to-prediction column correspondence. |
 | `judge_version` / `rubric_sha` | string | Pins which rubric produced this verdict. |
 | `golden_revision` | int | From the case at score time. |

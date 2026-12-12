@@ -417,7 +417,9 @@ MODEL THE ANSWERER QUERIED (source, including docs):
 
 # Phrases that only appear when the judge has talked itself into agreeing with
 # the answer. If one shows up under a no_match, the verdict contradicts its own
-# reasoning and is not safe to count either way.
+# reasoning: score_rules.rejudge_reason asks two more judges, and in their
+# tally this vote counts as unsure. Standing alone (--judge-once, or a rebuild
+# of a run that saved one vote) it reads as unsure.
 AGREEMENT = (
     r"matching the golden exactly",
     r"matches the golden exactly",
@@ -474,11 +476,8 @@ def parse_verdict(text: str) -> dict[str, Any]:
     # confidence floor for this vote's own answer, as before votes existed.
     contradicted = contradicts(reason, raw)
     if contradicts(reason, verdict):
-        # Observed at confidence 9: "the answer's final query does apply
-        # where: status = 'Complete' and reports 11865343.56, matching the
-        # golden exactly with the correct filter and value" -> no_match. A
-        # verdict its own reasoning refutes must not be counted as a failure;
-        # doing so invents work for whoever is told to fix it.
+        # This vote's own answer, when no other vote is asked. A verdict its
+        # own reasoning refutes is not counted as a failure on its own.
         verdict = "needs_human"
         reason = f"[verdict contradicted its own reasoning] {reason}"
     # Only the judge's four words survive in `judge_doubt`. Another word is

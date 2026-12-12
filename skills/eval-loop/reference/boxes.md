@@ -134,7 +134,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Measure | Voids, contamination, re-running the final query, retries, timing | Script (`measure_rules`, `check_contamination.py`, `measure_replay.py`) | Facts about the attempt. |
 | Score | A golden of a few plain numbers | Script (`run_baseline.code_score`): it can only pass; a miss goes to the judge | Number comparison. |
 | Score | Every other answer | Agent (the judge, with votes) | Judgement. |
-| Score | Turn a judge's fail into "judges not sure" when its reason reads as agreement | Script, by six fixed phrases (`run_baseline` `contradicts`) | A judgement made by pattern. |
+| Score | Ask two more judges when a fail's reason reads as agreement | Script, by six fixed phrases (`score_answer.contradicts`, `score_rules.rejudge_reason`); the majority decides | The phrases only choose who is asked again. |
 | Score | Pass, fail or neither; pass rate; what search delivered; the mustNotUse veto; replay rows; simulation | Script (`score_rules`, `check_must_not_use.py`, `score_replay`, `score_simulation`) | Rules over stored verdicts and rows. |
 | Score | Check the judge | Script runs the fixtures and re-judging (`check_judge.py`); the judge is an agent | |
 | Diagnose | Why one answer failed | Agent per failure (`diagnose.py`); script checks its codes and owner (`diagnose_rules`) | Judgement. |

@@ -228,7 +228,8 @@ Neither sets `judge_doubt`.
 
 A script also reads your `why`. A `no_match` whose `why` says the answer
 matches the golden exactly, with no "but", "however", "except" or "although",
-is counted as `needs_human`: the verdict contradicts its own reasoning.
+contradicts its own reasoning: two more judges are asked, and that vote counts
+as `needs_human` in the majority.
 
 ## Changing this file
 

@@ -721,6 +721,8 @@ class JudgeVotes(unittest.TestCase):
         self.assertIsNone(sa.wants_rejudge(self.vote("match", 9), "pass"))
         self.assertIsNone(sa.wants_rejudge(self.vote("match", 9), None))
         self.assertIsNone(sa.wants_rejudge({"raw_verdict": None, "confidence": None}, None))
+        self.assertEqual(sa.wants_rejudge({**self.vote("no_match", 9), "contradicted": True}, "fail"),
+                         "contradicted")
 
 
 class RunJudgeVoting(unittest.TestCase):
@@ -784,6 +786,36 @@ class RunJudgeVoting(unittest.TestCase):
         v = self.judge({"q": "pass"})
         self.assertEqual(self.calls, 3)
         self.assertEqual((v["verdict"], v["rejudge_reason"]), ("no_match", "verdict_changed"))
+
+    # The reply that motivated reading `why` at all: a no_match at confidence 9
+    # whose own reasoning says the answer matches.
+    CONTRADICTED = json.dumps({
+        "why": ("the answer's final query does apply where: status = 'Complete' and reports "
+                "11865343.56, matching the golden exactly with the correct filter and value"),
+        "verdict": "no_match", "confidence": 9})
+
+    def test_a_verdict_its_reasoning_contradicts_is_put_to_two_more_judges(self):
+        # Before: six fixed phrases turned this no_match into "judges not
+        # sure" by themselves. Now they ask for more votes, and the majority
+        # decides; the contradicted vote counts as unsure.
+        self.replies = [self.CONTRADICTED, self.reply("match", 9), self.reply("match", 8)]
+        v = self.judge({"q": "fail"})
+        self.assertEqual(self.calls, 3)
+        self.assertEqual((v["verdict"], v["rejudge_reason"], v["judge_votes"]),
+                         ("match", "contradicted", "needs_human,match,match"))
+
+    def test_two_judges_who_agree_with_the_contradicted_one_make_it_a_fail(self):
+        self.replies = [self.CONTRADICTED, self.reply("no_match", 9), self.reply("no_match", 8)]
+        v = self.judge()
+        self.assertEqual((v["verdict"], v["rejudge_reason"]), ("no_match", "contradicted"))
+
+    def test_a_contradicted_vote_alone_stays_unsure(self):
+        # With no second vote to ask (--judge-once, or a rebuild of a run
+        # that saved one vote), it reads as before.
+        self.replies = [self.CONTRADICTED]
+        v = self.judge(judge_once=True)
+        self.assertEqual((self.calls, v["verdict"]), (1, "needs_human"))
+        self.assertTrue(v["reason"].startswith("[verdict contradicted its own reasoning]"))
 
     def test_judge_once_never_asks_again(self):
         self.replies = [self.reply("no_match", 6)]
