@@ -137,7 +137,7 @@ class OptimizeBase(record_test.Base):
             rows = [{"n": 2}]
             resp = {"outcome": "repaired", "golden": {**GOLD, "value": {"n": 2}, "canonicalQuery": "run: t -> n2"},
                     "record": {"truthRows": rows, "independent": {"saw": ["question", "tables"], "rows": rows},
-                               "direct": {"rows": [{"total": 2}]}},
+                               "direct": {"rows": [{"n": 2}]}},
                     "reason": "The key summed the wrong grain; three derivations agree on the full total.",
                     "cost_usd": 0.4}
         else:
@@ -528,6 +528,28 @@ class PiecesTest(record_test.Base):
             self.assertIn("did not all agree", (self.set / "cases.jsonl").read_text())
             self.assertEqual(len(calls), 1)
             self.assertTrue(any(w.endswith(".jsonl") and "repair-" in w for w in calls[0]))
+        finally:
+            record.run_agent = old
+            os.environ.pop("R_AGENT", None)
+
+    def test_an_automatic_repair_counts_against_the_runs_repair_limit(self):
+        # It used to pass --why on its own, so the per-run limit never stopped it.
+        from boxes.key_rules import MAX_REPAIRS_PER_RUN
+        self.baseline()
+        calls = []
+        old = record.run_agent
+        record.run_agent = lambda words: calls.append(words) or 0
+        os.environ["R_AGENT"] = "fake"
+        try:
+            st = record.State.load(self.out)
+            st.update(repaired=[f"x{i}" for i in range(MAX_REPAIRS_PER_RUN)], repair_n=MAX_REPAIRS_PER_RUN)
+            st.save()
+            a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
+                                            "--workdir", str(self.work)])
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(record.auto_repair(a, record.State.load(self.out), "q5", "doubted"), "held")
+            self.assertEqual(calls, [])   # no agent started
+            self.assertIn("its limit, so a person decides this one", (self.set / "cases.jsonl").read_text())
         finally:
             record.run_agent = old
             os.environ.pop("R_AGENT", None)

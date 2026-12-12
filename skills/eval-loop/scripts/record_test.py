@@ -215,7 +215,7 @@ class FakeEval:
                 return self.rc_for["derive_keys"], ""
             import derive_keys
             d = pathlib.Path(flag("--candidates")).parent
-            q1, q2, q3 = (derive_keys.qid_of(q) for q in ("how many?", "how many in 2030?", "which is best?"))
+            q1, q2, q3 = (derive_keys.question_id(q) for q in ("how many?", "how many in 2030?", "which is best?"))
             (d / "new_cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
                 {"qid": q1, "question": "how many?", "split": "dev", "state": "selected",
                  "golden": {"kind": "scalar", "value": {"n": 7}, "status": "provisional",
@@ -1579,7 +1579,7 @@ class StepsTest(Base):
         rows.write_text("[]")
         self.R("sample-logs", "pick", "--rows", str(rows), "--logs", str(logs), "--until", "2026-12-01")
         self.R("sample-logs", "keys", "--logs", str(logs))
-        q1, q2, q3 = (derive_keys.qid_of(q) for q in ("how many?", "how many in 2030?", "which is best?"))
+        q1, q2, q3 = (derive_keys.question_id(q) for q in ("how many?", "how many in 2030?", "which is best?"))
         cases = {r["qid"]: r for r in self.rows("opt_case__")}
         self.assertEqual(set(cases), {q1, q2, q3})  # never the duplicate of q1 already in the set
         self.assertEqual({r["state"] for r in cases.values()}, {"selected"})
@@ -2982,9 +2982,12 @@ class RepairTest(Base):
         self.assertIn("differ from the new key's", self.refused(*self.repair(
             "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 3}]}})))
         self.assertEqual(self.cases()["a"]["goldenRevision"], 1)   # not applied
-        # Column names aside, and 2 is 2.0: the same rows.
+        # The key's value column must carry its name in both (key_rules.rows_agree).
+        self.assertIn("does not return the key's value column(s) n", self.refused(*self.repair(
+            "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 2.0}]}})))
+        # 2 is 2.0: the same rows.
         self.assertEqual(self.R(*self.repair(
-            "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 2.0}]}}))[0], 0)
+            "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"n": 2.0}]}}))[0], 0)
         self.assertEqual(self.cases()["a"]["golden"]["repair"]["changed"], "key")
 
     def test_a_changed_rubric_names_its_reading_and_still_fails_the_other_wrong_answers(self):

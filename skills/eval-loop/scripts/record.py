@@ -5769,20 +5769,29 @@ def r_verb(a, verb: str, *argv: str) -> int:
                  *(w for t in (getattr(a, "transcript", None) or []) for w in ("--transcript", t)), *argv])
 
 
-AUTO_REPAIR_WHY = ("the run repairs a doubted key on its own when three derivations agree; a person approves "
-                   "each repair in the pull request")
-
-
 def auto_repair(a, st: State, qid: str, why: str) -> str:
     """Start the repair agent for one doubted key and store what it
-    settled: `repaired` only when three derivations agree (the truth model,
-    an agent that saw only the question and the raw tables, and a direct
-    query), else `held` for a person. Returns repaired, held or nothing."""
+    settled: `repaired` only when key_rules.REPAIR_DERIVATIONS_AUTOMATIC
+    derivations agree (the truth model, an agent that saw only the question
+    and the raw tables, and a direct query), else `held` for a person.
+    Returns repaired, held or nothing.
+
+    It counts against the run's repair limits like any repair, and never goes
+    past them: only a person or the conductor does, with a reason. A doubted
+    key past the per-run limit is held for a person without starting the
+    agent."""
+    from boxes.key_rules import MAX_REPAIRS_PER_RUN, REPAIR_DERIVATIONS_AUTOMATIC
     if qid in (st.get("repaired") or []) or qid in (st.get("held") or []):
         print(f"# {qid}: already repaired or held in this run; not repaired again", file=sys.stderr)
         return "nothing"
+    done = st.get("repaired") or []
+    if max(len(done), int(st.get("repair_n", 0))) >= MAX_REPAIRS_PER_RUN:
+        r_verb(a, "repair", "--qid", qid, "--hold", "--reason",
+               f"The judge doubted the key of {qid} ({why}). This run already repaired {len(done)} keys, its "
+               f"limit, so a person decides this one.")
+        return "held"
     resp = agent_call(a, st, "repair", {"qid": qid, "why": why, "procedure": "reference/repair-agent.md",
-                                        "derivations": 3}, qid)
+                                        "derivations": REPAIR_DERIVATIONS_AUTOMATIC}, qid)
     if resp is None:
         return "nothing"
     d = a.out / AGENT_DIR
@@ -5793,7 +5802,8 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
     if outcome == "repaired" and isinstance(resp.get("golden"), dict):
         rec = resp.get("record") or {}
         rows = [rec.get("truthRows"), (rec.get("independent") or {}).get("rows"), (rec.get("direct") or {}).get("rows")]
-        if any(r is None for r in rows) or not (rows_agree(rows[0], rows[1]) and rows_agree(rows[0], rows[2])):
+        cols = repair_value_columns(resp["golden"], rows[0])
+        if any(r is None for r in rows) or not all(rows_agree(rows[0], r, cols) for r in rows[1:]):
             outcome = "hold"
             reason += " Held: the three derivations did not all agree."
         else:
@@ -5808,7 +5818,7 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
                     print(f"# {qid}: the repair agent named no needs, so they are kept as they were; "
                           f"check them before the pull request", file=sys.stderr)
                 r_verb(a, "repair", "--qid", qid, "--golden", str(g), "--record", str(rf), "--reason", reason,
-                       "--derivations", "3", "--why", AUTO_REPAIR_WHY,
+                       "--derivations", str(REPAIR_DERIVATIONS_AUTOMATIC),
                        *(["--needs", needs if isinstance(needs, str) else ", ".join(needs)] if needs
                          else ["--needs-unchanged"]),
                        *(["--reading", resp["reading"], "--still-wrong", resp.get("still_wrong") or "none"]
@@ -7028,9 +7038,8 @@ def past_gate(a, gate: str, said: str, fix: str) -> None:
           file=sys.stderr)
 
 
-# The most keys `R repair` changes in one workflow run. A run that needs more
-# has a set problem for a person, not something to clear while measuring.
-MAX_REPAIRS = 2
+# The repair limits and derivation counts are Key's rules (boxes/key_rules.py).
+from boxes.key_rules import MAX_REPAIRS_PER_QUESTION, MAX_REPAIRS_PER_RUN as MAX_REPAIRS  # noqa: E402
 
 
 def cmd_repair(a) -> int:
@@ -7104,7 +7113,7 @@ def cmd_repair(a) -> int:
     done = list(st.get("repaired") or [])
     counts = not (a.hold or a.retire)
     gates: list[str] = []
-    if counts and a.qid in done:
+    if counts and done.count(a.qid) >= MAX_REPAIRS_PER_QUESTION:
         past_gate(a, "repeat_repair", f"{a.qid} was already repaired in this workflow run.",
                   "a second repair is usually a person's call: R review --reject, then repair in a new run")
         gates.append("repeat_repair")
@@ -7137,14 +7146,18 @@ def cmd_repair(a) -> int:
                           "agent that saw only the question and the raw tables.",
                           "start that agent (reference/repair-agent.md, step 4), write the record, then "
                           "--record FILE")
-        need = int(getattr(a, "derivations", 2) or 2)
+        from boxes.key_rules import REPAIR_DERIVATIONS_MANUAL
+        need = int(getattr(a, "derivations", None) or REPAIR_DERIVATIONS_MANUAL)
+        cols = repair_value_columns(new, record["truthRows"])
         if need >= 3 and not ("rows" in ((record or {}).get("direct") or {})
-                              and rows_agree(record["truthRows"], record["direct"]["rows"])):
+                              and rows_agree(record["truthRows"], record["direct"]["rows"], cols)):
             raise Refused("this repair needs a third derivation (record.direct.rows, a direct query of the "
                           "raw data) that agrees with the other two.", "hold it: R repair --hold, with all three")
-        if not rows_agree(record["truthRows"], indep["rows"]):
-            raise Refused("the independent derivation's rows differ from the new key's, so the key is not "
-                          "changed.", "hold it for the end-of-run report: R repair --hold, with both "
+        if not rows_agree(record["truthRows"], indep["rows"], cols):
+            from boxes.key_rules import rows_disagreement
+            raise Refused(f"the independent derivation's rows differ from the new key's "
+                          f"({rows_disagreement(record['truthRows'], indep['rows'], cols)}), so the key is not "
+                          f"changed.", "hold it for the end-of-run report: R repair --hold, with both "
                           "derivations in --reason")
     rubric_moved = bool(a.golden) and new.get("rubric") != g0.get("rubric")
     if rubric_moved and not (a.reading or "").strip():
@@ -7298,26 +7311,15 @@ def repair_needs(a, old: dict, changed: str) -> dict | None:
     return {**exp, **({"required": singles} if singles else {}), **({"requiredAnyOf": anyof} if anyof else {})}
 
 
-def rows_agree(x: list, y: list) -> bool:
-    """Whether two derivations returned the same rows: the same multiset of
-    rows, each read as its values, column names and order aside, a number
-    to 6 significant figures."""
-    def cell(v):
-        if isinstance(v, bool) or v is None:
-            return str(v)
-        if isinstance(v, (int, float)):
-            return f"{float(v):.6g}"
-        try:
-            return f"{float(str(v)):.6g}"
-        except ValueError:
-            return str(v).strip()
+# Whether two derivations returned the same rows: Key's one row comparison.
+from boxes.key_rules import rows_agree, value_columns  # noqa: E402
 
-    def norm(rows):
-        if not isinstance(rows, list):
-            return None
-        return sorted(tuple(sorted(cell(v) for v in (r.values() if isinstance(r, dict) else r))) for r in rows)
-    a_, b_ = norm(x), norm(y)
-    return a_ is not None and a_ == b_
+
+def repair_value_columns(golden: dict, truth_rows) -> list[str]:
+    """The columns of a repaired key every derivation must name the same: the
+    key's value columns (key_rules.value_columns)."""
+    rows = truth_rows if isinstance(truth_rows, list) and all(isinstance(r, dict) for r in truth_rows) else []
+    return value_columns((golden or {}).get("value"), rows)
 
 
 def still_fails(a, path: pathlib.Path, cases: list[dict], case: dict) -> None:
@@ -8237,8 +8239,10 @@ def parser() -> argparse.ArgumentParser:
     rp.add_argument("--why", default="",
                     help="the reason to go past a limit R repair would otherwise refuse (more than 2 repairs in "
                          "a workflow run, or a second repair of one question); stored in the repair note")
-    rp.add_argument("--derivations", type=int, default=2,
-                    help="how many derivations must agree for a changed value (3 for an automatic repair)")
+    rp.add_argument("--derivations", type=int, default=None,
+                    help="how many derivations must agree for a changed value (default "
+                         "key_rules.REPAIR_DERIVATIONS_MANUAL; an automatic repair passes "
+                         "REPAIR_DERIVATIONS_AUTOMATIC)")
     rp.add_argument("--reading", default=None,
                     help="a changed rubric: the labelled reading it now accepts")
     rp.add_argument("--needs", default=None,
