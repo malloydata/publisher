@@ -739,6 +739,8 @@ async function collectGeneratedMaterialize(
       only?: ReadonlySet<string>;
    },
 ): Promise<MaterializedBases | undefined> {
+   // A dot-directory file is in no model list, so no model's own scan
+   // reports its typed `query_metadata` error: its companion's finding is kept.
    const authorDef: ModelDef = modelDefOf(args.malloyModel);
    const { generated, refused, omitted, failure } =
       await tryCompileMaterializeCompanion({
@@ -756,10 +758,9 @@ async function collectGeneratedMaterialize(
    // near-miss scan's finding, at its line with its rewrite
    // (old_key_forms.ts): the plan's own refusal of it would say the same
    // thing again, with neither.
-   const typedMetadata = sourceIDsNoting(
-      authorDef,
-      typedQueryMetadataFindings(authorDef),
-   );
+   const typedMetadata = args.only
+      ? new Set<string>()
+      : sourceIDsNoting(authorDef, typedQueryMetadataFindings(authorDef));
    addCompanionOutcome(
       parts,
       refused

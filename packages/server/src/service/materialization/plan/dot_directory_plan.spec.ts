@@ -621,3 +621,27 @@ source: both is raw -> { select: a }
       });
    }
 });
+
+describe("a reached dot-directory source with a typed query_metadata value", () => {
+   for (const mode of MODES) {
+      it(`keeps the malformed finding that fails the load (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".lib/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="tq_a" query_metadata.note=7
+source: a is raw -> { select: a }
+`,
+               "m.malloy": importing(".lib", "a"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings
+               .filter((f) => f.outcome === "malformed")
+               .map((f) => [f.subject, f.model]),
+         ).toEqual([["a", ".lib/base.malloy"]]);
+      });
+   }
+});
