@@ -26,6 +26,8 @@ describe("a native type in a contract", () => {
       "Enum8('a' = 1, 'b' = 2)",
       "NUMBER(38,0)",
       "MAP(VARCHAR, INTEGER)",
+      // Postgres's enum, composite and range columns, as Malloy reports them.
+      "USER-DEFINED",
    ])("reads %p as a type name", (t) => {
       expect(rawTypeRefusal(t)).toBeUndefined();
    });
@@ -33,6 +35,8 @@ describe("a native type in a contract", () => {
    it.each([
       "INT); DROP TABLE orders; --",
       "INT -- comment",
+      "INT -x",
+      "USER--DEFINED",
       "INT) UNION (SELECT 1",
       "VARCHAR(1)/* x */",
       "INT, BIGINT",

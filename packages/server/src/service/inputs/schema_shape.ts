@@ -173,6 +173,15 @@ export function rawTypeRefusal(raw: unknown): string | undefined {
          i = end + 1;
          continue;
       }
+      // A hyphen joining two words (Postgres's `USER-DEFINED`).
+      if (
+         c === "-" &&
+         /[A-Za-z0-9_]/.test(raw[i - 1] ?? "") &&
+         /[A-Za-z_]/.test(raw[i + 1] ?? "")
+      ) {
+         i++;
+         continue;
+      }
       if (c === "," || c === ":" || c === "=" || c === "-") {
          if (stack.length === 0) {
             return "a raw type has punctuation outside its parameters";

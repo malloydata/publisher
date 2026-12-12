@@ -202,7 +202,6 @@ import type {
    InputContract,
    VersionContract,
 } from "../service/inputs/contract";
-import type { UpstreamSchemaReadings } from "../service/materialization/domain/upstream_schemas";
 import { upstreamTableKey } from "../service/materialization/domain/upstream_schemas";
 // Not the barrel, which would load package_materialization and with it
 // db-duckdb, which a worker thread must never open
@@ -424,10 +423,15 @@ class JobInputs {
       for (const [key, schema] of Object.entries(schemas)) {
          const asked = requested[key];
          const answered = schema?.tablePath;
+         // An extract's target is answered at its address under the name
+         // its reader wrote (`<connection>:<path>`); a table a managed
+         // connection moves to its destination is named for where it is
+         // read, and is not an extract's.
          if (
             asked !== undefined &&
             typeof answered === "string" &&
-            answered !== asked
+            answered !== asked &&
+            schema?.name === `${connectionName}:${asked}`
          ) {
             const k = inputKey(connectionName, answered);
             this.answeredElsewhere.add(k);
@@ -2383,10 +2387,12 @@ async function readLiveInputs(
             port.postMessage(req);
          })
             .then((r) => r.readings)
-            .catch(() => ({}) as UpstreamSchemaReadings),
+            .catch(() => undefined),
          softDeadline,
       );
-      if (readings === LATE) {
+      // Not read by the deadline, or the read failed: the native types are
+      // unknown, never taken as unchanged.
+      if (readings === LATE || readings === undefined) {
          markNativeUnread(reads.map((r) => r.key));
          return live;
       }
@@ -2475,7 +2481,18 @@ async function checkInputs(
          code: errorCodeOf(error),
          models: models.length,
       });
-      return {};
+      // Nothing was checked: every input it reads is incomplete, so each
+      // keeps the verdict it had, never healed by a check that did not run.
+      return {
+         findings: contract.inputs.flatMap((input) => {
+            const read = jobInputs.reads.inputs.get(
+               readKey(input.connectionName, input.kind, input.handle),
+            );
+            return read
+               ? checkIncomplete(input, ["structure"], [...read.sources].sort())
+               : [];
+         }),
+      };
    }
 }
 

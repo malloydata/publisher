@@ -3708,6 +3708,17 @@ export class Environment {
       string,
       ReadonlyMap<string, InputVerdict> | undefined
    >();
+   /**
+    * The verdicts each version's last load reached, by `<package>@<version>`:
+    * what a load that replaces an evicted copy keeps for a check that does not
+    * finish (inputs.md, decided 2026-12-12). In memory: a restart starts over.
+    */
+   private readonly lastVerdicts = new Map<
+      string,
+      ReadonlyMap<string, InputVerdict>
+   >();
+   /** A re-check of each version under way, which a second one joins. */
+   private readonly rechecks = new Map<string, Promise<Package>>();
    /** When each version was last re-checked because a query failed at the warehouse. */
    private readonly queryRecheckAt = new Map<string, number>();
 
@@ -3719,7 +3730,25 @@ export class Environment {
     * refusal is healed. Under the package's lock and then the version's, as a
     * reload is. Returns the copy now served.
     */
-   public async recheckVersion(
+   public recheckVersion(
+      packageName: string,
+      versionId: string,
+      trigger: "route" | "query" | "handles",
+   ): Promise<Package> {
+      // One re-check of a version at a time: a second joins it.
+      const key = `${packageName}@${versionId}`;
+      const running = this.rechecks.get(key);
+      if (running) return running;
+      const started = this.recheckVersionOnce(packageName, versionId, trigger);
+      this.rechecks.set(key, started);
+      void started.then(
+         () => this.rechecks.delete(key),
+         () => this.rechecks.delete(key),
+      );
+      return started;
+   }
+
+   private async recheckVersionOnce(
       packageName: string,
       versionId: string,
       trigger: "route" | "query" | "handles",
@@ -4409,11 +4438,20 @@ export class Environment {
                         ?.getInputVerdicts() ??
                      this.recheckPrevious.get(
                         `${packageName}@${version.versionId}`,
+                     ) ??
+                     this.lastVerdicts.get(
+                        `${packageName}@${version.versionId}`,
                      ),
                },
             },
          );
          loaded.setLoadedContractLocation(inputs.location);
+         // Kept past an eviction, for the next load's check that does not
+         // finish.
+         const verdicts = loaded.getInputVerdicts();
+         const verdictKey = `${packageName}@${version.versionId}`;
+         if (verdicts) this.lastVerdicts.set(verdictKey, verdicts);
+         else this.lastVerdicts.delete(verdictKey);
          // A query the warehouse rejects (a column or table gone) checks the
          // version's inputs again (docs/inputs.md, §4, "At query time").
          loaded.setInputRecheck(() =>

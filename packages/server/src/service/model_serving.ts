@@ -649,7 +649,11 @@ export class ModelServing {
          // A column or table the version reads is gone at the warehouse:
          // check its inputs again, so the source is refused rather than
          // failing query by query (docs/inputs.md, §4, "At query time").
-         if (this.host.inputVerdicts?.() && isMissingRelationError(error)) {
+         if (
+            this.host.inputVerdicts?.() &&
+            !isPublisherError(error) &&
+            isMissingRelationError(error)
+         ) {
             this.host.onWarehouseRejection?.();
          }
          throw error;
@@ -2295,7 +2299,23 @@ async function roundStoredAnswerAsLive(
  */
 function isMissingRelationError(error: unknown): boolean {
    const message = error instanceof Error ? error.message : String(error);
-   return /\b(does not exist|doesn't exist|not found|no such (table|column)|unrecognized name|invalid identifier|unknown column|binder error)\b/i.test(
+   return /\b(does not exist|doesn't exist|no such (table|column)|unrecognized name|invalid identifier|unknown column|binder error)\b/i.test(
       message,
+   );
+}
+
+/**
+ * Whether `error` is one Publisher raised itself (a refusal, a 404, a bad
+ * request, a compile error), not the warehouse's: never a reason to
+ * re-check.
+ */
+function isPublisherError(error: unknown): boolean {
+   return (
+      error instanceof SourceRefusedError ||
+      error instanceof ModelCompilationError ||
+      error instanceof BadRequestError ||
+      error instanceof AccessDeniedError ||
+      error instanceof ExtractUnavailableError ||
+      error instanceof MalloyError
    );
 }
