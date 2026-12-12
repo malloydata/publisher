@@ -664,7 +664,8 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
         f"the two derivations disagree: {note}")
 
 
-PROMOTED_BY = "verify_goldens.py --promote"
+# How a key came to be verified, kept in `verifiedBy` (key_rules).
+PROMOTED_BY = key_rules.VERIFIED_BY_PROMOTE
 
 
 def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None:
@@ -1528,7 +1529,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     continue
                 had_status = g.get("status") is not None
                 g["status"] = "verified"
-                g["verifiedBy"] = "authored_criteria"
+                g["verifiedBy"] = key_rules.VERIFIED_BY_CRITERIA
                 promoted.append(c["qid"])
                 value_free_reasons.append(
                     f"{c['qid']}: {g['kind']}, settled by its rubric (no value to re-derive)"
@@ -1586,7 +1587,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     # `ambiguous`: a person vouches, and the record says so
                     # rather than pretending a second query was run.
                     g["status"] = "verified"
-                    g["verifiedBy"] = f"attested: {attest}"
+                    g["verifiedBy"] = key_rules.VERIFIED_BY_ATTESTED + attest
                     g["verification"] = {
                         "primaryAxis": "canonicalQuery",
                         "variesAxis": "human-attestation",
