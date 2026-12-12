@@ -142,7 +142,7 @@ _IDENT = re.compile(r"(?<![A-Za-z0-9_])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![A-Za-z0-
 # its detail and no result count. run_baseline.result_text reads the file back
 # when it is still there; when it is gone the note stays, and the summary the
 # ledger recorded (none, for an unmeasured call) is what the viewer shows.
-from run_baseline import result_text as _result_text  # noqa: E402  (same directory)
+from boxes.measure_answer import result_text as _result_text  # noqa: E402  (same directory)
 
 
 def _payload(text: str) -> Any:

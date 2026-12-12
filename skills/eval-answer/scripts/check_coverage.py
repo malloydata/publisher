@@ -71,7 +71,7 @@ from check_findable import current_entities  # noqa: E402
 sys.path.insert(0, str(SKILLS_ROOT / "eval-loop" / "scripts"))
 try:
     from agent_harness import no_text, run_cli  # noqa: E402
-    from run_baseline import BLOCKED_TOOLS        # noqa: E402
+    from agent_harness import BLOCKED_TOOLS       # noqa: E402
 except ImportError as exc:                        # pragma: no cover
     raise SystemExit(
         f"cannot import the agent harness ({exc}). It lives in "

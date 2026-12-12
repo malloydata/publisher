@@ -15,9 +15,10 @@ from boxes import answer_fixtures as F
 from boxes import measure_answer, pin, score_answer
 from boxes.store import Store
 
+import agent_harness  # noqa: E402
 import run_baseline as rb  # noqa: E402
 
-NO_MODEL = mock.patch.object(rb, "claude", side_effect=AssertionError("a model was called"))
+NO_MODEL = mock.patch.object(agent_harness, "claude", side_effect=AssertionError("a model was called"))
 
 
 class MeasureAndScore(unittest.TestCase):

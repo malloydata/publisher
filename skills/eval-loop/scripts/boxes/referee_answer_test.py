@@ -22,9 +22,10 @@ from boxes.store import Store
 import accept  # noqa: E402
 import box as box_cli  # noqa: E402
 import config  # noqa: E402
+import agent_harness  # noqa: E402
 import run_baseline as rb  # noqa: E402
 
-NO_MODEL = mock.patch.object(rb, "claude", side_effect=AssertionError("a model was called"))
+NO_MODEL = mock.patch.object(agent_harness, "claude", side_effect=AssertionError("a model was called"))
 
 
 def chain(set_dir, runs, model):

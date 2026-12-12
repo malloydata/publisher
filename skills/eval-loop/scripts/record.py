@@ -551,7 +551,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # defines in competing versions, as the judge named them: a gap for
         # the model to close (eval-judge rule 15). Joined with "; "; never a value.
         ("model_gap", "varchar", V),
-        # Who scored it: `llm` (the judge) or `code` (run_baseline.code_score,
+        # Who scored it: `llm` (the judge) or `code` (score_answer.code_score,
         # no judge). Every judge vote, in order (`match,match,no_match`); one
         # vote unless the judge was unsure or the verdict changed since the
         # previous run. judge_agree: the votes agreed (null for one vote). A
@@ -4741,7 +4741,7 @@ def voided_attempts(run: pathlib.Path) -> tuple[dict[str, str], dict[str, str]]:
     """(the answers of a run with no verdict for a harness reason, the answers
     the harness answered a second time), each qid -> why in words. Voided: the
     answerer ran out of turns, was contaminated, or failed (`environment_failure`
-    in run_baseline.run_judge). An answer with no verdict because its golden is
+    in score_answer.run_judge). An answer with no verdict because its golden is
     not established (`golden_*`) is the set's, not voided. Read from the run's
     own record: the events, run.json and voided/<qid>/recovered.json."""
     from ledger import read_jsonl

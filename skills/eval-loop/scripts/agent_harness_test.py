@@ -12,6 +12,7 @@ import argparse
 import inspect
 import pathlib
 import sys
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -21,6 +22,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import agent_harness as ah  # noqa: E402
 import run_baseline as rb  # noqa: E402
+from boxes import measure_answer as ma  # noqa: E402
 
 SKILLS_ROOT = HERE.parent.parent
 
@@ -36,9 +38,9 @@ def spawn_cmd(**kw) -> list[str]:
 
 def claude_cmd(**kw) -> list[str]:
     """The argv `run_baseline.claude` would exec."""
-    with mock.patch.object(rb, "run_cli",
+    with mock.patch.object(ah, "run_cli",
                            return_value=([], "", "", 1, 0.0)) as run:
-        rb.claude("q", str(HERE), "sonnet", **kw)
+        ah.claude("q", str(HERE), "sonnet", **kw)
     return run.call_args.args[0]
 
 
@@ -112,12 +114,12 @@ class TheFence(unittest.TestCase):
                 self.assertNotIn(tool, ah.ALWAYS_BLOCKED)
 
     def test_the_answerer_fence_is_the_core_plus_both_groups(self):
-        self.assertEqual(set(rb.BLOCKED_TOOLS),
+        self.assertEqual(set(ah.BLOCKED_TOOLS),
                          set(ah.ALWAYS_BLOCKED) | set(ah.NO_EDITS)
                          | set(ah.NO_SHELL))
 
     def test_the_answerer_fence_has_no_duplicate_names(self):
-        self.assertEqual(len(rb.BLOCKED_TOOLS), len(set(rb.BLOCKED_TOOLS)))
+        self.assertEqual(len(ah.BLOCKED_TOOLS), len(set(ah.BLOCKED_TOOLS)))
 
     def test_a_caller_can_only_add_to_the_fence(self):
         cmd = spawn_cmd(mcp_url=None, blocked=("Glob",))
@@ -145,7 +147,7 @@ class TheAnswerersMcpSurface(unittest.TestCase):
 
     def test_the_answerer_is_denied_the_off_list_publisher_tools(self):
         cmd = claude_cmd(mcp="/tmp/m.json", skills=True,
-                         tools=rb.ANSWER_TOOLS, denied=rb.ANSWER_DENIED)
+                         tools=ma.ANSWER_TOOLS, denied=ma.ANSWER_DENIED)
         denied = cmd[cmd.index("--disallowedTools") + 1:]
         for tool in ("search_database_schema", "reload_package",
                      "compile_model"):
@@ -156,13 +158,13 @@ class TheAnswerersMcpSurface(unittest.TestCase):
         # It reads a fixed, published model and never edits one.
         for tool in ("compile_model", "reload_package"):
             with self.subTest(tool=tool):
-                self.assertNotIn(f"mcp__publisher__{tool}", rb.ANSWER_TOOLS)
+                self.assertNotIn(f"mcp__publisher__{tool}", ma.ANSWER_TOOLS)
 
     def test_the_two_arms_hold_the_same_capabilities(self):
         # A local-vs-platform comparison is only a comparison if both agents
         # could do the same things.
         self.assertEqual(
-            tuple(t.split("__")[-1] for t in rb.ANSWER_TOOLS),
+            tuple(t.split("__")[-1] for t in ma.ANSWER_TOOLS),
             rb.HOSTED_TOOLS_DEFAULT)
 
     def test_the_tool_arm_is_the_default_plus_get_skill(self):
@@ -171,9 +173,9 @@ class TheAnswerersMcpSurface(unittest.TestCase):
             with self.subTest(mode=mode):
                 a = argparse.Namespace(target="local", package_skills=mode)
                 self.assertEqual(
-                    [t.split("__")[-1] for t in rb.answer_tools(a)],
+                    [t.split("__")[-1] for t in ma.answer_tools(a)],
                     list(rb.HOSTED_TOOLS_DEFAULT) + extra)
-                denied = {t.split("__")[-1] for t in rb.answer_denied(a)}
+                denied = {t.split("__")[-1] for t in ma.answer_denied(a)}
                 self.assertEqual("get_skill" in denied, mode != "tool")
 
     def test_the_lists_partition_the_publisher_surface(self):
@@ -181,7 +183,7 @@ class TheAnswerersMcpSurface(unittest.TestCase):
         # Publisher gains later is offered to the answerer unless it is placed
         # on one side or the other, and this is what says so out loud.
         placed = {t.split("__")[-1] for t in
-                  (*rb.ANSWER_TOOLS, *rb.TOOL_ARM_TOOLS, *rb.ANSWER_DENIED)}
+                  (*ma.ANSWER_TOOLS, *ma.TOOL_ARM_TOOLS, *ma.ANSWER_DENIED)}
         self.assertEqual(placed, set(rb.PUBLISHER_MCP_TOOLS),
                          "every Publisher MCP tool must be either allowed to "
                          "the answerer or explicitly denied; an unplaced one "
@@ -190,26 +192,26 @@ class TheAnswerersMcpSurface(unittest.TestCase):
     def test_allow_and_deny_partition_the_surface_with_no_overlap(self):
         # A tool in both lists is denied, because deny beats allow -- so an
         # overlap silently removes something the answerer is meant to have.
-        self.assertEqual(set(rb.ANSWER_TOOLS) & set(rb.ANSWER_DENIED), set())
+        self.assertEqual(set(ma.ANSWER_TOOLS) & set(ma.ANSWER_DENIED), set())
 
     def test_the_tools_that_read_a_named_brief_or_skill_set_are_denied(self):
         # A named workflow or skill set hands the answerer guidance the run did
         # not pin, so it measures the guidance and not the model.
-        denied = {t.split("__")[-1] for t in rb.ANSWER_DENIED}
+        denied = {t.split("__")[-1] for t in ma.ANSWER_DENIED}
         self.assertLessEqual({"get_workflow", "get_skill_set"}, denied)
 
     def test_denied_can_only_add_to_the_fence(self):
         cmd = claude_cmd(mcp=None, skills=True, denied=("mcp__x__y",))
         denied = cmd[cmd.index("--disallowedTools") + 1:]
         self.assertIn("mcp__x__y", denied)
-        for tool in rb.BLOCKED_TOOLS:
+        for tool in ah.BLOCKED_TOOLS:
             self.assertIn(tool, denied)
 
     def test_the_platform_arm_is_not_handed_publisher_deny_names(self):
         # The hosted server has its own tool names; denying Publisher's would
         # be noise there, and its surface is not ours to enumerate.
         self.assertTrue(all(t.startswith("mcp__publisher__")
-                            for t in rb.ANSWER_DENIED))
+                            for t in ma.ANSWER_DENIED))
 
 
 class BreachesSeparateGrantFromUse(unittest.TestCase):
@@ -218,45 +220,45 @@ class BreachesSeparateGrantFromUse(unittest.TestCase):
     platform attempt would be voided by the hosted server's own surface."""
 
     def test_an_off_list_tool_merely_granted_is_not_a_breach(self):
-        ev = [init_event([*rb.ANSWER_TOOLS,
+        ev = [init_event([*ma.ANSWER_TOOLS,
                           "mcp__publisher__search_database_schema"])]
-        self.assertEqual(rb.isolation_breaches(ev, rb.ANSWER_TOOLS), [])
+        self.assertEqual(ma.isolation_breaches(ev, ma.ANSWER_TOOLS), [])
 
     def test_calling_an_off_list_mcp_tool_is_a_breach(self):
-        ev = [init_event([*rb.ANSWER_TOOLS,
+        ev = [init_event([*ma.ANSWER_TOOLS,
                           "mcp__publisher__search_database_schema"]),
               tool_use("mcp__publisher__search_database_schema")]
-        b = rb.isolation_breaches(ev, rb.ANSWER_TOOLS)
+        b = ma.isolation_breaches(ev, ma.ANSWER_TOOLS)
         self.assertEqual(len(b), 1)
         self.assertIn("search_database_schema", b[0])
 
     def test_calling_an_allowed_tool_is_not_a_breach(self):
-        ev = [init_event(rb.ANSWER_TOOLS),
+        ev = [init_event(ma.ANSWER_TOOLS),
               tool_use("mcp__publisher__execute_query"),
               tool_use("mcp__publisher__get_context")]
-        self.assertEqual(rb.isolation_breaches(ev, rb.ANSWER_TOOLS), [])
+        self.assertEqual(ma.isolation_breaches(ev, ma.ANSWER_TOOLS), [])
 
     def test_an_account_connector_that_gets_called_is_caught(self):
         # The leak this PR closes. If one ever returns, using it is a breach
         # rather than something the mcp__ prefix exempts.
-        ev = [init_event([*rb.ANSWER_TOOLS,
+        ev = [init_event([*ma.ANSWER_TOOLS,
                           "mcp__claude_ai_Credible__execute_query"]),
               tool_use("mcp__claude_ai_Credible__execute_query")]
-        b = rb.isolation_breaches(ev, rb.ANSWER_TOOLS)
+        b = ma.isolation_breaches(ev, ma.ANSWER_TOOLS)
         self.assertEqual(len(b), 1)
         self.assertIn("Credible", b[0])
 
     def test_a_granted_host_tool_is_still_a_breach_on_grant_alone(self):
         # Unchanged: the host surface is fully enumerable, so a grant there is
         # a fact about the fence rather than a guess about someone's server.
-        ev = [init_event([*rb.ANSWER_TOOLS, "Bash"])]
-        b = rb.isolation_breaches(ev, rb.ANSWER_TOOLS)
+        ev = [init_event([*ma.ANSWER_TOOLS, "Bash"])]
+        b = ma.isolation_breaches(ev, ma.ANSWER_TOOLS)
         self.assertEqual(len(b), 1)
         self.assertIn("Bash", b[0])
 
     def test_used_tools_reads_every_invocation(self):
         ev = [tool_use("Read"), tool_use("mcp__publisher__get_context")]
-        self.assertEqual(rb.used_tools(ev),
+        self.assertEqual(ma.used_tools(ev),
                          {"Read", "mcp__publisher__get_context"})
 
 
@@ -284,7 +286,7 @@ class RetrievalGate(unittest.TestCase):
             clock[0] += s
         kw.setdefault("pause", 10.0)
         with mock.patch.object(rb, "retrieval_probe", probe), \
-             mock.patch.object(rb.time, "sleep", sleep):
+             mock.patch.object(time, "sleep", sleep):
             return rb.wait_retrieval_ready(a, clock=lambda: clock[0], **kw)
 
     def test_a_cold_index_is_waited_out(self):
@@ -425,7 +427,7 @@ class TheRetrievalGateIsWired(unittest.TestCase):
                 raise r
             return r
         with mock.patch.object(rb, "retrieval_probe", probe), \
-             mock.patch.object(rb.time, "sleep", lambda _s: None):
+             mock.patch.object(time, "sleep", lambda _s: None):
             return rb.run_retrieval_gate(self.ns(**kw))
 
     def test_a_ready_gate_returns_a_line_for_run_json(self):
@@ -539,13 +541,13 @@ class RetrievalModels(unittest.TestCase):
     """The models each search reported, and the run's one value of each."""
 
     def test_a_call_records_the_models_its_answer_named(self):
-        self.assertEqual(rb.retrieval_models({
+        self.assertEqual(ma.retrieval_models({
             "retrieval": "semantic", "judge_model": "openai/m",
             "retrieval_model": "text-embedding-3-small@512"}),
             {"retrieval_model": "text-embedding-3-small@512",
              "judge_model": "openai/m"})
-        self.assertEqual(rb.retrieval_models({"retrieval": "semantic"}), {})
-        self.assertEqual(rb.retrieval_models(None), {})
+        self.assertEqual(ma.retrieval_models({"retrieval": "semantic"}), {})
+        self.assertEqual(ma.retrieval_models(None), {})
 
     def test_the_run_keeps_one_value_or_lists_a_change(self):
         call = lambda **kw: {"tool": "get_context", **kw}
@@ -601,7 +603,7 @@ class AuthIsNotAColdIndex(unittest.TestCase):
         a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
                                package="p")
         with mock.patch.object(rb, "retrieval_probe", denied), \
-             mock.patch.object(rb.time, "sleep", lambda _s: None):
+             mock.patch.object(time, "sleep", lambda _s: None):
             ready, said = rb.wait_retrieval_ready(a, pause=0)
         self.assertEqual((ready, len(calls)), (False, 1))
         self.assertIn("refused the probe's sign-in", said)

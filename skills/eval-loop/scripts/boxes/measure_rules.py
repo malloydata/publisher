@@ -142,8 +142,8 @@ VOID_REASON = {"truncated": "answerer_truncated", "contaminated": "contaminated"
                "failed": "environment_failure"}
 
 # A breach that says the server was not there, not that the answerer reached
-# past its fence: "mcp server 'publisher' failed" (run_baseline.isolation_breaches)
-# and "server unreachable before the attempt" (run_baseline.run_answerer).
+# past its fence: "mcp server 'publisher' failed" (measure_answer.isolation_breaches)
+# and "server unreachable before the attempt" (measure_answer.run_answerer).
 _ENVIRONMENT_BREACH = ("mcp server ", "server unreachable")
 
 

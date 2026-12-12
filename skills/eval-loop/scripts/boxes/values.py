@@ -19,7 +19,7 @@ ITEM_FIELDS = ("qid", "question", "split", "tags", "scope", "scopes", "givens", 
 TARGET_FIELDS = ("target_type", "search_text", "example_values", "tags")
 # The part of an item's `context` Measure may see: the earlier questions a
 # follow-up depends on, which the answer run puts to the answerer first
-# (run_baseline.replay_prior). Its other goldens (`nextMessage`, the judge's
+# (measure_answer.replay_prior). Its other goldens (`nextMessage`, the judge's
 # evidence; `earlierMessages`, a judging set's answers) are not workload.
 CONTEXT_FIELDS = ("priorQuestions",)
 

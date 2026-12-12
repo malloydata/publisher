@@ -10,6 +10,7 @@ from boxes import answer_fixtures as F
 from boxes import finish, fixtures, measure_answer, measure_search, pin
 from boxes.store import Store
 
+import agent_harness  # noqa: E402
 import run_baseline as rb  # noqa: E402
 
 
@@ -70,7 +71,7 @@ class Answer(unittest.TestCase):
         kept = run / "artifacts" / "fix2" / "answerer.jsonl"
         saved = kept.read_text()
         kept.unlink()
-        with mock.patch.object(rb, "claude", side_effect=AssertionError("a model was called")):
+        with mock.patch.object(agent_harness, "claude", side_effect=AssertionError("a model was called")):
             old = measure_answer.measure_run(run, w.items, F.subject("m1"), w.id, set_dir)
             self.assertEqual([(i["qid"], i["error"]) for i in old.items if i["error"]],
                              [("fix2", "no saved transcript")])

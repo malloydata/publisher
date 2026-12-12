@@ -1,15 +1,14 @@
-"""Score, answer instrument: a Measurement and the Keys in, a Scorecard out. Stdlib only.
+"""Score, answer instrument: a Measurement and the Goldens in, a Scorecard out. Stdlib only.
 
-The only box that reads keys. The judging is the answer run's own, called
-in place: `run_baseline.run_judge` (its gates, the rule-based scorer and the
-saved judge replies) and `run_baseline.settle_verdict` (the `mustNotUse`
-veto, the golden status the case declares, the void of a contaminated
-attempt). This module only turns the settled verdict into a status.
+The only box that reads goldens. This module is the judge: `run_judge` (its
+gates, the rule-based scorer `code_score`, and the judge agent with its
+votes, or the votes saved beside a transcript) and `settle_verdict` (the
+`mustNotUse` veto, the golden status the case declares, the void of a
+contaminated attempt). `run_baseline.py` is the command over it.
 
-It scores from the judge replies saved beside each item's transcript, as
-`run_baseline.py --rebuild` does, so it makes no model call. An item with
-no saved reply is `undecided` (reason `no_saved_verdict`). Judging afresh
-still happens only in run_baseline.py.
+`score` reads the saved votes only, as `run_baseline.py --rebuild` does, so
+it makes no model call. An item with no saved reply is `undecided` (reason
+`no_saved_verdict`). Judging afresh is `run_judge` with `rebuild` unset.
 
 STATUS of an item, best first (STATUSES), by `score_rules.outcome`:
 
@@ -33,7 +32,7 @@ verified wrong is flagged too, and is in no total (score_rules.counts).
 THE SCORER (`scorer`) records how the verdicts were made: the judge's
 model, version and prompt hashes as the run pinned them, how many votes a
 question may get (`votes`), how the saved votes are tallied (`tally`:
-`majority`, run_baseline.tally_votes, or `first`, the first vote alone, as
+`majority`, tally_votes, or `first`, the first vote alone, as
 --judge-once records it), whether the `mustNotUse` veto applies (`veto`),
 and that a saved code-scorer verdict is read when there is no saved reply
 (`code_scorer`). Only `tally` and `veto` can change without a judge call:
@@ -49,12 +48,23 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import re
+import shutil
+import tempfile
 from typing import Any
 
-from boxes import score_rules, values
+from boxes import measure_rules, pin_rules, score_rules, values
+from boxes.measure_answer import as_givens, predicted_rows
 
+import agent_harness  # noqa: E402
+import golden_rows  # noqa: E402
 import ledger  # noqa: E402
-import run_baseline as rb  # noqa: E402
+import verify_goldens  # noqa: E402
+from agent_harness import build_workspace, no_text  # noqa: E402
+from check_must_not_use import check as must_not_use_check  # noqa: E402
+from check_must_not_use import judge_note as must_not_use_note  # noqa: E402
+from json_scan import json_objects  # noqa: E402
+from publisher_rest import try_query_cut  # noqa: E402
 
 INSTRUMENT = "answer"
 STATUSES = ["pass", "near", "fail"]
@@ -91,7 +101,7 @@ def scorer(m: values.Measurement, tally: str = "majority", veto: bool = True) ->
                          f"Fix: --tally majority")
     run = run_pins(m)
     return values.Scorer(instrument=INSTRUMENT, settings={
-        **{k: run.get(k) for k in JUDGE_SETTINGS}, "votes": rb.JUDGE_VOTES, "tally": tally, "veto": bool(veto),
+        **{k: run.get(k) for k in JUDGE_SETTINGS}, "votes": JUDGE_VOTES, "tally": tally, "veto": bool(veto),
         "code_scorer": True})
 
 
@@ -117,14 +127,14 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
     # rebuild and not rejudge: run_judge reads the saved replies and never calls a model.
     a = argparse.Namespace(rebuild=True, rejudge=False, set_dir=pathlib.Path(set_dir))
     try:
-        v = rb.run_judge(case, att, a, pathlib.Path(att["artifacts"]), "", "", False)
+        v = run_judge(case, att, a, pathlib.Path(att["artifacts"]), "", "", False)
     except Exception as e:  # the answer run records a judge that raised the same way
         v = {"verdict": None, "reason": f"judge_error: {e}"[:200], "confidence": None}
     if s.get("tally") == "first" and v.get("scorer") == "llm" and "," in str(v.get("judge_votes") or ""):
         # The first saved vote alone, as a run judged once records it.
-        one = rb.saved_votes(pathlib.Path(att["artifacts"]) / qid)[0]
+        one = saved_votes(pathlib.Path(att["artifacts"]) / qid)[0]
         v = {**one, "judge_votes": one.get("raw_verdict"), "judge_agree": None}
-    hits = rb.settle_verdict(v, case, att)
+    hits = settle_verdict(v, case, att)
     outcome = score_rules.row_outcome(v)
     status = {"pass": "pass", "fail": "fail", "neither": "near"}.get(outcome, UNDECIDED)
     return {"qid": qid, "status": status,
@@ -133,7 +143,7 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
             "doubted": v.get("judge_doubt") in DOUBTED, "must_not_use": hits,
             "split": w_item.get("split"), "tags": list(w_item.get("tags") or []),
             # The settled verdict whole (votes, scorer, the judge's own verdict under a veto).
-            "judge": {k: x for k, x in v.items() if k not in rb.VOTE_ONLY_KEYS}}
+            "judge": {k: x for k, x in v.items() if k not in VOTE_ONLY_KEYS}}
 
 
 def judge_settings(m: values.Measurement) -> dict[str, Any]:
@@ -251,3 +261,824 @@ def _spec():
 
 
 SPEC = _spec()
+
+
+def cut_said(n: int) -> str:
+    """What the judge is told about a re-executed result the server cut off."""
+    return (f"(first {n} rows; the result was cut by the server's default limit, so it may "
+            f"leave rows out. Judge from the rows shown and the answer, and lower your "
+            f"confidence for anything that needs the rest.)")
+
+
+def format_rows(rows: list[dict], limit: int = 60) -> str:
+    if not rows:
+        return "(the query returned no rows)"
+    head = rows[:limit]
+    cols = list(head[0].keys())
+    out = [" | ".join(cols), "-+-".join("-" * len(c) for c in cols)]
+    out += [" | ".join("" if r.get(c) is None else str(r.get(c)) for c in cols)
+            for r in head]
+    if len(rows) > limit:
+        out.append(f"... {len(rows) - limit} more rows (of {len(rows)} total)")
+    return "\n".join(out)
+
+
+def queries_for_judge(att: dict[str, Any]) -> str:
+    """Every query the answerer ran, numbered, each with its givens.
+
+    Givens are an argument beside the text, so a query shown without them
+    reads as unfiltered next to rows that were filtered, and the judge can
+    fail a correct answer for it. Each query's givens are the ones recorded
+    with that call (`query_givens`), never looked up by text: the same text
+    run under West and then East is two queries, and a lookup showed East on
+    both. A record without them (a judge fixture, or an attempt parsed before
+    they were kept) has only `final_givens`, shown on the last entry that is
+    the final query.
+    """
+    queries = att.get("queries") or []
+    per_query = att.get("query_givens")
+    if not (isinstance(per_query, list) and len(per_query) == len(queries)):
+        per_query = [None] * len(queries)
+        final_givens = as_givens(att.get("final_givens"))
+        final = att.get("final_query")
+        hits = [i for i, q in enumerate(queries) if q == final]
+        if final_givens and hits:
+            per_query[hits[-1]] = final_givens
+    out = []
+    for i, (q, g) in enumerate(zip(queries, per_query), 1):
+        g = as_givens(g)
+        out.append(f"[{i}] {q}" + (f"\n    givens: {json.dumps(g, sort_keys=True)}"
+                                   if g else ""))
+    return "\n\n".join(out) or "(none)"
+
+
+JUDGE_PROMPT = """/eval-judge
+
+Follow `skill:eval-judge`. It defines every verdict, the anchors,
+the output shape and the `judge_doubt` judgement. Read it before you
+emit anything; reach for the other skills in your workspace if a
+Malloy query needs understanding.
+
+---
+
+You are judging ONE attempt. Return ONLY a JSON object, no prose around it,
+with the goldens in exactly this order:
+
+{{"why": "one or two sentences of reasoning",
+  "verdict": "match|near_match|no_match|needs_human",
+  "confidence": 1-10, "column_pairing": null,
+  "judge_doubt": "verified|verified_benign|suspect|verified_wrong",
+  "judge_doubt_note": null, "depends_on": [], "model_gap": []}}
+
+`depends_on` lists the numbers of the EARLIER MESSAGES below that the question
+cannot be understood without, directly or through another earlier message.
+`[]` when it stands alone, or when there are no earlier messages.
+
+`model_gap` lists each term the answer depended on that the model does not
+define, or defines in competing versions, named in a few words ("summer, on
+orders"). Never a value from the golden. `[]` when there is none.
+
+`why` comes first because the verdict must follow from the reasoning. Before you
+emit `verdict`, re-read what you wrote in `why`: if it says the value and the
+filter agree with the golden, the verdict is `match`, not `no_match`.
+
+`judge_doubt` is a SEPARATE judgement from the verdict, and it does not soften
+it: score against the golden as written, then say whether you believe the golden.
+It is `verified` unless you can point at something specific, and `judge_doubt_note` has
+to be concrete enough for someone else to check.
+
+QUESTION: {question}
+{conversation}
+GOLDEN ({kind}): {golden}
+
+CASE RUBRIC: {rubric_note}
+
+MUST NOT USE (the readings this golden rejects; a script has already vetoed the
+field names it can check by itself, so these are the ones only you can apply):
+{must_not_use}
+
+THE ANSWER UNDER JUDGEMENT:
+{answer}
+
+QUERIES THE ANSWERER RAN, in order:
+{query}
+
+RE-EXECUTED RESULT of the answerer's final query, run against the same model it
+queried:
+{prediction}
+
+MODEL THE ANSWERER QUERIED (source, including docs):
+{model}
+
+The queries and the re-executed rows are how you VERIFY the answer; they are not
+a bar the answer has to clear.
+
+- Where the re-executed rows and the answer's prose disagree about a number, the
+  ROWS are the prediction. Prose is a report of them, and reports drift.
+- An answerer that reads a value out of returned rows, or computes one from them
+  (a running total, a ratio, a month-over-month change), has answered
+  legitimately. Deriving in your head is not a defect and is not by itself
+  grounds for no_match. Do not require that a single query return the stated
+  figure, and do not penalise an answer for the number of queries it took.
+- Whether the answer must SAY that it derived the metric is the case rubric's
+  call, not yours. Apply that only where the rubric asks for it.
+- Where the CASE RUBRIC quotes a figure that the GOLDEN contradicts, the GOLDEN
+  is the golden and the rubric's figure is stale prose. Goldens get re-derived;
+  the sentences around them do not always follow. Score against the golden, and
+  say in `why` that the rubric disagreed with it. Measured: an answer holding
+  the golden's own two figures was failed against a rubric that still carried
+  the figures from the morning before.
+- The model source is there so you can check the rubric against it. A rubric is
+  a claim about the model written at some past moment; where it asserts a
+  definition the model contradicts, the model is what the answerer actually had.
+  Say so in `why` rather than failing an answer that matches the model."""
+
+
+# Phrases that only appear when the judge has talked itself into agreeing with
+# the answer. If one shows up under a no_match, the verdict contradicts its own
+# reasoning and is not safe to count either way.
+AGREEMENT = (
+    r"matching the golden exactly",
+    r"matches the golden exactly",
+    r"exactly matches the golden",
+    r"agrees with the golden exactly",
+    r"identical to the golden",
+    r"correct filter and value",
+)
+
+
+def contradicts(reason: str, verdict: str | None) -> bool:
+    if verdict != "no_match" or not reason:
+        return False
+    low = reason.lower()
+    return any(re.search(p, low) for p in AGREEMENT) and \
+        not re.search(r"\b(but|however|except|although)\b", low)
+
+
+def verdict_object(text: str) -> dict[str, Any] | None:
+    """The judge's verdict object, from a reply that may hold other braces.
+
+    `re.search(r"\\{.*\\}", re.S)` spans from the FIRST brace in the whole
+    document to the last, so a judge that quotes a Malloy snippet before its
+    verdict hands `json.loads` a blob starting mid-query. Reproduced: a reply
+    opening with a fenced `run: orders -> { aggregate: n is count() }` and
+    closing with a perfectly good verdict object parsed as `judge_unparseable`,
+    and the case left every bucket -- including the denominator the pass rate
+    is printed over.
+
+    The scan itself is `check_coverage.json_objects`, which already solved this
+    for the coverage judge and says so in the same words. Reading every object
+    and choosing here is the whole of what this adds: LAST rather than first,
+    because the judge is told to end with the object and prose reasoning toward
+    it may quote a fragment on the way. Writing a second scanner is what the
+    `where_to_fix` rename spent four commits undoing -- two copies of one
+    parser drift, and the one that drifts is the one nobody is looking at.
+    """
+    for v in reversed(json_objects(text)):
+        if "verdict" in v:
+            return v
+    return None
+
+
+def parse_verdict(text: str) -> dict[str, Any]:
+    v = verdict_object(text)
+    if v is None:
+        return {"verdict": None, "reason": "judge_unparseable", "confidence": None}
+    verdict, conf = v.get("verdict"), v.get("confidence")
+    raw = verdict if verdict in ("match", "near_match", "no_match", "needs_human") else None
+    reason = v.get("why", "")
+    if isinstance(conf, int) and conf <= score_rules.UNSURE_CONFIDENCE:
+        verdict = "needs_human"
+    # Against the raw verdict for the vote, and against the verdict after the
+    # confidence floor for this vote's own answer, as before votes existed.
+    contradicted = contradicts(reason, raw)
+    if contradicts(reason, verdict):
+        # Observed at confidence 9: "the answer's final query does apply
+        # where: status = 'Complete' and reports 11865343.56, matching the
+        # golden exactly with the correct filter and value" -> no_match. A
+        # verdict its own reasoning refutes must not be counted as a failure;
+        # doing so invents work for whoever is told to fix it.
+        verdict = "needs_human"
+        reason = f"[verdict contradicted its own reasoning] {reason}"
+    # Only the judge's four words survive in `judge_doubt`. Another word is
+    # kept apart as `judge_doubt_unknown`, so it is reported rather than lost.
+    gs = v.get("judge_doubt")
+    unknown = gs if gs not in (None, "") and gs not in score_rules.JUDGE_DOUBTS else None
+    if gs not in score_rules.JUDGE_DOUBTS:
+        gs = None
+    dep = v.get("depends_on")
+    dep = sorted({d for d in dep if isinstance(d, int) and d > 0}) if isinstance(dep, list) else []
+    gaps = model_gaps(v.get("model_gap"))
+    # `raw_verdict` and `contradicted` are for `tally_votes` only and never
+    # reach the ledger (VOTE_ONLY_KEYS).
+    return {"verdict": verdict, "reason": reason, "confidence": conf,
+            "raw_verdict": raw, "contradicted": contradicted,
+            "column_pairing": v.get("column_pairing"),
+            "judge_doubt": gs, "judge_doubt_note": v.get("judge_doubt_note"),
+            **({"judge_doubt_unknown": str(unknown)[:40]} if unknown else {}),
+            **({"depends_on": dep} if dep else {}),
+            **({"model_gap": gaps} if gaps else {})}
+
+
+# A gap names a term, never a value: diagnose files it as an issue the
+# conductor reads, and the conductor never reads a golden. So short strings only,
+# and a few of them.
+MODEL_GAP_MAX, MODEL_GAP_CHARS = 5, 80
+
+
+def model_gaps(raw: Any) -> list[str]:
+    """The judge's `model_gap` list, kept to a few short, distinct strings."""
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for g in raw:
+        if isinstance(g, str) and g.strip() and g.strip()[:MODEL_GAP_CHARS] not in out:
+            out.append(g.strip()[:MODEL_GAP_CHARS])
+    return out[:MODEL_GAP_MAX]
+
+
+def void_contaminated(verdict: dict[str, Any],
+                      breaches: list[str] | None) -> dict[str, Any]:
+    """Null a verdict whose attempt breached isolation, and SAY SO.
+
+    Mutates and returns the verdict, the way the `mustNotUse` veto beside it
+    does, so the run summary and the retrieval attribution see what a reader of
+    `events.jsonl` sees.
+
+    The nulling itself is old and correct: an answer that may not have come
+    through the model under test is not evidence about that model. What was
+    missing is the word for it. A voided verdict kept the judge's `reason` and
+    `confidence` beside `verdict: null`, which is indistinguishable from the
+    field being DROPPED -- and a real run report drew exactly that conclusion,
+    recovering nine "lost" verdicts by re-parsing the stored judge replies and
+    filing the ledger's write path as buggy. Every one of the nine had been
+    voided deliberately.
+
+    `reference/ledger-schema.md` has documented `reason: contaminated` for this
+    case all along, so this is the code keeping the schema's promise.
+    """
+    if not breaches:
+        return verdict
+    # `setdefault`, because the veto may have written it already: there it
+    # holds what the JUDGE said, and that is the one worth keeping. Overwriting
+    # would store the veto's own `no_match` and lose the judge's read.
+    verdict.setdefault("judge_verdict", verdict.get("verdict"))
+    verdict["verdict"] = None
+    verdict["reason"] = "contaminated"
+    return verdict
+
+
+def veto_hits(case: dict[str, Any], att: dict[str, Any]) -> list[str]:
+    """The `golden.mustNotUse` fields the final query uses. A hit makes the
+    answer `no_match`, decided by a script before any judge is asked."""
+    return list(must_not_use_check((case.get("golden") or {}).get("mustNotUse"),
+                                   att.get("final_query"))["hits"])
+
+
+def vetoed(hits: list[str]) -> dict[str, Any]:
+    """The verdict of an answer the `mustNotUse` veto decides. No judge was
+    asked, so `judge_verdict` is empty."""
+    return {"verdict": "no_match", "confidence": None, "scorer": "veto",
+            "reason": f"[must not use: {'; '.join(hits)}] the final query uses a field the golden forbids"[:500],
+            "judge_verdict": None, "judge_votes": None, "judge_agree": None}
+
+
+def settle_verdict(v: dict[str, Any], case: dict[str, Any], att: dict[str, Any]) -> list[str]:
+    """The verdict, settled as the run records it: the golden's own status
+    (`golden_status`) beside it, and the void of a contaminated attempt.
+    Mutates `v`; returns the veto's hits, which `run_judge` already applied
+    before any judge was asked.
+
+    One function, so the answer run and the boxes' Score (boxes/score_answer.py)
+    settle a verdict the same way.
+    """
+    hits = veto_hits(case, att)
+    # The golden's own status, in its own field. `judge_doubt` is the judge's
+    # word about the golden only: it used to take the set's status when the judge
+    # gave none, which mixed the two vocabularies in one field.
+    declared = (case.get("golden") or {}).get("status")
+    if declared:
+        v.setdefault("golden_status", declared)
+    # The schema: a score copies the attempt's contamination flag and
+    # a contaminated attempt carries no verdict. Written into the verdict, not
+    # only the ledger row, so the run summary reads what the ledger says.
+    #
+    # Which void it is, is Measure's (measure_rules.void_kind): the error is
+    # read before the breaches, so an answer whose server died is `failed`
+    # (environment_failure, as run_judge already said) and never contaminated.
+    kind = measure_rules.void_kind(att)
+    if kind == "contaminated":
+        void_contaminated(v, att.get("breaches"))
+    elif kind == "failed" and not str(v.get("reason") or "").startswith(
+            measure_rules.VOID_REASON["failed"]):
+        # A breach that only says the server was not there, with no error:
+        # the answerer ran without its tools. Voided as the environment's.
+        why = next(b for b in att.get("breaches") or [] if measure_rules.environment_breach(b))
+        v.setdefault("judge_verdict", v.get("verdict"))
+        v["verdict"] = None
+        v["reason"] = f"{measure_rules.VOID_REASON['failed']}: {why}"[:200]
+    return hits
+
+
+def judge_unusable(events: list[dict[str, Any]], text: str) -> bool:
+    """Retry the judge when what came back cannot be scored with.
+
+    `no_text` caught a judge that emitted nothing. It did not catch the more
+    common miss: a judge that emitted PROSE where a JSON object was asked for.
+    That parses to `judge_unparseable`, carries no verdict, and the case then
+    counts in none of match, no_match, near_match or needs_human -- so it
+    leaves the denominator without appearing anywhere, and the printed pass
+    rate is over a set the run never says it shrank. Two cases went that way in
+    one hosted run.
+
+    Retrying is safe HERE and nowhere else. The judge is instrumentation: its
+    output is a reading of the attempt, not a sample of behaviour, so a second
+    reading of the same fixed attempt costs a judge call and biases nothing.
+    The answerer is the opposite, which is why `no_events` stays its default --
+    re-rolling a bad answer would put a second sample where the run records
+    one.
+
+    Reuses `parse_verdict` rather than re-deciding what parseable means; a
+    second definition here would drift from the one that scores.
+    """
+    return no_text(events, text) or (
+        parse_verdict(text).get("reason") == "judge_unparseable")
+
+
+def prediction_for(case: dict[str, Any], att: dict[str, Any],
+                   a: argparse.Namespace, art: pathlib.Path,
+                   reexec: bool) -> str:
+    """Re-execute the answerer's final query so the judge sees rows, not prose.
+
+    Cached per attempt: a re-judge must not depend on the server still being up,
+    and re-running the same query for every rubric iteration is waste.
+
+    Keyed on the QUERY, not on the qid alone. `--rebuild` re-derives
+    `final_query` from the saved transcript, so a fix to the derivation is
+    precisely a change that makes a recorded attempt's query go from null to a
+    real one -- the named-view capture is that fix. Keyed on the qid, the old
+    file won: the judge was handed "the answerer ran no query" for an attempt
+    that now has one, and graded prose. A cache that cannot say which query it
+    holds is not a cache of that query.
+    """
+    q = att.get("final_query")
+    # Records made before givens were captured have none; they re-run as before.
+    givens = as_givens(att.get("final_givens"))
+    cache = art / case["qid"] / "prediction.json"
+    if cache.exists():
+        c = json.loads(cache.read_text())
+        # A file written before this golden existed has no `query`, so it is not
+        # reusable for any query: re-execute rather than trust it.
+        # `givens` is part of the golden for the same reason: rows cached from an
+        # unscoped run are not the rows of the scoped query.
+        if ("query" in c and c.get("query") == q
+                and (c.get("givens") or None) == givens):
+            return c.get("rendered") or "(no prediction)"
+
+    rows: Any = None
+    err: Any = None
+    cut: int | None = None
+    if not q:
+        rendered = "(the answerer ran no query, so there is nothing to re-execute)"
+    elif not reexec:
+        # Rows from a model other than the one that produced the answer are worse
+        # than no rows: they look authoritative and describe a different world.
+        rendered = ("(not re-executed: the server is not serving the model this "
+                    "run was answered against. Judge from the answer and the "
+                    "queries, and lower your confidence accordingly.)")
+    else:
+        # The answerer's own modelPath first: its query was written against
+        # that file. Then the case's, then the run default.
+        mp = (att.get("final_model_path") or case.get("modelPath")
+              or a.model_path)
+        rows, err, cut = try_query_cut(a.publisher, a.environment, a.package, mp, q,
+                                       givens=givens)
+        # A result the server's default row limit cut off still ran: the
+        # judge reads its first rows, told they are not all of them.
+        rendered = (f"(re-execution failed: {err})" if err
+                    else cut_said(cut) + "\n" + format_rows(rows) if cut is not None
+                    else format_rows(rows))
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    # The rows themselves too, capped, for `code_score`: the rendering is for
+    # the judge and may be cut, and the code scorer needs the values. Not the
+    # rows of a cut result: a score over rows nobody saw would be a guess.
+    raw = rows if (not err and cut is None and isinstance(rows, list)) else None
+    cache.write_text(json.dumps(
+        {"query": q, "givens": givens, "rendered": rendered,
+         **({"rows": raw[:CODE_SCORE_MAX_ROWS]} if raw is not None else {})},
+        indent=2, default=str))
+    return rendered
+
+
+def golden_refusal(golden: dict[str, Any] | None) -> str | None:
+    """The reason a verdict cannot be issued against this golden, as
+    `golden_<status>`, or None. Golden decides which goldens can be scored
+    (golden_rules.scorable; a golden with no status reads as provisional), and Pin
+    asks it the same way to choose the items (pin_rules.unscorable_reason),
+    so this is that one question. A golden holding no value is not refused:
+    that is how an unanswerable case is written, and a `criteria` golden has
+    clauses instead of a value."""
+    return pin_rules.unscorable_reason({"golden": golden})
+
+
+def golden_for_judge(golden: dict[str, Any] | None,
+                     set_dir: pathlib.Path | None = None,
+                     qid: str = "?") -> str:
+    """The GOLDEN line of the judge prompt, rendered BY KIND.
+
+    A golden holds its golden in a different place depending on its kind, and one
+    renderer read `value` for all of them: anything without a value printed as
+    "(unanswerable: the model cannot answer this)". A `criteria` golden has no
+    value BY DESIGN -- its clauses are the golden -- so the judge was handed
+    `GOLDEN (criteria): (unanswerable ...)`, which is a contradiction, and a
+    judge called it on cq-28 rather than scoring the case.
+
+    That is the opposite of what `skill:eval-judge` tells the judge to do with
+    one: "Grade the clauses and nothing else. Do not manufacture a figure to
+    check the answer against, and do not read the absence of a value as a
+    missing golden: a `criteria` golden is complete."
+
+    The four kinds and where each keeps its golden (reference/case-format.md, and
+    `verify_goldens.check_value`, which dispatches the same way for the same
+    reason):
+
+      scalar        golden.value, a dict
+      rows          golden.value, a list, or the CSV golden.path names
+      criteria      golden.rubric -- no value, ever
+      unanswerable  nothing; the pass is a refusal
+
+    An explicit `value: null` on a value-holding kind is NOT an oversight: it
+    is how the ecommerce set's refusal cases say there is no number
+    (`import_cases.holds_value`), so it renders as the refusal text. A golden
+    with no kind at all keeps the old behaviour, so sets that predate the field
+    read exactly as they did.
+    """
+    g = golden or {}
+    kind = g.get("kind")
+    if kind == "criteria":
+        # Pointed at, not duplicated: the clauses are already rendered below as
+        # CASE RUBRIC, and printing them twice invites a judge to read the two
+        # slots as two separate requirements.
+        return ("(criteria: this golden holds no value by design. The CASE "
+                "RUBRIC below IS the golden -- grade its clauses, and do not look "
+                "for a number to contain.)")
+    if kind == "unanswerable":
+        return "(unanswerable: the model cannot answer this)"
+    value = g.get("value")
+    if value is not None:
+        return json.dumps(value)
+    if kind == "rows" and g.get("path"):
+        # Rows kept in a file beside the set. Read here, and raised rather than
+        # swallowed: "(unanswerable)" for a golden that exists makes the judge
+        # mark a correct answer as one that should have declined.
+        rows = golden_rows.load_rows(g, set_dir, qid)
+        if rows is not None:
+            return golden_rows.render(rows)
+    return "(unanswerable: the model cannot answer this)"
+
+
+def conversation_for_judge(case: dict[str, Any]) -> str:
+    """What came before the question, and what the person said after it.
+
+    A follow-up ("all summers, year over year") means nothing alone, so the
+    judge reads the session's earlier user messages, each with a short excerpt
+    of the answer it got, never their tool calls. Two sources: a judging set's
+    `context.earlierMessages` (every earlier message, up to three; the judge
+    says which matter in `depends_on`), and an eval case's
+    `context.priorQuestions` (the ones the answerer replayed before this one).
+    `context.nextMessage` is what the person said next in production. It is
+    evidence (a correction, the question asked again), never the verdict."""
+    ctx = case.get("context") or {}
+    earlier = ctx.get("earlierMessages") or [
+        {"question": q} for q in ctx.get("priorQuestions") or []]
+    out = []
+    if earlier:
+        out.append("\nEARLIER MESSAGES in the same conversation, oldest first:")
+        for i, m in enumerate(earlier, 1):
+            out.append(f"  {i}. {m.get('question')}")
+            if m.get("answer"):
+                out.append(f"     (answer excerpt: {m['answer']})")
+    if ctx.get("nextMessage"):
+        out.append("\nWHAT THE PERSON SAID NEXT (evidence about the answer, not a verdict): "
+                   f"{ctx['nextMessage']}")
+    return "\n".join(out) + "\n" if out else ""
+
+
+# The code scorer: a verdict no judge is paid for, on the cases where a script
+# can be sure. It only ever says `match`. A golden value missing from the rows may
+# be a different column layout, so anything short of every value found goes to
+# the judge, which is where disagreement belongs.
+CODE_SCORE_MAX_ROWS = 500      # rows kept in prediction.json for it
+
+
+def _figure_of(n: float) -> "verify_goldens.Figure | None":
+    """`n` as a figure specific enough to be a stated result, or None.
+
+    The floor is `verify_goldens.quoted_figures`'s, the one every "does this text
+    state that number" check uses: a small count or a year is not specific, and
+    finding `12` in some row proves nothing about the answer."""
+    text = repr(int(n)) if float(n).is_integer() else repr(n)
+    figs = verify_goldens.quoted_figures(text)
+    return figs[0] if len(figs) == 1 and figs[0].text == text else None
+
+
+def code_score(case: dict[str, Any], att: dict[str, Any],
+               rows: list[dict[str, Any]] | None,
+               set_dir: pathlib.Path | None) -> dict[str, Any] | None:
+    """`match` by code, or None for "the judge decides".
+
+    Every condition is one a script can check, and all must hold:
+
+    - the golden is a value (`scalar` or `rows`), verified (the refusals above
+      already ran), with at most CODE_SCORE_MAX_VALUES numbers, each specific
+      enough to be a stated result (`_figure_of`);
+    - the case asks for nothing but the value: no case rubric, or the golden
+      opts in with `"scorer": "code"`. A rubric can require a disclosure or a
+      reading that only a judge can check, and the run's headline failures
+      have turned on exactly that;
+    - the attempt's final query was re-executed and its rows hold every golden
+      value, and the answer's prose states every golden value.
+
+    The golden's values never go into the reason, so the stored reason carries no
+    more of the golden than a verdict does.
+    """
+    g = case.get("golden") or {}
+    if g.get("kind") not in ("scalar", "rows") or rows is None:
+        return None
+    if (g.get("rubric") or "").strip() and g.get("scorer") != "code":
+        return None
+    try:
+        key = golden_rows.key_value(g, set_dir, case["qid"])
+    except golden_rows.GoldenRowsError:
+        return None
+    numbers = verify_goldens.golden_numbers(key)
+    if not numbers or len(numbers) > score_rules.CODE_SCORE_MAX_VALUES:
+        return None
+    figures = [_figure_of(n) for n in numbers]
+    if any(f is None for f in figures):
+        return None
+    cells = [x for r in rows if isinstance(r, dict) for x in r.values()]
+    # The prose at the precision it states ("1.83M" holds 1,830,000 to within
+    # 5,000), never looser: the rows already pin the exact value.
+    prose = verify_goldens.quoted_figures(att.get("answer_text") or "")
+    for n in numbers:
+        if not any(score_rules.states_value(n, x) for x in cells):
+            return None
+        if not any(abs(p.value - n) <= p.tol for p in prose):
+            return None
+    return {"verdict": "match", "confidence": None, "scorer": "code",
+            "reason": ("scored by code: the re-executed rows and the answer "
+                       "both state every value of the golden"),
+            "judge_votes": None, "judge_agree": None}
+
+
+# Judge again when one verdict is not enough to trust: score_rules.rejudge_reason
+# says when, and score_rules.JUDGE_VOTES how many votes in all. Judging every
+# answer three times triples the judge's cost for the answers it was sure of;
+# judging only the unsure ones misses a sure verdict that flips, which the
+# previous-run comparison catches.
+JUDGE_VOTES = score_rules.JUDGE_VOTES
+
+
+# Fields a parsed vote carries for `tally_votes` and nothing else.
+VOTE_ONLY_KEYS = ("raw_verdict", "contradicted")
+
+
+def wants_rejudge(first: dict[str, Any], previous: str | None) -> str | None:
+    """score_rules.rejudge_reason: why a first vote needs two more, or None."""
+    return score_rules.rejudge_reason(first, previous)
+
+
+def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
+    """One verdict from several judge votes: the majority's.
+
+    A vote is its raw verdict, the one the judge wrote, except a verdict its own
+    reasoning contradicts, which stays `needs_human`. With no majority, or a
+    majority whose every vote was at score_rules.UNSURE_CONFIDENCE or lower
+    (the floor a single vote is held to), the answer is `needs_human`: the
+    judges were not sure. That is all a split does; it writes no other state."""
+    def vote(v: dict[str, Any]) -> str | None:
+        return "needs_human" if v.get("contradicted") else v.get("raw_verdict")
+    seen = [vote(v) for v in votes]
+    counts: dict[str, int] = {}
+    for s in seen:
+        counts[s] = counts.get(s, 0) + 1
+    best, n = max(counts.items(), key=lambda kv: kv[1])
+    agree = len(counts) == 1
+    if n * 2 <= len(seen) or best is None:
+        out = {**votes[0], "verdict": "needs_human",
+               "reason": f"[judge split: {','.join(map(str, seen))}] {votes[0].get('reason') or ''}"[:2000]}
+    else:
+        pick = next(v for v, s in zip(votes, seen) if s == best)
+        low = all(isinstance(v.get("confidence"), int) and v["confidence"] <= score_rules.UNSURE_CONFIDENCE
+                  for v, s in zip(votes, seen) if s == best)
+        out = {**pick, "verdict": "needs_human" if low else best}
+    out["judge_votes"] = ",".join(str(s) for s in seen)
+    out["judge_agree"] = agree
+    out["judge_cost_usd"] = sum((v.get("judge_cost_usd") or 0) for v in votes) or None
+    return out
+
+
+def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
+              art: pathlib.Path, rubric: str, model_src: str,
+              reexec: bool) -> dict[str, Any]:
+    g = case.get("golden") or {}
+    # A truncated attempt is not evidence about the model, so it is never
+    # judged -- and this is checked FIRST, ahead of the golden refusal and
+    # ahead of the saved-verdict path, so that `--rebuild` over a run made
+    # before this existed re-derives the right ledger from its transcripts.
+    #
+    # The answerer hit `--max-turns` mid-sentence and the CLI returned what it
+    # had. Measured on a 29-case customer arm: four attempts ended at exactly
+    # 31 turns, and one of them was sent to the judge as the complete answer:
+    #
+    #   "Good -- `traffic.total_page_views` and `traffic.total_citations` are
+    #    proper measures. Let me build the correct monthly trend query."
+    #
+    # The judge said, correctly, that this "trails off without a conclusion"
+    # and scored it `no_match` at confidence 9, where it counted in the pass
+    # rate as a wrong answer. The cap is a harness setting; a case cut off by
+    # one says nothing about whether the model could answer it, and paying a
+    # judge call to be told the text stops mid-sentence buys nothing either.
+    # `run_error` carried this fact on the attempt from the start and was read
+    # by nothing (`grep -rn run_error` over the six skills returned no prose).
+    if att.get("error") == "error_max_turns":
+        return {"verdict": None, "reason": "answerer_truncated",
+                "confidence": None}
+
+    # Any OTHER harness-level failure, for the same reason and with a separate
+    # word. The answerer process errored, found the server dead, or could not
+    # be started at all, so whatever text it left is a report about the
+    # environment and not an answer about the model.
+    #
+    # Observed: a run started with a bad `--model` produced four attempts whose
+    # text was the CLI's own "model not found" message. Each had
+    # `submitted: false` and non-empty prose, so the `not_submitted` gate let
+    # them through, the judge scored four `no_match` for $0.29, and the run
+    # printed `passed 0 of 4 decided (0%)` about a model no answerer had
+    # reached. `run_error` alone cannot be the test: the CLI reported
+    # `is_error` with subtype `"success"` on every one of them.
+    if att.get("error"):
+        return {"verdict": None,
+                "reason": f"environment_failure: {att['error']}"[:200],
+                "confidence": None}
+
+    # The SOURCE of this attempt could not carry the agent's prose. A
+    # transcript rebuilt from a host's request logs holds the tool calls and
+    # nothing else, so there is no answer to compare against the golden and
+    # there never will be for this attempt -- re-running the judge cannot
+    # help. Distinct from `not_submitted`, which says the agent produced
+    # nothing: here the agent may have answered perfectly and the logs simply
+    # did not record it.
+    #
+    # Checked BEFORE the golden refusal because it is the more fundamental
+    # blocker: establishing the golden would not make this attempt judgeable.
+    # What such an attempt still supports is retrieval scoring, which reads
+    # the tool calls alone and takes a null verdict without complaint
+    # (`score_retrieval.UNSCORED`). What it does NOT support is a pass rate.
+    if att.get("answer_captured") is False:
+        return {"verdict": None, "reason": "no_answer_captured",
+                "confidence": None}
+
+    # `not_submitted` means the attempt produced NOTHING to judge: no prose and
+    # no query. An attempt with prose and no query is judged, and against a
+    # golden that holds a value an answer containing none of it is `no_match`
+    # (skill:eval-judge, reference/refusal.md rule 10). Gating on prose alone
+    # excused a confident refusal on an answerable case by dropping it out of
+    # the pass rate, which is the one thing the answerable-sounds-unanswerable
+    # cases exist to measure.
+    if not att["answer_text"] and not att.get("submitted"):
+        return {"verdict": None, "reason": "not_submitted", "confidence": None}
+
+    # Before the judge is paid for, and before a saved verdict is reused: a
+    # verdict against a golden nobody has established is not cheaper to keep than
+    # to refuse, it is just less honest. `judge_doubt` carries the set's own
+    # word so the summary and the ledger row agree about why.
+    refusal = golden_refusal(case.get("golden"))
+    if refusal:
+        declared = (case.get("golden") or {}).get("status")
+        return {"verdict": None, "reason": refusal, "confidence": None,
+                **({"golden_status": declared} if declared else {})}
+
+    # The `mustNotUse` veto, before any judge is paid for and before a saved
+    # verdict is reused: using a forbidden field is a failure however good the
+    # number looks, and that is a question about query TEXT, so a script
+    # decides it. The judge's verdict field stays empty: no judge was asked.
+    hits = veto_hits(case, att)
+    if hits:
+        return vetoed(hits)
+
+    if a.rebuild and not a.rejudge:
+        saved = saved_votes(art / case["qid"])
+        if saved:
+            return saved[0] if len(saved) == 1 else tally_votes(saved)
+        if (art / case["qid"] / "code_score.json").exists():
+            return code_score(case, att, predicted_rows(case, att, art), a.set_dir) \
+                or {"verdict": None, "reason": "no_saved_verdict", "confidence": None}
+        return {"verdict": None, "reason": "no_saved_verdict", "confidence": None}
+
+    # Nothing here is truncated to a length shorter than the thing itself needs.
+    # Rubrics were cut at 2000 characters, and because authors write the
+    # CORRECT/WRONG part first and the accepted-divergence clauses last, the cut
+    # removed the permissive half of four rubrics -- turning a rubric that said
+    # "this alternate reading is fine" into one that appeared not to.
+    # The code scorer first: the re-execution the judge would be shown anyway
+    # runs here, and when a script can be sure of the match no judge is paid.
+    if not getattr(a, "no_code_scorer", False):
+        prediction_for(case, att, a, art, reexec)
+        code = code_score(case, att, predicted_rows(case, att, art), a.set_dir)
+        if code:
+            (art / case["qid"] / "code_score.json").write_text(json.dumps(
+                {k: code[k] for k in ("verdict", "reason")}, indent=2))
+            return code
+
+    prompt = JUDGE_PROMPT.format(
+        rubric=rubric, question=case["question"], kind=g.get("kind"),
+        conversation=conversation_for_judge(case),
+        golden=golden_for_judge(g, a.set_dir, case["qid"]),
+        rubric_note=(g.get("rubric") or "none"),
+        must_not_use=(must_not_use_note(
+            must_not_use_check(g.get("mustNotUse"), att.get("final_query")))
+            or "(nothing beyond the rubric)"),
+        answer=(att["answer_text"] or "(the answerer returned no prose; judge "
+                "from the queries and the re-executed rows)"),
+        query=queries_for_judge(att),
+        prediction=prediction_for(case, att, a, art, reexec),
+        model=model_src or "(model source unavailable)")
+
+    # The judge gets a DELIBERATELY NARROWER set than the answerer: enough
+    # grain and fan-out knowledge to notice that a golden is wrong, and not the
+    # answerer's own playbook. Handing the judge the manifest the answerer ran
+    # would make it share the answerer's priors on exactly the questions where
+    # independence is the point -- the two already share a model family, and
+    # that is one correlation too many.
+    if a.judge_skills:
+        work = str(build_workspace(a.judge_skills, a.roots, mcp_url=None,
+                                   prefix="judge-"))
+    else:
+        work = tempfile.mkdtemp(prefix="judge-")
+    # `judge_unusable` rather than the answerer's `no_events`: a judge that
+    # emitted no text, or emitted prose where the JSON object was asked for,
+    # carries no verdict and drops the case out of every aggregate -- and out
+    # of the denominator the pass rate is printed over. The judge is
+    # instrumentation, so a retry can only help; the measurement-integrity
+    # argument against retrying applies to the answerer alone.
+    # Ten turns. Three was too few once the judge LOADED skill:eval-judge
+    # rather than being handed it -- the load costs a turn before it has read a
+    # word of the rubric -- and six was still too few on a long rubric.
+    # Measured across three consecutive runs of one set, five cases recorded
+    # `judge_unparseable` with a `judge.md` containing no `{` at all; one of
+    # them is 202 bytes and ends mid-checklist, on the sentence "I have what I
+    # need to decide." The judge reasons through its clauses, reaches the point
+    # of deciding, and the process ends. A judge is instrumentation, so turns
+    # spent there buy measurement rather than the thing being measured.
+    def one_vote(n: int) -> dict[str, Any]:
+        events = agent_harness.claude(prompt, work, a.judge_model, mcp=None, turns=10,
+                        timeout=300, skills=bool(a.judge_skills),
+                        retry_when=judge_unusable)
+        text = ""
+        for e in events:
+            if e.get("type") == "assistant":
+                for c in e["message"].get("content") or []:
+                    if c.get("type") == "text":
+                        text += c["text"]
+        (art / case["qid"] / vote_file(n)).write_text(text)
+        res = next((e for e in reversed(events) if e.get("type") == "result"), {})
+        return {**parse_verdict(text), "judge_cost_usd": res.get("total_cost_usd")}
+
+    try:
+        for stale in range(2, JUDGE_VOTES + 1):
+            (art / case["qid"] / vote_file(stale)).unlink(missing_ok=True)
+        first = one_vote(1)
+        why = None if getattr(a, "judge_once", False) else wants_rejudge(
+            first, (getattr(a, "previous_outcomes", None) or {}).get(case["qid"]))
+        if not why:
+            return {**first, "scorer": "llm",
+                    "judge_votes": first.get("raw_verdict"), "judge_agree": None}
+        votes = [first] + [one_vote(n) for n in range(2, JUDGE_VOTES + 1)]
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return {**tally_votes(votes), "scorer": "llm", "rejudge_reason": why}
+
+
+def vote_file(n: int) -> str:
+    """The judge's reply for vote `n`: `judge.md` for the first, as before
+    votes existed, then `judge-2.md`, `judge-3.md`."""
+    return "judge.md" if n == 1 else f"judge-{n}.md"
+
+
+def saved_votes(case_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """Every saved judge vote for a case, parsed, first vote first. A rebuild
+    reads them back rather than paying the judge again."""
+    out = []
+    for n in range(1, JUDGE_VOTES + 1):
+        f = case_dir / vote_file(n)
+        if not f.exists():
+            break
+        out.append(parse_verdict(f.read_text()))
+    if len(out) == 1:
+        out[0] = {**out[0], "scorer": "llm", "judge_votes": out[0].get("raw_verdict"),
+                  "judge_agree": None}
+    elif out:
+        out = [{**v, "scorer": "llm"} for v in out]
+    return out

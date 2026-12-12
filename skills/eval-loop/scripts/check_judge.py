@@ -11,7 +11,7 @@ verdicts for different answers -- in the seed set `ecom_levis_customers` is a
 match at 27016 and a no_match at 27041, because one filtered `= 'Levi\\'s'` and
 the other `~ r'Levi'`. A fixture keyed on qid alone would assert something false.
 
-It judges through `run_baseline.run_judge`, the same function a real run uses,
+It judges through `boxes/score_answer.run_judge`, the same function a real run uses,
 so a prompt or input change that the run would see is a change this sees too. A
 reimplementation here could pass while the thing it stands for was broken.
 
@@ -54,6 +54,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import run_baseline as rb  # noqa: E402
+from boxes import score_answer  # noqa: E402
 import ledger  # noqa: E402
 from boxes import measure_rules, score_rules  # noqa: E402
 
@@ -216,7 +217,7 @@ def judge_sample(a: argparse.Namespace) -> int:
             art = pathlib.Path(tempfile.mkdtemp(prefix="judgesample-"))
             (art / s["qid"]).mkdir(parents=True, exist_ok=True)
             try:
-                v = rb.run_judge(c, s["attempt"], a, art, "", model_src, bool(model_src))
+                v = score_answer.run_judge(c, s["attempt"], a, art, "", model_src, bool(model_src))
                 # The raw vote: before the confidence floor turned it into needs_human.
                 got.append(v.get("judge_votes") or v.get("verdict"))
                 cost += float(v.get("judge_cost_usd") or 0)
@@ -321,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.repeat < 1:
         ap.error(f"--repeat must be at least 1, got {a.repeat}. Each fixture is "
                  f"judged N times; 0 would assert nothing. Fix: --repeat 3")
-    # run_baseline.run_judge reads two attributes off this namespace that the
+    # score_answer.run_judge reads two attributes off this namespace that the
     # CLI never defined, so the checker died on its first fixture with an
     # AttributeError -- which is how the only thing that checks the judge came
     # to be unrunnable. `rebuild`/`rejudge` are set below; these are the rest.
@@ -422,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
                 # the failure this file's docstring warns about. Now the judge
                 # doctrine is skill:eval-judge, installed for both paths, and
                 # this argument carries nothing.
-                v = rb.run_judge(c, att, a, art, JUDGE_MD, model_src,
+                v = score_answer.run_judge(c, att, a, art, JUDGE_MD, model_src,
                                  bool(model_src))
                 got.append(v.get("verdict"))
             finally:

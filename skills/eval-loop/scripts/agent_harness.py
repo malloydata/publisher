@@ -71,7 +71,7 @@ SKILL_REF = re.compile(r"skill:([a-z0-9][a-z0-9-]*)")
 # spawns is confined by nothing at all.
 #
 # This list, not a two-name one, is what every spawned agent gets. It used to
-# hold only the network pair while `run_baseline.BLOCKED_TOOLS` held the real
+# hold only the network pair while `BLOCKED_TOOLS` (below) held the real
 # fence, so the answerer was confined and the judge, the clustering agent and
 # the improver were not: measured 2026-09-08, the clustering agent was offered
 # `Bash`, `Task` and `ReportFindings` among 25 built-ins, which made its own
@@ -618,3 +618,90 @@ if __name__ == "__main__":
         print(f"wrote {ROLE_SKILLS_FILE}")
     else:
         raise SystemExit("usage: python3 agent_harness.py --write-role-skills")
+
+
+# `--restricted` used to do two jobs at once: hide the settings that load
+# skills, AND strip the host toolset down to nothing. Turning it off to get
+# skills restored the FULL default toolset -- Bash, Task, ToolSearch and the
+# rest -- which was verified on 2026-09-01 by reading an answerer transcript's
+# init event. So the deny-list has to name them: an answerer holding Bash can
+# reach the eval set on disk no matter what its cwd is, and one holding Task
+# can spawn a sub-agent that is confined by nothing at all.
+#
+# The answerer writes nothing and runs nothing, so its fence is the whole of
+# the role-independent core plus both role-dependent groups. Composed rather
+# than retyped: this list and the one above were two hand-kept enumerations,
+# 28 names and 2, and every agent spawned through `spawn_agent` got the short
+# one.
+BLOCKED_TOOLS = (*ALWAYS_BLOCKED, *NO_EDITS, *NO_SHELL)
+
+
+def claude(prompt: str, cwd: str, model: str, *, mcp: str | None,
+           tools: tuple[str, ...] = (), denied: tuple[str, ...] = (),
+           builtins: tuple[str, ...] | None = None,
+           turns: int = 30,
+           effort: str | None = None, timeout: int = 900,
+           skills: bool = True, retry: int = 2,
+           backoff: float = 20.0,
+           retry_when: Any = no_events,
+           resume: str | None = None) -> list[dict[str, Any]]:
+    """One `claude -p` run. `resume` continues that session (a follow-up
+    question after the earlier ones), with every fence below set again. With `skills=True` the workspace's
+    `.claude/skills/` is loaded; see ISOLATION in the module docstring for how
+    the answerer is confined once `--restricted` is off."""
+    cmd = ["claude", "-p", prompt, "--model", model,
+           "--output-format", "stream-json", "--verbose",
+           "--max-turns", str(turns)]
+    if resume:
+        cmd += ["--resume", resume]
+    # `--restricted` and skill loading are mutually exclusive: --restricted
+    # ignores user, project and local settings, and project settings are what
+    # load `.claude/skills/`. With skills on, isolation comes from the
+    # deny-list plus a cwd holding nothing but the skills and an MCP config.
+    cmd += ["--setting-sources", "project"] if skills else ["--restricted"]
+    # Read stays available only when skills are loaded, because a SKILL.md that
+    # points at a reference file is a dead end without it. It reaches the
+    # workspace and nothing else: the eval set is never passed as an --add-dir.
+    blocked = BLOCKED_TOOLS if skills else (*BLOCKED_TOOLS, "Read")
+    # `denied` is how a caller names MCP tools its role must not hold. It can
+    # only add: there is no path here that widens the fence.
+    blocked = tuple(dict.fromkeys((*blocked, *denied)))
+    cmd += ["--disallowedTools", *blocked]
+    # `builtins` names the CLI's own tools the session may hold, and no others
+    # exist in it. The deny-list above can only name tools that were known when
+    # it was written, and the CLI keeps adding them: `Artifact`, the Task*
+    # family and `PublishPlugin` each arrived later and, unlisted, flagged
+    # every attempt of a run contaminated (`PublishPlugin` all 12 of a
+    # storefront run on CLI 2.1.322). An allowlist does not go stale that way.
+    # MCP tools are not built-ins, so this leaves them to `tools`.
+    if builtins is not None:
+        names = [b for b in builtins if skills or b != "Read"]
+        cmd += ["--tools", *(names or [""])]
+    if effort:
+        cmd += ["--effort", effort]
+    # Unconditional, for the reason spelled out in `agent_harness.spawn_agent`:
+    # the judge below is called with `mcp=None`, and without this flag that
+    # granted it the operator's account connectors -- including a live
+    # `execute_query` it could have settled a verdict with.
+    cmd += ["--strict-mcp-config"]
+    if mcp:
+        cmd += ["--mcp-config", mcp]
+    if tools:
+        cmd += ["--allowedTools", *tools]
+    # The subprocess, the stream-json parse and the retry are shared with
+    # `agent_harness.spawn_agent`; only the retry predicate differs. The
+    # DEFAULT is `no_events`, which retries a dead process or a rate limit and
+    # does NOT retry an attempt that came back with events but no text -- that
+    # is a real failed answer, and re-rolling it would put a second sample
+    # where the run records one. That rule is the ANSWERER's, so it is a
+    # default and not a constant: instrumentation callers pass their own, and
+    # the parameter is what reaches `run_cli` -- passing the default literally
+    # here would silently disable every caller's predicate.
+    events, _text, stderr, _attempts, _wall = run_cli(
+        cmd, cwd=cwd, timeout=timeout, retry_when=retry_when,
+        retries=retry, backoff=backoff)
+    if not events:
+        subtype = "timeout" if "timeout after" in (stderr or "") else "no_output"
+        events = [{"type": "result", "subtype": subtype, "is_error": True,
+                   "stderr": (stderr or "")[-500:]}]
+    return events

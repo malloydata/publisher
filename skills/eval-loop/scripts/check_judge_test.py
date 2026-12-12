@@ -45,7 +45,7 @@ class FixtureAttempt(unittest.TestCase):
             "final_givens": {"region": "West"}})
         self.assertEqual(att["final_givens"], {"region": "West"})
         self.assertEqual(
-            cj.rb.queries_for_judge(att),
+            cj.score_answer.queries_for_judge(att),
             '[1] run: s -> { aggregate: n }\n    givens: {"region": "West"}')
 
 
@@ -137,7 +137,7 @@ class JudgeSample(unittest.TestCase):
         def judge(c, att, a, *rest):
             seen.append(a.judge_model)
             return {"verdict": next(it)}
-        with mock.patch.object(cj.rb, "run_judge", judge), \
+        with mock.patch.object(cj.score_answer, "run_judge", judge), \
                 mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
@@ -169,7 +169,7 @@ class JudgeSample(unittest.TestCase):
         from unittest import mock
         out, said = self.root / "r.json", io.StringIO()
         judge = lambda *a, **k: {"verdict": "match", "judge_cost_usd": 0.3}  # noqa: E731
-        with mock.patch.object(cj.rb, "run_judge", judge), \
+        with mock.patch.object(cj.score_answer, "run_judge", judge), \
                 mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
                 contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
