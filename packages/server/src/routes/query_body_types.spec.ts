@@ -86,3 +86,24 @@ describe("a request's own timeoutMs, on both query routes alike", () => {
       expect(seen).toEqual([1_000, 1_000]);
    });
 });
+
+describe("a legacy query refused for its timeoutMs", () => {
+   it("writes its access record, as the environments route does", async () => {
+      const controller = new QueryController(
+         new QueryUseCase(
+            fakeOf<PackageLookup>({ getEnvironment }),
+            querySlots,
+         ),
+      );
+      const recorded = sinon.stub(controller, "recordRefusal").resolves();
+      const recording = buildRouteApp({
+         querySlots,
+         queryController: controller,
+      });
+      const res = await request(recording)
+         .post(ROUTES[1])
+         .send({ query: "run: s -> { group_by: a }", timeoutMs: null });
+      expect(res.status).toBe(400);
+      expect(recorded.callCount).toBe(1);
+   });
+});

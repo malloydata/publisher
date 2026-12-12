@@ -1,11 +1,24 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { installSettings } from "../../test_helpers/settings_env";
 import { attachDatabaseKeys, reservePostgresAttach } from "./duckdb_attach";
 import { sessionBroker } from "./instance";
 
 describe("an attach whose connection lists several hosts", () => {
+   // The default caps, whatever the shell running the spec sets.
+   let restore: (() => void) | undefined;
+   beforeEach(() => {
+      restore = installSettings({
+         env: {
+            PUBLISHER_SESSIONS_PER_DATABASE: "5",
+            PUBLISHER_SESSIONS_TOTAL: "64",
+         },
+      }).restore;
+   });
+   afterEach(() => restore?.());
+
    it("is keyed on every host, with its own port or the one given", () => {
       expect(
          attachDatabaseKeys({

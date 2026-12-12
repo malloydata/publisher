@@ -37,10 +37,13 @@ export interface PgSession {
  * statement text is what tells.
  */
 export function setsCustomSetting(sql: string): boolean {
+   // Comments are whitespace to Postgres; quotes around an identifier are
+   // not part of its name. A broader match only costs a fresh login.
+   const text = sql.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
    return (
-      /\bset_config\s*\(/i.test(sql) ||
+      /set_config/i.test(text) ||
       /\bSET\s+(?:SESSION\s+|LOCAL\s+)?"?[A-Za-z_][\w$]*"?\s*\.\s*"?[A-Za-z_]/i.test(
-         sql,
+         text,
       )
    );
 }
