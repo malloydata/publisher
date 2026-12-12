@@ -404,9 +404,8 @@ def answer_outcome(verdict: str | None, counts: bool = True) -> str:
         return "none"
     if not counts:
         return "not_counted"
-    if verdict == score_rules.UNSURE:
-        return "unsure"
-    return {"pass": "pass", "fail": "fail"}.get(score_rules.outcome(verdict), "near")
+    return {score_rules.UNSURE: "unsure", score_rules.NEAR: "near"}.get(
+        verdict, {"pass": "pass", "fail": "fail"}.get(score_rules.outcome(verdict), "none"))
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
     "workflow": (("workflow_run_id",), [
@@ -526,13 +525,15 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # retrieval returned to the answerer: entity ids, comma-joined.
         ("entities_required", "varchar", V), ("entities_delivered", "varchar", V),
         # Whether search found everything the key needs, as score_retrieval
-        # scored it: `complete` (recall 1.0), `short`, or `not_checkable` (the
-        # key names no entity, or a search response was not recorded). With
-        # its recall: the share of the needed entities delivered, where a
-        # group of alternatives counts once. Empty on a row written before
-        # these were recorded; the history model then reads the two lists.
+        # scored it: `complete` (credited recall 1.0), `short`, or
+        # `not_checkable` (the key names no entity, or a search response was
+        # not recorded). With its recall: the share of the needed entities
+        # delivered, where a group of alternatives counts once. `retrieval_recall`
+        # is credited (a field found by an alias or in docs counts,
+        # score_rules.CREDITED); `retrieval_recall_exact` counts only the
+        # field itself.
         ("retrieval", "varchar", ("complete", "short", "not_checkable", "")),
-        ("retrieval_recall", "double", V),
+        ("retrieval_recall", "double", V), ("retrieval_recall_exact", "double", V),
         # The same as counts: the needs the key names (a group of
         # alternatives is one) and how many of them search delivered. The
         # history app pools them into "k of n entities found".
@@ -551,7 +552,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("scorer", "varchar", ("llm", "code", "person", "")), ("judge_votes", "varchar", V),
         ("judge_agree", "boolean", V),
         # The content of the question it answered (case.content_sha).
-        ("case_sha", "varchar", V)]),
+        ("case_sha", "varchar", V),
+        # Whether the answer counts toward the score (score_rules.counts):
+        # false when the judge says its key is wrong (outcome `not_counted`).
+        ("counts", "boolean", V)]),
     # A person's correction of one answer's verdict (`R override`). The
     # judge's answer row stays as it was; the history reads this outcome
     # over it, with `scorer` read as `person`.
@@ -939,7 +943,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("split", "varchar", ("dev", "holdout", "test", "")),
         # Only `selected` cases are measured.
         ("state", "varchar", CASE_STATES), ("source", "varchar", V),
-        # Every other case field (tags, paraphrases, weight, context, ...).
+        # Its family (questions that ask the same thing; collect_rules.family_of),
+        # and its patterns and tags, each comma-joined (set_store.CASE_LISTS).
+        ("family", "varchar", V), ("patterns", "varchar", V), ("tags", "varchar", V),
+        # Every other case field (paraphrases, weight, context, ...).
         ("extra_json", "varchar", V),
         # A hash of the row's content (record.CONTENT_SKIP left out), in its key: a load
         # never replaces different content that shares a revision.
@@ -953,6 +960,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("agree", "boolean", V), ("agreement_note", "varchar", V),
         # As the derivation wrote it (a date or a time): text, so it comes back the same.
         ("derived_at", "varchar", V), ("data_as_of", "varchar", V), ("truth_package", "varchar", V),
+        # Why a `needs_review` key needs one (key_rules.NEEDS_REVIEW_BECAUSE),
+        # and how a key came to be verified (key_rules.VERIFIED_BY_*).
+        ("needs_review_because", "varchar", (*key_rules.NEEDS_REVIEW_BECAUSE, "")),
+        ("verified_by", "varchar", V),
         # The rest of the golden (rubric, mustState, evidence, ...), and both
         # derivations' rows.
         ("golden_json", "varchar", V), ("record_json", "varchar", V),
@@ -3264,7 +3275,7 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
         calls = e.get("host_tool_uses")
         if calls is None and (e.get("n_get_context") is not None or e.get("n_execute") is not None):
             calls = (e.get("n_get_context") or 0) + (e.get("n_execute") or 0)
-        required = delivered = recall = needed = found = None
+        required = delivered = recall = recall_exact = needed = found = None
         retrieval = "not_checkable"
         case = cases.get(e.get("qid")) or {}
         if score_retrieval.groups(case.get("expectedEntities") or {}):
@@ -3274,7 +3285,7 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
                 route = scored["delivery"]
                 required = ",".join(sorted(route))
                 delivered = ",".join(sorted(k_ for k_, v in route.items() if v != "missing"))
-                recall = scored["recall"]
+                recall, recall_exact = scored["recall"], scored.get("recall_exact")
                 if recall is not None:
                     retrieval = "complete" if recall >= 1.0 else "short"
                     needed, found = scored.get("n_required"), scored.get("n_found")
@@ -3290,7 +3301,7 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
                                          e.get("cache_write_tokens")),
                   "output_tokens": tokens(e.get("output_tokens")),
                   "entities_required": required, "entities_delivered": delivered,
-                  "retrieval": retrieval, "retrieval_recall": recall,
+                  "retrieval": retrieval, "retrieval_recall": recall, "retrieval_recall_exact": recall_exact,
                   "retrieval_needed": needed, "retrieval_found": found,
                   "scorer": s.get("scorer") or ("llm" if s.get("verdict") else ""),
                   "judge_votes": s.get("judge_votes"), "judge_agree": s.get("judge_agree")}
@@ -3426,6 +3437,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
             **base_row(st), "run_id": rid, "qid": r["qid"], "attempt": r.get("sample") or 0,
             "split": r.get("split") or "", "verdict": r.get("verdict"), "passed": r.get("passed"),
             "outcome": answer_outcome(r.get("verdict"), r.get("counts", True)),
+            "counts": r.get("counts", True),
             "golden_revision": key_rev(r),
             "golden_sha": (shas.get(r["qid"]) or {}).get("golden_sha") or (sc.get(r["qid"]) or {}).get("goldenSha") or "",
             "case_sha": (shas.get(r["qid"]) or {}).get("case_sha") or (sc.get(r["qid"]) or {}).get("caseSha") or "",

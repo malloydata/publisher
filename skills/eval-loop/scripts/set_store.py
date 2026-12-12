@@ -61,7 +61,12 @@ import ledger  # noqa: E402
 # The case fields that have a column of their own. Every other field of a case
 # is kept whole in `extra_json`, so a set goes in and comes out the same.
 CASE_COLUMNS = {"qid": "qid", "question": "question", "questionSha": "question_sha",
-                "split": "split", "state": "state", "source": "source"}
+                "split": "split", "state": "state", "source": "source", "family": "family"}
+# The case's lists with a column each, comma-joined: its patterns and tags.
+CASE_LISTS = {"patterns": "patterns", "tags": "tags"}
+# The golden's fields with a column of their own besides its value and queries:
+# why it needs a review (key_rules.NEEDS_REVIEW_BECAUSE) and how it was verified.
+GOLDEN_COLUMNS = {"needsReviewBecause": "needs_review_because", "verifiedBy": "verified_by"}
 # Never stored on the case: the golden has its own table, and the revisions
 # are columns.
 CASE_SKIP = {"golden", "goldenRevision", "caseRevision", "goldenSha", "caseSha"}
@@ -125,10 +130,21 @@ def read_cases(set_dir: pathlib.Path) -> list[dict]:
 
 # ---------------------------------------------------------------- set -> rows
 
+def joined(qid: str, field: str, values: Any) -> str:
+    """A case's list as its column holds it, comma-joined; refused when a value holds a comma."""
+    values = list(values or [])
+    bad = [str(v) for v in values if "," in str(v)]
+    if bad:
+        raise ValueError(f"Invalid {field} on '{qid}': expected values with no comma, got {bad[0]!r}. "
+                         f"Fix: write it without a comma.")
+    return ",".join(str(v) for v in values)
+
+
 def case_row(c: dict, target: str, wf: str, at: str, state: str | None = None) -> dict:
     row = {col: c.get(field) for field, col in CASE_COLUMNS.items()}
+    row.update({col: joined(c.get("qid"), field, c.get(field)) for field, col in CASE_LISTS.items()})
     row["state"] = state or c.get("state") or "selected"
-    extra = {k: v for k, v in c.items() if k not in CASE_COLUMNS and k not in CASE_SKIP}
+    extra = {k: v for k, v in c.items() if k not in CASE_COLUMNS and k not in CASE_LISTS and k not in CASE_SKIP}
     return {**row, "target": target, "workflow_run_id": wf, "at": at,
             "revision": int(c.get("caseRevision") or 1), "extra_json": dumps(extra) if extra else ""}
 
@@ -136,21 +152,22 @@ def case_row(c: dict, target: str, wf: str, at: str, state: str | None = None) -
 def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
                status: str | None = None, because: str | None = None) -> dict | None:
     """The golden's row. `status` overrides the one it carries; `because`,
-    with `needs_review`, is why (key_rules.NEEDS_REVIEW_BECAUSE), kept as
-    `needsReviewBecause` so a reader does not have to work it out."""
+    with `needs_review`, is why (key_rules.NEEDS_REVIEW_BECAUSE), kept in
+    its own column so a reader does not have to work it out."""
     g = c.get("golden")
     if not isinstance(g, dict):
         return None
     ver = dict(g.get("verification") or {})
     verify_query = ver.pop("verifyQuery", None)
-    rest = {k: v for k, v in g.items() if k not in ("kind", "status", "value", "canonicalQuery", "verification")}
+    rest = {k: v for k, v in g.items()
+            if k not in ("kind", "status", "value", "canonicalQuery", "verification", *GOLDEN_COLUMNS)}
     if ver:
         rest["verification"] = ver
     if because and (status or g.get("status")) == "needs_review":
         if because not in key_rules.NEEDS_REVIEW_BECAUSE:
             raise ValueError(f"Invalid needsReviewBecause on '{c.get('qid')}': expected one of "
                              f"{', '.join(key_rules.NEEDS_REVIEW_BECAUSE)}, got {because!r}.")
-        rest["needsReviewBecause"] = because
+    because = because if because and (status or g.get("status")) == "needs_review" else g.get("needsReviewBecause")
     rec = record or {}
     agreement = rec.get("agreement") or {}
     rows = {k: v for k, v in rec.items() if k not in RECORD_SKIP}
@@ -166,6 +183,7 @@ def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
             "agreement_note": agreement.get("note") or "", "derived_at": rec.get("derivedAt") or "",
             # A key derived from live data is true as of the moment it was derived.
             "data_as_of": rec.get("dataAsOf") or rec.get("derivedAt") or "", "truth_package": rec.get("truthPackage") or "",
+            "needs_review_because": because or "", "verified_by": g.get("verifiedBy") or "",
             "golden_json": dumps(rest) if rest else "", "record_json": dumps(rows) if record else ""}
 
 
@@ -316,9 +334,12 @@ def to_case(c: dict, g: dict | None, reviews: list[dict], split: str | None) -> 
     if c.get("question_sha"):
         case["questionSha"] = c["question_sha"]
     case["split"] = split or c.get("split") or ""
-    for field in ("state", "source"):
+    for field in ("state", "source", "family"):
         if c.get(field):
             case[field] = c[field]
+    for field, col in CASE_LISTS.items():
+        if c.get(col):
+            case[field] = str(c[col]).split(",")
     case.update(loads(c.get("extra_json")) or {})
     case["caseRevision"] = revision(c)
     if c.get("content_sha"):
@@ -326,6 +347,7 @@ def to_case(c: dict, g: dict | None, reviews: list[dict], split: str | None) -> 
     if g:
         golden = {"kind": g.get("kind") or None, "status": effective_status(g, reviews)}
         golden.update(loads(g.get("golden_json")) or {})
+        golden.update({field: g[col] for field, col in GOLDEN_COLUMNS.items() if g.get(col)})
         if g.get("value_json") not in (None, ""):
             golden["value"] = loads(g["value_json"])
         if g.get("canonical_query"):

@@ -232,9 +232,10 @@ class AnswerWords(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         # q3: the votes agreed but were not sure, which is no disagreement; q4: one vote, so neither is said.
-        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": "near", "judge_agree": g}
-                            for q, v, g in (("q1", "needs_human", "false"), ("q2", "near_match", ""),
-                                            ("q3", "needs_human", "true"), ("q4", "needs_human", ""))])
+        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": o, "judge_agree": g}
+                            for q, v, o, g in (("q1", "needs_human", "unsure", "false"), ("q2", "near_match", "near", ""),
+                                               ("q3", "needs_human", "unsure", "true"),
+                                               ("q4", "needs_human", "unsure", ""))])
         self.assertEqual(run_sql(d, "answer_detail", "select outcome from {x} order by qid").splitlines(),
                          ["judges disagreed", "near match", "judges not sure", "left for a person"])
 

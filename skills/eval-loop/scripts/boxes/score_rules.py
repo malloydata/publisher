@@ -31,9 +31,8 @@ from boxes import key_rules  # Key's: whether a key can be scored, the one numbe
 JUDGE_VERDICTS = ("match", "near_match", "no_match", "needs_human")
 # A pass. Only `match`.
 PASS = ("match",)
-# A fail. `wrong` and `refused_wrongly` are older spellings a stored run may
-# still hold; the judge no longer writes them.
-FAIL = ("no_match", "wrong", "refused_wrongly")
+# A fail. Only `no_match`.
+FAIL = ("no_match",)
 # A near match: the answer took a reading the rubric allows but did not
 # prefer. Neither a pass nor a fail, and counted on its own.
 NEAR = "near_match"

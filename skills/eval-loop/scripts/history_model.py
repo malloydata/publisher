@@ -811,8 +811,8 @@ KEY_STATUS_LABEL = {"verified": "Verified", "needs_review": "Needs review", "pro
 # the holdout and test keys (concepts.md, "Who reads which key").
 KEY_HISTORY = """select g.target, g.qid, g.revision, g.target || '|' || g.qid || '|' || g.revision as revision_key,
       g.kind, g.status, g.agree, g.derived_at, g.data_as_of, g."at" as stored_at, g.workflow_run_id,
-      g.value_json, g.canonical_query, g.verify_query, g.agreement_note, g.truth_package, g.golden_json,
-      g.record_json,
+      g.value_json, g.canonical_query, g.verify_query, g.agreement_note, g.truth_package,
+      g.needs_review_because, g.verified_by, g.golden_json, g.record_json,
       r.decision as review_decision, r.reviewer, r."at" as reviewed_at
     from ({golden_all}) g
     left join ({review}) r on r.target = g.target and r.qid = g.qid and r.revision = g.revision
@@ -892,8 +892,7 @@ SET_NOISE = """select c.target, c.workflow_run_id, c.check_n, c.at, c.compared, 
 
 # An answer is scored when its outcome is pass or fail (record.ANSWER_OUTCOMES):
 # the pass rate is passes over these, as score_rules.pass_rate says. A near
-# match, "judges not sure" (`unsure`, or `near` with verdict `needs_human` on a
-# row stored before 2026-12-11) and an answer whose key the judge says is
+# match, "judges not sure" (`unsure`) and an answer whose key the judge says is
 # wrong (`not_counted`) are none of them. Every count of scored answers here
 # uses this, and record.split_counts the same.
 SCORED = "outcome in ('pass', 'fail')"
@@ -932,9 +931,9 @@ ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.qu
       m.role as measurement_role, m.rerun as measurement_rerun, m.candidate_id as measurement_candidate, m.check_n, m.base_version, m.draft,
       f.cause as flip_cause, f.owner as flip_owner, {cause_label} as flip_cause_label,
       -- `unsure` (`needs_human`): neither right nor wrong. The judges disagreed, or were not sure
-      -- enough, and left it to a person. judge_agree says which; it is null for one vote and on a row
-      -- stored before it, and then neither is said. A row stored before 2026-12-11 holds it as `near`.
-      case when a.outcome = 'unsure' or (a.outcome = 'near' and a.verdict = 'needs_human') then
+      -- enough, and left it to a person. judge_agree says which; it is null for one vote, and then
+      -- neither is said.
+      case when a.outcome = 'unsure' then
              case try_cast(a.judge_agree as boolean) when false then 'judges disagreed'
                   when true then 'judges not sure' else 'left for a person' end
            when a.outcome = 'pass' then 'right' when a.outcome = 'fail' then 'wrong'
@@ -951,19 +950,12 @@ ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.qu
 # Each answer's retrieval split (score_retrieval.SPLIT): whether search found
 # everything its key needs, and whether the answer was right. `retrieval_state`
 # is what record.py stored (`complete`, `short`, `not_checkable`), with
-# `recall`, the share of the needed entities delivered. A row written before
-# those were stored is read from its two entity lists, every listed entity
-# needed: a key that names two alternative routes then reads as short when
-# only one came back. A key that names no entity is `not_checkable`, never
-# found. `retrieval_group` is one of the four, or `not_checkable`, or
+# `recall`, the share of the needed entities delivered (credited), and
+# `recall_exact` (the field itself only). A key that names no entity is
+# `not_checkable`, never found. `retrieval_group` is one of the four, or `not_checkable`, or
 # `not_scored` (no outcome, or `none`: outside the split, as it is outside the
 # pass rate). `entities_needed` and `entities_found` count the same needs as
-# `recall` (a group of alternatives is one), for "k of n entities found"; a
-# row written before record.py stored them counts its two lists, as above.
-FLAT_FOUND = ("len(list_intersect(string_split(a.entities_required, ','), "
-              "string_split(coalesce(a.entities_delivered, ''), ',')))")
-FLAT_NEEDED = "len(string_split(a.entities_required, ','))"
-FLAT_RECALL = f"{FLAT_FOUND} * 1.0 / {FLAT_NEEDED}"
+# `recall` (a group of alternatives is one), for "k of n entities found".
 ANSWER_RETRIEVAL = """select x.*,
       case when not coalesce({scored}, false) then '{not_scored}'
            when retrieval_state = 'complete' and outcome = 'pass' then 'found_right'
@@ -971,18 +963,9 @@ ANSWER_RETRIEVAL = """select x.*,
            when retrieval_state = 'short' and outcome = 'pass' then 'missed_right'
            when retrieval_state = 'short' then 'missed_wrong'
            else '{not_checkable}' end as retrieval_group
-    from (select a.*,
-            case when nullif(a.retrieval, '') is not null then a.retrieval
-                 when coalesce(a.entities_required, '') = '' then '{not_checkable}'
-                 when {flat} >= 1 then 'complete' else 'short' end as retrieval_state,
-            case when nullif(a.retrieval, '') is not null then a.retrieval_recall
-                 when coalesce(a.entities_required, '') <> '' then {flat} end as recall,
-            case when a.retrieval_needed is not null then a.retrieval_needed
-                 when a.retrieval_recall is null and nullif(a.retrieval, '') is not null then null
-                 when coalesce(a.entities_required, '') <> '' then {flat_needed} end as entities_needed,
-            case when a.retrieval_needed is not null then a.retrieval_found
-                 when a.retrieval_recall is null and nullif(a.retrieval, '') is not null then null
-                 when coalesce(a.entities_required, '') <> '' then {flat_found} end as entities_found
+    from (select a.*, coalesce(nullif(a.retrieval, ''), '{not_checkable}') as retrieval_state,
+            a.retrieval_recall as recall, a.retrieval_recall_exact as recall_exact,
+            a.retrieval_needed as entities_needed, a.retrieval_found as entities_found
           from ({answer}) a) x"""
 
 # The retrieval split over time: one row per try (a measurement, or every
@@ -2029,7 +2012,7 @@ source: key_history is {db}.sql(\"\"\"{key_history}\"\"\") extend {{
   view: revisions is {{
     select: revision, kind, status, agree, derived_at, data_as_of, stored_at, workflow_run_id,
       review_decision, reviewer, reviewed_at, value_json, canonical_query, verify_query, agreement_note,
-      truth_package, golden_json, record_json
+      truth_package, needs_review_because, verified_by, golden_json, record_json
     order_by: revision desc
   }}
 }}
@@ -2304,8 +2287,9 @@ source: search_hits is {db}.sql(\"\"\"{search_hit}\"\"\") extend {{
 }}
 
 // Each need the key names, delivered or not. A miss is `never_asked` (no
-// target of its kind was sent) or `undecided` (one was, and it did not come
-// back: the docs or the wording, for a person to judge). Filter by run_id,
+// target of its kind was sent), `no_coverage` (search measurably does not
+// cover it) or `undecided` (one was sent, and it did not come back: the docs
+// or the wording, for a person to judge). Filter by run_id,
 // qid and attempt for one answer; unfiltered, the reasons across runs.
 source: retrieval_needs is {db}.sql(\"\"\"{retrieval_need}\"\"\") extend {{
   primary_key: `key`
@@ -2315,6 +2299,7 @@ source: retrieval_needs is {db}.sql(\"\"\"{retrieval_need}\"\"\") extend {{
     need_count is count()
     found_count is count() {{ where: found }}
     never_asked_count is count() {{ where: miss_reason = 'never_asked' }}
+    no_coverage_count is count() {{ where: miss_reason = 'no_coverage' }}
     undecided_count is count() {{ where: miss_reason = 'undecided' }}
   view: of_answer is {{
     select: need, kind, found, delivery, miss_reason, unmeasured
@@ -3526,8 +3511,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          kind_label=label("'improve_' || kind", KIND_LABEL), candidate_title=CANDIDATE_TITLE,
          token_rise=str(TOKEN_RISE))
     low, high = wilson_sql("passed", "scored")
-    part("answer_retrieval", ANSWER_RETRIEVAL, "answer", flat=FLAT_RECALL, flat_needed=FLAT_NEEDED,
-         flat_found=FLAT_FOUND, not_scored=NOT_SCORED,
+    part("answer_retrieval", ANSWER_RETRIEVAL, "answer", not_scored=NOT_SCORED,
          not_checkable=NOT_CHECKABLE)
     part("answer_detail", ANSWER_DETAIL, "answer_retrieval case flip measurement_labelled",
          cause_label=label("f.cause", FLIP_LABEL))

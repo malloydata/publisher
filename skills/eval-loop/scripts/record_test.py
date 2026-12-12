@@ -1479,7 +1479,7 @@ class HeldOutFailuresTest(unittest.TestCase):
         (d / "cases.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            lines = record.held_out_failures(d, [{"h-x": "wrong", "h-y": "match", "d-a": "wrong"},
+            lines = record.held_out_failures(d, [{"h-x": "no_match", "h-y": "match", "d-a": "no_match"},
                                                  {"h-x": "match", "h-y": "match"}])
         self.assertEqual(lines, [
             "# held-out h-x failed (rank, threshold): working questions on the same patterns: d-a (rank)",
@@ -1740,7 +1740,7 @@ class StepsTest(Base):
         self.assertEqual({q: g["status"] for q, g in goldens.items()}, {q1: "needs_review", q2: "verified"})
         self.assertEqual(json.loads(goldens[q1]["value_json"]), {"n": 7})
         # Why it needs a review is stored with it: no truth model checked it.
-        self.assertEqual(json.loads(goldens[q1]["golden_json"])["needsReviewBecause"], "unchecked")
+        self.assertEqual(goldens[q1]["needs_review_because"], "unchecked")
         asks = {r["qid"]: r for r in self.rows("opt_case_ask__")}
         self.assertEqual(set(asks), {q1, q2, q3})
         self.assertEqual(asks[q1]["sample_id"], self.state()["sample_id"])
@@ -3231,7 +3231,7 @@ class RepairTest(Base):
         (g,) = self.rows("opt_golden__")
         self.assertEqual((g["revision"], g["status"]), ("2", "needs_review"))
         self.assertTrue(self.cases()["a"]["golden"]["repair"]["held"])
-        self.assertEqual(json.loads(g["golden_json"])["needsReviewBecause"], "held")
+        self.assertEqual(g["needs_review_because"], "held")
         self.assertIn("already held", self.refused("repair", "--qid", "a", "--hold", "--reason", self.REASON))
         # A hold is not a repair: two more questions can still be repaired.
         g2 = {"kind": "scalar", "value": {"n": 1}, "rubric": "new"}
@@ -3538,7 +3538,7 @@ class ReviewTest(Base):
         self.assertEqual(self.review("--retire", "b", "--select", "r")[0], 0)
         got = {r["qid"]: r for r in self.rows("opt_case__")}
         self.assertEqual((got["b"]["state"], got["b"]["revision"], got["b"]["split"]), ("retired", "4", "test"))
-        self.assertEqual(json.loads(got["b"]["extra_json"]), {"tags": ["t"]})  # the case is kept whole, no golden
+        self.assertEqual((got["b"]["tags"], got["b"]["extra_json"]), ("t", ""))  # the case is kept whole, no golden
         self.assertEqual((got["r"]["state"], got["r"]["revision"], got["r"]["split"]), ("selected", "3", "holdout"))
 
     def test_a_question_the_set_does_not_hold_is_refused(self):
@@ -3967,8 +3967,7 @@ def two_target_rows(d: pathlib.Path) -> None:
 
 class RetrievalSplitTest(unittest.TestCase):
     """Each answer's retrieval split and each try's counts, in DuckDB, on
-    rows written as R writes them: stored states, and older rows read from
-    their two entity lists."""
+    rows written as R writes them."""
 
     def setUp(self):
         if not shutil.which("duckdb"):
@@ -3993,11 +3992,10 @@ class RetrievalSplitTest(unittest.TestCase):
                 a("r_a", "q1", "pass", "complete", 1.0), a("r_a", "q2", "fail", "complete", 1.0),
                 a("r_a", "q3", "pass", "short", 0.5), a("r_a", "q4", "near", "short", 0.0),
                 a("r_a", "q5", "pass", "not_checkable"), a("r_a", "q6", "none", "complete", 1.0),
-                # Written before the state was stored: read from the lists.
-                a("r_a", "q7", "fail", req="m:s:a,m:s:b", got="m:s:a"), a("r_a", "q8", "pass", req="m:s:a", got="m:s:a,m:s:x"),
+                a("r_a", "q7", "fail", "short", 0.5), a("r_a", "q8", "pass", "complete", 1.0),
                 a("r_a", "q9", "pass"),
-                # Written before outcomes were stored: not scored, as the pass rate reads it.
-                a("r_a", "q10", "", "complete", 1.0),
+                # No verdict: not scored, as the pass rate reads it.
+                a("r_a", "q10", "none", "complete", 1.0),
                 a("r_b", "q1", "pass", "complete", 1.0), a("r_c", "q1", "fail", "short", 0.0),
                 a("r_d", "q1", "fail", "short", 0.0)])
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.d.glob(f"{record.PREFIX}{t}__*.csv"))]
@@ -5573,7 +5571,7 @@ class FlipDefinition(unittest.TestCase):
     def test_flips(self):
         import record
         self.assertTrue(record.is_flip("match", "no_match"))
-        self.assertTrue(record.is_flip("wrong", "match"))
+        self.assertTrue(record.is_flip("no_match", "match"))
         self.assertFalse(record.is_flip("match", "near_match"))
         self.assertFalse(record.is_flip("near_match", "no_match"))
         self.assertFalse(record.is_flip("match", None))

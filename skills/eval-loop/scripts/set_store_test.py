@@ -206,7 +206,9 @@ class RoundTrip(unittest.TestCase):
     def test_a_key_that_needs_review_says_why(self):
         row = set_store.golden_row({"qid": "x", "golden": {"status": "provisional", "value": 1}}, None, "t", "w",
                                    "x", "needs_review", "disagreed")
-        self.assertEqual(json.loads(row["golden_json"]), {"needsReviewBecause": "disagreed"})
+        self.assertEqual((row["needs_review_because"], row["golden_json"]), ("disagreed", ""))
+        # Read back, the case carries it as the set file writes it.
+        self.assertEqual(set_store.to_case({"qid": "x"}, row, [], "dev")["golden"]["needsReviewBecause"], "disagreed")
         with self.assertRaises(ValueError):
             set_store.golden_row({"qid": "x", "golden": {}}, None, "t", "w", "x", "needs_review", "guess")
 

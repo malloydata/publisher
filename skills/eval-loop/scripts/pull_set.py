@@ -185,7 +185,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--publisher", default=None,
                     help="the Publisher serving the history package (a host's address, or a local one)")
     ap.add_argument("--environment", default=None, help="the environment the history package is in")
-    ap.add_argument("--package", default=None, help=f"the history package; default {HISTORY_PACKAGE} (an older per-target one: <target>-opt)")
+    ap.add_argument("--package", default=None, help=f"the history package; default {HISTORY_PACKAGE}")
     ap.add_argument("--model", default="history.malloy")
     # A version whose search index failed to build is served but never made
     # latest, so the newest history model can sit behind an older latest. Name it.

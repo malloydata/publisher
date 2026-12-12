@@ -91,9 +91,10 @@ class OneRate(unittest.TestCase):
 
 class Outcome(unittest.TestCase):
     def test_each_verdict(self):
+        # The judge's retired words `wrong` and `refused_wrongly` are no fail now: convert_record.py rewrites them.
         self.assertEqual([R.outcome(v) for v in ("match", "no_match", "wrong", "refused_wrongly", "near_match",
                                                  "needs_human", None, "made_up")],
-                         ["pass", "fail", "fail", "fail", "neither", "neither", "neither", "neither"])
+                         ["pass", "fail", "neither", "neither", "neither", "neither", "neither", "neither"])
         self.assertEqual([R.passed(v) for v in ("match", "no_match", "near_match")], [True, False, None])
 
     def test_counts(self):

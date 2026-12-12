@@ -520,10 +520,11 @@ export function notScored(q, latest) {
   const disagreed = latest && latest.agree === false
   if (q.key_status === 'no_key') return { why: 'it has no key', todo: 'A key has to be derived for it. No workflow does that yet for a question already in the set: ask for one, or retire the question with the review-set workflow so runs stop listing it.' }
   if (q.key_status === 'invalid') return { why: 'a person rejected its key in review', todo: 'Accept the key instead with the review-set workflow (R review --accept), ask for a new key to be derived, or retire the question (R review --retire).' }
-  // Why it needs a review is what Key stored with it (needsReviewBecause), never worked out here.
+  // Why it needs a review is what Key stored with it (needs_review_because), never worked out here.
   const g = (latest && parse(latest.golden_json)) || {}
-  const why = reviewBecause(g.needsReviewBecause) || 'a person has to decide its key'
-  if (q.key_status === 'needs_review' && g.needsReviewBecause === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with R repair --decide; it records that it chose).` }
+  const because = latest?.needs_review_because
+  const why = reviewBecause(because) || 'a person has to decide its key'
+  if (q.key_status === 'needs_review' && because === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with R repair --decide; it records that it chose).` }
   if (q.key_status === 'needs_review') return { why, todo: 'Read the key below. If it is right, accept it with the review-set workflow (R review --accept); if not, reject it (R review --reject). An accepted key is scored from the next run on.' }
   return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no key was trusted' : 'nobody has checked its key (it is provisional)', todo: 'A provisional key is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (R review --retire) so runs stop listing it.' }
 }
