@@ -463,7 +463,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
                (error: unknown) => error,
             );
          expect(misbound).not.toBeInstanceOf(DuckLakeCatalogUnavailableError);
-         expect(String(misbound)).toContain('Catalog "wrong_catalog"');
+         expect(String(misbound)).toContain('schema "wrong_catalog.main"');
 
          // The catalog itself gone: confirmed, typed, and the next lookup
          // checks again (and reopens).
@@ -1179,7 +1179,7 @@ describe("a stream on a DuckLake destination", () => {
          stream.restore();
          stateOf(connection).attached.delete("credible");
          const binder = new Error(
-            'Binder Error: Catalog "credible" does not exist!',
+            'Catalog Error: Table with name "credible.main.t" does not exist because schema "credible.main" does not exist.',
          );
          stubStreams([{ rows: [{ x: 1 }], error: binder }]);
          const checksBefore = stateOf(connection).catalogChecks;

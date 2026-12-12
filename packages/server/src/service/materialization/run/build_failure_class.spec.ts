@@ -121,7 +121,10 @@ describe("classifyBuildError", () => {
          "a BigQuery name-resolution error",
          "Unrecognized name: order_tot at [3:5]",
       ],
-      ["a detached catalog", "Binder Error: Catalog 'lake' does not exist"],
+      [
+         "a detached catalog",
+         'Catalog Error: Table with name "lake.main.t" does not exist because schema "lake.main" does not exist.',
+      ],
    ])(
       "leaves %s unclassified: a reclaimed upstream reads the same as a defect",
       (_label, message) => {

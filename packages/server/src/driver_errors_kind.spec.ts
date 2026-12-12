@@ -13,6 +13,7 @@ import {
    classifyDriverError,
    isConnectionFailure,
    isCredentialRejection,
+   isDuckDBCatalogMissing,
    isDeterministicWarehouseError,
    isPostgresPrivilegeRefusal,
 } from "./driver_errors";
@@ -284,5 +285,22 @@ describe("classifyDriverError", () => {
       expect(differ).toContain("code EHOSTUNREACH");
       expect(differ).toContain("code ENETUNREACH");
       expect(differ).not.toContain("code ECONNRESET");
+   });
+});
+
+describe("isDuckDBCatalogMissing", () => {
+   it("reads DuckDB 2.0's dotted schema as a missing catalog, and a bare one as a missing schema", () => {
+      expect(
+         isDuckDBCatalogMissing(
+            'Catalog Error: Table with name "lost.main.t" does not exist because schema "lost.main" does not exist.',
+         ),
+      ).toBe(true);
+      for (const message of [
+         'Catalog Error: Table with name "nos.t" does not exist because schema "nos" does not exist.',
+         "Catalog Error: Table with name t does not exist!",
+         'Binder Error: Referenced column "x" not found in FROM clause!',
+      ]) {
+         expect(isDuckDBCatalogMissing(message)).toBe(false);
+      }
    });
 });

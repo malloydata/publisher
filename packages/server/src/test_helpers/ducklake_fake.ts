@@ -171,10 +171,13 @@ export function stubDuckLake(hooks: {
          return rows([{ v: "" }]);
       }
       await hooks.beforeRead?.(q, this);
-      // A read of a catalog's table binds only when the catalog is attached.
-      const read = /FROM "?([A-Za-z_]+)"?\.main\./.exec(q);
+      // A read of a catalog's table binds only when the catalog is attached;
+      // DuckDB 2.0 words a missing catalog as a missing schema, dotted.
+      const read = /FROM "?([A-Za-z_]+)"?\.main\."?([A-Za-z_0-9]+)/.exec(q);
       if (read && !state.attached.has(read[1])) {
-         throw new Error(`Binder Error: Catalog "${read[1]}" does not exist!`);
+         throw new Error(
+            `Catalog Error: Table with name "${read[1]}.main.${read[2]}" does not exist because schema "${read[1]}.main" does not exist.`,
+         );
       }
       if (q === "SET enable_external_access=false") {
          state.externalAccess = false;
