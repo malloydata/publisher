@@ -351,6 +351,22 @@ class SetBehindTest(unittest.TestCase):
         self.assertEqual([(m["qid"], m["table"], m["why"], m["file_revision"], m["stored_revision"]) for m in got],
                          [("gone", "case", "missing", None, 1), ("old", "golden", "older", 1, 2)])
 
+    def test_a_golden_with_no_status_compares_as_the_row_storage_wrote(self):
+        """Storage writes a statusless golden as provisional. The file was
+        rebuilt as needs_review, so its content matched no stored row, and
+        the set read as behind on its revision number."""
+        g = {"kind": "scalar", "value": {"n": 2}}
+        c = {"qid": "q1", "question": "q", "split": "dev", "golden": g}
+        at = "2026-12-01T00:00:00+00:00"
+        stored = {"golden": [set_store.golden_row({**c, "goldenRevision": 1, "golden": {**g, "value": {"n": 1}}},
+                                                  None, "t", "w", at),
+                             set_store.golden_row({**c, "goldenRevision": 2}, None, "t", "w", at)]}
+        self.assertEqual(stored["golden"][1]["status"], "provisional")
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "cases.jsonl").write_text(json.dumps({**c, "goldenRevision": 1}) + "\n")
+            self.assertEqual(set_store.set_behind(d, "t", stored), [])
+
 
 if __name__ == "__main__":
     unittest.main()

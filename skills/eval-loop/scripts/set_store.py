@@ -220,7 +220,8 @@ def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]
         rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
         # A pulled set carries a reviewed key's effective status (`invalid`),
         # which is never stored: that row is compared by its goldenSha stamp.
-        g = golden_row(c, rec, target, "", "", st if st in GOLDEN_STATUSES else "needs_review")
+        # No status at all is golden_row's own default, as storage wrote it.
+        g = golden_row(c, rec, target, "", "", st if st in GOLDEN_STATUSES or not st else "needs_review")
         if g:
             file_rows["golden"][c["qid"]] = g
     stamps = {"case": {c["qid"]: c.get("caseSha") for c in cases + held},
