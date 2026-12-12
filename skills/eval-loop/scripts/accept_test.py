@@ -556,6 +556,22 @@ class Noise(unittest.TestCase):
         shutil.rmtree(self.aa)
         self.assertIsNone(accept.find_aa(self.cfg, self.base))
 
+    def test_a_copy_of_a_candidate_run_is_never_the_baseline_s_second_run(self):
+        """A candidate run copied to another folder is still that candidate:
+        what a run is (its run id and start), not where it sits, keeps it out
+        of the baseline. Found 2026-12-12: a copy of the candidate in a shared
+        workdir was pooled into the baseline."""
+        pins = dict(modelGitSha="m0", maxTurns=30)
+        v = {"fix": "match", "keep": "match", "held": "match", "flaky": "match", "wobble": "match"}
+        run(self.runs / "a", v, runId="q-a", started="2026-11-05", **pins)
+        run(self.runs / "b", v, runId="q-b", started="2026-11-04", **pins)
+        shutil.copytree(self.runs / "a", self.runs / "zcopy")
+        out = self.root / "result.json"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            accept.main(["--set", str(self.set), "--baseline", "base", "--run", "a", "--run", "b",
+                         "--no-record", "--result", str(out)])
+        self.assertEqual(pathlib.Path(json.loads(out.read_text())["aa"]).name, "base2")
+
     def test_the_same_served_content_at_another_commit_is_still_a_second_run(self):
         pv = {"id": "1.0.0", "contentHash": "h1"}
         a = {"modelGitSha": "c1", "packageVersion": pv, "maxTurns": 30}

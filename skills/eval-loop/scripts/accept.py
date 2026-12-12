@@ -107,12 +107,21 @@ def resolve(cfg: config.Config, name: str, kind: str = "run") -> pathlib.Path:
     return p
 
 
+def identity(run: pathlib.Path) -> tuple:
+    """What a run is, wherever its folder sits: the run id and start its
+    run.json recorded. A copy of a run is the same run. A run.json with
+    neither (an old or hand-made folder) is known by its resolved path."""
+    r = run_config(run)
+    rid = r.get("runId") or r.get("label")
+    return ("run", rid, r.get("started")) if rid else ("path", str(run.resolve()))
+
+
 def distinct(baseline: pathlib.Path, candidates: list[pathlib.Path]) -> None:
     """Refuse one run counted twice. "Twice" is two measurements, not two names."""
-    seen: dict[pathlib.Path, str] = {}
+    seen: dict[tuple, str] = {}
     for c in candidates:
-        r = c.resolve()
-        if r == baseline.resolve():
+        r = identity(c)
+        if r == identity(baseline):
             raise CannotCheck(f"{c.name} is the baseline, so it cannot also be a candidate. "
                               f"Fix: name the runs made after the edit")
         if r in seen:
@@ -169,14 +178,18 @@ def same_measurement(a: dict[str, Any], b: dict[str, Any]) -> bool:
             and (a.get("slice") or {}).get("qids") == (b.get("slice") or {}).get("qids"))
 
 
-def find_aa(cfg: config.Config, baseline: pathlib.Path) -> pathlib.Path | None:
+def find_aa(cfg: config.Config, baseline: pathlib.Path,
+            candidates: list[pathlib.Path] = ()) -> pathlib.Path | None:
     """A second run of the baseline: the newest other complete main-line run
-    with its exact pins. Two nights with no edit between them are one."""
+    with its exact pins. Two nights with no edit between them are one. Never
+    the baseline or a candidate, by what the run is (identity), so a copy of
+    either in another folder is passed over too."""
     base = run_config(baseline)
+    not_these = {identity(baseline), *(identity(c) for c in candidates)}
     fits = [r for r in run_index.set_runs(cfg)
             if r["kind"] in ("run", "slice") and r.get("status") == "complete"
             and not r.get("experiment")
-            and pathlib.Path(r["path"]).resolve() != baseline.resolve()
+            and identity(pathlib.Path(r["path"])) not in not_these
             and same_measurement(base, run_config(pathlib.Path(r["path"])))]
     best = max(fits, key=lambda r: (r.get("started") or "", r["run"]), default=None)
     return pathlib.Path(best["path"]) if best else None
@@ -342,8 +355,8 @@ def main(argv: list[str] | None = None) -> int:
         if len(bases) > 1:
             one_model(bases)
         aa = (None if a.aa == "none" else resolve(cfg, a.aa) if a.aa
-              else find_aa(cfg, bases[0]) if len(bases) == 1 else None)
-        if aa is not None and aa.resolve() in {c.resolve() for c in candidates}:
+              else find_aa(cfg, bases[0], candidates) if len(bases) == 1 else None)
+        if aa is not None and identity(aa) in {identity(c) for c in candidates}:
             raise CannotCheck(f"{aa.name} is a candidate, so it cannot also be the second "
                               f"run of the baseline")
         if aa is not None and not same_measurement(run_config(bases[0]), run_config(aa)):
