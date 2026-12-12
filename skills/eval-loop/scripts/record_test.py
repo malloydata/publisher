@@ -1523,11 +1523,11 @@ class RouteUnstableTest(unittest.TestCase):
     """Each question that changed result between two runs goes to one owner."""
 
     def test_each_case_goes_to_its_owner(self):
-        flips = [{"qid": "k", "split": "dev", "class": "key_wrong", "dimension": "grain"},
+        flips = [{"qid": "k", "split": "dev", "class": "golden_wrong", "dimension": "grain"},
                  {"qid": "j", "split": "dev", "class": "answerer_slip", "dimension": "other"},
                  {"qid": "m", "split": "dev", "class": "answerer_slip", "dimension": "population"},
                  {"qid": "s", "split": "dev", "class": "answerer_slip", "dimension": "rounding"},
-                 {"qid": "h", "split": "holdout", "class": "key_wrong", "dimension": "grain"},
+                 {"qid": "h", "split": "holdout", "class": "golden_wrong", "dimension": "grain"},
                  {"qid": "r", "split": "dev", "class": "run_failed", "dimension": ""},
                  {"qid": "o", "split": "dev", "class": "question_or_rubric", "dimension": "period"}]
         got = {line.split()[2].rstrip(":"): line for line in record.route_unstable(flips, {"j"})}

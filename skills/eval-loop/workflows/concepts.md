@@ -188,7 +188,7 @@ this column.
 | --- | --- | --- |
 | `model_ambiguous` | The model allows two readings and the answers took different ones | model |
 | `question_or_rubric` | The question is open, or the rubric too strict or vague | dataset |
-| `key_wrong` | The golden is wrong | dataset |
+| `golden_wrong` | The golden is wrong | dataset |
 | `run_failed` | Timeout, error, turn limit or contamination, read from the record | none: not a finding |
 | `answerer_slip` | The model says which reading is right (a quoted line) and one answer ignored it | agent-skill |
 

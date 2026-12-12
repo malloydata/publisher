@@ -269,7 +269,7 @@ REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "co
 # Why a flip happened: Diagnose's classes (boxes/diagnose_rules.py), which also say who owns each.
 FLIP_CLASSES = diagnose_rules.FLIP_CLASSES
 FLIP_LABEL = {"model_ambiguous": "the model allows two readings", "question_or_rubric": "the question or rubric is open",
-              "key_wrong": "the golden is wrong", "run_failed": "a run failed",
+              "golden_wrong": "the golden is wrong", "run_failed": "a run failed",
               "answerer_slip": "the answerer ignored what the model says"}
 TEST_LABEL = {"unscored": "too many answers had no verdict", "doubted_goldens": "the judge doubted too many goldens",
               "run_failed": "a flip came from a failed run", "unclassified_flips": "its flips were not classified",
@@ -4725,7 +4725,7 @@ def route_unstable(flips: list[dict], judge_mixed: set[str]) -> list[str]:
         if f.get("split") in ("holdout", "test"):
             out.append(f"# unstable {q}: held out, never diagnosed; R check named the working questions "
                        f"on its patterns")
-        elif cls == "key_wrong":
+        elif cls == "golden_wrong":
             out.append(f"# unstable {q}: the golden is wrong ({dim or 'no dimension'}), owner {owner}. Start the "
                        f"repair agent (reference/repair-agent.md)")
         elif q in judge_mixed:

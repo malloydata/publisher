@@ -241,7 +241,7 @@ do steps 1 to 3 below. Instead:
   on `focus`, which may not ask a question that reads the changed entity.
 - Read what `R check` and `R decide` print. A question `R decide` holds for
   repair may have a golden that encodes the old meaning: start the repair agent
-  for it (`concepts.md`, "When something is stuck"). A flip classed `key_wrong`
+  for it (`concepts.md`, "When something is stuck"). A flip classed `golden_wrong`
   is a lead for the same check; diagnose's owner still decides.
 
 **You were started by `improve.py`** (a plain local run). Your prompt names a

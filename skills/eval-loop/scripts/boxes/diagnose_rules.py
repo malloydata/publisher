@@ -268,8 +268,8 @@ def subject_of(issue: dict[str, Any]) -> str:
 # Why a question's verdict changed between two runs of one model, and who owns
 # each, from OWNERS. `run_failed` has no owner: a run that failed says nothing
 # about the model, the set or the skills, so it is not a finding.
-FLIP_CLASSES = ("model_ambiguous", "question_or_rubric", "key_wrong", "run_failed", "answerer_slip")
-FLIP_OWNER = {"model_ambiguous": "model", "question_or_rubric": "dataset", "key_wrong": "dataset",
+FLIP_CLASSES = ("model_ambiguous", "question_or_rubric", "golden_wrong", "run_failed", "answerer_slip")
+FLIP_OWNER = {"model_ambiguous": "model", "question_or_rubric": "dataset", "golden_wrong": "dataset",
               "run_failed": "", "answerer_slip": "agent-skill"}
 # What differed between the two answers.
 FLIP_DIMENSIONS = ("period", "population", "measure", "grain", "tie_order", "rounding", "unit", "other")
