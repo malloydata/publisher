@@ -106,6 +106,7 @@ def key_fields_in(item: dict[str, Any]) -> list[str]:
     """Every field of an item, or of one of its targets, that is not a
     workload field: a key that leaked in. Empty for a proper item."""
     out = [k for k in item if k not in values.ITEM_FIELDS and k != "searchTargets"]
+    out += [f"context.{k}" for k in (item.get("context") or {}) if k not in values.CONTEXT_FIELDS]
     for i, t in enumerate(item.get("searchTargets") or [], 1):
         out += [f"searchTargets[{i}].{k}" for k in t if k not in values.TARGET_FIELDS]
     return out

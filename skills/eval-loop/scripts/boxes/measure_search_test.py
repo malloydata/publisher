@@ -39,6 +39,16 @@ class NoKeys(unittest.TestCase):
                          "searchTargets[1].expectedEntities. Fix: build the items with pin.workload, which "
                          "keeps only workload fields.")
 
+    def test_a_follow_up_keeps_its_earlier_questions_and_nothing_else_of_its_context(self):
+        case = {"qid": "f", "question": "and last year?", "expectedEntities": [],
+                "context": {"priorQuestions": ["sales this year?"], "nextMessage": "that is wrong"}}
+        item = pin.item_of(case)
+        self.assertEqual(item, {"qid": "f", "question": "and last year?",
+                                "context": {"priorQuestions": ["sales this year?"]}})
+        self.assertEqual(measure_search.key_fields_in(item), [])
+        self.assertEqual(pin.item_of({"qid": "g", "context": {"nextMessage": "no"}}), {"qid": "g"})
+        self.assertEqual(measure_search.key_fields_in({**item, "context": case["context"]}), ["context.nextMessage"])
+
 
 if __name__ == "__main__":
     unittest.main()

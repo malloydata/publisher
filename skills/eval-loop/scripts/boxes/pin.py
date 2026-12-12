@@ -30,9 +30,16 @@ class PinRefused(SystemExit):
 
 
 def item_of(case: dict[str, Any]) -> dict[str, Any]:
-    """A case with every key field left out: only values.ITEM_FIELDS, and
-    each search target's values.TARGET_FIELDS."""
+    """A case with every key field left out: only values.ITEM_FIELDS, each
+    search target's values.TARGET_FIELDS, and of its `context` only
+    values.CONTEXT_FIELDS."""
     item = {k: case[k] for k in values.ITEM_FIELDS if k in case}
+    if "context" in item:
+        context = {k: v for k, v in (item["context"] or {}).items() if k in values.CONTEXT_FIELDS}
+        if context:
+            item["context"] = context
+        else:
+            del item["context"]
     if isinstance(case.get("searchTargets"), list):
         item["searchTargets"] = [{k: t[k] for k in values.TARGET_FIELDS if k in t}
                                  for t in case["searchTargets"] if isinstance(t, dict)]
