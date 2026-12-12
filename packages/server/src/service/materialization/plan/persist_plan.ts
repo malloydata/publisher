@@ -44,8 +44,6 @@ export function persistLineFindings(
    contents: Readonly<Record<string, unknown>>,
    inFile: (url: string) => boolean,
    modelPath: string,
-   /** Only the sources these sourceIDs name (a dot-directory file's reached ones). */
-   only?: ReadonlySet<string>,
 ): PackageAnnotationFinding[] {
    const findings: PackageAnnotationFinding[] = [];
    const seen = new Set<string>();
@@ -61,7 +59,6 @@ export function persistLineFindings(
       if (!at || !inFile(at.url) || at.name !== name || seen.has(sourceID)) {
          continue;
       }
-      if (only && !only.has(sourceID)) continue;
       seen.add(sourceID);
       const owner = tableOwnerOf(def, contents);
       const own = declaredNotes(

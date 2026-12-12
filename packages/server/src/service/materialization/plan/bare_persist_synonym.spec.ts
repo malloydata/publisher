@@ -479,24 +479,6 @@ export { r }
          ).toEqual([["q", "generated_build_failed"]]);
       });
    }
-
-   it("plans a #@ persist source declared under a dot directory, as #(materialize)", async () => {
-      const { c } = await packages.plan({
-         ".lib/b.malloy": `##! experimental { persistence }
-source: t is duckdb.sql("SELECT 1 AS a")
-#@ persist
-source: s is t -> { group_by: a }
-`,
-         "m.malloy": `##! experimental { persistence }
-import { s } from ".lib/b.malloy"
-source: r is s extend { dimension: c is a + 1 }
-`,
-      });
-      const plan = derivePackagePlan(c, null).plan;
-      expect(
-         Object.values(plan?.sources ?? {}).map((s) => [s.name, s.origin]),
-      ).toEqual([["s", "materialize"]]);
-   });
 });
 
 /**

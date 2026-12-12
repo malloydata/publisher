@@ -76,6 +76,13 @@ the source from its file, as any importer does. The source is refused (`generate
 "its file's `export { … }` list leaves it out") and answered live, and so is an extension built
 over it; 0.24.x planned a `#@ persist` one. Add the source to the list to store it.
 
+**A stored source under a dot-directory is not planned.** A file under a dot-directory
+(`.shared/base.malloy`) is in no model list, so a stored source declared there, under either
+spelling, is not planned: a model that reaches it warns `materialize-not-built` ("its file is
+under a dot-directory"), and it is answered live. Nothing is built over it: an extension, persisted
+view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live. 0.24.x
+planned a `#@ persist` one. Move the file out of the dot-directory to store the source.
+
 **What now loads or builds that did not:**
 
 - **A table-shaped source** (a filtered pass-through, a table with added fields, a source with a
@@ -89,8 +96,6 @@ over it; 0.24.x planned a `#@ persist` one. Add the source to the list to store 
   query-shaped `#@ persist` extension of another is its own build from the warehouse, as before; a
   table-shaped one (an extension of a stored `t extend { … }` source, with its own `#@ persist`) is
   read as `#(materialize)` and built over its parent's stored table, so a refresh reads that snapshot.
-- **A `#(materialize)` source in a file under a dot-directory** (`.shared/base.malloy`) that a model
-  imports now plans, as a `#@ persist` one always did.
 - **A `#(materialize)` query over a `#@ persist` source** reads that source's table (unless that
   source's `where:` holds a current-time upper bound its build leaves out: then the query is built
   from the warehouse).

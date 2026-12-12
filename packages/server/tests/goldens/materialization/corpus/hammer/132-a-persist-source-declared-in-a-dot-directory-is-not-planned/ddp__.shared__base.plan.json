@@ -1,0 +1,22 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "materialize-not-built",
+        "message": "#(materialize) on source \"by_region\" is not built, so the source is served live: its file is under a dot-directory, which is in no model list, so it is not planned; move its file out of the dot-directory to store it.",
+        "model": ".shared/base.malloy",
+        "outcome": "unservable",
+        "route": "materialize",
+        "subject": "by_region"
+      }
+    ],
+    "builds": [],
+    "kinds": {},
+    "materializePlans": {},
+    "rollupPlans": {},
+    "sourceGateOutcomes": {},
+    "sourceModelPaths": {}
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": null
+}

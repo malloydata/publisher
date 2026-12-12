@@ -140,9 +140,11 @@ import {
 } from "../text/read_text";
 import {
    crossFileReach,
+   DOT_DIRECTORY_UNPLANNED,
    otherFileBases,
    reportCompanionFailure,
    tryCompileMaterializeCompanion,
+   underDotDirectory,
    type CrossFileCompanions,
 } from "./materialize_compile";
 import {
@@ -738,12 +740,8 @@ async function collectGeneratedMaterialize(
       keyCheckCompilers?: Map<string, KeyCheckCompiler>;
       crossFileCompanions?: CrossFileCompanions;
       boundTableContract?: BoundTableContract;
-      /** Only these of the file's sources (a dot-directory file's reached ones). */
-      only?: ReadonlySet<string>;
    },
 ): Promise<MaterializedBases | undefined> {
-   // A dot-directory file is in no model list, so no model's own scan
-   // reports its typed `query_metadata` error: its companion's finding is kept.
    const authorDef: ModelDef = modelDefOf(args.malloyModel);
    const { generated, refused, omitted, failure } =
       await tryCompileMaterializeCompanion({
@@ -761,9 +759,10 @@ async function collectGeneratedMaterialize(
    // near-miss scan's finding, at its line with its rewrite
    // (old_key_forms.ts): the plan's own refusal of it would say the same
    // thing again, with neither.
-   const typedMetadata = args.only
-      ? new Set<string>()
-      : sourceIDsNoting(authorDef, typedQueryMetadataFindings(authorDef));
+   const typedMetadata = sourceIDsNoting(
+      authorDef,
+      typedQueryMetadataFindings(authorDef),
+   );
    addCompanionOutcome(
       parts,
       refused
@@ -1796,8 +1795,6 @@ function recordServedThroughFreshness(
    href: string,
    authorDef: unknown,
    contents: Readonly<Record<string, unknown>>,
-   /** Only these sourceIDs (a dot-directory file's reached readers). */
-   only?: ReadonlySet<string>,
 ): void {
    for (const [name, object] of Object.entries(contents)) {
       const def = object as
@@ -1808,7 +1805,6 @@ function recordServedThroughFreshness(
       if (typeof sourceID !== "string" || def.type === "query") continue;
       const at = parseSourceID(sourceID);
       if (!at || at.name !== name || !sameFile(at.url, href)) continue;
-      if (only && !only.has(sourceID)) continue;
       let owner: string | undefined;
       try {
          if (tableOwnerOf(def as never, contents) !== "none") continue;
@@ -2023,33 +2019,18 @@ function foldSharedAddressFreshness(
 }
 
 /**
- * The files under a dot-directory of the package that declare a stored
- * source this model reaches (`#(materialize)` or its `#@ persist` synonym),
- * each with the reached sources not yet planned: `listPackageTree` lists no
- * such file, so no model's own compile plans them, and only what a model
- * reaches is planned.
+ * A `materialize-not-built` warning for each stored source (`#(materialize)`
+ * or its `#@ persist` synonym) the model reaches in a file under a
+ * dot-directory: no model list holds that file, so nothing plans it, and it
+ * is answered live. An extension or downstream over it is refused, never
+ * built over a table no one builds.
  */
-function dotDirectoryFiles(
-   args: Pick<CollectArgs, "malloyModel" | "packagePath">,
+function dotDirectoryFindings(
    parts: BuildPlanParts,
-): {
-   href: string;
-   modelPath: string;
-   sourceIDs: Set<string>;
-   /** Every source of the file the model reaches, stored or served through one. */
-   readers: Set<string>;
-}[] {
+   args: Pick<CollectArgs, "malloyModel" | "packagePath">,
+): void {
    const authorDef = modelDefOf(args.malloyModel);
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
-   const files = new Map<
-      string,
-      {
-         modelPath: string;
-         sourceIDs: Set<string>;
-         readers: Set<string>;
-         servedThrough: boolean;
-      }
-   >();
    for (const node of SourceMap.of(authorDef).nodes()) {
       const at = parseSourceID(node.sourceID);
       if (!at || !at.url.startsWith("file:")) continue;
@@ -2059,73 +2040,17 @@ function dotDirectoryFiles(
       } catch {
          continue;
       }
-      // `..shared/` is a dot-directory inside the package; `../` is outside.
-      if (stepsOutside(relative)) continue;
-      const segments = relative.split(path.sep);
-      if (!segments.slice(0, -1).some((s) => s.startsWith("."))) continue;
-      const file = files.get(at.url) ?? {
-         modelPath: segments.join("/"),
-         sourceIDs: new Set<string>(),
-         readers: new Set<string>(),
-         servedThrough: false,
-      };
-      files.set(at.url, file);
-      file.readers.add(node.sourceID);
+      if (stepsOutside(relative) || !underDotDirectory(relative)) continue;
       const def = node.def as Parameters<typeof tableOwnerOf>[0];
-      const owner = tableOwnerOf(def, contents);
-      // A reached source that owns no table may be served through one, and
-      // votes its freshness into it whether or not this model plans it.
-      if (owner === "none") file.servedThrough = true;
-      if (parts.tables[node.sourceID] !== undefined) continue;
-      // A source that writes both `#(materialize)` and `#@ persist` is
-      // selected too, so its companion refuses it (`materialize-invalid`)
-      // as a model's own file does; it is never a build target.
-      if (owner !== "materialize" && owner !== "both") continue;
-      file.sourceIDs.add(node.sourceID);
-   }
-   return [...files]
-      .filter(([, file]) => file.sourceIDs.size > 0 || file.servedThrough)
-      .map(([href, file]) => ({
-         href,
-         modelPath: file.modelPath,
-         sourceIDs: file.sourceIDs,
-         readers: file.readers,
-      }));
-}
-
-/**
- * The `#@` line findings (a deprecated key, a line that does not parse) of
- * the sources a model reaches in a dot-directory file, and of the sources
- * their chains refine there, as a model's own file reports them
- * ({@link collectPersistLines}); the file's other declarations are left
- * out.
- */
-function dotDirectoryPersistLines(
-   parts: BuildPlanParts,
-   model: MalloyModel,
-   file: {
-      href: string;
-      modelPath: string;
-      sourceIDs: ReadonlySet<string>;
-      readers: ReadonlySet<string>;
-   },
-): void {
-   const def = modelDefOf(model);
-   const map = SourceMap.of(def);
-   // By identity, never by name: a source the chain reaches through an
-   // import under another name is not one the file declares. Every reached
-   // source of the file, the ones served through a table too.
-   const reached = new Set<string>();
-   for (const id of [...file.sourceIDs, ...file.readers]) {
-      for (const up of map.refinementChain(id)) reached.add(up);
-   }
-   for (const finding of persistLineFindings(
-      (def.contents ?? {}) as Record<string, unknown>,
-      (url) => sameFile(url, file.href),
-      file.modelPath,
-      reached,
-   )) {
-      addAnnotationFinding(parts, finding);
+      if (tableOwnerOf(def, contents) === "none") continue;
+      addAnnotationFinding(parts, {
+         route: "materialize",
+         outcome: "unservable",
+         code: MATERIALIZE_NOT_BUILT_CODE,
+         message: `#(materialize) on source "${at.name}" is not built, so the source is served live: ${DOT_DIRECTORY_UNPLANNED}; move its file out of the dot-directory to store it.`,
+         subject: at.name,
+         model: relative.split(path.sep).join("/"),
+      });
    }
 }
 
@@ -2300,52 +2225,7 @@ async function collectGeneratedTables(
          });
          return;
       }
-      // A file under a dot-directory is in no model list (`listPackageTree`):
-      // the sources it declares that this model reaches are planned in that
-      // file's own compile, as a model's are.
-      for (const file of dotDirectoryFiles(args, parts)) {
-         const dotMat = await leg(
-            "materialize",
-            file.href,
-            async () => {
-               const compiled = await GeneratedFiles.over(getRuntime).compile(
-                  new URL(file.href),
-               );
-               if (file.sourceIDs.size > 0) {
-                  await collectGeneratedMaterialize(parts, {
-                     modelPath: file.modelPath,
-                     packagePath,
-                     getRuntime,
-                     malloyModel: compiled.model,
-                     materializer: compiled.materializer,
-                     runtime: compiled.runtime,
-                     keyCheckCompilers,
-                     crossFileCompanions,
-                     only: file.sourceIDs,
-                     ...(args.boundTableContract
-                        ? { boundTableContract: args.boundTableContract }
-                        : {}),
-                  });
-               }
-               dotDirectoryPersistLines(parts, compiled.model, file);
-               // The file's reached sources served through a stored source's
-               // table vote their freshness into it, as a model's own do.
-               const def = modelDefOf(compiled.model);
-               recordServedThroughFreshness(
-                  parts,
-                  { modelPath: file.modelPath, malloyModel: compiled.model },
-                  file.href,
-                  def,
-                  (def.contents ?? {}) as Record<string, unknown>,
-                  file.readers,
-               );
-            },
-            // A failure omits the sources this model reaches there, as a
-            // failed companion of its own file names its sources.
-            () => [...file.sourceIDs],
-         );
-         recordLegOutcome(parts, dotMat, file.modelPath);
-      }
+      dotDirectoryFindings(parts, args);
       materialized = await withOtherFileBases(mat.value, args);
       // `#@ persist` on a view, under the same switch.
       const views = await leg("persisted_view", viewFile, () =>

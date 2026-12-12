@@ -194,11 +194,6 @@ export async function tryCompileMaterializeCompanion(args: {
    sourceRegistry?: unknown;
    /** The author model's imports, which the cross-file walk reads too. */
    imports?: unknown;
-   /**
-    * Only these sourceIDs, of the sources the file declares: a file under a
-    * dot-directory is planned for the sources a model reaches, never whole.
-    */
-   only?: ReadonlySet<string>;
 }): Promise<{
    generated?: GeneratedMaterialize;
    refused: MaterializeRefusal[];
@@ -213,11 +208,7 @@ export async function tryCompileMaterializeCompanion(args: {
    // planned; until then a failure cannot name them.
    let plannedIDs: string[] | undefined;
    try {
-      const planned = selected(
-         await planWithProbes(args, modelFile),
-         args.only,
-         args.contents,
-      );
+      const planned = await planWithProbes(args, modelFile);
       refused.push(...planned.refused);
       const exported = await exportedOnly(planned.plans, modelFile, args);
       refused.push(...exported.refused);
@@ -285,11 +276,9 @@ export async function tryCompileMaterializeCompanion(args: {
          foreign,
       );
       // Shared with every later model that imports this one: its companion
-      // is not compiled again as a cross-file parent's. Not one kept to the
-      // sources a model reaches (`only`): it is not the whole file's.
+      // is not compiled again as a cross-file parent's.
       if (
          round.generated &&
-         !args.only &&
          args.crossFileCompanions &&
          !args.crossFileCompanions.has(modelFile)
       ) {
@@ -393,36 +382,19 @@ async function exportedOnly(
    return { plans: kept, refused };
 }
 
+/** Why a stored source under a dot-directory is not planned. */
+export const DOT_DIRECTORY_UNPLANNED =
+   "its file is under a dot-directory, which is in no model list, so it is not planned";
+
 /**
- * `planned` kept to the sourceIDs `only` names and every source their
- * chains refine in this file (read in the file's own compile, `contents`:
- * the importing model's map may hold no node for a parent it reaches
- * through an unplanned extension), with every parent a kept plan builds
- * over, transitively; all of it without `only`.
+ * Whether the package-relative path `relative` is under a dot-directory
+ * (`.shared/`, `..shared/`): `listPackageTree` lists no such file.
  */
-function selected(
-   planned: ReturnType<typeof planModelMaterialize>,
-   only: ReadonlySet<string> | undefined,
-   contents: Record<string, unknown>,
-): ReturnType<typeof planModelMaterialize> {
-   if (!only) return planned;
-   const map = SourceMap.of({ contents });
-   const byID = new Map(planned.plans.map((p) => [p.sourceID, p]));
-   const kept = new Set<string>();
-   const keep = (id: string) => {
-      if (kept.has(id)) return;
-      kept.add(id);
-      for (const up of map.refinementChain(id)) keep(up);
-      const over = byID.get(id)?.buildsOver;
-      if (over && !over.crossFile) keep(over.sourceID);
-   };
-   for (const id of only) keep(id);
-   return {
-      plans: planned.plans.filter((p) => kept.has(p.sourceID)),
-      refused: planned.refused.filter(
-         (r) => r.sourceID === undefined || kept.has(r.sourceID),
-      ),
-   };
+export function underDotDirectory(relative: string): boolean {
+   return relative
+      .split(path.sep)
+      .slice(0, -1)
+      .some((segment) => segment.startsWith("."));
 }
 
 /** One compile of the companion: the plans it holds, their build copies, and the model. */
@@ -448,17 +420,10 @@ async function planWithProbes(
 ): Promise<ReturnType<typeof planModelMaterialize>> {
    // Not a local file (a host, another scheme): planned.
    const declaredHere = declaredInModel(modelFile, true);
-   // Kept to `only` (a dot-directory file's reached sources and the parents
-   // they build over) before probing: the file's other sources are never
-   // planned, so they are never probed either.
    const probed = args.probe
       ? await probeMaterializeDimensions(
            args.probe,
-           selected(
-              planModelMaterialize(args.contents, declaredHere, args.givens),
-              args.only,
-              args.contents,
-           ).plans,
+           planModelMaterialize(args.contents, declaredHere, args.givens).plans,
            args.contents,
         )
       : undefined;
@@ -1962,6 +1927,10 @@ async function compileCrossFileCompanion(
    // `..shared/` is a dot-directory inside the package; `../` is outside.
    if (relative === "" || stepsOutside(relative)) {
       return { unplanned: "the file is outside the package" };
+   }
+   // In no model list, so nothing builds its tables: none is a parent.
+   if (underDotDirectory(relative)) {
+      return { unplanned: DOT_DIRECTORY_UNPLANNED };
    }
    const url = pathToFileURL(file);
    const { model, materializer } = await files.compile(url);
