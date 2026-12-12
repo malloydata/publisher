@@ -461,6 +461,13 @@ export class Model {
       this.inputRefusals = reader;
    }
 
+   /** What a query the warehouse rejects calls, to check the version's inputs again. */
+   private inputRecheck: (() => void) | undefined;
+
+   public setInputRecheck(recheck: () => void): void {
+      this.inputRecheck = recheck;
+   }
+
    /** Set what {@link recordScopeFactsOver} records through. */
    public setScopeFactsRecorder(
       recorder: NonNullable<Model["scopeFactsRecorder"]>,
@@ -3886,6 +3893,7 @@ export class Model {
          extractQueryTargets: () =>
             extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
          inputVerdicts: () => this.inputRefusals?.(),
+         onWarehouseRejection: () => this.inputRecheck?.(),
          packageName: this.packageName,
          modelPath: this.modelPath,
          governor: this.governor,

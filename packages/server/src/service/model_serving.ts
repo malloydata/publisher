@@ -364,6 +364,11 @@ export interface ModelServingHost {
     */
    inputVerdicts?(): ReadonlyMap<string, InputVerdict> | undefined;
    /**
+    * A query the warehouse rejected because what it read does not exist:
+    * the version's inputs are checked again, in the background.
+    */
+   onWarehouseRejection?(): void;
+   /**
     * The package's extract targets, as a query's checks read them
     * (extracts/extract_query_checks.ts); empty, or absent, with none.
     */
@@ -641,6 +646,12 @@ export class ModelServing {
       } catch (error) {
          const reason = extractRefusalReasonOf(error);
          if (reason) recordExtractRefusal(reason);
+         // A column or table the version reads is gone at the warehouse:
+         // check its inputs again, so the source is refused rather than
+         // failing query by query (docs/inputs.md, §4, "At query time").
+         if (this.host.inputVerdicts?.() && isMissingRelationError(error)) {
+            this.host.onWarehouseRejection?.();
+         }
          throw error;
       }
    }
@@ -2275,4 +2286,16 @@ async function roundStoredAnswerAsLive(
       return;
    }
    roundFloat4AsLive(result as unknown as Float4ResultRows, shape);
+}
+
+/**
+ * Whether `error` is the warehouse saying something a query read does not
+ * exist (a dropped column or table). Read only to start a re-check, never
+ * to refuse: the check decides.
+ */
+function isMissingRelationError(error: unknown): boolean {
+   const message = error instanceof Error ? error.message : String(error);
+   return /\b(does not exist|doesn't exist|not found|no such (table|column)|unrecognized name|invalid identifier|unknown column|binder error)\b/i.test(
+      message,
+   );
 }

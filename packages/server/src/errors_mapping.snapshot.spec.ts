@@ -59,6 +59,7 @@ import {
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
    SourceRefusedError,
+   InputsRefusedError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
@@ -680,6 +681,23 @@ const CASES: Array<[string, () => unknown]> = [
             "extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly",
             { findingCode: "extract-type-unmapped" },
          ),
+   ],
+   [
+      "InputsRefusedError",
+      () =>
+         new InputsRefusedError([
+            {
+               id: "3f8966d3fcfcbad3",
+               scope: "source",
+               cause: "origin",
+               code: "load-table-missing",
+               severity: "error",
+               message: "The input of source a source does not exist.",
+               why: "The table the version's contract is bound to was not found.",
+               phase: "load",
+               detectedAt: "2026-12-12T00:00:00.000Z",
+            },
+         ]),
    ],
    [
       "SourceRefusedError",

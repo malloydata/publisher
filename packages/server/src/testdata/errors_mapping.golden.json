@@ -3957,6 +3957,69 @@
       ]
     }
   },
+  "InputsRefusedError": {
+    "class": "InputsRefusedError",
+    "http": {
+      "status": 424,
+      "json": {
+        "code": 424,
+        "message": "The version's inputs fail their binding check (1 error): The input of source a source does not exist. Fix the tables it reads, or publish without strict.",
+        "reason": "INPUTS_REFUSED",
+        "inputFindings": [
+          {
+            "id": "3f8966d3fcfcbad3",
+            "scope": "source",
+            "cause": "origin",
+            "code": "load-table-missing",
+            "severity": "error",
+            "message": "The input of source a source does not exist.",
+            "why": "The table the version's contract is bound to was not found.",
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The version's inputs fail their binding check (1 error): The input of source a source does not exist. Fix the tables it reads, or publish without strict.",
+      "suggestions": [
+        "The package text compiles; the tables it reads do not match what it needs. The findings say which.",
+        "Fix those tables, or publish without strict to accept the version with those sources refused."
+      ],
+      "reason": "INPUTS_REFUSED",
+      "details": {
+        "inputFindings": [
+          {
+            "id": "3f8966d3fcfcbad3",
+            "scope": "source",
+            "cause": "origin",
+            "code": "load-table-missing",
+            "severity": "error",
+            "message": "The input of source a source does not exist.",
+            "why": "The table the version's contract is bound to was not found.",
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The version's inputs fail their binding check (1 error): The input of source a source does not exist. Fix the tables it reads, or publish without strict.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "SourceRefusedError": {
     "class": "SourceRefusedError",
     "http": {

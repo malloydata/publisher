@@ -594,8 +594,11 @@ export interface InputRowWire {
    /** The relation it resolved to: a table path; absent for an `.sql()` source. */
    relation?: string;
    provider: "runtime-default";
-   reason: "runtime-default";
+   /** Why the handle is bound as it is (docs/inputs.md, §3). */
+   reason: "runtime-default" | "refused" | "healed";
    contractOrigin: "declared" | "inferred";
+   /** Bound, or bound to the refusal provider; absent where nothing is enforced. */
+   verdict?: "bound" | "refused";
 }
 
 /** The `inputs` rows of a version with `contract`. */

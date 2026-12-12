@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { InputVerdict } from "./inputs/refusal";
+import { recordInputCheckDuration } from "./inputs/inputs_metrics";
 import { settings } from "../settings";
 import {
    contractsMalloyText,
@@ -3701,6 +3703,102 @@ export class Environment {
    private boundEnvironmentId: string | null = null;
    /** Where this server keeps its versions' input contracts; none without a store. */
    private contractStore: VersionContractStore | undefined;
+   /** The verdicts a re-check's load keeps, by `<package>@<version>`, while it runs. */
+   private readonly recheckPrevious = new Map<
+      string,
+      ReadonlyMap<string, InputVerdict> | undefined
+   >();
+   /** When each version was last re-checked because a query failed at the warehouse. */
+   private readonly queryRecheckAt = new Map<string, number>();
+
+   /**
+    * Check a published version's inputs again (docs/inputs.md, §4, "On a
+    * re-check"): its copy is loaded again against its contract, which reads
+    * every input fresh, and takes the place of the one served. A handle whose
+    * check does not finish keeps its verdict; one that passes after a
+    * refusal is healed. Under the package's lock and then the version's, as a
+    * reload is. Returns the copy now served.
+    */
+   public async recheckVersion(
+      packageName: string,
+      versionId: string,
+      trigger: "route" | "query" | "handles",
+   ): Promise<Package> {
+      const versions = this.versionService;
+      if (!versions) {
+         throw new BadRequestError(
+            `Package ${packageName} has no published versions to check.`,
+         );
+      }
+      const started = performance.now();
+      const key = `${packageName}@${versionId}`;
+      const loaded = await this.withPackageLock(packageName, () =>
+         versions.withVersionLock(packageName, versionId, async () => {
+            const resident = versions.cache.peek(packageName, versionId);
+            if (resident) {
+               this.recheckPrevious.set(key, resident.getInputVerdicts());
+               versions.cache.evict(packageName, versionId);
+            }
+            try {
+               const now = await versions.getLoaded(packageName, versionId);
+               if (!now) {
+                  throw new BadRequestError(
+                     `Version ${versionId} of package ${packageName} is not published here.`,
+                  );
+               }
+               return now.loaded;
+            } finally {
+               this.recheckPrevious.delete(key);
+            }
+         }),
+      );
+      recordInputCheckDuration("recheck", (performance.now() - started) / 1000);
+      logger.info("Re-checked a published version's inputs", {
+         packageName,
+         versionId,
+         trigger,
+         refusedInputs: loaded.refusedInputCount(),
+      });
+      return loaded;
+   }
+
+   /**
+    * The re-check a query runs when the warehouse rejects what it read (a
+    * column or table that does not exist): at most once a minute per
+    * version, in the background. Its findings carry the query's phase.
+    */
+   public recheckAfterQueryRejection(
+      packageName: string,
+      versionId: string,
+   ): void {
+      const key = `${packageName}@${versionId}`;
+      const last = this.queryRecheckAt.get(key);
+      const now = Date.now();
+      if (last !== undefined && now - last < QUERY_RECHECK_INTERVAL_MS) return;
+      this.queryRecheckAt.set(key, now);
+      void this.recheckVersion(packageName, versionId, "query").catch((error) =>
+         logger.warn("A query's re-check of a version's inputs failed", {
+            packageName,
+            versionId,
+            code: errorCodeOf(error),
+         }),
+      );
+   }
+
+   /**
+    * Check the named handles of a version again (docs/inputs.md, §6, "New
+    * data arrived"): the internal entry point a producer's event calls. A
+    * version re-checks every input it reads; `handles` is what changed.
+    */
+   public async recheckHandles(
+      packageName: string,
+      versionId: string,
+      handles: readonly { connectionName: string; handle: string }[],
+   ): Promise<void> {
+      if (handles.length === 0) return;
+      await this.recheckVersion(packageName, versionId, "handles");
+   }
+
    /** `/status` `degraded` for this environment's loaded versions (docs/inputs.md, §6). */
    public degradedForStatus(): {
       package: string;
@@ -4305,13 +4403,22 @@ export class Environment {
                   ...inputs.load,
                   // A check that does not finish keeps the verdicts of the
                   // copy this load replaces.
-                  previousVerdicts: this.versionService?.cache
-                     .peek(packageName, version.versionId)
-                     ?.getInputVerdicts(),
+                  previousVerdicts:
+                     this.versionService?.cache
+                        .peek(packageName, version.versionId)
+                        ?.getInputVerdicts() ??
+                     this.recheckPrevious.get(
+                        `${packageName}@${version.versionId}`,
+                     ),
                },
             },
          );
          loaded.setLoadedContractLocation(inputs.location);
+         // A query the warehouse rejects (a column or table gone) checks the
+         // version's inputs again (docs/inputs.md, §4, "At query time").
+         loaded.setInputRecheck(() =>
+            this.recheckAfterQueryRejection(packageName, version.versionId),
+         );
          // Only a location this request named: one read from the store is
          // already recorded, and writing it back could undo a newer one.
          await this.keepVersionContract(
@@ -8212,6 +8319,9 @@ function callerVisibleFindings(
       })),
    };
 }
+
+/** The least time between two re-checks of one version a query's rejection starts. */
+const QUERY_RECHECK_INTERVAL_MS = 60_000;
 
 /** Whether `stored` (a stored contract's JSON) reads as a contract. */
 function decodesAsContract(stored: string): boolean {

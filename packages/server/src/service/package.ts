@@ -1,10 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { inputKey } from "./governance/ir/column_reads";
 import { settings } from "../settings";
 import {
    contractUnreadable,
    finishFinding,
+   nothingServable,
    inputCheckMode,
    type LoadFinding,
 } from "./inputs/binding_check";
@@ -752,6 +754,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private inputFindings: LoadFinding[] = [];
    /** The `contractLocation` this load read its contract from, if any. */
    private loadedContractLocation: string | undefined;
+   /** What a query the warehouse rejects calls, to check this version's inputs again. */
+   private inputRecheck: (() => void) | undefined;
    /**
     * Each input's binding (docs/inputs.md, §3): bound, or refused by its
     * binding check, by {@link inputKey}. Undefined when nothing is refused
@@ -1420,6 +1424,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private applyInputRefusalsToModels(): void {
       for (const model of this.models.values()) {
          model.setInputRefusals(() => this.inputVerdicts);
+         model.setInputRecheck(() => this.inputRecheck?.());
       }
    }
 
@@ -2445,18 +2450,33 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const checked = !this.capturedContract;
       return {
          inferredContracts: inferredContractsOf(contract),
-         inputs: inputRowsOf(contract).map((row) =>
-            checked
+         inputs: inputRowsOf(contract).map((row) => {
+            const verdict = this.inputVerdicts?.get(
+               inputKey(row.connectionName, row.handle),
+            );
+            const bound: InputRowWire = verdict
                ? {
                     ...row,
+                    // Only the runtime binds a handle in this release.
+                    reason:
+                       verdict.reason === "refused" ||
+                       verdict.reason === "healed"
+                          ? verdict.reason
+                          : "runtime-default",
+                    verdict: verdict.verdict,
+                 }
+               : row;
+            return checked
+               ? {
+                    ...bound,
                     findings: this.inputFindings.filter(
                        (f) =>
                           f.detail?.virtualName === row.handle &&
                           f.detail?.connection === row.connectionName,
                     ),
                  }
-               : row,
-         ),
+               : bound;
+         }),
          // The load that captured it returns it in both forms, for a host
          // to keep (docs/inputs.md, §2).
          ...(this.capturedContract
@@ -2499,6 +2519,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const refused = [...this.inputVerdicts.values()].filter(
          (v) => v.verdict === "refused",
       );
+      // Every source refused: the version stays loaded, serving nothing
+      // (load-nothing-servable, Appendix A).
+      this.inputFindings = this.inputFindings.filter(
+         (f) => f.code !== "load-nothing-servable",
+      );
+      if (refused.length > 0 && this.servesNothing()) {
+         this.inputFindings.push(
+            finishFinding(
+               nothingServable(),
+               {
+                  environment: this.environmentName,
+                  package: this.packageName,
+                  versionId: this.getVersionId(),
+               },
+               at,
+            ),
+         );
+      }
       if (refused.length > 0) {
          logger.warn(
             "A published version refuses the sources of inputs that fail their check",
@@ -2514,6 +2552,26 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             },
          );
       }
+   }
+
+   /** Whether every source and named query of this copy's models is refused. */
+   private servesNothing(): boolean {
+      let total = 0;
+      for (const model of this.models.values()) {
+         const contents = model.getModelDef()?.contents as
+            | Record<string, { type?: unknown }>
+            | undefined;
+         for (const entry of Object.values(contents ?? {})) {
+            if (
+               entry &&
+               typeof entry === "object" &&
+               entry.type !== "function"
+            ) {
+               total++;
+            }
+         }
+      }
+      return total > 0 && this.refusedSources().length >= total;
    }
 
    /** Each input's verdict (docs/inputs.md, §3), by handle key; undefined when nothing is refused here. */
@@ -2616,6 +2674,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          });
       }
       return { refused, hiddenRefused, refusedInputs };
+   }
+
+   /** What a query the warehouse rejects calls, to check this version's inputs again. */
+   public setInputRecheck(recheck: () => void): void {
+      this.inputRecheck = recheck;
+      this.applyInputRefusalsToModels();
    }
 
    /** The `contractLocation` this copy compiled against, if it read one. */

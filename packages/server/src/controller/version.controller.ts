@@ -178,6 +178,59 @@ export class VersionController {
       );
    }
 
+   /**
+    * A published version's inputs (docs/inputs.md, §7): one row per
+    * `{connection, handle}` it reads, with what it resolved to, why, its
+    * contract's origin, its verdict and the binding check's findings.
+    */
+   async getInputs(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+   ): Promise<{ inputs: NonNullable<ApiPackage["inputs"]> }> {
+      const { versions } = await this.service(environmentName);
+      const row = await versions.getVersion(packageName, version);
+      const loaded = await versions.getLoaded(packageName, row.versionId);
+      if (!loaded) {
+         throw new PackageNotFoundError(
+            `Version ${row.versionId} of package ${packageName} is not published here.`,
+         );
+      }
+      return { inputs: loaded.loaded.inputsAnswer().inputs ?? [] };
+   }
+
+   /**
+    * Check a published version's inputs again (docs/inputs.md, §4, "On a
+    * re-check"), with `mode: refused` (every input it reads, its refused
+    * ones healing when they pass). Answers its inputs as they now stand.
+    */
+   async checkInputs(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+      body: unknown,
+   ): Promise<{ inputs: NonNullable<ApiPackage["inputs"]> }> {
+      const mode = (body as { mode?: unknown } | null | undefined)?.mode;
+      if (mode !== "refused" && mode !== "gates") {
+         throw new BadRequestError(
+            "`mode` must be `refused` (check the version's inputs again) or `gates` (read the collations its gates compare).",
+         );
+      }
+      if (mode === "gates") {
+         throw new BadRequestError(
+            "`mode: gates` is not available in this release: gate collations are read on each load.",
+         );
+      }
+      const { versions, environment } = await this.service(environmentName);
+      const row = await versions.getVersion(packageName, version);
+      const loaded = await environment.recheckVersion(
+         packageName,
+         row.versionId,
+         "route",
+      );
+      return { inputs: loaded.inputsAnswer().inputs ?? [] };
+   }
+
    private async service(environmentName: string): Promise<{
       versions: VersionService<Package>;
       environment: Awaited<ReturnType<PackageLookup["getEnvironment"]>>;

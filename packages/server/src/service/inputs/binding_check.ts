@@ -442,6 +442,22 @@ export function contractUnreadable(why: string): FindingDraft {
 }
 
 /**
+ * `load-nothing-servable` (Appendix A): every source of the version is
+ * refused. The version stays loaded, serving nothing, and serves again as
+ * its inputs heal.
+ */
+export function nothingServable(): FindingDraft {
+   return {
+      scope: "package",
+      cause: "origin",
+      code: "load-nothing-servable",
+      severity: "error",
+      message: "Every source of the version is refused.",
+      why: "Each source reads an input that fails its binding check, or depends on one that does. The version stays loaded and serves again, with no reload, as its inputs pass their check.",
+   } as FindingDraft;
+}
+
+/**
  * `load-check-incomplete` for an input the check could not fully read by the
  * load's deadline (inputs.md, decided 2026-12-12): a warning naming what was
  * not read. It refuses nothing and heals nothing: the handle keeps the

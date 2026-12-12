@@ -1981,6 +1981,17 @@ paths:
             nothing. See "Dry run" above.
           schema:
             type: boolean
+        - name: strict
+          in: query
+          required: false
+          description: >-
+            Publish strictly (docs/inputs.md, §4): a version whose inputs
+            fail their binding check (a version published with a host's
+            `contractLocation`) is refused 424 `INPUTS_REFUSED` with every
+            finding; a warning never refuses. The `strictPublish` setting
+            (on by default) when absent.
+          schema:
+            type: boolean
       requestBody:
         required: true
         content:
@@ -2460,6 +2471,91 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
+  /environments/{environmentName}/packages/{packageName}/versions/{versionId}/inputs:
+    get:
+      tags:
+        - versions
+      operationId: get-package-version-inputs
+      summary: A published version's inputs
+      description: |
+        One row per `{connection, handle}` the version reads (docs/inputs.md, §7): the relation
+        it resolved to, why, its contract's origin, its verdict (`bound`, or `refused` when its
+        binding check fails, which refuses the sources that read it with 409 `SOURCE_REFUSED`),
+        and the binding check's findings. Empty for a version with no contract yet. Loads the
+        version when it is not loaded.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionPath"
+      responses:
+        "200":
+          description: The version's inputs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [inputs]
+                properties:
+                  inputs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PackageInput"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+  /environments/{environmentName}/packages/{packageName}/versions/{versionId}/checks:
+    post:
+      tags:
+        - versions
+      operationId: check-package-version-inputs
+      summary: Check a published version's inputs again
+      description: |
+        Runs the binding check (docs/inputs.md, §4) on every input the version reads, reading
+        each fresh: a refused input whose check passes is bound again (`healed`) and its sources
+        answer with no reload; an input whose check now fails is refused. An input the check
+        cannot fully read by its deadline keeps its verdict. Publisher has no timer of its own:
+        a host's sweep, or a cron job standalone, calls this. Answers the version's inputs as
+        they now stand. `mode: gates` (read the collations gates compare) is refused with 400 in
+        this release. Unauthenticated like every route: keep it behind the gateway.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode:
+                  type: string
+                  enum: [refused, gates]
+      responses:
+        "200":
+          description: The version's inputs after the check.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [inputs]
+                properties:
+                  inputs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PackageInput"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}/manifest:
     put:
       tags:
@@ -6510,8 +6606,20 @@ components:
             resolves by the runtime default.
         reason:
           type: string
-          enum: [runtime-default]
-          description: Why the handle is bound as it is. An open set.
+          enum: [runtime-default, refused, healed]
+          description: >-
+            Why the handle is bound as it is (docs/inputs.md, §3): the runtime
+            default; `refused`, bound to the refusal provider because its
+            binding check fails; `healed`, bound again after a refusal. An
+            open set.
+        verdict:
+          type: string
+          enum: [bound, refused]
+          description: >-
+            Whether the handle is bound (its sources serve) or bound to the
+            refusal provider (its sources, and what depends on them, answer
+            409 SOURCE_REFUSED). Absent where nothing is enforced: a load that
+            captured the contract, or `refuseOnDrift` off.
         contractOrigin:
           type: string
           enum: [declared, inferred]
@@ -6523,8 +6631,8 @@ components:
           description: >-
             What the binding check found when this load held the input to its
             contract (docs/inputs.md, §4); absent when the load checked
-            nothing (a load that captured the contract). Reported only, in this
-            release: nothing is refused.
+            nothing (a load that captured the contract). An error refuses the
+            input (`verdict: refused`); a warning refuses nothing.
           items:
             $ref: "#/components/schemas/LoadFinding"
     ServeVerdict:
@@ -12376,6 +12484,13 @@ components:
             On a 400 refusing a package whose `#(extract)` declarations cannot
             be bound (a publish, its dry run, a reload): each finding the
             message lists, in its order. Absent otherwise.
+        inputFindings:
+          type: array
+          description: >-
+            With `reason: INPUTS_REFUSED` (a 424): every finding of the strict
+            load, in the caller's form. Absent otherwise.
+          items:
+            $ref: "#/components/schemas/LoadFinding"
         finding:
           $ref: "#/components/schemas/LoadFinding"
           description: >-
@@ -12785,7 +12900,7 @@ components:
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            SOURCE_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
+            SOURCE_REFUSED, INPUTS_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,

@@ -726,6 +726,38 @@ describe("what a version's binding check reports", () => {
       }
    });
 
+   it("refuses the drifted version's source, lists it as degraded, and heals it on a re-check with no republish", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
+      fs.writeFileSync(data, "id,label\n1,a\n");
+      const env = await newEnvironment();
+      const refused = await version(env, "1.0.0");
+      expect(refused.refusedInputCount()).toBe(1);
+      expect(env.degradedForStatus()).toEqual([
+         {
+            package: PKG,
+            versionId: "1.0.0",
+            refused: [
+               expect.objectContaining({
+                  source: "t",
+                  code: "load-type-field-missing",
+               }),
+            ],
+            hiddenRefused: 0,
+            refusedInputs: 1,
+         },
+      ]);
+      // The column comes back: a re-check binds it again.
+      fs.writeFileSync(data, "id,label,extra\n1,a,x\n");
+      const healed = await env.recheckVersion(PKG, "1.0.0", "route");
+      expect(healed.refusedInputCount()).toBe(0);
+      expect(healed.inputsAnswer().inputs?.[0]).toMatchObject({
+         verdict: "bound",
+         reason: "healed",
+      });
+      expect(env.degradedForStatus()).toEqual([]);
+   });
+
    it("warns load-contract-large on the publish answer, above the setting", async () => {
       await withSettings(
          { env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "2" } },

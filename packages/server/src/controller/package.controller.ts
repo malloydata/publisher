@@ -1,6 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   statusFinding,
+   strictPublishDefault,
+} from "../service/inputs/binding_check";
 import { requestContractLocation } from "../service/inputs/contract_location";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
@@ -15,6 +19,7 @@ import {
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
 import {
+   InputsRefusedError,
    BadRequestError,
    internalErrorToHttpError,
    DryRunCapacityError,
@@ -709,7 +714,12 @@ export class PackageController {
       }
    }
 
-   async addPackage(environmentName: string, body: ApiPackage) {
+   async addPackage(
+      environmentName: string,
+      body: ApiPackage,
+      /** A strict load (docs/inputs.md, §4); the `strictPublish` setting when absent. */
+      strict?: boolean,
+   ) {
       await assertEnvironmentWritable(
          this.environmentStore,
          environmentName,
@@ -779,6 +789,7 @@ export class PackageController {
                download,
                bodyLocation,
                body,
+               strict ?? strictPublishDefault(),
             );
          } else {
             result = await environment.addPackage(packageName, {
@@ -831,6 +842,7 @@ export class PackageController {
       download: (stagingPath: string) => Promise<void>,
       location: string,
       body: ApiPackage,
+      strict: boolean,
    ): Promise<Package> {
       const { manifestLocation, contractLocation } =
          versionedPublishFields(body);
@@ -840,7 +852,17 @@ export class PackageController {
          ...(contractLocation ? { contractLocation } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
-         validate: (pkg) => formatPublishRejections(pkg),
+         validate: (pkg) => {
+            const rejected = formatPublishRejections(pkg);
+            if (rejected) return rejected;
+            // A strict publish refuses inputs that fail their binding
+            // check, with every finding (424); a warning never refuses.
+            const findings = pkg.getInputFindings();
+            if (strict && findings.some((f) => f.severity === "error")) {
+               throw new InputsRefusedError(findings.map(statusFinding));
+            }
+            return undefined;
+         },
          refreshSchemas: true,
       });
       return published.loaded;
