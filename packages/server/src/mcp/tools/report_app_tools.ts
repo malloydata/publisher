@@ -372,7 +372,7 @@ export async function answerReportApi(
                      clientSignal: extra?.signal,
                      identity: accessIdentityOf(extra?.requestInfo?.headers),
                   },
-                  { querySlotLabel: "mcp:reportPanel" },
+                  { querySlotLabel: "mcp:reportPanel", surface: "mcp" },
                ),
             };
          }
