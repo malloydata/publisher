@@ -724,7 +724,7 @@ function interruptInFlight(
    }
 }
 
-/** Return each paused stream on a dead instance, so it runs its `finally` and drains, and refuse its reader's next pull: an end of rows would read as a complete result. */
+/** Return each paused stream on a dead instance, so it runs its `finally` and closes its result, and refuse its reader's next pull: an end of rows would read as a complete result. */
 function returnStreams(holders: Array<[object, WeakRef<object>]>): void {
    for (const [, ref] of holders) {
       const wrapper = ref.deref();

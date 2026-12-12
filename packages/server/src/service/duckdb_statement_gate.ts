@@ -5,13 +5,14 @@
  * One statement at a time per DuckDB connection.
  *
  * `@malloydata/db-duckdb` runs every statement on one native connection, and
- * DuckDB closes a connection's open streaming result when another statement
- * starts on it. A stream that loses its result ends with no error and the rows
- * it had not yet read, so two parallel `runSQLStream` calls (the raw SQL
- * endpoints stream) answer 200 with zero rows, and a stream that overlaps a
- * `runSQL` is cut short. This gate holds each statement, and each stream from
- * its first row to its end, behind the one before it on the same connection.
- * DuckDB already ran them one after another; only the silent truncation goes.
+ * DuckDB 2.0 refuses a statement on a connection whose streaming result is
+ * still open (`Resource In Use Error: connection has an open result`). So two
+ * parallel `runSQLStream` calls (the raw SQL endpoints stream), or a `runSQL`
+ * that overlaps a stream, would fail. (DuckDB 1.x instead closed the open
+ * result, and the stream ended quietly short of its rows.) This gate holds
+ * each statement, and each stream from its first row to its end, behind the
+ * one before it on the same connection. DuckDB already ran them one after
+ * another; only the refusal goes.
  *
  * Wraps the same two entry points as duckdb_hard_close.ts, and is installed
  * first so the hard close counts a queued statement as in flight too (not one
@@ -30,18 +31,21 @@
  * counts toward `native_in_flight`. Neither changes when a statement runs.
  *
  * Early ends: a stream that ends before its result is read to the end (a row
- * cap, an abort, a stopped reader, a death) interrupts its handle and fetches
- * the result to its end before the gate is released, because node-api cannot
- * destroy a result and one left open keeps its instance's file open. The
- * interrupt also aborts an explicit transaction open on that connection.
+ * cap, an abort, a stopped reader, a death) interrupts its handle and closes
+ * its result (node-api 2.0's `closeSync`) before the gate is released, since
+ * a result left open refuses the connection's next statement and keeps its
+ * instance's file open. The interrupt also aborts an explicit transaction
+ * open on that connection. Every stream closes its result however it ends.
  *
  * Stalls: a fetch of a stream's next rows that returns nothing for
  * `duckdb.streamStallTimeoutMs` interrupts its statement and fails the stream
  * with {@link DuckDBStreamStalledError}, a 503 to retry, once the fetch has
  * ended, so the gate is released with no native call left on the connection.
- * DuckDB 1.5.5 can spin forever in a streaming fetch (`BufferedData::
+ * DuckDB can spin forever in a streaming fetch (`BufferedData::
  * ReplenishBuffer` waiting on a result collector it never unblocks), holding
- * this gate. The interrupt ends that spin only in `SimpleBufferedData`, which
+ * this gate: duckdb#27721, still open on 2.0, which made it rarer (about one
+ * in 220 runs of its reproduction) without fixing it, and duckdb#28660. The
+ * interrupt ends that spin only in `SimpleBufferedData`, which
  * reads the flag on every pass and ends the stream; a stream DuckDB serves
  * through `BatchedBufferedData` (an order-preserving plan whose sources
  * support a batch index, on an instance of more than one thread) never reads
@@ -50,10 +54,11 @@
  *
  * Upstream fix: `@malloydata/db-duckdb` (malloydata/malloy) should serialize
  * statements per native connection, or hold the connection for a stream's life,
- * `runSQLStream` should throw on abort instead of returning quietly, and it
- * should release its result when it ends early (node-api has no result
- * destroy). Delete this module, and its install in connection.ts, once a
- * release does; the stream body here goes once a release frees the result.
+ * and `runSQLStream` should throw on abort instead of returning quietly.
+ * Delete this module, and its install in connection.ts, once a release does.
+ * malloydata/malloy#3316 closes the result however the stream ends (patched
+ * into db-duckdb here until a release ships it); the stream body here also
+ * interrupts an early end and watches for a stall.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -74,7 +79,7 @@ import { gateRequested, nativeCall } from "./statement_timing";
 
 /** A native streaming result, as far as the stream body reads it. */
 interface NativeResult {
-   fetchChunk(): Promise<{ rowCount: number } | null | undefined>;
+   closeSync(): void;
    yieldRowObjectJson(): AsyncIterable<Record<string, unknown>[]>;
 }
 
@@ -99,32 +104,30 @@ interface Internals {
    runSQLStream(sql: string, options?: unknown): AsyncIterableIterator<unknown>;
 }
 
-/** Fetches a cut stream's drain makes before it leaves the result to the GC; a drain was measured at 3 to 38. */
-const MAX_DRAIN_FETCHES = 1024;
-
-/** Interrupt `handle` and read `result` to its end, which is what frees the native result; never throws. */
-async function drainResult(
+/**
+ * Close `result`, interrupting its statement first when the stream ended
+ * before its end (`early`); never throws. A failed fetch has already closed
+ * it, so its close fails quietly.
+ */
+function closeResult(
    handle: NativeHandle,
    result: NativeResult,
-): Promise<void> {
+   early: boolean,
+): void {
    // Nothing on an abandoned instance is freed, and a native call on it is unmeasured.
    if (isOnAbandonedDuckDBInstance(handle)) return;
-   try {
-      handle.interrupt();
-      for (let fetched = 0; fetched < MAX_DRAIN_FETCHES; fetched++) {
-         // A sibling's death can abandon the instance mid-drain.
-         if (isOnAbandonedDuckDBInstance(handle)) return;
-         const chunk = await result.fetchChunk();
-         if (!chunk || chunk.rowCount === 0) return;
+   if (early) {
+      try {
+         handle.interrupt();
+      } catch {
+         // The close below ends the statement all the same.
       }
-   } catch {
-      // A failed interrupt skips the drain; a failed native fetch needs none, since DuckDB closes the result.
-      return;
    }
-   logger.warn("A cut DuckDB stream's result was not read to its end", {
-      code: "duckdb_stream_drain_incomplete",
-      instance: instanceIdOf(instanceOfHandle(handle)),
-   });
+   try {
+      result.closeSync();
+   } catch {
+      // Closed already, by a failed fetch.
+   }
 }
 
 /**
@@ -159,6 +162,7 @@ async function nextChunk<T>(
    );
    handle.interrupt();
    try {
+      // DuckDB 2.0 rejects the interrupted fetch ("INTERRUPT Error").
       await fetching;
    } catch (error) {
       // A fatal error stays itself, so the hard close sees it and its crash
@@ -168,12 +172,12 @@ async function nextChunk<T>(
       }
       throw new DuckDBStreamStalledError(stallMs, { cause: error });
    }
-   // DuckDB ends an interrupted stream with an empty chunk, not an error; the
-   // drain reads what is left of its result.
+   // A fetch that returned as the interrupt landed: the statement is
+   // interrupted all the same.
    throw new DuckDBStreamStalledError(stallMs);
 }
 
-/** db-duckdb's `runSQLStream`, whose early end drains its result. */
+/** db-duckdb's `runSQLStream`, whose early end interrupts its statement, and which closes its result however it ends. */
 async function* runSQLStreamDraining(
    this: Internals,
    sql: string,
@@ -215,13 +219,13 @@ async function* runSQLStreamDraining(
       }
       ended = true;
    } catch (error) {
-      // A failed native fetch (a fatal error among them) already closed its result; a JS-side throw leaves it to GC, and no drain runs on an instance whose death the hard close has not yet judged. A stall whose fetch returned is drained.
-      ended = !(
-         error instanceof DuckDBStreamStalledError && error.cause === undefined
-      );
+      // A failed native fetch (a fatal error, a stall's interrupt) has ended
+      // the statement; no interrupt runs on an instance whose death the hard
+      // close has not yet judged.
+      ended = true;
       throw error;
    } finally {
-      if (!ended) await drainResult(handle, result);
+      closeResult(handle, result, !ended);
    }
 }
 

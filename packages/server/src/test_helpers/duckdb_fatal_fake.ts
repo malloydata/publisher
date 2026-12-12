@@ -29,14 +29,18 @@ export const handleOf = (connection: DuckDBConnection): FatalFakeHandle =>
 /**
  * Record what `connection`'s native handle is asked for, in order: `run`,
  * `interrupt`, and each `fetchChunk` of the streaming results it opens
- * (`fetch`, or `fetch:end` once a fetch comes back empty). `onFetch` runs
- * before and after each fetch. `restore()` puts the handle back.
+ * (`fetch`, or `fetch:end` once a fetch comes back empty) and their
+ * `closeSync` (`close`). `onFetch` runs before and after each fetch, and
+ * before each close. `restore()` puts the handle back.
  */
 export function spyOnHandle(
    connection: DuckDBConnection,
    onFetch?: () => void,
 ): { events: string[]; fetches: number; restore: () => void } {
-   type Result = { fetchChunk(): Promise<{ rowCount: number } | null> };
+   type Result = {
+      fetchChunk(): Promise<{ rowCount: number } | null>;
+      closeSync(): void;
+   };
    const native = handleOf(connection) as unknown as {
       run(sql: string): Promise<unknown>;
       interrupt(): void;
@@ -68,6 +72,12 @@ export function spyOnHandle(
             !chunk || chunk.rowCount === 0 ? "fetch:end" : "fetch",
          );
          return chunk;
+      };
+      const closeSync = result.closeSync.bind(result);
+      result.closeSync = () => {
+         onFetch?.();
+         probe.events.push("close");
+         closeSync();
       };
       return result;
    };
