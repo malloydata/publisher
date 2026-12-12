@@ -12000,6 +12000,20 @@ components:
             EXTRACT_EXPIRED (each a 409), or EXTRACT_REFINEMENT_REFUSED (a 400): the extract that refused the query,
             and, by reason, its refusing finding's code or its generation,
             `dataAsOf` and `freshness.max`. Absent otherwise.
+        cause:
+          type: string
+          enum: [memory, spill_refused]
+          description: >-
+            With `reason: QUERY_RESOURCES_EXHAUSTED`: why the query did not
+            fit, a stable set. `memory`: DuckDB ran out of the memory
+            available to the query. The limit is per instance and shared by
+            the queries running on it, so a query that fits alone can get
+            this while others hold memory; it is also the value when a spill
+            outgrew the space DuckDB may spill to. `spill_refused`: the query
+            ran in a package's sandboxed DuckDB, which may not spill (it
+            cannot write the encrypted temp file a spill needs), and it
+            needed to spill to fit; the server's warning log for it says
+            `spillRefused: true`. Absent otherwise.
         reason:
           type: string
           description: |
@@ -12088,7 +12102,8 @@ components:
             the query, or raise the limit the message names:
             PUBLISHER_DUCKDB_MEMORY_LIMIT, or
             PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's
-            reads when it is set.
+            reads when it is set. The body's `cause` says which:
+            `memory` or `spill_refused`.
 
             DATABASE_BUSY, on a 503 with `Retry-After: 5`, means a package
             load's schema read found one connection's database itself out of
