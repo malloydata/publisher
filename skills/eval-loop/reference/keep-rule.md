@@ -113,7 +113,7 @@ judge from the request alone and reply with the prompt's JSON: an explanation,
 or a rejection, which `R` records as `R reject --reason trade`. Then decide:
 
 - **Is the loss real,** or noise (a cut-off answer, a judge that flips) or a
-  wrong golden? Say which, from the answers.
+  wrong golden? Say which, from the verdicts and the diagnosis.
 - **Is the trade worth it?** A large net with a few real losses usually is.
   An edit that reshuffles which questions pass usually is not:
   `R reject --reason trade`.

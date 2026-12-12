@@ -4764,6 +4764,10 @@ class JudgementTest(Base):
         self.assertIn("a lot of movement", msg)
         self.assertIn("and 179 more", msg)
         self.assertIn("R reject --reason trade", msg)
+        # Reading an answer mid-run reads a held-out golden, so the fix names
+        # the verdicts and the diagnosis instead.
+        self.assertIn("read the lost questions' verdicts in R show and what diagnose wrote about them", msg)
+        self.assertNotIn("a sample of the lost questions' answers", msg)
         # Refused: nothing recorded, the candidate still open.
         self.assertEqual((self.rows("opt_decision__"), self.state()["candidates"]["1"]["last"]), ([], "open"))
         why = "It now reads the fiscal year everywhere; the losses were calendar-year readings."

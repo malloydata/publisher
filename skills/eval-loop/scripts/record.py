@@ -5524,7 +5524,8 @@ def cmd_decide(a) -> int:
                       f"first. {told}." + (f" Your reason is {len(short)} characters; it needs "
                                            f"{decide_rules.EXPLANATION_MIN_CHARS}." if short else "")
                       + " Nothing is recorded.",
-                      "read a sample of the lost questions' answers, then either R decide --explain "
+                      "read the lost questions' verdicts in R show and what diagnose wrote about them "
+                      "(never their answers: that reads a held-out golden), then either R decide --explain "
                       "\"<what changed in behaviour, and why the gains outweigh the losses>\", or R reject "
                       "--reason trade when it only reshuffles which questions pass")
     if rc in (0, 1, 5):
