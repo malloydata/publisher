@@ -31,7 +31,10 @@ import { VersionController } from "./controller/version.controller";
 import { WatchModeController } from "./controller/watch-mode.controller";
 import {
    drainAndShutdown,
+   exitStuckProcess,
    registerSignalHandlers,
+   whenListening,
+   setMemoryStuckProbe,
    type StoreCloser,
 } from "./health";
 import { logListening, longTimeouts } from "./listen";
@@ -76,7 +79,9 @@ import { observePackageStates } from "./package_state_metrics";
 import {
    observeDuckDBAbandonedInstances,
    observeDuckDBInstances,
+   observeDuckDBMemory,
 } from "./duckdb_instance_metrics";
+import { readDuckDBMemory } from "./service/duckdb_instance_memory";
 import {
    dbDuckDBInternalsMatch,
    openDuckDBInstancesByOwner,
@@ -93,9 +98,16 @@ import {
 } from "./service/simulation";
 import type { Environment } from "./service/environment";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
-import { PackageMemoryGovernor } from "./service/package_memory_governor";
+import {
+   backgroundWorkInFlight,
+   trackBackgroundWork,
+} from "./service/background_work";
+import {
+   inFlightProbe,
+   PackageMemoryGovernor,
+} from "./service/package_memory_governor";
 import { ThemeStore } from "./service/theme_store";
-import { createAdminApp } from "./routes/admin";
+import { createAdminApp, resolveAdminAllowedHosts } from "./routes/admin";
 import { CatalogAdmin, catalogAdminConfig } from "./service/catalog_admin";
 import { createMainApp } from "./routes/main_app";
 import { createMcpApp } from "./routes/mcp";
@@ -231,6 +243,14 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // here so a malformed port fails startup before anything binds.
    const ADMIN_PORT = settings.get("admin.port") ?? null;
    const ADMIN_HOST = settings.get("admin.host");
+   // Resolved here so a bad entry fails startup before storage opens.
+   const ADMIN_ALLOWED_HOSTS =
+      ADMIN_PORT === null
+         ? []
+         : resolveAdminAllowedHosts(
+              ADMIN_HOST,
+              settings.get("admin.allowedHosts"),
+           );
    // The catalog database the admin API finds catalogs in, read here so a malformed
    // storage setting fails startup. Null leaves the catalog routes answering 503.
    const ADMIN_CATALOG_CONFIG =
@@ -372,13 +392,17 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    }
    const memoryGovernorConfig = getMemoryGovernorConfig();
    const memoryGovernor = memoryGovernorConfig
-      ? new PackageMemoryGovernor(memoryGovernorConfig)
+      ? new PackageMemoryGovernor(memoryGovernorConfig, undefined, {
+           duckdbInstances: openDuckDBInstancesByOwner,
+        })
       : null;
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
+   setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
    observePackageStates(environmentStore);
    observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
    observeDuckDBInstances(openDuckDBInstancesByOwner);
+   observeDuckDBMemory(readDuckDBMemory);
    // The one query-slot pool: every gated REST route, the MCP tools that take a
    // slot, the query use case and retrieval's value lookups share it, so the
    // cap bounds the process's aggregate query load.
@@ -388,14 +412,15 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // This only queues the build. The build runs with or without an embedding
    // provider: without one it still builds the catalog, the keyword index and
    // the value index of #(index) dimensions, and skips only the vectors.
+   const retrievalRegistry = new RetrievalRegistry({
+      querySlots,
+      // A gated value lookup words a refused model the way execute_query does.
+      queryModelResolver: getModelForQuery,
+   });
    const retrieval = new RetrievalService(
       environmentStore,
       environmentStore.storageManager,
-      new RetrievalRegistry({
-         querySlots,
-         // A gated value lookup words a refused model the way execute_query does.
-         queryModelResolver: getModelForQuery,
-      }),
+      retrievalRegistry,
    );
    // A deleted package or environment takes what retrieval derived from it along.
    environmentStore.setPackageDeletedHook((environmentName, packageName, tx) =>
@@ -414,6 +439,24 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const queryController = new QueryController(queryUseCase);
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
+   // The work the memory governor's stuck rule waits on: while any of it runs,
+   // memory may still be in use or about to be freed. A query that begins
+   // under back-pressure counts only once it has run a second: admission
+   // refuses most of them within milliseconds.
+   querySlots.deferRunningWhile(
+      () => memoryGovernor?.isBackpressured() ?? false,
+   );
+   memoryGovernor?.setStartingProbe(() => querySlots.starting);
+   memoryGovernor?.setInFlightProbe(
+      inFlightProbe({
+         queries: () => querySlots.running,
+         packageLoads: () => environmentStore.packageLoadsInFlight(),
+         adminTableLoads: () => ADMIN_CATALOGS?.slots.active ?? 0,
+         materializationRuns: () => materializationService.runsInFlight,
+         backgroundWork: backgroundWorkInFlight,
+         retrievalJobs: () => retrievalRegistry.embeddingSyncQueue.running,
+      }),
+   );
    environmentStore.setPackageLoadedHook((environmentName, pkg) => {
       retrieval.onPackageLoaded(environmentName, pkg);
       // A load derived the package's build plan: what its swept runs owe
@@ -439,10 +482,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // Archiving a version reclaims the tables it alone owns, in the background.
    environmentStore.setVersionArchivedHook(
       (environmentName, packageName, versionId) => {
-         void materializationService.reclaimer.reclaimVersionTables(
-            environmentName,
-            packageName,
-            versionId,
+         // Counted for the memory governor until its drops settle.
+         void trackBackgroundWork(() =>
+            materializationService.reclaimer.reclaimVersionTables(
+               environmentName,
+               packageName,
+               versionId,
+            ),
          );
       },
    );
@@ -454,10 +500,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // background, once its row is gone.
    environmentStore.setVersionDeletedHook(
       (environmentName, packageName, versionId) => {
-         void materializationService.reclaimer.cleanUpDeletedVersion(
-            environmentName,
-            packageName,
-            versionId,
+         void trackBackgroundWork(() =>
+            materializationService.reclaimer.cleanUpDeletedVersion(
+               environmentName,
+               packageName,
+               versionId,
+            ),
          );
       },
    );
@@ -493,7 +541,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    void environmentStore.start();
 
    // The sweep timer is unref'd, so it never keeps the process alive.
-   startMaterializationSchedulerFromEnv(
+   const scheduler = startMaterializationSchedulerFromEnv(
       environmentStore,
       materializationService,
    );
@@ -557,13 +605,11 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const adminApp =
       ADMIN_PORT === null
          ? null
-         : createAdminApp(
-              ADMIN_CATALOGS,
-              watchModeController,
-              undefined,
-              () => environmentStore.getLoadProblems(),
-              () => environmentStore.getUnrecoverable(),
-           );
+         : createAdminApp(ADMIN_CATALOGS, watchModeController, {
+              loadProblems: () => environmentStore.getLoadProblems(),
+              unrecoverable: () => environmentStore.getUnrecoverable(),
+              allowedHosts: ADMIN_ALLOWED_HOSTS,
+           });
    // Persist builds and storage cleanup open build sessions too, so sweep whether or not the admin listener is on.
    removeStaleBuildDirs();
 
@@ -703,6 +749,31 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       }
 
       const otherServers = adminServer ? [adminServer] : [];
+      // A stuck memory governor's exit takes the shutdown SIGTERM takes, minus
+      // the drain (readiness has been failing for memory.stuckExitAfterMs), so
+      // access records and telemetry are flushed and the store is closed.
+      // Armed once every listener has bound, so the shutdown closes them all.
+      void whenListening([mainServer, mcpServer, ...otherServers]).then(() =>
+         memoryGovernor?.setExit((code) =>
+            exitStuckProcess(
+               code,
+               SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
+               () => {
+                  // No scheduled fire may start a build the shutdown cuts.
+                  scheduler?.stop();
+                  return drainAndShutdown(
+                     mainServer,
+                     mcpServer,
+                     0,
+                     SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
+                     otherServers,
+                     closableStore(environmentStore),
+                     code,
+                  );
+               },
+            ),
+         ),
+      );
       return {
          rest: mainServer,
          mcp: mcpServer,

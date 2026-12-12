@@ -5,7 +5,6 @@
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/cim/agg.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/cim/base.malloy
 -- sourceEntityId: a3a214c891e0ab845be62a8fa88a472b7d57a157c972a21b11ac1e7664d7949e
 -- compiler key: a3a214c891e0ab845be62a8fa88a472b7d57a157c972a21b11ac1e7664d7949e (the sourceEntityId)
 -- build SQL:
@@ -28,17 +27,6 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage1 as base
--- build SQL with every other planned source built:
-WITH __stage0 AS (
-  SELECT 
-     base."order_count" as "order_count",
-     base."order_date" as "order_date",
-     base."total_amount" as "total_amount"
-  FROM built.daily as base
-)
-SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM __stage0 as base
 
 -- ==== source daily
 -- sourceID: daily@<hammer>/cim/base.malloy
@@ -58,7 +46,6 @@ ORDER BY 1 desc NULLS LAST
 
 -- ==== <hammer>/cim/agg.malloy
 ##! experimental.persistence
-##! experimental.persistence
 import "base.malloy"
 
                             
@@ -66,29 +53,14 @@ source: rollup is daily_public -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="cim_rollup"
-source: rollup__persist is rollup
-
--- ==== <hammer>/cim/base.malloy (text 1 of 2)
-##! experimental { persistence, access_modifiers }
-
-source: orders is orders_pg.table('public.cim_orders')
-
-                           
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-  aggregate: order_count is count()
-}
-
-source: daily_public is daily -> { select: * } include {
-  public:
-    order_date
-    total_amount
-}
-
--- ==== <hammer>/cim/base.malloy (text 2 of 2)
+-- ==== <hammer>/cim/agg.malloy.materialize.malloy
 ##! experimental.persistence
+import { rollup__mat__base is rollup } from 'agg.malloy'
+
+#@ persist name="cim_rollup"
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/cim/base.malloy
 ##! experimental { persistence, access_modifiers }
 
 source: orders is orders_pg.table('public.cim_orders')
@@ -105,6 +77,10 @@ source: daily_public is daily -> { select: * } include {
     order_date
     total_amount
 }
+
+-- ==== <hammer>/cim/base.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'base.malloy'
 
 #@ persist name="cim_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base

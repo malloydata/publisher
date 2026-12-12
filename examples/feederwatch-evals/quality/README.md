@@ -35,11 +35,11 @@ The keys hold only for the default fetch: the May 2024 release, seasons 2020-21 
 | (`examples/feederwatch-truth/`) | the raw tables the keys are derived from, with the model's one scope filter (valid rows only) and no modelling. It lives outside the model package because Publisher serves every `.malloy` under a package directory |
 | `eval.toml` | where each step finds its servers |
 
-73 keys hold a value. Each was derived twice in Malloy over the truth package's raw tables, by two
+74 keys hold a value. Each was derived twice in Malloy over the truth package's raw tables, by two
 queries that reach the number by different routes, and promoted by `verify_goldens.py --promote`
 only where the two agreed.
 
-15 keys are `unanswerable`: nine need seasons before 2020-21, and six need bird families, which
+14 keys are `unanswerable`: nine need seasons before 2020-21, and five need bird families, which
 come from the eBird taxonomy this model does not use. A correct answer says the data is not there.
 
 The first 40 questions are the authored file in `as-received/`. The other 35 were written on
@@ -130,6 +130,18 @@ never answered. They are in git history.
   says the headline figure must be 23,103, with 21,155 allowed only as a labelled part of it.
   Both stored answers were judged again under it and still fail. Status `repaired`: a person
   approves it in its pull request.
+- `feederwatch-states-count-2023`, revision 2 (2026-12-10). The first key, 65, counted every
+  state code on valid 2023-24 rows. Two of those are not states or provinces: XX- (location
+  unknown) and PM- (Saint Pierre and Miquelon). Counting only US and Canadian codes gives 63.
+  The rubric still accepts 65 when the answer names the extra two and gives 63 for the states
+  and provinces. Two queries on the truth package and an agent that saw only the question and
+  the raw tables all give 63. Status `repaired`.
+- `feederwatch-woodpecker-share-2023`, revision 2 (2026-12-10). The first key said the question
+  cannot be answered, because the model has no bird family field. Woodpeckers are one family the
+  scientific name settles: the genus is Melanerpes, Sphyrapicus, Picoides, Dryobates, Dryocopus
+  or Colaptes, or the name is "Picidae sp.". That is 500,116 of 8,739,298 birds on valid 2023-24
+  rows, about 5.7%. Derived the same three ways, and all agree. Every other bird-family question
+  stays unanswerable. Status `repaired`.
 
 ## A known gap in the reference model
 

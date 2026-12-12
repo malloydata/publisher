@@ -707,6 +707,8 @@ export interface ErrorDetailFields {
    problems?: ReturnType<typeof toQueryTextProblem>[];
    /** A 413 for a result over a cap: which cap. */
    capType?: QueryCapType;
+   /** With `QUERY_RESOURCES_EXHAUSTED`: why the query did not fit. */
+   cause?: QueryResourcesExhaustedCause;
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -867,6 +869,8 @@ export function errorDetailFields(
    if (row.problems) fields.problems = row.problems(e);
    const capType = row.capType?.(e);
    if (capType !== undefined) fields.capType = capType;
+   const cause = row.cause?.(e);
+   if (cause !== undefined) fields.cause = cause;
    return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
@@ -1481,6 +1485,16 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
 }
 
 /**
+ * Why a query did not fit, the `QUERY_RESOURCES_EXHAUSTED` body's `cause`, a
+ * stable set. `memory`: DuckDB's own out-of-memory error, so the memory
+ * available to the query ran out (the instance's limit, shared by its
+ * queries), or a spill outgrew the space it may use, which DuckDB reports in
+ * the same words. `spill_refused`: the query needed to spill, and this
+ * package sandbox may not (the worker log's `spillRefused`).
+ */
+export type QueryResourcesExhaustedCause = "memory" | "spill_refused";
+
+/**
  * DuckDB could not finish a query within the memory it may use: it ran out of
  * memory, or it needed to spill to disk and could not. The query is not
  * malformed, so this is not the caller's 400: 503 with
@@ -1495,17 +1509,21 @@ export class QueryResourcesExhaustedError extends ConnectionError {
       return "query_resources_exhausted";
    }
 
-   /** True when DuckDB needed to spill and the sandbox could not write the encrypted temp file. */
-   readonly spillRefused: boolean;
+   /**
+    * Why the query did not fit, the body's `cause`. The property is named
+    * `exhaustion` because `cause` on an Error is the standard `Error.cause`,
+    * the driver error this one wraps.
+    */
+   readonly exhaustion: QueryResourcesExhaustedCause;
 
    constructor(
       message: string,
-      options?: { spillRefused?: boolean; cause?: unknown },
+      options: { exhaustion: QueryResourcesExhaustedCause; cause?: unknown },
    ) {
       super(message, { callerSafe: true });
       this.name = "QueryResourcesExhaustedError";
-      this.spillRefused = options?.spillRefused ?? false;
-      if (options?.cause !== undefined) {
+      this.exhaustion = options.exhaustion;
+      if (options.cause !== undefined) {
          (this as { cause?: unknown }).cause = options.cause;
       }
    }
@@ -3561,6 +3579,8 @@ export interface ErrorMapping<E> {
    extractFindings?: (error: E) => readonly ExtractDeclarationFinding[];
    /** The HTTP body's `capType`, on a 413 for a result over a cap. */
    capType?: (error: E) => QueryCapType | undefined;
+   /** The HTTP body's `cause`, beside `reason: QUERY_RESOURCES_EXHAUSTED`. */
+   cause?: (error: E) => QueryResourcesExhaustedCause | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -4083,14 +4103,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       ...CONNECTION,
       status: 503,
       reason: "QUERY_RESOURCES_EXHAUSTED",
+      cause: (error: QueryResourcesExhaustedError) => error.exhaustion,
       log: {
          summary: "Query exceeded the database engine's memory",
          level: "warn",
       },
       mcp: {
          advice: "fixed",
-         suggestions: [
-            "This is not a mistake in the query: the server's database engine ran out of memory for it, and could not spill to disk.",
+         suggestions: (error: QueryResourcesExhaustedError) => [
+            error.exhaustion === "spill_refused"
+               ? "This is not a mistake in the query: it needed more memory than the server allows, and this package's sandboxed database engine may not spill to disk to make room."
+               : "This is not a mistake in the query: the server's database engine ran out of memory for it.",
             "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory.",
          ],
       },

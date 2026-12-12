@@ -31,7 +31,6 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/ujp/ujp.malloy
 -- connection: orders_pg
--- reads: counts@<hammer>/ujp/ujp.malloy, daily@<hammer>/ujp/ujp.malloy
 -- sourceEntityId: 6296e0159a81ea1436716846404c383f0d729e331a186229bbea5e9755e0e784
 -- compiler key: 6296e0159a81ea1436716846404c383f0d729e331a186229bbea5e9755e0e784 (the sourceEntityId)
 -- build SQL:
@@ -46,15 +45,10 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage0 as base
--- build SQL with every other planned source built:
-SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM built.daily as base
 
 -- generated files
 
--- ==== <hammer>/ujp/ujp.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/ujp/ujp.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.ujp_orders')
@@ -78,39 +72,17 @@ source: rollup is daily extend {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="ujp_counts"
-source: counts__persist is counts
-
-#@ persist name="ujp_daily"
-source: daily__persist is daily
-
-#@ persist name="ujp_rollup"
-source: rollup__persist is rollup
-
--- ==== <hammer>/ujp/ujp.malloy (text 2 of 2)
+-- ==== <hammer>/ujp/ujp.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.ujp_orders')
+import { counts__mat__base is counts } from 'ujp.malloy'
+import { daily__mat__base is daily } from 'ujp.malloy'
+import { rollup__mat__base is rollup } from 'ujp.malloy'
 
 #@ persist name="ujp_counts"
-source: counts is orders -> {
-  group_by: order_date
-  aggregate: order_count is count()
-}
+source: counts__mat is counts__mat__base
 
 #@ persist name="ujp_daily"
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
-
-                            
-source: rollup is daily extend {
-  join_one: c is counts on order_date = c.order_date
-} -> {
-  aggregate: grand_total is total_amount.sum()
-}
+source: daily__mat is daily__mat__base
 
 #@ persist name="ujp_rollup"
-source: rollup__persist is rollup
+source: rollup__mat is rollup__mat__base

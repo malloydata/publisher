@@ -1,6 +1,25 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { settings } from "../settings";
+import {
+   finishFinding,
+   inputCheckMode,
+   type LoadFinding,
+} from "./inputs/binding_check";
+import type { LoadInputsResult } from "../package_load/protocol";
+import { checkFileOf } from "./inputs/check_file";
+import {
+   contractForms,
+   inferredContractsOf,
+   inputRowsOf,
+   type ContractForms,
+   type PackageLoadInputs,
+   type InferredContractWire,
+   type InputRowWire,
+   type VersionContract,
+} from "./inputs/contract";
+import { trackBackgroundWork } from "./background_work";
 import { outsideQueryPin } from "./extracts/extract_pin";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
@@ -126,6 +145,10 @@ import {
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
+import {
+   notePackageSandboxBuilt,
+   withPackageSandboxUse,
+} from "./package_sandbox_use";
 import type { AuthorSqlInventory } from "./author_sql_inventory";
 import {
    authorSqlRefusals,
@@ -715,6 +738,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * keep this process's readings (readUpstreamSchemas).
     */
    private refreshesUpstreamSchemas = false;
+   /** What this load captured of the version's input contracts (docs/inputs.md). */
+   private inputs: LoadInputsResult | undefined;
+   /** Whether this load captured {@link inputs}' contract, rather than being handed it. */
+   private capturedContract = false;
+   /** The binding check's findings at this load; reported only (observe mode). */
+   private inputFindings: LoadFinding[] = [];
    /**
     * The package's materialization state: build plan, eligibility, bound
     * manifest, serve routing and persistence-policy findings.
@@ -1431,6 +1460,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
           * bound, and a reader of a target reads the managed connection.
           */
          extracts?: ExtractEnvironment;
+         /**
+          * The version's input contract (docs/inputs.md, §2): the stored one
+          * to load with, or whether to capture one. Absent, a published
+          * version's load captures one.
+          */
+         inputs?: PackageLoadInputs;
       } = {},
    ): Promise<Package> {
       return withSpan(
@@ -1455,6 +1490,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   options.database,
                   options.refreshSchemas === true,
                   options.extracts,
+                  options.inputs,
                ),
             ),
       );
@@ -1471,6 +1507,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       database?: Promise<FreshnessManifest | undefined>,
       refreshSchemas: boolean = false,
       extracts?: ExtractEnvironment,
+      inputs?: PackageLoadInputs,
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
@@ -1495,17 +1532,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             extracts ? { packageName, environment: extracts } : undefined,
          );
 
-         return await Package.loadViaWorker(
-            environmentName,
-            packageName,
-            packagePath,
-            malloyConfig,
-            startTime,
-            manifestValidationTime,
-            dryRun,
-            versionId,
-            database,
-            refreshSchemas,
+         // Everything the load runs on the package's own sandbox (the data-file
+         // probe, an extract's DESCRIBE and collation reads) is its upkeep,
+         // never a query (package_sandbox_use.ts).
+         const config = malloyConfig;
+         return await withPackageSandboxUse({ upkeep: true }, () =>
+            Package.loadViaWorker(
+               environmentName,
+               packageName,
+               packagePath,
+               config,
+               startTime,
+               manifestValidationTime,
+               dryRun,
+               versionId,
+               database,
+               refreshSchemas,
+               inputs,
+            ),
          );
       } catch (error) {
          // No caller ever holds a package whose load failed, so its own
@@ -1962,8 +2006,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       versionId?: string,
       database?: Promise<FreshnessManifest | undefined>,
       refreshSchemas: boolean = false,
+      inputs?: PackageLoadInputs,
    ): Promise<Package> {
       const pool = getPackageLoadPool();
+      // A published version captures its contract unless it has one, or its
+      // caller says not to (docs/inputs.md, §2).
+      const capture =
+         versionId !== undefined &&
+         inputs?.contract === undefined &&
+         inputs?.capture !== false;
       const dispatchTime = performance.now();
       // Wrapped on its own so the 503 mapping never touches readDatabases' errors.
       const workerOutcome = loadOutcomeOrThrow(
@@ -1981,6 +2032,32 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
+            // A published version's inferred contract, captured from what
+            // this compile reads (docs/inputs.md, §2).
+            ...(capture
+               ? {
+                    inputs: {
+                       capture: true,
+                       contractLargeColumns: settings.get(
+                          "contractLargeColumns",
+                       ),
+                    },
+                 }
+               : inputs?.contract
+                 ? // Compiled against its stored contract (docs/inputs.md, §8).
+                   {
+                      inputs: {
+                         contract: inputs.contract,
+                         mode: inputCheckMode(),
+                         contractLargeColumns: settings.get(
+                            "contractLargeColumns",
+                         ),
+                         ...(checkFileOf(inputs.contract)
+                            ? { checkFile: checkFileOf(inputs.contract) }
+                            : {}),
+                      },
+                   }
+                 : {}),
             adoptExtracts: true,
          }),
       );
@@ -2145,6 +2222,37 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.dryRun = dryRun;
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
+      pkg.inputs = inputs?.contract
+         ? { contract: inputs.contract }
+         : outcome.inputs;
+      pkg.capturedContract = outcome.inputs?.contract !== undefined;
+      // The binding check's findings (docs/inputs.md, §4). Observe mode:
+      // reported on the load's answer and /status, never refused.
+      const detectedAt = new Date();
+      pkg.inputFindings = (outcome.inputs?.findings ?? []).map((draft) =>
+         finishFinding(
+            draft,
+            { environment: environmentName, package: packageName, versionId },
+            detectedAt,
+         ),
+      );
+      if (pkg.inputFindings.length > 0) {
+         logger.warn("A published version's inputs do not match its contract", {
+            packageName,
+            versionId,
+            mode: inputCheckMode(),
+            codes: [...new Set(pkg.inputFindings.map((f) => f.code))],
+         });
+      }
+      if (outcome.inputs?.captureError !== undefined) {
+         logger.warn("A published version's input contract was not captured", {
+            packageName,
+            versionId,
+            // A driver's text can carry credentials: redacted, as an
+            // operator's log line reads it.
+            detail: redactSecrets(outcome.inputs.captureError, "operator"),
+         });
+      }
       pkg.persistNameProblems = nameProblems;
       let reportTimings: Awaited<ReturnType<Package["discoverReports"]>>;
       let buildPlanMs: Awaited<
@@ -2273,6 +2381,60 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
          throw err;
       }
+   }
+
+   /**
+    * The version's input contract: the one this load captured, or the stored
+    * one it was handed; undefined when it has none.
+    */
+   public getInputContract(): VersionContract | undefined {
+      return this.inputs?.contract;
+   }
+
+   /**
+    * What a publish and its dry run answer about the version's inputs
+    * (docs/inputs.md, §2 and §3): `inferredContracts` and `inputs`. Empty
+    * when the load captured no contract.
+    */
+   public inputsAnswer(): {
+      inferredContracts?: InferredContractWire[];
+      /** Each with the binding check's findings, when this load checked it. */
+      inputs?: (InputRowWire & { findings?: LoadFinding[] })[];
+      contract?: ContractForms;
+   } {
+      const contract = this.getInputContract();
+      if (!contract) return {};
+      const checked = !this.capturedContract;
+      return {
+         inferredContracts: inferredContractsOf(contract),
+         inputs: inputRowsOf(contract).map((row) =>
+            checked
+               ? {
+                    ...row,
+                    findings: this.inputFindings.filter(
+                       (f) =>
+                          f.detail?.virtualName === row.handle &&
+                          f.detail?.connection === row.connectionName,
+                    ),
+                 }
+               : row,
+         ),
+         // The load that captured it returns it in both forms, for a host
+         // to keep (docs/inputs.md, §2).
+         ...(this.capturedContract
+            ? { contract: contractForms(contract) }
+            : {}),
+      };
+   }
+
+   /** The binding check's findings at this load (docs/inputs.md, §4); reported only. */
+   public getInputFindings(): readonly LoadFinding[] {
+      return this.inputFindings;
+   }
+
+   /** Whether this load captured its contract (a strict load), rather than being handed one. */
+   public capturedInputContract(): boolean {
+      return this.capturedContract;
    }
 
    /** The published version this package is, or undefined for a package with none. */
@@ -3032,6 +3194,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.classificationWarningsMemoized(),
          ...this.joinBypassWarnings(),
          ...this.gateLoadWarnings(),
+         ...this.inputContractWarnings(),
          ...this.physicalTableReadWarnings(),
          // The 404s a broken surface causes name models that are not broken.
          ...this.brokenSurfaceWarnings(),
@@ -3348,7 +3511,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          waitMs?: number;
       } = {},
    ): Promise<boolean> {
-      const check = this.containerCheck(options);
+      // Counted for the memory governor until the check settles, not until a
+      // bounded request stops waiting for it.
+      const check = trackBackgroundWork(() => this.containerCheck(options));
       return options.waitMs === undefined
          ? check
          : boundedWait(
@@ -3735,6 +3900,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
       }
       return warnings;
+   }
+
+   /**
+    * The input contract's package-level warnings (`load-contract-large`,
+    * docs/inputs.md Appendix A): on the publish and dry-run answers, which
+    * capture the contract, and on every load that checks it.
+    */
+   private inputContractWarnings(): ApiPackageWarning[] {
+      return this.inputFindings
+         .filter((f) => f.scope === "package")
+         .map((f) => ({ code: f.code, severity: "warn", message: f.message }));
    }
 
    private gateLoadWarnings(): ApiPackageWarning[] {
@@ -6236,7 +6412,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   // is rebuilt, as Malloy's managed lookup did after its close.
                   if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
                      // In this package's isolation scope, by its configured path: two packages never share a sandbox, even through a symlink.
-                     sandbox = withDuckDBIsolationScope(
+                     const built = withDuckDBIsolationScope(
                         {
                            owner: "package",
                            root: packagePath,
@@ -6244,14 +6420,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                         },
                         () => buildPackageSandbox(packagePath),
                      );
+                     sandbox = built;
                      // The package's own sandbox: releasing the package frees it.
-                     ownDuckDBConnection(malloyConfig, sandbox);
+                     ownDuckDBConnection(malloyConfig, built);
+                     // Telemetry: what opened it, and whether it serves a query later.
+                     notePackageSandboxBuilt(built, name, packagePath);
                   }
                   const connection = sandbox;
                   // Pin the sandbox against implicit auto-install too, or
                   // EXTENSION_FETCH_POLICY local-only would have a network hole.
                   const step = watchDuckDBKillers(
-                     () => applyExtensionSessionSettings(connection),
+                     () =>
+                        withPackageSandboxUse({ upkeep: true }, () =>
+                           applyExtensionSessionSettings(connection),
+                        ),
                      // Latched the moment the killer is marked, ahead of any concurrent lookup.
                      (killer) => crashed(killer),
                   );
@@ -6368,7 +6550,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          return [];
       }
       // One duckdb connection for every probe (each would otherwise do its
-      // own native init); Malloy caches it for later model compiles too.
+      // own native init); Malloy caches it for later model compiles too. The
+      // probe is the package's upkeep, not a query (package_sandbox_use.ts).
+      return withPackageSandboxUse(
+         { trigger: "read_databases", upkeep: true },
+         () => Package.probeDatabases(packagePath, databasePaths, malloyConfig),
+      );
+   }
+
+   private static async probeDatabases(
+      packagePath: string,
+      databasePaths: string[],
+      malloyConfig: MalloyConfig,
+   ): Promise<ApiDatabase[]> {
       const conn = await malloyConfig.connections.lookupConnection("duckdb");
       return await Promise.all(
          databasePaths.map(async (databasePath): Promise<ApiDatabase> => {

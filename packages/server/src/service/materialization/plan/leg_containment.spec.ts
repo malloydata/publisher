@@ -54,15 +54,9 @@ function reader(overlay: ReadonlyMap<string, string>): URLReader {
    };
 }
 
-/**
- * Plan each of `files` (model path to text) into one package's parts, in
- * order, as a load does. `walkThrowsIn` names the model whose `#@ persist`
- * walk throws (Malloy's build targets fail), standing in for any throw in
- * that leg.
- */
+/** Plan each of `files` (model path to text) into one package's parts, in order, as a load does. */
 async function planPackage(
    files: Record<string, string>,
-   walkThrowsIn: string | undefined,
 ): Promise<{ parts: BuildPlanParts; dir: string }> {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "leg-containment-"));
    dirs.push(dir);
@@ -95,18 +89,6 @@ async function planPackage(
                   urlReader: reader(overlay),
                   connections,
                });
-               // The #@ persist leg's companion appends `<s>__persist`
-               // build sources; only its compile fails here.
-               if (
-                  modelPath === walkThrowsIn &&
-                  [...overlay.values()].some((t) => t.includes("__persist"))
-               ) {
-                  companion.getBuildTargets = async () => {
-                     throw new Error(
-                        "build targets failed: SELECT 'secret-value'",
-                     );
-                  };
-               }
                return { runtime: companion, importBaseURL: base };
             },
          });
@@ -130,57 +112,11 @@ function wirePlan(parts: BuildPlanParts) {
    ).plan;
 }
 
-const A = `##! experimental.persistence
-source: base is duckdb.sql("select 1 as a, 'x' as b")
-#@ persist name="a_persist"
-source: p is base -> { group_by: a, b }
-#(materialize) name="a_mat"
-source: m is base extend { measure: n is count() }
-`;
-
 const B = `##! experimental.persistence
 source: other is duckdb.sql("select 2 as c")
 #@ persist name="b_persist"
 source: q is other -> { group_by: c }
 `;
-
-describe("a model file whose #@ persist walk throws", () => {
-   it("omits that file's #@ persist sources as persist_companion_failed, and plans everything else", async () => {
-      const good = await planPackage(
-         { "a.malloy": A, "b.malloy": B },
-         undefined,
-      );
-      const goodWire = wirePlan(good.parts);
-      const names = (w: typeof goodWire) =>
-         Object.values(w?.sources ?? {})
-            .map((s) => s.name)
-            .sort();
-      expect(names(goodWire)).toEqual(["m", "p", "q"]);
-      expect(goodWire?.omittedSources).toEqual([]);
-
-      const bad = await planPackage(
-         { "a.malloy": A, "b.malloy": B },
-         "a.malloy",
-      );
-      const wire = wirePlan(bad.parts);
-      // The materialize leg of the same file, and the other file, still plan.
-      expect(names(wire)).toEqual(["m", "q"]);
-      expect(
-         wire?.omittedSources?.map((o) => ({
-            ...o,
-            sourceID: o.sourceID.replace(bad.dir, "<pkg>"),
-         })),
-      ).toEqual([
-         {
-            sourceID: "p@file://<pkg>/a.malloy",
-            reason: "persist_companion_failed",
-         },
-      ]);
-      expect(wire?.omittedFiles).toEqual([]);
-      // Nothing of the failed walk is left: no build names `p`.
-      expect(JSON.stringify(bad.parts.builds)).not.toContain('"p@');
-   });
-});
 
 describe("runContainedLeg", () => {
    const parts = () => {
@@ -196,7 +132,7 @@ describe("runContainedLeg", () => {
       const out = await runContainedLeg(
          p,
          {
-            kind: "persist",
+            kind: "materialize",
             file: M,
             sourceIDs: () => [`s@${M}`],
          },
@@ -205,15 +141,18 @@ describe("runContainedLeg", () => {
             p.builds.push({ order: [] } as never);
             p.accessReads = ["t0", "t1"];
             p.persistedViews["x"] = {} as never;
+            p.persistedQueries["x"] = { queryName: "x" };
+            // A refused source the leg kept in the name fold.
+            p.foldSiblings[`refused@${M}`] = {} as never;
             throw new Error("leg failed");
          },
       );
       expect(JSON.stringify(p)).toBe(before);
       expect(out.ok).toBe(false);
       if (out.ok) return;
-      expect(out.failure.kind).toBe("persist");
+      expect(out.failure.kind).toBe("materialize");
       expect(out.omitted).toEqual([
-         { sourceID: `s@${M}`, reason: "persist_companion_failed" },
+         { sourceID: `s@${M}`, reason: "materialize_companion_failed" },
       ]);
    });
 
@@ -295,10 +234,10 @@ describe("runContainedLeg", () => {
       const malformed = {
          route: "@",
          outcome: "malformed",
-         code: "persist-not-materializable",
+         code: "materialize-invalid",
          message: "bad",
       };
-      await runContainedLeg(p, { kind: "persist", file: M }, async () => {
+      await runContainedLeg(p, { kind: "materialize", file: M }, async () => {
          p.annotationFindings.push(
             malformed as never,
             {
@@ -351,10 +290,7 @@ source: ops_m is ops extend {}
          return original(args);
       });
       try {
-         const bad = await planPackage(
-            { "c.malloy": C, "b.malloy": B },
-            undefined,
-         );
+         const bad = await planPackage({ "c.malloy": C, "b.malloy": B });
          const wire = wirePlan(bad.parts);
          expect(
             Object.values(wire?.sources ?? {})

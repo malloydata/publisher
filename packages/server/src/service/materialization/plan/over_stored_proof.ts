@@ -42,15 +42,21 @@ import {
 const PROOF_TABLE = "publisher_over_stored_proof_table";
 
 /**
- * Whether `variant`, `planned` compiled over its upstream's stored table,
+ * Whether `variant`, `planned` compiled over its upstreams' stored tables,
  * builds `planned`'s table. `base` is the upstream a `#(materialize)`
- * variant re-roots (its planned table source); absent for a `#@ persist`
- * upstream. Never throws: a check that cannot be made is false.
+ * variant re-roots first (its planned table source); absent for a
+ * `#@ persist`-kept upstream. Each base the variant re-roots, the first and
+ * `alsoOver`, must present its build source at its planned address, and the
+ * variant's SQL must read the table of every one its query uses (at least
+ * one), and contain nothing of one it does not. `plannedOf` finds the planned
+ * table source of an upstream `alsoOver` names, when the variant does not
+ * carry it. Never throws: a check that cannot be made is false.
  */
 export function overStoredProven(
    planned: PersistSource,
    variant: OverStoredBase,
    base?: PersistSource,
+   plannedOf: (sourceID: string) => PersistSource | undefined = () => undefined,
 ): boolean {
    try {
       const address = (s: PersistSource) =>
@@ -60,22 +66,67 @@ export function overStoredProven(
          return address(variant.source) === address(planned);
       }
       if (!sameColumns(variant.source, planned)) return false;
-      if (!base) return false;
-      const buildSource = presentAs(variant.baseBuildSource, {
-         name: base.name,
-         sourceID: base.sourceID,
-      });
-      const baseAddress = address(base);
-      if (address(buildSource) !== baseAddress) return false;
-      const only = new Manifest();
-      only.update(baseAddress, { tableName: PROOF_TABLE });
-      // Also under the compiler's own key for the base, which differs from
-      // its address when the address folds in a `name=` or projection.
-      only.update(compilerBuildId(buildSource), { tableName: PROOF_TABLE });
-      return readsTable(
-         buildSQLOf(variant.source, only.buildManifest),
-         PROOF_TABLE,
-      );
+      const first = base ?? variant.plannedBaseSource;
+      if (!first) return false;
+      const bases = [
+         { buildSource: variant.baseBuildSource, planned: first },
+         ...(variant.alsoOver ?? []).map((b) => ({
+            buildSource: b.baseBuildSource,
+            planned: b.plannedSource ?? plannedOf(b.rerootedSourceID),
+         })),
+      ];
+      const all = new Manifest();
+      const each: { table: string; manifest: Manifest; ownSQL: string }[] = [];
+      // One marker per physical table: two bases with one address (the same
+      // build SQL) are one table, read once.
+      const tableOfAddress = new Map<string, string>();
+      const tableOfKey = new Map<string, string>();
+      for (const [k, b] of bases.entries()) {
+         if (!b.planned) return false;
+         const buildSource = presentAs(b.buildSource, {
+            name: b.planned.name,
+            sourceID: b.planned.sourceID,
+         });
+         const baseAddress = address(b.planned);
+         if (address(buildSource) !== baseAddress) return false;
+         const table = tableOfAddress.get(baseAddress) ?? `${PROOF_TABLE}_${k}`;
+         tableOfAddress.set(baseAddress, table);
+         const key = compilerBuildId(buildSource);
+         // A compiler key that would have to select two physical tables
+         // cannot be proven.
+         if ((tableOfKey.get(key) ?? table) !== table) return false;
+         tableOfKey.set(key, table);
+         const manifest = new Manifest();
+         for (const m of [all, manifest]) {
+            m.update(baseAddress, { tableName: table });
+            // Also under the compiler's own key for the base, which differs
+            // from its address when the address folds in a `name=` or
+            // projection.
+            m.update(key, { tableName: table });
+         }
+         each.push({
+            table,
+            manifest,
+            ownSQL: buildSQLOf(buildSource, new Manifest().buildManifest),
+         });
+      }
+      // Every base the query uses is read from its planned table, so none is
+      // recomputed from the warehouse and no two snapshots of one upstream
+      // mix. A base it does not use (a join no field of the query reads)
+      // leaves its SQL alone and appears nowhere in it.
+      const live = buildSQLOf(variant.source, new Manifest().buildManifest);
+      const sql = buildSQLOf(variant.source, all.buildManifest);
+      let used = 0;
+      for (const b of each) {
+         const alone = buildSQLOf(variant.source, b.manifest.buildManifest);
+         if (alone === live) {
+            if (live.includes(b.ownSQL.trim())) return false;
+            continue;
+         }
+         if (!readsTable(sql, b.table)) return false;
+         used++;
+      }
+      return used > 0;
    } catch {
       return false;
    }

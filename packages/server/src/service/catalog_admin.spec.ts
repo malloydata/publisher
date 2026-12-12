@@ -7,6 +7,7 @@ import { readdirSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { parse } from "yaml";
 import { BadRequestError, ConflictError } from "../errors";
+import { REFUSAL_REASONS } from "../host_origin_guard";
 import { logger } from "../logger";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
@@ -18,6 +19,7 @@ import {
    CatalogAdmin,
    CatalogAdminError,
    readFilesSince,
+   tableOwnedElsewhere,
 } from "./catalog_admin";
 import { metadataCatalogRef } from "./dialects/ducklake_catalog";
 import {
@@ -39,6 +41,7 @@ import {
    loadLayout,
    objectUnreadable,
 } from "./materialization/run/storage_table_load";
+import { ownedTableComment } from "./materialization/run/table_ownership";
 import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
 
 const SERVER_SRC = resolve(__dirname, "..");
@@ -1215,6 +1218,89 @@ describe("a table PUT that outgrows its write session", () => {
    });
 });
 
+describe("a write into a table a build marked as its own", () => {
+   const attempt = async (
+      write: (target: CatalogAdmin) => Promise<unknown>,
+   ) => {
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      });
+      const internals = target as unknown as Record<string, unknown>;
+      const read: string[] = [];
+      const pg = async (sql: string) => {
+         if (sql.includes("ducklake_tag")) {
+            read.push(sql);
+            return [{ value: ownedTableComment("env/pkg") }];
+         }
+         return sql.includes("ducklake_schema") ? [{}] : [];
+      };
+      const spies = [
+         spyOn(target, "withTableLock").mockImplementation(((
+            _name: string,
+            _schema: string,
+            _table: string,
+            fn: (lock: unknown) => unknown,
+         ) =>
+            fn({
+               pg,
+               pgAfterCommit: pg,
+               tag: "publisher-load:00ff00ff00ff00ff",
+               assertLockHeld: async () => undefined,
+               fence: async () => ({ ended: 0, stuck: [] }),
+            })) as never),
+         spyOn(internals, "requireCatalog" as never).mockResolvedValue(
+            undefined as never,
+         ),
+         spyOn(internals, "schemaOwner" as never).mockResolvedValue(
+            "o" as never,
+         ),
+      ];
+      const writes = [
+         spyOn(tableLoad, "loadStorageTable"),
+         spyOn(tableLoad, "mergeStorageTable"),
+      ];
+      try {
+         const error = await write(target).then(
+            () => undefined,
+            (e) => e,
+         );
+         return {
+            error,
+            read,
+            written: writes.some((w) => w.mock.calls.length),
+         };
+      } finally {
+         for (const spy of [...spies, ...writes]) spy.mockRestore();
+      }
+   };
+
+   it("refuses a copy with 409 TABLE_OWNED_ELSEWHERE and writes nothing", async () => {
+      const { error, read, written } = await attempt((t) =>
+         t.putTable("c", "STAGE", "t", { source }, false),
+      );
+      expect(error).toBeInstanceOf(CatalogAdminError);
+      expect([error.status, error.reason]).toEqual([
+         409,
+         "TABLE_OWNED_ELSEWHERE",
+      ]);
+      expect(written).toBe(false);
+      // The catalog folds a schema as a table; its read must too.
+      expect(read[0]).toContain("lower(sc.schema_name) = lower('STAGE')");
+   });
+
+   it("refuses a load with 409 TABLE_OWNED_ELSEWHERE and writes nothing", async () => {
+      const { error, written } = await attempt((t) =>
+         t.loadTable("c", "s", "t", valid),
+      );
+      expect(error).toBeInstanceOf(CatalogAdminError);
+      expect([error.status, error.reason]).toEqual([
+         409,
+         "TABLE_OWNED_ELSEWHERE",
+      ]);
+      expect(written).toBe(false);
+   });
+});
+
 describe("a table PUT's failure as an admin refusal", () => {
    const redacted = (error: unknown) =>
       (admin as unknown as { redacted(error: unknown): unknown }).redacted(
@@ -1326,6 +1412,8 @@ describe("the admin API's documented reasons", () => {
          thrown.add(match[1]);
       }
    }
+   // The guard passes its reasons to the admin routes as variables, which the patterns above cannot see.
+   for (const reason of REFUSAL_REASONS) thrown.add(reason);
    // Parsed, not searched: a spec that does not parse documents nothing.
    const doc = parse(read(resolve(REPO_ROOT, "admin-api-doc.yaml")));
    const documented: string =
@@ -1407,6 +1495,38 @@ describe("the admin API's documented reasons", () => {
             [...limit![1].matchAll(/^\s*(\w+)/gm)].map((m) => m[1]).sort(),
          ).toEqual([...schema.required].sort());
       }
+   });
+
+   it("answers TABLE_OWNED_ELSEWHERE with no detail, and a drop route only for a plain <env>/<pkg>", () => {
+      const plain = tableOwnedElsewhere("s", "t", "env/pkg");
+      expect([plain.status, plain.reason, plain.detail]).toEqual([
+         409,
+         "TABLE_OWNED_ELSEWHERE",
+         undefined,
+      ]);
+      expect(plain.message).toContain("'env/pkg'");
+      expect(plain.message).toContain(
+         "DELETE /api/v0/environments/env/packages/pkg/connections/{connectionName}/materializedTables/{tableName}",
+      );
+      expect(plain.message).toContain("admin API's table DELETE does not");
+      for (const owner of [
+         "../x/pkg",
+         "env/..",
+         "env/pkg/extra",
+         "env",
+         "a%2Fb/pkg",
+      ]) {
+         const forged = tableOwnedElsewhere("s", "t", owner);
+         expect(forged.message).not.toContain("DELETE /api/v0");
+         expect(forged.message).toContain("Write another table");
+      }
+      // A legitimate owner of long names keeps its route; only the shown owner is cut.
+      const long = `${"e".repeat(250)}/${"n".repeat(250)}`;
+      const kept = tableOwnedElsewhere("s", "t", long);
+      expect(kept.message).toContain(
+         `DELETE /api/v0/environments/${"e".repeat(250)}/packages/${"n".repeat(250)}/connections`,
+      );
+      expect(kept.message).toContain(`'${long.slice(0, 200)}…'`);
    });
 
    it("lists every LOAD_BUSY cause the code gives in LoadBusyDetail, and no other", () => {

@@ -75,6 +75,7 @@ import { fieldPathOf } from "../model/package_entities";
 import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
 import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
+import { withPackageSandboxUse } from "../../service/package_sandbox_use";
 
 /** One stored value of one dimension. */
 export interface IndexedValue {
@@ -270,14 +271,18 @@ export interface StoredRead {
 export const indexValueFetcherFor =
    (deps: ValueQueryDeps): IndexValueFetcher =>
    async (request) => {
-      const rows = await queryDistinctValues(
-         {
-            ...request,
-            counted: true,
-            system: true,
-            routeLabel: "mcp:getContext:valueIndex",
-         },
-         deps,
+      // Publisher's own read, not a caller's query: it leaves a package
+      // sandbox's last-query time alone (package_sandbox_use.ts).
+      const rows = await withPackageSandboxUse({ upkeep: true }, () =>
+         queryDistinctValues(
+            {
+               ...request,
+               counted: true,
+               system: true,
+               routeLabel: "mcp:getContext:valueIndex",
+            },
+            deps,
+         ),
       );
       const values: CountedValues["values"] = [];
       const keyCount = request.partitionColumns?.length ?? 0;

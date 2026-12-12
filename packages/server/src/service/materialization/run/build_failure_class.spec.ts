@@ -611,6 +611,37 @@ describe("strictMissReason", () => {
       expect(reason).not.toContain(root);
    });
 
+   it("names an upstream in a generated file by its author's model, directories kept", () => {
+      for (const file of [
+         "sub/m.malloy.materialize.malloy",
+         "sub/m.malloy.2.materialize-level.malloy",
+         "sub/m.malloy.1.materialize-build.malloy",
+         "sub/m.malloy.preaggregate.malloy",
+         "sub/m.malloy.persist-view.malloy",
+         // A level copy of a build copy beside another generated file.
+         "sub/m.malloy.down.malloy.1.materialize-level.malloy",
+      ]) {
+         const reason = strictMissReason(
+            "down",
+            strictMiss(`up__mat@${file}`),
+            [],
+         );
+         expect({ file, reason }).toEqual({
+            file,
+            reason: expect.stringContaining("'up__mat' (sub/m.malloy)"),
+         });
+      }
+   });
+
+   it("names a dotted author file whole from its direct companion", () => {
+      const reason = strictMissReason(
+         "down",
+         strictMiss("up__mat@sub/sales.malloy.daily.malloy.materialize.malloy"),
+         [],
+      );
+      expect(reason).toContain("'up__mat' (sub/sales.malloy.daily.malloy)");
+   });
+
    it("leaves any other error to its own message", () => {
       expect(
          strictMissReason("down", new Error("boom"), [bad]),
