@@ -352,7 +352,7 @@ source: totals is raw extend {
          serves: "after_build",
       });
       expect(byName.inc).toMatchObject({
-         kind: "persist",
+         kind: "materialize", // `#@ persist` on a source is `#(materialize)`'s synonym.
          state: "refused",
          serves: "not_judged",
       });

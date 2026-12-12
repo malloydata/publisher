@@ -316,7 +316,8 @@ for (const tier of tiers) {
                (name) =>
                   warnings.find(
                      (w) =>
-                        w.subject === name && w.code === "persist-not-built",
+                        w.subject === name &&
+                        w.code === "materialize-not-built",
                   )?.reason !== "current_time",
             ),
          ).toEqual([]);
@@ -324,7 +325,7 @@ for (const tier of tiers) {
             warnings.some(
                (w) =>
                   w.subject === "down6" &&
-                  w.code === "persist-reads-current-time",
+                  w.code === "materialize-reads-current-time",
             ),
          ).toBe(true);
          for (const name of INHERITS_REFUSED) {

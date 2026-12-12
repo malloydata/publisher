@@ -24,6 +24,7 @@
   "admin": {
     "port": null,
     "host": "127.0.0.1",
+    "allowedHosts": [],
     "requestTimeoutMs": 600000,
     "loadSlots": 1,
     "memoryLimit": "1.5GB",
@@ -76,6 +77,9 @@
   "ducklake": {
     "rowGroupSizeBytes": null,
     "targetFileSizeBytes": null
+  },
+  "store": {
+    "onUnusable": "refuse"
   },
   "materialization": {
     "schedulerEnabled": false,

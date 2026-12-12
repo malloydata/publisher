@@ -75,6 +75,14 @@ it was written in, `server_id`, and `origin` (`local`). A query an MCP tool ran 
 `span_id`. The built-in `logs` environment serves the file through its `logs` connection, with the
 bundled `logs` package (`queries`, `tool_calls`, `builds` and `build_runs`) on top. Raw SQL on that
 connection is refused, and the environment cannot be created, changed or deleted through the API.
+
+The package also serves a page that shows what the server did, at
+`/environments/logs/packages/logs/index.html` on the REST port. It lists the MCP tool calls,
+newest first. Click one to see what it asked for (a `get_context` call's search targets and scopes,
+an `execute_query` call's Malloy and model) and the queries it ran, which are the `server.query` rows
+that share its `span_id`. A Summary page counts calls by tool and queries by source, and lists the
+slowest calls. The page only reads.
+
 An environment of your own named `logs` (in any case) keeps it: one `publisher.config.json`
 declares, or one created over the API before this release. The built-in environment is then off,
 nothing is stored, and a startup warning says so. Publisher tells its own directory from yours by
@@ -152,6 +160,11 @@ Stop the server, then copy, as one set:
 
 Restore to the **same absolute path**: the catalog records absolute paths, so a root restored
 elsewhere points at folders that are not there.
+
+Before restoring into a root, check `.unusable/in-progress.json`. It is there only when a boot under
+`store.onUnusable: recreate` stopped partway through setting a store aside, and the next boot finishes
+that move whatever the setting is now, so it would set aside the files just restored. Put back what the
+interrupted move left in `.unusable/<time>/` or discard it, then delete the journal, before restoring.
 
 A backup of a running server is not a point-in-time copy: the database file and its log are written
 independently, and a version folder placed after the database was copied has no row in the copy. The

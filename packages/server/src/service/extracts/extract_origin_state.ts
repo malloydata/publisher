@@ -14,8 +14,14 @@
  *   extract alone is refused (its readers answer 409 `EXTRACT_REFUSED`) and
  *   the rest of the package loads. With one bound, the extract stays
  *   `bound`, keeps serving that generation with `finding` set and a package
- *   warning naming it, and the next build fails without changing what
- *   serves.
+ *   warning naming it. Its next build is never attempted when the finding
+ *   is its column prediction's (the build plan marks it refused), and fails
+ *   when its origin still cannot be reached or described. A host's manifest
+ *   keeps naming the generation; a standalone run of every source that
+ *   does not build it writes no entry for it, so it is refused once that
+ *   manifest binds while a load still finds the finding, while one of named sources carries its entry forward
+ *   unless it builds it. Only a prediction's refusal makes it a build
+ *   plan `refusedSources` entry.
  *
  * A code never decided at load ({@link NEVER_AT_LOAD}) is a build's
  * failure, a notice, or a refusal the build plan makes whatever is bound.
@@ -170,7 +176,7 @@ export function originStateVerdict<F extends OriginStateFinding>(
       return {
          state: "bound",
          finding,
-         warning: `[${finding.code}] ${finding.message}: it keeps serving the generation it has, and its next build fails until this is fixed`,
+         warning: `[${finding.code}] ${finding.message}: it keeps serving the generation it has for now; until this is fixed a build may not replace it, and a standalone run of every source may leave it refused (docs/extracts.md, "Findings")`,
       };
    }
    return { state: "refused", finding };

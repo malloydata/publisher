@@ -311,10 +311,14 @@ describe("consolePackages", () => {
       pkg(root, "shiki", { version: "4.0.0" });
       pkg(root, "@shikijs/langs", { version: "4.1.0" });
       pkg(root, "@shikijs/themes", { version: "4.2.0" });
+      pkg(root, "@malloydata/syntax-highlight", { version: "4.3.0" });
+      pkg(root, "@malloydata/motly-ts-parser", { version: "4.4.0" });
       pkg(root, "dev-only", { version: "5.0.0" });
       fs.mkdirSync(path.join(root, "node_modules/@ws"), { recursive: true });
       fs.symlinkSync(sdk, path.join(root, "node_modules/@ws/sdk"), "junction");
       expect(consolePackages({ appDir: app, sdkDir: sdk })).toEqual([
+         { name: "@malloydata/motly-ts-parser", version: "4.4.0" },
+         { name: "@malloydata/syntax-highlight", version: "4.3.0" },
          { name: "@shikijs/langs", version: "4.1.0" },
          { name: "@shikijs/themes", version: "4.2.0" },
          { name: "app-dep", version: "1.0.0" },

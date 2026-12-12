@@ -6,6 +6,7 @@ import {
    codeViewHref,
    codeViewRead,
    isCodeSearch,
+   reportPageHref,
    withCodeView,
    withoutCodeView,
 } from "./codeView";
@@ -60,6 +61,17 @@ describe("codeViewHref", () => {
       );
       expect(codeViewHref("e", "p", "1.0.0", "my file.malloy")).toBe(
          "/e/p/1.0.0/my%20file.malloy?view=code",
+      );
+   });
+});
+
+describe("reportPageHref", () => {
+   it("is the report's route, its file path without .malloy, on the version on screen", () => {
+      expect(reportPageHref("e", "p", undefined, "sales/q3.malloy")).toBe(
+         "/e/p/sales/q3",
+      );
+      expect(reportPageHref("e", "p", "1.0.0", "my report.malloy")).toBe(
+         "/e/p/1.0.0/my%20report",
       );
    });
 });

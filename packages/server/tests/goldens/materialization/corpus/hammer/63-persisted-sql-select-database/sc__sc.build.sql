@@ -14,10 +14,13 @@ SELECT order_date, amount FROM public.sc_orders
 
 -- ==== <hammer>/sc/sc.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
                         
 source: raw is orders_pg.sql('SELECT order_date, amount FROM public.sc_orders')
 
+-- ==== <hammer>/sc/sc.malloy.materialize.malloy
+##! experimental.persistence
+import { raw__mat__base is raw } from 'sc.malloy'
+
 #@ persist name="sc_raw"
-source: raw__persist is raw
+source: raw__mat is raw__mat__base

@@ -136,6 +136,7 @@ import {
    parsePackageName,
    VersionRef,
 } from "../service/identity";
+import { withPackageSandboxUse } from "../service/package_sandbox_use";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
@@ -995,11 +996,16 @@ export class ConnectionController {
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<Connection> {
       try {
-         return await this.lookupMalloyConnection(
-            environmentName,
-            connectionName,
-            packageName,
-            versionId,
+         // A package sandbox this lookup opens is counted as the route's (package_sandbox_use.ts).
+         return await withPackageSandboxUse(
+            { trigger: "connection_route" },
+            () =>
+               this.lookupMalloyConnection(
+                  environmentName,
+                  connectionName,
+                  packageName,
+                  versionId,
+               ),
          );
       } catch (error) {
          if (error instanceof UnconfiguredConnectionError) {

@@ -7,8 +7,9 @@
  * package is planned, with a reason and a message naming which upstream and
  * why, and answered live: a rollup over a persisted base it reads through a
  * build copy (a given-reading term, a private grain dimension), a downstream
- * over a refused `#@ persist` upstream, and a rollup over an extension of a
- * `#(materialize)` source in another file.
+ * over a refused `#@ persist` upstream, and a downstream over an extension
+ * of a `#(materialize)` source in another file whose table it cannot read
+ * (which otherwise builds over that table).
  */
 
 import { describe, expect, it } from "bun:test";
@@ -148,7 +149,7 @@ source: s is a extend {
  * has no table to group in its own: refused, and answered
  * live (docs/materialization.md, "Refused when the package is planned").
  */
-describe("a rollup over an extension of a #(materialize) source in another file", () => {
+describe("a downstream over an extension of a #(materialize) source in another file", () => {
    const files = (rollup: string): Record<string, string> => ({
       "a.malloy": `${RAW}
 #(materialize)
@@ -163,18 +164,161 @@ source: rolled is a extend {
 `,
    });
 
-   it("is refused at plan as upstream_table_unusable, naming the base", async () => {
+   it("builds over that source's table", async () => {
       const { refused, kinds } = await refusedOf(
          files(`#(rollup) grain=["cat"]`),
       );
-      expect(kinds).not.toContain("rollup");
-      const ours = refused.filter((r) => /^rolled__rollup__cat__/.test(r.name));
+      expect(kinds).toContain("rollup");
+      expect(refused.filter((r) => /^rolled__/.test(r.name))).toEqual([]);
+      // Over `a`'s stored table, not rebuilt from the warehouse definition.
+      const { c } = await packages.plan(files(`#(rollup) grain=["cat"]`));
+      const rollup = Object.values(c.tables).find((t) => t.kind === "rollup");
+      expect(
+         (
+            rollup as
+               | { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               | undefined
+         )?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
+      ).toEqual(["a"]);
+   });
+
+   it("refuses a persisted view that reads that table in another time zone, naming the base", async () => {
+      const { refused, names } = await refusedOf({
+         ...files(""),
+         "m.malloy": `##! experimental { persistence }
+import "a.malloy"
+source: viewed is a extend {
+  timezone: 'America/New_York'
+  #(materialize) name="vv"
+  view: by_cat is { group_by: cat; aggregate: n is count() }
+}
+`,
+      });
+      expect(names).not.toContain("viewed__by_cat__view");
+      const ours = refused.filter((r) => r.name === "viewed__by_cat__view");
       expect(ours.map((r) => r.reason)).toEqual([
          UPSTREAM_TABLE_UNUSABLE_REASON,
       ]);
       expect(ours[0].message).toContain(
-         "its #(materialize) upstream 'rolled' has no table it can build from: no #(materialize) table is planned in its model",
+         "it reads its #(materialize) upstream 'a' in another time zone",
       );
-      expect(ours[0].message).toContain("never built by recomputing");
+   });
+});
+
+describe("a downstream over a stored base in a file whose name needs escaping", () => {
+   it("builds over that base's table", async () => {
+      const { c } = await packages.plan({
+         "o'brien.malloy": `${RAW}
+#(materialize)
+source: a is raw extend { dimension: cat2 is cat }
+`,
+         "m.malloy": `##! experimental { persistence }
+import "o'brien.malloy"
+source: rolled is a extend {
+  #(rollup) grain=["cat"]
+  measure: total is amt.sum()
+}
+`,
+      });
+      const rollup = Object.values(c.tables).find((t) => t.kind === "rollup");
+      expect(
+         (
+            rollup as
+               | { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               | undefined
+         )?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
+      ).toEqual(["a"]);
+   });
+});
+
+describe("a persisted view over a refused #(materialize) source", () => {
+   // `bad` is refused (column_name_case_collision); whether a sibling in its
+   // file plans must not change the view's outcome.
+   for (const sibling of [false, true]) {
+      it(`is refused upstream_table_unusable${sibling ? " beside a sibling that plans" : ""}`, async () => {
+         const { refused, names } = await refusedOf({
+            "m.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS id, 'x' AS region")
+source: unlike is raw extend {
+  dimension: LOUD is upper(region)
+  dimension: loud is lower(region)
+}
+#(materialize)
+source: bad is unlike extend { primary_key: id }
+${
+   sibling
+      ? `#(materialize)
+source: good is raw extend { primary_key: id }
+`
+      : ""
+}source: s is bad extend {
+  #(materialize) name="pq_v"
+  view: v is { group_by: region; aggregate: n is count() }
+}
+`,
+         });
+         expect(names).not.toContain("s__v__view");
+         expect(
+            refused.filter((r) => r.name === "s__v__view").map((r) => r.reason),
+         ).toEqual([UPSTREAM_TABLE_UNUSABLE_REASON]);
+      });
+   }
+});
+
+describe("a rollup over a stored base in its own file, in a model with an escaped import", () => {
+   it("builds over that base's table", async () => {
+      const { c } = await packages.plan({
+         "other.malloy": `source: other is duckdb.sql("SELECT 1 AS x")
+`,
+         "m.malloy": `##! experimental { persistence }
+import "other\\u002emalloy"
+source: raw is duckdb.sql("""
+  select * from (values ('a', 'x', 1.5), ('b', 'y', 2.5)) as t(cat, region, amt)
+""")
+#(materialize)
+source: a is raw extend { dimension: cat2 is cat }
+source: rolled is a extend {
+  #(rollup) grain=["cat"]
+  measure: total is amt.sum()
+}
+`,
+      });
+      const rollup = Object.values(c.tables).find((t) => t.kind === "rollup");
+      expect(
+         (
+            rollup as
+               | { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               | undefined
+         )?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
+      ).toEqual(["a"]);
+   });
+});
+
+describe("a rollup over a stored base in another file, in a model with an escaped import", () => {
+   it("builds over that base's table, the unrelated import left as written", async () => {
+      const { c } = await packages.plan({
+         "other.malloy": `source: other is duckdb.sql("SELECT 1 AS x")
+`,
+         "a.malloy": `${RAW}
+#(materialize)
+source: a is raw extend { dimension: cat2 is cat }
+`,
+         "m.malloy": `##! experimental { persistence }
+import "a.malloy"
+import "other\\u002emalloy"
+source: rolled is a extend {
+  #(rollup) grain=["cat"]
+  measure: total is amt.sum()
+}
+`,
+      });
+      const rollup = Object.values(c.tables).find((t) => t.kind === "rollup");
+      expect(
+         (
+            rollup as
+               | { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               | undefined
+         )?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
+      ).toEqual(["a"]);
    });
 });

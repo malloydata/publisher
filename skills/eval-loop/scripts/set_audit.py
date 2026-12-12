@@ -37,10 +37,16 @@ The checks, each `ok`, `gap` or `not_run`:
   and an optional `weight`, for real questions tagged the same way), every
   pattern of 1% or more of traffic is in the set, and the set's mix is near
   traffic's.
+- needs: every question with a value answer key lists the fields its answer
+  needs (`expectedEntities`, `kind:source:field`), or its search is never
+  scored. With `--publisher`, `--environment` and `--package`, each need
+  must also name a field the compiled model has (check_findable's rule).
+  This check only notes: a note is printed, never a gap, so it does not
+  stop a run. R stores the check's status (`note`), not the note's text.
 
 Every threshold below is ours, not a source's (sizing-a-set.md says where
 each comes from). Exit 0 when nothing is a gap, 1 when something is, 2 when
-the set cannot be read.
+the set cannot be read. A note does not change the exit code.
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
@@ -160,9 +166,18 @@ def read_cases(set_dir: pathlib.Path) -> list[dict]:
                 skipped(f, n, c)
                 continue
             g = c.get("golden") if isinstance(c.get("golden"), dict) else {}
-            out.append({**{k: c.get(k) for k in ("qid", "split", "state", "patterns", "family", "question")},
-                        "key_query": g.get("canonicalQuery")})
+            out.append({**{k: c.get(k) for k in ("qid", "split", "state", "patterns", "family", "question",
+                                                 "expectedEntities", "searchTargets")},
+                        "key_query": g.get("canonicalQuery"), "value_key": value_key(c)})
     return out
+
+
+def value_key(c: dict) -> bool:
+    """Whether the case's key holds a value an answer is scored against: a
+    golden that is not `criteria` or `unanswerable` (verify_goldens'
+    rule). Its kind, not its value, so a sealed key is never read."""
+    import verify_goldens
+    return isinstance(c.get("golden"), dict) and verify_goldens.needs_value_check(c)
 
 
 def skipped(f: pathlib.Path, n: int, c) -> None:
@@ -418,6 +433,27 @@ def check_families(cases: list[dict]) -> list[dict]:
             for f, s in sorted(where.items()) if len(s) > 1]
 
 
+def check_needs(cases: list[dict], declared: dict[str, set[str]] | None) -> list[dict]:
+    """The fields each answer needs (`expectedEntities`). A question with a
+    value key and none has a search nobody scores. With the compiled model's
+    entities (check_findable.compiled_entities), each need that names
+    nothing it has is listed, by check_findable's own rule, so the audit and
+    the run's lint never disagree."""
+    import check_findable
+    out = []
+    bare = [c["qid"] for c in cases if c.get("value_key") and not check_findable.required_ids([c])]
+    if bare:
+        out.append(_gap("needs", f"{len(bare)} question(s) with a value answer key list no fields the answer "
+                        f"needs (`expectedEntities`), so their search is never scored: {', '.join(bare[:5])}"
+                        + (" and more" if len(bare) > 5 else ""),
+                        "list the fields each key's query reads, as kind:source:field, in "
+                        "`expectedEntities.required`"))
+    for f in check_findable.declared_findings(cases, declared) if declared else []:
+        out.append(_gap("needs", f"a need names something the model does not have: {f}",
+                        "name the field the model has now, or drop the need"))
+    return out
+
+
 def first_tries(runs: list[dict[str, dict]]) -> dict[str, bool]:
     """Each question's first scored try, in the order the runs are given."""
     out: dict[str, bool] = {}
@@ -477,10 +513,11 @@ def check_traffic(cases: list[dict], traffic: list[dict]) -> tuple[list[dict], d
 
 
 def audit(cases: list[dict], baseline: list[dict[str, dict]] | None = None,
-          traffic: list[dict] | None = None) -> dict:
+          traffic: list[dict] | None = None, declared: dict[str, set[str]] | None = None) -> dict:
     """The whole audit. `baseline` is one verdict map per baseline run
     (flip_table.verdicts), first run first; `traffic` real questions tagged
-    with patterns."""
+    with patterns; `declared` the compiled model's entities by source
+    (check_findable.compiled_entities), to check each need names one."""
     cs = measured(cases)
     counts: dict[str, int] = {}
     for c in cs:
@@ -517,12 +554,17 @@ def audit(cases: list[dict], baseline: list[dict[str, dict]] | None = None,
         put("traffic", g, d)
     else:
         put("traffic", [], not_run="no traffic tagged with patterns")
+    # Noted, never a gap: a stale or missing need costs a score, not the
+    # run, so it does not stop one.
+    notes = check_needs(cs, declared)
+    checks["needs"] = {"status": "note" if notes else "ok", "gaps": [], "notes": notes,
+                       "detail": {"names_checked": bool(declared)}}
     gaps = [g for c in checks.values() for g in c["gaps"]]
     uncovered = {c["qid"]: [p for p in c.get("patterns") or [] if pc.get(p, {}).get("dev", 0) == 0]
                  for c in cs if c.get("split") in ("holdout", "test")}
     shown = {g: counts.get(g, 0) for g in GROUPS}
     return {"ok": not gaps, "tier": tier(len(cs)), "questions": len(cs), "counts": shown,
-            "label": label(shown), "checks": checks, "gaps": gaps, "patterns": pc,
+            "label": label(shown), "checks": checks, "gaps": gaps, "notes": notes, "patterns": pc,
             "no_working_pattern": {q: ps for q, ps in uncovered.items() if ps}}
 
 
@@ -545,6 +587,8 @@ def lines(result: dict) -> list[str]:
             out.append(f"  {name}: ok")
     for g in result["gaps"]:
         out.append(f"! {g['check']}: {g['what']}. Fix: {g['fix']}")
+    for g in result.get("notes") or []:
+        out.append(f"~ {g['check']} (a note, it does not stop a run): {g['what']}. Fix: {g['fix']}")
     return out
 
 
@@ -555,8 +599,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="a baseline run folder; repeat for run a then run b")
     ap.add_argument("--traffic", type=pathlib.Path,
                     help="JSONL of real questions, each with `patterns` and an optional `weight`")
+    ap.add_argument("--publisher", help="the Publisher REST URL serving the model, to check each need "
+                    "names a field it has (with --environment and --package)")
+    ap.add_argument("--environment")
+    ap.add_argument("--package")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.publisher and not (a.environment and a.package):
+        print("set_audit: --publisher needs --environment and --package, to know which model to read. "
+              "Fix: add both, as run_baseline.py takes them", file=sys.stderr)
+        return 2
     try:
         cases = read_cases(a.set_dir)
         traffic = read_jsonl(a.traffic) if a.traffic else None
@@ -564,7 +616,13 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as e:
         print(f"set_audit: cannot read: {e}", file=sys.stderr)
         return 2
-    r = audit(cases, base, traffic)
+    declared = None
+    if a.publisher:
+        import check_findable
+        declared, warning = check_findable.current_entities(a.publisher, a.environment, a.package)
+        if warning:
+            print(f"set_audit: needs: {warning}", file=sys.stderr)
+    r = audit(cases, base, traffic, declared)
     print(json.dumps(r, indent=1) if a.json else "\n".join(lines(r)))
     return 0 if r["ok"] else 1
 
