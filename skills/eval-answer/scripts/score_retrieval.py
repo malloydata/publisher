@@ -103,13 +103,14 @@ from boxes import score_rules  # noqa: E402
 # candidates, SCOPE is the model's if the rule was undocumented, RULE_UNWRITTEN
 # is the model's ("write the rule down"). So this row names no owner. An earlier
 # version charged every such case to the agent, which is how a documentation gap
-# gets filed as a skills bug and never fixed.
-DELIVERED = ("construction", "undecided", "delivered, wrong")
+# gets filed as a skills bug and never fixed. An owner nobody can name is the
+# empty owner, as a flip's is: the one list of owners is diagnose_rules.OWNERS.
+DELIVERED = ("construction", "", "delivered, wrong")
 # Covered, asked for by the right KIND of search, and it still did not come
 # back. Two live causes, and this run cannot separate them: the docs do not
 # describe the entity the way the question phrases it, or the search vocabulary
 # was off. They have different owners, so the label names the OUTCOME and
-# leaves the owner undecided; eval-diagnose separates them (NOT-RETURNED and
+# leaves the owner empty; eval-diagnose separates them (NOT-RETURNED and
 # LOW-RANK are the model's, QUESTION-VOCAB and VAGUE the agent's, and its
 # RETRIEVAL code needs a rare-token proof that is never assigned mechanically
 # here). Two earlier labels are both wrong and are worth naming because each
@@ -117,7 +118,7 @@ DELIVERED = ("construction", "undecided", "delivered, wrong")
 # customer's side is fixed and not the thing anyone can edit; `documentation`
 # asserts one of the two causes outright, and was contradicted on the first
 # real run.
-NOT_RETURNED = ("get_context", "undecided", "not retrieved")
+NOT_RETURNED = ("get_context", "", "not retrieved")
 # Never issued a search for that kind of entity at all. eval-diagnose's
 # NEVER-ASKED / WRONG-TYPE-OR-SCOPE, owner agent-skill. Mechanical and certain:
 # a measure cannot be returned by a search that asked only for dimensions.
@@ -137,9 +138,9 @@ MEASURED_OK = "MODELLED"
 # label the case fell through to MODEL with the words "coverage is unknown, so
 # the entity does not exist" -- a model gap asserted on no evidence, on exactly
 # the sets that arrive as bare questions with no labels. `unknown` as the
-# conservative reading is eval-diagnose's own convention for `sufficiency`; it
-# is not a new owner, it is the absence of one.
-UNMEASURED = ("get_context", "unknown", "coverage not measured")
+# conservative reading is eval-diagnose's own convention for `sufficiency`; its
+# owner is the empty one: not a new owner, the absence of one.
+UNMEASURED = ("get_context", "", "coverage not measured")
 # A case whose coverage was measured as fine and which names no required
 # entities, so retrieval was never measured for it. Its own label because both
 # neighbours assert something this row has no evidence for: REFUSAL says the
@@ -147,9 +148,9 @@ UNMEASURED = ("get_context", "unknown", "coverage not measured")
 # used to take REFUSAL, which blamed the answerer for "not declining" a
 # perfectly answerable question purely because `expectedEntities` was left out
 # -- and case-format.md says to leave it out, so that was the ordinary case.
-# Owner `unknown` on purpose: LEVER_BY_OWNER yields no lever for it, which is
+# The empty owner on purpose: LEVER_BY_OWNER yields no lever for it, which is
 # the point. Nothing here knows whose fix this is.
-NO_ENTITIES = ("undecided", "unknown", "retrieval not measured")
+NO_ENTITIES = ("undecided", "", "retrieval not measured")
 
 
 

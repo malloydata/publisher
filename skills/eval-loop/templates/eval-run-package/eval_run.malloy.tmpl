@@ -254,9 +254,9 @@ include {
   #(doc) Which stage the failure sits in: construction, get_context,
   #(doc) get_context/agent-call or get_context/model. Empty when the attempt passed.
   public: component
-  #(doc) model, agent-skill, or undecided when the run cannot tell and eval-diagnose
-  #(doc) decides, or unknown when coverage was never measured. Kept to match
-  #(doc) eval-diagnose's taxonomy; for reading, use where_to_fix.
+  #(doc) model or agent-skill, or empty when the run cannot tell (eval-diagnose
+  #(doc) decides) or coverage was never measured. Kept to match eval-diagnose's
+  #(doc) owners; for reading, use where_to_fix.
   public: owner
   #(doc) Where to go and fix it: model coverage, not retrieved, never asked, delivered wrong,
   #(doc) refusal behaviour, or coverage not measured. Empty unless the attempt failed. Every failure

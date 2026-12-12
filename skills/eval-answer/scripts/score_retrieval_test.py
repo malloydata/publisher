@@ -134,7 +134,7 @@ class AnyOf(unittest.TestCase):
         self.assertEqual(r["missing"], [D_STATUS])
         self.assertEqual(r["recall"], 0.5)
         self.assertEqual(r["where_to_fix"], "not retrieved")
-        self.assertEqual(r["owner"], "undecided")
+        self.assertEqual(r["owner"], "")
         self.assertNotIn("join", r["why"])
 
 
@@ -220,7 +220,7 @@ class Attribution(unittest.TestCase):
         # documentation gaps as skills bugs.
         r = score_case(case(), calls([M_SALES]), KEY, "no_match")
         self.assertEqual((r["component"], r["owner"]),
-                         ("construction", "undecided"))
+                         ("construction", ""))
         self.assertEqual(r["where_to_fix"], "delivered, wrong")
 
     def test_a_miss_after_a_search_of_the_right_kind_names_no_owner(self):
@@ -231,7 +231,7 @@ class Attribution(unittest.TestCase):
                        calls_with_targets([], ["measure: total sales"]),
                        KEY, "no_match")
         self.assertEqual(r["where_to_fix"], "not retrieved")
-        self.assertEqual(r["owner"], "undecided")
+        self.assertEqual(r["owner"], "")
 
     def test_a_miss_with_no_search_of_that_kind_is_the_agents(self):
         # The regression, and it is from a real run: the agent searched only
@@ -278,7 +278,7 @@ class Attribution(unittest.TestCase):
         c = {"qid": "q", "expectedEntities": {"required": [M_SALES]}}
         r = score_case(c, calls_with_targets([], [{"target_type": "measure", "search_text": "sales"}]), KEY, "no_match")
         self.assertEqual(r["where_to_fix"], "coverage not measured")
-        self.assertEqual(r["owner"], "unknown")
+        self.assertEqual(r["owner"], "")
         self.assertNotEqual(r["component"], "get_context/model")
         self.assertTrue(r["failed"], "still a failure; only the owner is undecided")
 
@@ -357,12 +357,19 @@ class Attribution(unittest.TestCase):
         self.assertNotEqual(r["where_to_fix"], "refusal behaviour")
         self.assertIn("names no required entities", r["why"])
 
+    def test_every_owner_it_names_is_in_diagnoses_one_list(self):
+        import score_retrieval as sr
+        from boxes import diagnose_rules
+        owners = {a[1] for a in (sr.DELIVERED, sr.NOT_RETURNED, sr.NEVER_ASKED, sr.MODEL, sr.REFUSAL,
+                                 sr.UNATTRIBUTED, sr.UNMEASURED, sr.NO_ENTITIES)}
+        self.assertEqual(owners - set(diagnose_rules.OWNERS), {""})
+
     def test_it_names_no_owner_it_has_not_established(self):
-        # `unknown` yields no lever in LEVER_BY_OWNER, which is the point:
+        # The empty owner yields no lever in LEVER_BY_OWNER, which is the point:
         # nothing here knows whether this was retrieval, the docs or the agent.
         c = {"qid": "q", "coverage": "covered", "expectedEntities": {}}
         r = score_case(c, calls([M_SALES]), KEY, "no_match")
-        self.assertEqual(r["owner"], "unknown")
+        self.assertEqual(r["owner"], "")
 
     def test_an_absent_case_still_reads_as_a_refusal(self):
         # The branch that was always right keeps its label.
@@ -663,8 +670,8 @@ class LabelsMatchTheRunPackage(unittest.TestCase):
         """The `where_to_fix` sweep checked its own column and left the two
         beside it: `component` was documented as `get_context/retrieval`, a
         value nothing emits, while `get_context` and `get_context/agent-call`
-        went unmentioned; `owner` claimed `retrieval` and omitted `undecided`
-        and `unknown`."""
+        went unmentioned; `owner` claimed `retrieval` and omitted the empty
+        owner."""
         from score_retrieval import (DELIVERED, MODEL, NEVER_ASKED,
                                      NOT_RETURNED, REFUSAL, UNMEASURED)
         atts = (DELIVERED, MODEL, NEVER_ASKED, NOT_RETURNED, REFUSAL,
@@ -809,7 +816,7 @@ class EndToEnd(unittest.TestCase):
                 capture_output=True, text=True, check=True).stdout
         rows = [json.loads(l) for l in out.splitlines()]
         by = {r["qid"]: r for r in rows}
-        self.assertEqual(by["a"]["owner"], "undecided",
+        self.assertEqual(by["a"]["owner"], "",
                          "had everything and still failed")
         self.assertEqual(by["b"]["owner"], "model",
                          "nothing to retrieve, so not retrieval's fault")
@@ -893,7 +900,7 @@ class TargetKinds(unittest.TestCase):
             recall=0.0, coverage="covered", passed=False,
             missing_kinds={"measure"}, asked_kinds={"measure", "dimension"})
         self.assertNotIn("never asked", where)
-        self.assertEqual(owner, "undecided")
+        self.assertEqual(owner, "")
 
 
 class Split(unittest.TestCase):

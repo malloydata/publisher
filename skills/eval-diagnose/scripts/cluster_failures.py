@@ -80,8 +80,8 @@ WHERE_BY_OWNER = {
     "package-skill": "package guidance",
 }
 # Which artifact the edit lands in. An owner nobody has named yet -- eval-
-# diagnose has not run, or it ran and declined (`undecided` for a
-# delivered-wrong or an unreturned entity, `unknown` for unmeasured coverage)
+# diagnose has not run, or it ran and declined (the empty owner, for a
+# delivered-wrong, an unreturned entity or unmeasured coverage)
 # -- yields no lever rather than a guessed one, because a guess here is the
 # default blame this taxonomy exists to remove.
 LEVER_BY_OWNER = {
