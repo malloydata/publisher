@@ -912,6 +912,14 @@ export class SessionBroker {
          // whatever its lane's ceiling; a real session, so still under the
          // cap.
          if (waiter.grant.active >= waiter.grant.k) return "lane";
+         // Never the slot held for catalog reads' floor: a catalog read
+         // always finds one.
+         const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
+         const metadataHeld = Math.max(
+            0,
+            laneLimits(cap).floor.metadata - db.inUse.metadata,
+         );
+         if (used + k + metadataHeld > cap) return "lane";
       } else if (
          !laneAdmits(
             lane,

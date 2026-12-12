@@ -1541,6 +1541,29 @@ describe("SessionBroker", () => {
       },
    );
 
+   it("never lets a build's own statement take the slot held for catalog reads", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const m = member(broker, f.driver);
+      // The query floor, and a build's attach: four of five, metadata's
+      // floor the one left.
+      const queries = await Promise.all(
+         [1, 2, 3].map(() => m.acquire("query", "q")),
+      );
+      const releaseAttach = await m.reserve("build", 1, "attach");
+      const reservations = new Map([["db1", { k: 1, active: 0 }]]);
+      const own = await withSessionScope({ lane: "build", reservations }, () =>
+         m.acquire("build", "b").catch((e) => e),
+      );
+      expect(own).toBeInstanceOf(ConnectionPoolExhaustedError);
+      // A catalog read still gets its floor.
+      const read = await m.acquire("metadata", "m");
+      read.release();
+      for (const q of queries) q.release();
+      releaseAttach();
+      await m.close();
+   });
+
    it("serves another build while one build's statements fill its own reservation", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(
