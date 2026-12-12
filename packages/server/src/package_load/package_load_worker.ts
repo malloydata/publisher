@@ -2154,9 +2154,11 @@ type LiveInputs = Map<string, LiveRelation>;
  * table read's path, a `virtual()` handle read as a canonical table path by
  * the runtime default, an `.sql()` source's compiled SQL. In observe mode
  * the compile's own live reads are reused; anything else is read here, as
- * the check's (diagnostic) reads, with each table's native types read
- * fresh. An input no compiled model reads is not read. Never throws: an
- * input that cannot be read carries its error.
+ * the check's (diagnostic) reads. It runs after the build plan. Each
+ * table's native types are read fresh and unrecorded (`fresh`: never kept as
+ * the table's last reading, which a plan reads), and not at all past the
+ * load's soft deadline. An input no compiled model reads is not read. Never
+ * throws: an input that cannot be read carries its error.
  */
 async function readLiveInputs(
    job: LoadPackageRequest,
@@ -2233,9 +2235,11 @@ async function readLiveInputs(
       if (unread.length === 0) continue;
       try {
          const proxy = await proxyOf(connectionName);
-         // Keyed as Malloy keys a table's fetch (`<connection>:<path>`), so
-         // a schema the connection caches from this read is the one a
-         // compile would have read.
+         // Keyed as Malloy keys a table's fetch (`<connection>:<path>`). The
+         // read is the check's own (diagnostic): the main thread reads past
+         // the connection's schema cache without writing it, or, on a
+         // connection that overrides the cached fetch, from that cache with
+         // no refresh, so it never changes what a later compile reads.
          const read = await proxy.fetchLiveTables(
             Object.fromEntries(
                unread.map(([, path]) => [`${connectionName}:${path}`, path]),

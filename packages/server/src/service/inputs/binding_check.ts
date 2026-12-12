@@ -407,9 +407,10 @@ export function declaredDrafts(
       const code = /not found|does not exist|catalog error/i.test(p.message)
          ? "load-table-missing"
          : declaredProblemCode(p.code);
-      // Malloy's message as written; never parsed for a field name.
+      // Malloy's message, redacted (it may quote a driver's text); never
+      // parsed for a field name.
       return drafts(input, sources, code, "error", {
-         why: p.message,
+         why: redactSecrets(p.message),
          ...(p.code ? { compilerCode: p.code } : {}),
       });
    });

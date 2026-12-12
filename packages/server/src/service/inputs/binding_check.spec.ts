@@ -17,6 +17,7 @@ import {
 import {
    checkDeclaredPrecision,
    checkInferred,
+   declaredDrafts,
    INPUT_CHECK_MODE,
    loadFindingId,
    setInputCheckModeForTests,
@@ -267,6 +268,28 @@ describe("the binding check's rules", () => {
             (f) => f.code,
          ),
       ).toEqual(["load-type-field-mismatch"]);
+   });
+
+   it("redacts a declared input's compile message before it reaches a finding", () => {
+      const [draft] = declaredDrafts(
+         {
+            connectionName: "wh",
+            handle: "amounts",
+            kind: "virtual",
+            origin: "declared",
+            columns: [{ name: "amt", type: "number" }],
+         },
+         [
+            {
+               code: "user-type-type-mismatch",
+               message:
+                  "could not read postgres://reader:hunter2@db.example/warehouse",
+            },
+         ],
+         ["s"],
+      );
+      expect(draft.why).toContain("could not read");
+      expect(draft.why).not.toContain("hunter2");
    });
 
    it("warns a declared number over a wide Snowflake NUMBER, not a narrow one", () => {

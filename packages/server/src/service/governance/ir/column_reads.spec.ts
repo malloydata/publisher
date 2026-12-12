@@ -129,6 +129,28 @@ query: by_name is o -> { group_by: cc.name; aggregate: n is count() }`,
       ).toEqual({ "lake orders": "all" });
    });
 
+   it("widens the joins a chain cut at the depth limit may still reach, so a remembered cut loses no joined column", async () => {
+      // The chain's root reads a joined column. Cut at the depth limit, the
+      // rest of the chain is unknown, so the joined relation is widened too;
+      // the shallower uses of the chain's keys are then remembered as cut.
+      const dims = Array.from({ length: 70 }, (_, i) =>
+         i === 0
+            ? "dimension: d0 is cc.spare"
+            : `dimension: d${i} is d${i - 1} + 1`,
+      ).join("\n   ");
+      const reads = await readsOf(
+         `source: c is lake.table('customers')
+source: o is lake.table('orders') extend {
+   join_one: cc is c on cid = cc.id
+   ${dims}
+   where: d69 > 0
+   view: v is { group_by: d60 }
+}`,
+         new Set(),
+      );
+      expect(reads["lake customers"]).toEqual("all");
+   });
+
    it("covers a join a later stage's extend: adds", async () => {
       expect(
          await readsOf(

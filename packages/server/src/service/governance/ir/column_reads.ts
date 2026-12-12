@@ -337,13 +337,15 @@ export class ColumnReads {
    ): void {
       if (path.length === 0) return;
       if (depth > MAX_DEPTH) {
-         // A chain past the limit is kept conservatively: its relation is
-         // read whole rather than its columns dropped.
-         this.widen(struct, sourceName, 0);
+         // A chain past the limit is kept conservatively: its relation and
+         // every relation it joins are read whole, since the rest of the
+         // chain may reach any of them.
+         this.widenWithJoins(struct, sourceName, 0);
          return;
       }
       // Remembered even when a branch was cut at the depth limit: a cut
-      // widens its relation, so what it noted covers the whole resolution.
+      // widens its relation and its joins, so what it noted covers the whole
+      // resolution, at any depth it is needed again.
       const key = JSON.stringify([sourceName, path]);
       let done = this.resolved.get(struct);
       if (done?.has(key)) return;

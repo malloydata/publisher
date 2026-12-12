@@ -1538,7 +1538,7 @@ export class PackageLoadPool {
                ctx.unrecordedReadings!.has(upstreamTableKey(t)),
             );
             if (consumed.length > 0) {
-               await read({
+               const kept = await read({
                   tables: consumed,
                   connection,
                   refresh: ctx.refreshRequestedAt !== undefined,
@@ -1550,7 +1550,12 @@ export class PackageLoadPool {
                   ),
                });
                for (const t of consumed) {
-                  ctx.unrecordedReadings!.delete(upstreamTableKey(t));
+                  const key = upstreamTableKey(t);
+                  ctx.unrecordedReadings!.delete(key);
+                  // Another job may have recorded a reading meanwhile, which
+                  // then stands (outside a refresh, no address moves): this
+                  // job's plan reads the reading the connection now keeps.
+                  if (kept[key]) known.set(key, kept[key]);
                }
             }
          }
@@ -1665,7 +1670,10 @@ export class PackageLoadPool {
             msg.tables,
             (tables, retryRequestedAt) =>
                msg.diagnostic &&
-               (uncachedReader(conn) || ctx.refreshRequestedAt === undefined)
+               diagnosticReadRoute(
+                  conn,
+                  ctx.refreshRequestedAt !== undefined,
+               ) !== "refetch"
                   ? diagnosticTableRead(conn, tables, options)
                   : options.refreshTimestamp !== undefined &&
                       ctx.refreshRequestedAt !== undefined
@@ -1815,7 +1823,8 @@ export class PackageLoadPool {
             let result: { structDef?: unknown; error?: string };
             if (
                msg.diagnostic &&
-               (uncachedReader(conn) || requestedAt === undefined)
+               diagnosticReadRoute(conn, requestedAt !== undefined) !==
+                  "refetch"
             ) {
                result = await diagnosticSqlRead(conn, sentence, options);
             } else if (
@@ -2047,6 +2056,22 @@ function uncachedReader(conn: unknown):
          }
       },
    };
+}
+
+/**
+ * How the binding check's (diagnostic) schema read on `conn` is made:
+ * `uncached`, past its schema cache without writing it (Malloy's base
+ * fetch); `cached`, from its cache with no refresh (a connection that
+ * overrides the fetch, outside a refreshing load); `refetch`, as a
+ * refreshing load refetches (an overriding connection inside one, which may
+ * move addresses anyway).
+ */
+export function diagnosticReadRoute(
+   conn: unknown,
+   refreshing: boolean,
+): "uncached" | "cached" | "refetch" {
+   if (uncachedReader(conn)) return "uncached";
+   return refreshing ? "refetch" : "cached";
 }
 
 /**

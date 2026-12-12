@@ -9,7 +9,11 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { ExtractBoundConnection } from "../service/extracts/extract_binding";
-import { diagnosticTableRead } from "./package_load_pool";
+import {
+   diagnosticReadRoute,
+   diagnosticSqlRead,
+   diagnosticTableRead,
+} from "./package_load_pool";
 
 let managed: DuckDBConnection;
 
@@ -85,5 +89,26 @@ describe("the binding check's schema reads", () => {
       expect(k(fresh.schemas.t2)).toBe("string");
       const after = await managed.fetchSchemaForTables({ t2: "t2" }, {});
       expect(k(after.schemas.t2)).toBe(k(first.schemas.t2));
+   });
+
+   it("route a base connection uncached, an overriding one cached outside a refresh and refetched inside one", () => {
+      expect(diagnosticReadRoute(managed, false)).toBe("uncached");
+      expect(diagnosticReadRoute(managed, true)).toBe("uncached");
+      expect(diagnosticReadRoute(bound(), false)).toBe("cached");
+      expect(diagnosticReadRoute(bound(), true)).toBe("refetch");
+   });
+
+   it("leave an extract-bound connection's cached .sql() schema as the compile read it", async () => {
+      await managed.runSQL(
+         "CREATE OR REPLACE TABLE t3 AS SELECT 1::INTEGER AS k",
+      );
+      const conn = bound();
+      const sentence = { connection: "lake", selectStr: "SELECT k FROM t3" };
+      const before = await conn.fetchSchemaForSQLStruct(sentence, {});
+      await managed.runSQL("ALTER TABLE t3 ALTER k TYPE VARCHAR");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await diagnosticSqlRead(conn, sentence, { refreshTimestamp: Date.now() });
+      const after = await conn.fetchSchemaForSQLStruct(sentence, {});
+      expect(after.structDef?.fields).toEqual(before.structDef?.fields);
    });
 });
