@@ -20,6 +20,7 @@ import * as path from "path";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { changedConnectionNames, Environment } from "./environment";
+import { backgroundWorkInFlight } from "./background_work";
 import { Package } from "./package";
 import { MaterializationService } from "./materialization/run/materialization_service";
 import {
@@ -405,6 +406,26 @@ describe("re-deriving after a connection edit", () => {
       // Each package once for the first edit, at most once more for the second.
       expect(calls).toBeLessThanOrEqual(loaded.length * 2);
       for (const p of loaded) expect(planned(p)).toEqual(await compiled(p));
+   }, 60_000);
+
+   it("counts a re-derivation as background work while it runs, for the memory governor", async () => {
+      const env = await newEnvironment();
+      const { loaded } = await publish(env, source("1.0.0"));
+      const before = backgroundWorkInFlight();
+      const seen: number[] = [];
+      const original = Package.prototype.refreshBuildPlan;
+      const spy = spyOn(
+         Package.prototype,
+         "refreshBuildPlan",
+      ).mockImplementation(async function (this: Package) {
+         seen.push(backgroundWorkInFlight());
+         return original.call(this);
+      });
+      await editConnection(env, "data-7");
+      await loaded.whenBuildPlanCurrent();
+      spy.mockRestore();
+      expect(seen.length).toBeGreaterThan(0);
+      for (const count of seen) expect(count).toBeGreaterThan(before);
    }, 60_000);
 
    it("a version published while an edit lands derives under the new connection", async () => {
