@@ -137,13 +137,14 @@ describe("skills_bundle.json (generated dual-channel asset)", () => {
 
    // The bundle must stay near the Markdown it embeds: the tree is 4.7 MB because of scripts, tests and
    // workbooks, and none of them may be embedded. Raised from 2 MB when eval-loop's optimize workflows
-   // (about 60 KB of Markdown) arrived, and to 2.4 MB when the eval loop's keep rule and key
-   // rules arrived and left it 14 bytes under the old cap.
-   it("stays within 2.4 MB", () => {
+   // (about 60 KB of Markdown) arrived, to 2.4 MB when the eval loop's keep rule and key
+   // rules arrived and left it 14 bytes under the old cap, and to 2.45 MB when each eval rule
+   // got one home and its docs (the latency keep rule's table among them) left it 1,990 bytes over.
+   it("stays within 2.45 MB", () => {
       const bytes = fs.statSync(
          path.join(import.meta.dir, "skills_bundle.json"),
       ).size;
-      expect(bytes).toBeLessThan(2_400_000);
+      expect(bytes).toBeLessThan(2_450_000);
    });
 
    describe("a skill is its whole directory", () => {
