@@ -465,7 +465,11 @@ export function upstreamSchemasOfSource(
  * (a distinct `name=`, its upstream schemas), so for a source that has
  * one the two differ and a manifest handed to the compiler carries the entry
  * under both (see `manifestForCompiler`). Sources folded apart share one
- * compiler key, whose entry is then either of their tables: the same rows.
+ * compiler key, whose entry is then either of their tables. The two are not
+ * interchangeable: each was built at its own time and may hold other rows,
+ * so a build that reaches both reads one in the other's place. A persisted
+ * view, query or rollup over both is refused (`sameBuildStoredApart` in
+ * build_plan.ts); another build that reaches both is a known gap.
  *
  * The target's key was computed under the runtime's own digests, for the
  * same connections Publisher resolves (`build_targets_address_equality` pins
