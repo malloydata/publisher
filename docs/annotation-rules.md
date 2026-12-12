@@ -144,7 +144,13 @@ which spelling the Console's given control renders today.
 A reason has one spelling per API: v0 spells a refusal reason lower_snake and v1 spells the same
 reason SCREAMING_SNAKE (`extract_reader_stored` / `EXTRACT_READER_STORED`, as
 [extracts.md](extracts.md#findings) lists them side by side). Codes shipped in snake_case as a
-`SourceFailure.code` keep their spelling; every new code is kebab-case.
+`SourceFailure.code` keep their spelling. A new family of codes is kebab-case.
+
+**A value added to an existing enum follows that enum's case.** One enum never mixes two casings,
+so a new value takes the spelling its enum's older values share, even where the table above would
+choose another: `SourceFailure.code`, whose older values are all snake_case, takes `tests_failed`,
+not `tests-failed`. Kebab-case is the rule for a code that starts a new family, not for a value
+joining an existing one.
 
 ## 3. Keys and values
 
