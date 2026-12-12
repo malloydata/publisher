@@ -565,6 +565,32 @@ export function searchHead(p, noun = 'question') {
   // A pooled count: the things each checked answer's right answer needs, added over the answers (audit N-27).
   return `Search returned ${p.entities_found} of the ${p.entities_needed} things the answers to ${n(p.checked)} needed (${pct(p.entities_found / p.entities_needed)}).`
 }
+/** Each group of questions in words, in the order a person reads them. */
+export const SPLIT_LEAD = { dev: 'Working questions', holdout: 'Holdout questions', test: 'Test questions' }
+/**
+ * One measurement's groups of questions in one line: "Working questions: 57 of 63 right + Holdout questions: 24 of 25
+ * right." A count is right of all asked, as the headline's is; the rate over decided answers is the score line's. Null
+ * with fewer than two groups. `splits` are measurement_splits rows.
+ */
+export function groupsLine(splits) {
+  const rows = ['dev', 'holdout', 'test'].map((k) => (splits || []).find((x) => x.split === k)).filter((x) => x && Number(x.questions))
+  if (rows.length < 2) return null
+  return `${rows.map((x) => `${SPLIT_LEAD[x.split]}: ${of(x.passed, x.questions)} right`).join(' + ')}.`
+}
+/**
+ * Every answer the tries did not get right, each kind named in the words the measurement page adds up with: { n, text },
+ * "2 wrong, 1 near match". `points` are retrieval_points rows, one per try. A count is right of all asked, so a near
+ * match, an answer left for a person and one not scored are each not right.
+ */
+export function notRightWords(points) {
+  const sum = (k) => (points || []).reduce((t, p) => t + (Number(p[k]) || 0), 0)
+  const answers = sum('answers'), right = sum('passed'), near = sum('near'), unsure = sum('unsure')
+  const wrong = sum('scored') - right
+  const none = answers - sum('scored') - near - unsure
+  const text = [wrong ? `${wrong} wrong` : '', near ? plural(near, 'near match', 'near matches') : '', unsure ? `${unsure} left for a person` : '',
+    none ? `${none} not scored` : ''].filter(Boolean).join(', ')
+  return { n: answers - right, text }
+}
 /** The answers not right whose search was checked, by whether search missed something: the search split's wrong and neither groups. */
 export function searchNotRightLine(p, tries = 1) {
   const missed = (Number(p.missed_wrong) || 0) + (Number(p.missed_neither) || 0)
@@ -1742,10 +1768,13 @@ export function scoreCard(points, newest) {
 }
 /** When the quality history has no point: a quick measurement may still be listed beside it, so this never says "none". */
 export const NO_QUALITY = 'No full measurement yet. A point over time is a valid check of two tries over every question; a quick measurement (one try) is listed, but is not one. A measure-quality run records a check.'
-/** Quality › Why answers failed: the answers the latest try did not get right, and how many of them search missed a field for. */
+/**
+ * Quality › Why answers failed: the answers the latest measurement did not get right, over all its tries, and how many
+ * of those search missed a field for. Whole answers: a count is never averaged over tries.
+ */
 export function failuresCard(notRight, missed, tries = 1) {
   if (notRight == null) return { numbers: [], say: 'Not measured yet.' }
-  return { numbers: [[tries > 1 ? 'Not right, on average' : 'Not right', String(notRight)], ['Search missed a field', String(missed ?? 0)]],
+  return { numbers: [[tries > 1 ? `Not right, over ${numberWord(tries)} tries` : 'Not right', String(notRight)], ['Of those, search missed a field', String(missed ?? 0)]],
     say: `Each answer the latest measurement did not get right${tries > 1 ? `, in each of its ${numberWord(tries)} tries` : ''}, why, and who owns the fix.` }
 }
 /** Quality › Candidates (and the same card on Latency): tried and kept. */

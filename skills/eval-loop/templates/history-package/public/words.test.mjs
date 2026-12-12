@@ -1027,7 +1027,7 @@ test('the Latency cards say two or three numbers and one sentence', async () => 
 test('the Quality cards say two numbers and one sentence', async () => {
   assert.deepEqual(questionsCard(40, 38).numbers, [['Questions', '40'], ['Can be scored', '38']])
   assert.deepEqual(scoreCard(3, '37 of 40').numbers, [['Measurements', '3'], ['Latest', '37 of 40']])
-  assert.deepEqual(failuresCard(2, 1).numbers, [['Not right', '2'], ['Search missed a field', '1']])
+  assert.deepEqual(failuresCard(2, 1).numbers, [['Not right', '2'], ['Of those, search missed a field', '1']])
   assert.deepEqual(candidatesCard(4, 1).numbers, [['Tried', '4'], ['Kept', '1']])
   // A quick measurement is listed beside these words, so they say "no full measurement", never "none yet".
   assert.equal(scoreCard(0).say, 'No full measurement yet: a quick one (one try) is not a point over time.')
@@ -1475,12 +1475,29 @@ test('a measurement is all its tries, and a link to it opens its first try', asy
   assert.equal(tryPlace(m).join(''), 'This is try 2 of 2 of one measurement. Try 1 got 87 of 88 right; the measurement’s number is the average of its tries, 86.5 of 88.')
   assert.equal(tryPlace(measurementOfTry([{ open_run_id: 'x' }], 'x')), null)
   assert.equal(measurementOfTry(rows, 'nope'), null)
-  assert.deepEqual(failuresCard('1.5', '0.5', 2).numbers, [['Not right, on average', '1.5'], ['Search missed a field', '0.5']])
+  // Whole answers over the tries, never half a one.
+  assert.deepEqual(failuresCard(3, 1, 2).numbers, [['Not right, over two tries', '3'], ['Of those, search missed a field', '1']])
 })
 
-test('the answers not right whose search was checked, by whether search missed something', async () => {
-  const { searchNotRightLine } = await import('./words.js')
-  // The tour's latest measurement: one wrong whose search found everything, one near match whose search missed something.
+test('each group of questions counts right of all it asked, and always shows', async () => {
+  const { groupsLine } = await import('./words.js')
+  // The first measurement's try 1: one working question was unsure, so 62 were decided; the count is of the 63 asked.
+  assert.equal(groupsLine([{ split: 'dev', passed: 57, scored: 62, questions: 63 }, { split: 'holdout', passed: 24, scored: 25, questions: 25 }]),
+    'Working questions: 57 of 63 right + Holdout questions: 24 of 25 right.')
+  // A small rerun with no answer decided in a group still says it.
+  assert.equal(groupsLine([{ split: 'holdout', passed: 0, scored: 0, questions: 1 }, { split: 'dev', passed: 0, scored: 5, questions: 5 }]),
+    'Working questions: 0 of 5 right + Holdout questions: 0 of 1 right.')
+  assert.equal(groupsLine([{ split: 'dev', passed: 3, scored: 3, questions: 3 }, { split: 'all', passed: 3, scored: 3, questions: 3 }]), null)
+})
+
+test('the answers not right are every one but the right ones, each kind named', async () => {
+  const { notRightWords, searchNotRightLine } = await import('./words.js')
+  // The tour's latest measurement: 87 and 86 right of 88; one wrong in try 1, one wrong and one near match in try 2.
+  const tries = [{ answers: 88, passed: 87, scored: 88, near: 0, unsure: 0, found_wrong: 1, missed_wrong: 0, found_neither: 0, missed_neither: 0 },
+    { answers: 88, passed: 86, scored: 87, near: 1, unsure: 0, found_wrong: 0, missed_wrong: 0, found_neither: 0, missed_neither: 1 }]
+  assert.deepEqual(notRightWords(tries), { n: 3, text: '2 wrong, 1 near match' })
+  assert.deepEqual(notRightWords([{ answers: 6, passed: 0, scored: 3, near: 1, unsure: 1 }]), { n: 6, text: '3 wrong, 1 near match, 1 left for a person, 1 not scored' })
+  assert.deepEqual(notRightWords([{ answers: 2, passed: 2, scored: 2, near: 0, unsure: 0 }]), { n: 0, text: '' })
   const sum = { found_wrong: 1, missed_wrong: 0, found_neither: 0, missed_neither: 1 }
   assert.equal(searchNotRightLine(sum, 2), '2 answers not right at the latest measurement, over its two tries: 1 where search missed something, 1 where it found everything.')
   assert.equal(searchNotRightLine({ found_wrong: 1 }, 1), '1 answer not right at the latest measurement: 0 where search missed something, 1 where it found everything.')
