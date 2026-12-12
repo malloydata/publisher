@@ -302,12 +302,14 @@ export function registerLegacyRoutes(
          `${prefix}/sqlSource`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) =>
+            apiRoute((req, res) =>
                connectionController.getConnectionSqlSource(
                   req.params.projectName,
                   req.params.connectionName,
                   req.body.sqlStatement as string,
                   packageName(req),
+                  undefined,
+                  disconnectSignal(res),
                ),
             ),
          ),
@@ -317,7 +319,7 @@ export function registerLegacyRoutes(
          `${prefix}/queryData`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) =>
+            apiRoute((req, res) =>
                connectionController.getConnectionQueryData(
                   req.params.projectName,
                   req.params.connectionName,
@@ -327,6 +329,7 @@ export function registerLegacyRoutes(
                   undefined,
                   undefined,
                   accessIdentityOf(req.headers),
+                  disconnectSignal(res),
                ),
             ),
          ),
@@ -335,7 +338,7 @@ export function registerLegacyRoutes(
          `${prefix}/sqlQuery`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) =>
+            apiRoute((req, res) =>
                connectionController.getConnectionQueryData(
                   req.params.projectName,
                   req.params.connectionName,
@@ -345,6 +348,7 @@ export function registerLegacyRoutes(
                   undefined,
                   undefined,
                   accessIdentityOf(req.headers),
+                  disconnectSignal(res),
                ),
             ),
          ),
@@ -353,7 +357,7 @@ export function registerLegacyRoutes(
          `${prefix}/sqlTemporaryTable`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) =>
+            apiRoute((req, res) =>
                connectionController.getConnectionTemporaryTable(
                   req.params.projectName,
                   req.params.connectionName,
@@ -361,6 +365,7 @@ export function registerLegacyRoutes(
                   packageName(req),
                   undefined,
                   accessIdentityOf(req.headers),
+                  disconnectSignal(res),
                ),
             ),
          ),
