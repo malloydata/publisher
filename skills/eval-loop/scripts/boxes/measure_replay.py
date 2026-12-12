@@ -29,7 +29,7 @@ import ledger  # noqa: E402
 import publisher_rest  # noqa: E402
 
 INSTRUMENT = "replay"
-ROWS_KEPT = 500
+from boxes.measure_rules import ROWS_KEPT, QUERY_TIMEOUT_S, repeats as configured_repeats  # noqa: E402
 
 # Significant digits a float keeps in `rows_sha`: Score's rule
 # (score_rules.ROWS_SHA_DIGITS). Recorded on each replay row
@@ -425,8 +425,8 @@ def measurement_of(items: list[dict[str, Any]], rows: list[dict[str, Any]], sour
                               settings=dict(settings or {}))
 
 
-def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str, *, repeats: int = 3,
-            cold: bool = False, timeout: int = 300,
+def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str, *, repeats: int | None = None,
+            cold: bool = False, timeout: int = QUERY_TIMEOUT_S,
             timed_query: Callable[..., dict[str, Any]] = publisher_rest.timed_query,
             progress: Callable[[int, int], None] | None = None) -> values.Measurement:
     """Time every item: a warm-up and `repeats` timed calls each (time_one),
@@ -440,7 +440,7 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
         raise ValueError(f"Refused: Measure was handed rows for {', '.join(map(str, given[:5]))}. Fix: build "
                          "the items with pin_replay.workload, which keeps only the query set's own fields.")
     a = argparse.Namespace(publisher=subject.publisher, environment=subject.environment, package=subject.package,
-                           timeout=timeout, repeats=repeats, cold=cold)
+                           timeout=timeout, repeats=repeats or configured_repeats(), cold=cold)
     started = ledger.now()
     rows = []
     for n, it in enumerate(items, 1):

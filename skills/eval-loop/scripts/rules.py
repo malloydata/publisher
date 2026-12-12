@@ -1,7 +1,8 @@
 """One definition of each rule the loop's steps would otherwise each restate.
 
 - answered_by_*: what answered a query (live, a table, or unknown).
-- percentile / weighted_percentile: one method for every latency summary.
+- percentile / weighted_percentile: one method for every latency summary
+  (weighted_percentile lives in boxes/measure_rules.py).
 - table_annotations / check_annotations: the table annotations in model text,
   what each sits on, and which ones an edit may not add.
 
@@ -84,20 +85,8 @@ def percentile(xs: list[float | None], p: float) -> float | None:
     return xs[lo] + (xs[hi] - xs[lo]) * (k - lo)
 
 
-def weighted_percentile(pairs: list[tuple[float, int]], p: float) -> float | None:
-    """The p-th percentile (0..1) of values each counted as often as its
-    weight (a query's time and how often it ran): the smallest value whose
-    running weight reaches p of the total. None for no weight."""
-    xs = sorted(pairs)
-    total = sum(c for _, c in xs)
-    if not total:
-        return None
-    seen = 0
-    for v, c in xs:
-        seen += c
-        if seen >= p * total:
-            return v
-    return xs[-1][0]
+# Measure's typical-time rule (boxes/measure_rules.py); the name stays here.
+from boxes.measure_rules import weighted_percentile  # noqa: E402,F401
 
 
 # The surface of a workload run that named none (`surface` on a workload line).

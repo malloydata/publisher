@@ -75,6 +75,10 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "cache_write_tokens", "skills_invoked",
                      "cost_usd", "num_turns", "wall_seconds", "run_error",
                      "recovered_from",
+                     # The earlier turns of a follow-up (1-based) that hit the
+                     # turn cap. They are never judged, but the judged turn
+                     # resumed a session one of them left unfinished.
+                     "prior_truncated",
                      # False when the SOURCE of this attempt could not carry
                      # the agent's prose at all -- a transcript rebuilt from a
                      # host's request logs, where only the tool calls were
@@ -272,8 +276,14 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # is the HARNESS's, not the model's. Both leave the denominator
                 # and both suppress the pass rate (`incomplete` below).
                 "truncated", "contaminated",
+                # Answers whose environment failed under them (an error, or
+                # the server not there): void like the two above, never
+                # called contaminated (eval-loop's boxes/measure_rules.py).
+                "failed",
+                # An answer run's cost cap and how many answered at once.
+                "maxCostUsd", "parallel",
                 # The cases answered a second time because the first attempt
-                # was truncated or contaminated (`run --recover`). A run that
+                # was truncated, contaminated or failed (`run --recover`). A run that
                 # still lists a case above after that is `complete` with the
                 # case left out of its rate, when at most half are voided.
                 "recovered",

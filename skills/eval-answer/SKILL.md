@@ -26,24 +26,32 @@ same-named decoy has been measured for hours.
 
 The answerer can Read or Shell its way to gold. Publisher traces do not see
 that, so the check runs on the HOST-side tool-use log you kept for the
-answerer subagent (every tool name and its path or command), plus the MCP
-call counts the answerer reported.
+answerer subagent: every tool name and its input.
 
 The checklist. An attempt is contaminated when its log shows any of:
 
-1. a Read, Shell, or any file tool touching `evals/` or a gold artifact path;
-2. any access to the model file under test through a file tool (the
-   `modelPath` argument on an MCP `execute_query` is NOT contamination; the
-   server resolves it, the answerer never reads the file);
-3. `reported_calls` greater than `host_tool_uses` (the detectable
-   under-report floor is reported at most total tool uses). `host_tool_uses`
-   is EVERY tool use the host logged, MCP calls included; while it counted only
-   the non-MCP ones this comparison was true of almost every clean attempt, so
-   a run whose attempts predate the split cannot be checked this way.
+1. a tool the answerer held that it should not have: a host tool outside the
+   allow list, or an MCP tool it called outside its allowed tools;
+2. a file tool (Read, Write, Edit, Grep, Glob, Shell, Bash) touching the set's
+   folder, a gold artifact path (`evals/`, `gold/`, `held-out/`,
+   `cases.jsonl`, `set.json`, `events.jsonl`, ...), or the model file under
+   test. The path rules apply to file tools only: an MCP tool's input is a
+   search or a query the server answers, so the `modelPath` argument of an
+   `execute_query`, or a search for "gold tier", is NOT contamination;
+3. any tool call that names a package other than the target, the history
+   package, `<target>-opt`, or a stored table (`opt_...`);
+4. a skill invoked that is outside the answerer's manifest;
+5. any of these in a follow-up's earlier turns, which the judged turn resumed.
 
-`skills/eval-answer/scripts/check_contamination.py` is a reference aid that
-mechanizes the same checklist over a JSON log; your reading of the transcript
-is the check, the script is a second pair of eyes.
+A server that was not there (the MCP server did not connect, or the server was
+unreachable) is not contamination: the attempt is void as `failed`, an
+environment failure, and it is never called contaminated.
+
+`eval.py run` runs exactly this list on every attempt
+(eval-loop's `run_baseline.py`, `breaches`).
+`skills/eval-answer/scripts/check_contamination.py` holds items 2 and 3 over a
+JSON log; for a log you kept by hand, your reading of the transcript is the
+check and the script is a second pair of eyes.
 
 Contaminated attempts get `verdict: null` and `contaminated: true`. They are
 excluded from the run aggregates. They are not "wrong answers."

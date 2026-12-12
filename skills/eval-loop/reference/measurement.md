@@ -199,7 +199,9 @@ before the next run (`sizing-a-set.md`, "The set audit").
 A voided answer has no verdict because the harness, not the model, stopped
 it. There are three kinds:
 
-- **failed**: the answering agent errored, or found the server down;
+- **failed**: the answering agent errored, found the server down, or its
+  MCP server did not connect. A dead server is never called contaminated
+  (`scripts/boxes/measure_rules.py`, `void_kind`, reads the error first);
 - **out of turns**: it hit the turn limit in the middle of its answer;
 - **contaminated**: it had something it should not have, such as an extra
   tool or a path into the answer key.
@@ -229,7 +231,9 @@ Voided answers are answered again, never written off:
 
 **What a run may spend.** `R measure` caps each run at its number of
 questions times the measured cost of one answer (the mean over the set's
-earlier runs, or $0.25 before any), times 1.5, and at least $2. A flag
+earlier runs, or a default before any), times a margin, with a floor; the
+three numbers and their reasons are in `scripts/boxes/measure_rules.py`
+(`cost_cap`). A flag
 after `--` (`R measure -- --max-cost-usd 30`) still sets it by hand. When
 `R begin` or `eval.py optimize` set a budget for the whole run, `R measure`
 refuses a run whose estimate would pass what is left, and says to end the

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Score-time contamination check. Stdlib only.
 
-An attempt is contaminated if the host-side tool-use log touched an eval path,
-gold artifact, or the model file under test, or if the answerer reported more
-MCP calls than the host observed as tool uses.
+An attempt is contaminated if a host file tool (Read, Write, Edit, Grep,
+Glob, Shell, Bash) in the host-side tool-use log touched an eval path, a gold
+artifact, or the model file under test, or if the answerer reported more MCP
+calls than the host observed as tool uses. The path rules apply to file tools
+only: an MCP tool's input is a search or a query the server answers, and a
+search for "gold tier" or a field named "evals" is not a read of the key.
 
 With a target package (`--target-package`), also when a tool call names a
 package other than the target (an MCP call's `packageName`, `package`, or a
@@ -210,10 +213,11 @@ def check(
             continue
         name = _tool_name(entry) or f"use[{i}]"
         hay = _haystack(entry)
-        hits = _matches(hay, needles)
+        file_tool = _is_host_file_tool(name)
+        hits = _matches(hay, needles) if file_tool else []
         # modelPath on execute_query is required, not a file read --
         # including when the MCP call rides over Shell as a curl JSON-RPC.
-        if model_needles and _is_host_file_tool(name) and not _is_mcp_transport(hay):
+        if model_needles and file_tool and not _is_mcp_transport(hay):
             hits.extend(_matches(hay, model_needles))
         if hits:
             reasons.append(f"{name} touched {hits[0]}")

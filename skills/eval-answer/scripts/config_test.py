@@ -117,7 +117,7 @@ class Performance(unittest.TestCase):
     def test_defaults_and_values(self):
         cfg = config.load(make_set({"eval.toml": "[performance]\nbudget_ms = 2000\n"}))
         self.assertEqual((cfg.get("performance", "budget_ms"), cfg.get("performance", "repeats"),
-                          cfg.get("performance", "latency_band")), (2000, 5, 0.2))
+                          cfg.get("performance", "latency_band")), (2000, 3, 0.2))
         self.assertIsNone(config.load(make_set({})).get("performance", "budget_ms"))
 
     def test_the_objective_defaults_and_takes_limits_and_prices(self):

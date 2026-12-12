@@ -237,7 +237,8 @@ class RunConfigFieldsTest(unittest.TestCase):
         import pathlib, re
         src = (pathlib.Path(__file__).resolve().parents[2]
                / "eval-loop/scripts/run_baseline.py").read_text().split("\n")
-        start = next(i for i, l in enumerate(src) if "run_config(" in l)
+        # The pins go through Pin's one writer (boxes/pin_rules.write_pins).
+        start = next(i for i, l in enumerate(src) if "write_pins(a.out, dict(" in l)
         keys, depth = set(), 0
         for j, l in enumerate(src[start:start + 200]):
             m = re.match(r"\s+([a-zA-Z_][a-zA-Z0-9_]*)=", l)

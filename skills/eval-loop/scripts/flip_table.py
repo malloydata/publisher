@@ -245,11 +245,13 @@ def completeness_note(ca: dict, cb: dict, la: str, lb: str,
         # answer arguable, not an attempt that ran long, and blaming truncation
         # for it sent a reader looking for a turn limit that was never hit.
         tally: dict[str, int] = {}
-        truncated = set(cfg.get("truncated") or [])
+        # Which void each one is, as the run named it (Measure's
+        # measure_rules.voided_in_run: truncated, contaminated or failed).
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from boxes.measure_rules import voided_in_run
+        void = voided_in_run(cfg)
         for q in excluded:
-            why_q = ("truncated" if q in truncated
-                     else "contaminated" if q in (cfg.get("contaminated") or [])
-                     else mine[q].get("verdict") or "unscored")
+            why_q = void.get(q) or mine[q].get("verdict") or "unscored"
             tally[why_q] = tally.get(why_q, 0) + 1
         why = ", ".join(f"{n} {k}" for k, n in sorted(tally.items()))
         print(f"\n  ! {label} left {len(excluded)} case(s) unscored that "

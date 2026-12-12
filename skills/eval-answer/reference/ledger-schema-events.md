@@ -87,7 +87,7 @@ The answer judge's verdict for one attempt (protocol in
 | Field | Type | Notes |
 |---|---|---|
 | `verdict` | string or null | `match` / `near_match` / `no_match` / `needs_human`; null when the attempt is not scorable. Which is a pass, a fail or neither, and which count toward a total, is `score_rules.outcome` and `score_rules.counts` (eval-loop scripts/boxes/score_rules.py). |
-| `reason` | string | Why, from the judge; for a null verdict, why not scorable, and it is ALWAYS one of these: `not_submitted`, `answerer_truncated`, `no_answer_captured`, `contaminated`, `judge_unparseable`, `no_saved_verdict`, `judge_error: <text>`, or `golden_<status>` -- `golden_missing`, `golden_provisional`, `golden_invalid`, `golden_ambiguous`, `golden_verified_wrong`. A null verdict never arrives without one: a nulling that does not say which of these it was is indistinguishable from the field being dropped on the write path, and was read as exactly that from a real run. The `golden_*` reasons, `answerer_truncated` and `no_answer_captured` are decided before the judge is called, so neither an unestablished key, a cut-off attempt, nor an attempt whose source never recorded the prose costs a judge call. |
+| `reason` | string | Why, from the judge; for a null verdict, why not scorable, and it is ALWAYS one of these: `not_submitted`, `answerer_truncated`, `environment_failure: <error>`, `no_answer_captured`, `contaminated`, `judge_unparseable`, `no_saved_verdict`, `judge_error: <text>`, or `golden_<status>` -- `golden_missing`, `golden_provisional`, `golden_invalid`, `golden_ambiguous`, `golden_verified_wrong`. A null verdict never arrives without one: a nulling that does not say which of these it was is indistinguishable from the field being dropped on the write path, and was read as exactly that from a real run. The `golden_*` reasons, `answerer_truncated` and `no_answer_captured` are decided before the judge is called, so neither an unestablished key, a cut-off attempt, nor an attempt whose source never recorded the prose costs a judge call. |
 | `confidence` | int or null | 1 to 10. At or below `score_rules.UNSURE_CONFIDENCE` it forces `needs_human` for a single vote; for several, when every vote of the majority is. Null when code or the veto scored it. |
 | `scorer` | string | `llm` (the judge), `code`, or `veto`. `code`: `run_baseline.code_score` found every value of a `scalar` or `rows` key in the re-executed rows (by the one number comparison, `score_rules.states_value`) and in the answer at the precision the answer states, with no rubric (or the golden's `"scorer": "code"`), and no judge was called. Code only ever says `match`. `veto`: a `must_not_use_hits` hit decided `no_match` before any judge was asked. |
 | `judge_votes` | string or null | Every judge vote in order, comma-joined (`no_match,match,match`), each as the judge wrote it. How many and why: skill:eval-judge, "Confidence, and being asked again" (`score_rules.rejudge_reason`); `verdict` is the majority's (`needs_human` with no majority). Null when code or the veto scored it. |
@@ -144,9 +144,17 @@ reasonably concluded the ledger was dropping the field -- it recovered nine
 "lost" verdicts by re-parsing the stored judge replies, every one of which had
 been voided on purpose.
 
-Both are HARNESS-owned, not model-owned, and a run containing either reports
-`status: incomplete` in `run.json` and **prints no pass rate**. `--recover`
-answers each such case once more, a truncated one at double the cap, and marks
+`environment_failure: <error>` means the environment failed under the answer:
+the answerer errored, or the server was not there (the MCP server did not
+connect, or a probe before the attempt found it down). It is never called
+`contaminated`, even when the attempt also lists the dead server among its
+`contamination_reasons`: the error is read first (`skill:eval-loop`'s
+`scripts/boxes/measure_rules.py`, `void_kind`).
+
+All three are HARNESS-owned, not model-owned, and a run containing any of them
+reports `status: incomplete` in `run.json` and **prints no pass rate**.
+`--recover` answers each such case once more, a truncated one at double the
+cap, and marks
 the new attempt `recovered_from` (why the first was voided, what it cost, the
 cap this one ran under). It is the only time an answerer is run twice: a voided
 attempt is not evidence about the model, so a second one is not picking the
