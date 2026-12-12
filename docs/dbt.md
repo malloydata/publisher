@@ -105,11 +105,11 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
     runs no tests, so the planned snapshot's own tests join the follow-up test step below.
   - **Tests the exclusion would drop** (refinement, relayed, to confirm with Kyle). dbt drops a
     test whenever any of its parents is excluded, in every indirect-selection mode, so a test over
-    a selected model and an excluded snapshot would never run. The wrapper finds those tests in
+    a selected model or seed and an excluded snapshot would never run. The wrapper finds those tests in
     the committed manifest, together with the tests of any planned snapshot, and runs them by name,
     `dbt test --select "fqn:<test fqn>"`, after the
     build and before anything binds; their outcomes count as the build's own, and a failure there
-    fails the tested model's built descendants too ([§5](#5-tests)). An alternative to probe:
+    fails the tested node's built descendants too ([§5](#5-tests)). An alternative to probe:
     `--exclude-resource-type snapshot` (dbt 1.8 and later) in place of the `--exclude`, which may
     keep such tests in the build itself.
   - `dbt.select` and `dbt.exclude` keep their meaning, the nodes `dbt import` binds; a node they
@@ -188,7 +188,9 @@ Two things narrow the window:
 
 Each run writes a versioned schema, one per run, and the version's handles swap to it atomically
 when the run binds. Readers of one version never see a half-built run, and a rolled-back version
-keeps the generation it was bound to. Offered only on warehouses with zero-copy clones: Snowflake,
+keeps the generation it was bound to. Planned snapshots are the exception: they write their own
+stable schema, outside the generation, before the build ([§6](#6-snapshots)), so live readers can
+see a new snapshot while the previous generation stays bound, even when a later model fails. Offered only on warehouses with zero-copy clones: Snowflake,
 BigQuery and Databricks. Readers outside Publisher reach the current generation through stable
 alias views, which the swap repoints (names pending: Kyle).
 
@@ -196,7 +198,7 @@ alias views, which the swap repoints (names pending: Kyle).
 
 - **A run binds whole.** A generation is one consistent batch
   ([inputs §6](inputs.md#6-drift-and-recovery)): every node the run selected binds together, or
-  none does.
+  none does. Planned snapshots are outside the batch, since they are never part of a generation.
 - **Carried forward by `dbt clone`.** Nodes the run did not select, and incremental nodes, are
   carried into the new schema with [`dbt clone`](https://docs.getdbt.com/reference/commands/clone),
   so the generation is complete without rebuilding them. What that rests on:
@@ -241,7 +243,7 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   | `warn` (a test) | succeeded, with `test-failed` at warning severity ([§5](#5-tests)) |
   | `no-op` | succeeded, not named in `changed[]`: nothing was written |
   | `error`, `runtime error`, `skipped` (a model, seed or snapshot) | failed: in the manifest's `failures` and named in `failed[]` |
-  | `fail` (an error-severity test), or `error` or `skipped` on a test | the **tested model's** relation is failed: in `failures` and named in `failed[]`; the test node itself is never in either. The tested model is the test's `attached_node`; a test with none (a singular test) fails every model or snapshot in its `depends_on` that the run built, and each of their dependents is held as [§5](#5-tests) says |
+  | `fail` (an error-severity test), or `error` or `skipped` on a test | the **tested model's** relation is failed: in `failures` and named in `failed[]`; the test node itself is never in either. The tested model is the test's `attached_node`; a test with none (a singular test) fails every model, seed or snapshot in its `depends_on` that the run built, and each of their dependents is held as [§5](#5-tests) says |
   | `partial success` (a microbatch model) | failed, as above. Some batches were already written in place, so readers of the relation may see part of the new data; its dependent stored tables are not rebuilt |
 
   The outcome is per relation, and final: a relation whose node wrote successfully and whose
@@ -265,9 +267,9 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   A cloned node is not named in `changed[]`.
 - **The manifest entry** carries `dbt { relation, runId, manifestHash }` (names pending: Kyle), and
   `generation` in generations mode.
-- **A failed model or snapshot fails its built descendants.** Whenever a model or a planned
-  snapshot fails, in the build, in the snapshot step or in the
-  follow-up test step, including through a test over several models that dbt reports while still
+- **A failed node fails its built descendants.** Whenever a model, a seed or a planned snapshot
+  fails, in the build, in the snapshot step or in the
+  follow-up test step, including through a test over several nodes that dbt reports while still
   building a descendant of one of them, every descendant of it that the run built is failed too:
   out of `changed[]`, into `failed[]`. A stored table never rebuilds from a relation built over a
   failed input.
