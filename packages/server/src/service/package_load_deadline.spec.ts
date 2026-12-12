@@ -318,6 +318,24 @@ describe("withPackageLoadDeadline", () => {
       expect((failure as PackageLoadTimeoutError).phase).toBe("compiling");
    });
 
+   it("does not start the compile of a load whose deadline passed before a worker took it", async () => {
+      // Started 150 ms ago against a 100 ms deadline; no timer has run yet.
+      let phaseSeen: string | undefined;
+      const failure = await withPackageLoadDeadline(
+         "sales",
+         async () => {
+            const dispatched = loadDispatchHandle()!;
+            dispatched();
+            phaseSeen = packageLoadSignal()?.aborted ? "late" : "compiling";
+            enterLoadPhase("discovering reports");
+         },
+         { startedAt: performance.now() - 150 },
+      ).catch((error: unknown) => error);
+      expect(phaseSeen).toBe("late");
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect((failure as PackageLoadTimeoutError).phase).not.toBe("compiling");
+   });
+
    it("is passed through the pool's 503 rewrap, as the 504 it is", async () => {
       const timeout = new PackageLoadTimeoutError(
          "sales",

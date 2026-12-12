@@ -118,6 +118,9 @@ export function loadDispatchHandle(): (() => number | undefined) | undefined {
    const load = activeLoad();
    if (!load) return undefined;
    return () => {
+      // A worker freed after the deadline passed, before its timer fired:
+      // the load is late, not compiling.
+      load.expire();
       if (load.committed || load.signal.aborted) return load.deadlineAt;
       load.phase = "compiling";
       load.arm(performance.now());

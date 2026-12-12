@@ -798,6 +798,13 @@ export class PackageLoadPool {
          return;
       }
       const deadlineAt = qj.kind === "load" ? qj.onDispatched?.() : undefined;
+      if (qj.kind === "load" && qj.signal?.aborted) {
+         // Its load's deadline passed while it waited for this worker: it
+         // was rejected as it expired, and the worker takes the next job.
+         pw.inFlight.delete(jobId);
+         this.tryDispatch();
+         return;
+      }
 
       // A load's job runs for twice the compile budget, or until its load's
       // deadline when that comes first: the earlier cutoff, and the setting
