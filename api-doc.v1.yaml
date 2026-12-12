@@ -11121,7 +11121,8 @@ components:
         or named query, and `#(rollup)`) as counts by `state`, and the items queries are not answered from a table for
         right now (any not `bound`, or bound and answered live), each with its reason code. The same shape and values as
         v0's `PackageStatusEntry.materializationDigest`, except that a `reason` is spelled UPPER_SNAKE (v0's
-        `build_failed` and `extract_reader_stored` are `BUILD_FAILED` and `EXTRACT_READER_STORED` here), and without v0's
+        `build_failed` and `extract_reader_stored` are `BUILD_FAILED` (name pending: Kyle) and `EXTRACT_READER_STORED`
+        here), and without v0's
         `tier`, which is always `database` there. Absent when the version materializes nothing."
       required:
         - mode
@@ -11209,7 +11210,7 @@ components:
                   `MaterializationItem.serves`."
               reason:
                 type: string
-                description: A refusal's reason, `BUILD_FAILED`, or the serve verdict's reason; absent for an item simply
+                description: A refusal's reason, `BUILD_FAILED` (name pending: Kyle), or the serve verdict's reason; absent for an item simply
                   awaiting its build.
 
     VersionStatus:
