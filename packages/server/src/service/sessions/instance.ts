@@ -38,8 +38,10 @@ export function sessionBroker(): SessionBroker {
          brokerLimitsFromSettings,
          env === "development" || env === "test" ? "throw" : "warn",
       );
-      observeDatabaseSessions(() => made.gauges());
       broker = made;
    }
+   // Each time: a test harness that resets the instruments observes again.
+   const current = broker;
+   observeDatabaseSessions(() => current.gauges());
    return broker;
 }

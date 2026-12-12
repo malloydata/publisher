@@ -11,6 +11,7 @@
 
 import net from "node:net";
 import tls from "node:tls";
+import { pgConninfoParams } from "../postgres_conninfo";
 import { Client, type ClientConfig, type QueryResult } from "pg";
 import { settings } from "../../settings";
 import type { BrokerMember, Lease, SessionDriver } from "./broker";
@@ -24,6 +25,37 @@ export interface PgSession {
    closed: boolean;
    /** The lane settings it was last lent with, to apply again after a setup that resets them. */
    laneSettings?: string;
+   /** A statement on it set a custom (dotted) setting, which its reset cannot remove. */
+   customSet?: boolean;
+}
+
+/**
+ * Whether `sql` may set a custom (dotted) setting: `set_config(...)`, or
+ * `SET [SESSION|LOCAL] a.b`. Postgres lists no such placeholder anywhere a
+ * reset could find it (not in pg_settings, not in SHOW ALL), and DISCARD
+ * ALL leaves it reading '' where a fresh session reads null, so the
+ * statement text is what tells.
+ */
+export function setsCustomSetting(sql: string): boolean {
+   // Comments are whitespace to Postgres; quotes around an identifier are
+   // not part of its name. A broader match only costs a fresh login.
+   const text = sql.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
+   return (
+      /set_config/i.test(text) ||
+      /\bSET\s+(?:SESSION\s+|LOCAL\s+)?"?[A-Za-z_][\w$]*"?\s*\.\s*"?[A-Za-z_]/i.test(
+         text,
+      )
+   );
+}
+
+/** A session that set a custom setting a fresh login would not have. */
+export class CustomSettingLeftError extends Error {
+   constructor() {
+      super(
+         "the session set a custom setting that its reset cannot remove; closed rather than lent again",
+      );
+      this.name = "CustomSettingLeftError";
+   }
 }
 
 /**
@@ -190,11 +222,18 @@ export function sendCancel(client: Client): Promise<void> {
                typeof ssl === "object" && ssl !== null
                   ? (ssl as tls.ConnectionOptions)
                   : {};
+            // As pg's own upgrade: the host to verify the certificate
+            // against, an IP literal included (a socket to an IP names no
+            // host, so Node would check `localhost`), SNI only for a name,
+            // and the client key, which pg keeps non-enumerable.
+            const key = (options as { key?: tls.ConnectionOptions["key"] }).key;
             const upgraded = tls.connect({
+               ...(host.startsWith("/") ? {} : { host }),
                ...(net.isIP(host) || host.startsWith("/")
                   ? {}
                   : { servername: host }),
                ...options,
+               ...(key !== undefined ? { key } : {}),
                socket,
             });
             secure = upgraded;
@@ -242,6 +281,10 @@ export function postgresSessionDriver(
          // Each its own round trip: DISCARD ALL cannot run in a transaction.
          await session.client.query("ROLLBACK");
          await session.client.query("DISCARD ALL");
+         // DISCARD ALL resets a custom (dotted) setting's value but not the
+         // setting itself: the next borrower would read '' where a fresh
+         // session reads null. A session that set one is closed instead.
+         if (session.customSet) throw new CustomSettingLeftError();
          await spec.setup(session.client);
          session.laneSettings = undefined;
       },
@@ -277,7 +320,11 @@ export function postgresDatabaseKey(target: {
    port?: number | string;
    database?: string;
 }): string {
-   return `postgres:${target.host ?? ""}:${target.port ?? 5432}/${target.database ?? ""}`;
+   // A host name is case-insensitive (a Unix socket's path is not), so
+   // `DB.example` and `db.example` share one cap.
+   const host = target.host ?? "";
+   const folded = host.startsWith("/") ? host : host.toLowerCase();
+   return `postgres:${folded}:${target.port ?? 5432}/${target.database ?? ""}`;
 }
 
 /**
@@ -286,20 +333,18 @@ export function postgresDatabaseKey(target: {
  */
 function keywordConnectionString(text: string): ClientConfig | undefined {
    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text.trim())) return undefined;
-   const fields: Record<string, string> = {};
-   const pair = /([A-Za-z_]+)\s*=\s*('(?:[^'\\]|\\.)*'|[^\s]+)/g;
-   for (const m of text.matchAll(pair)) {
-      const raw = m[2];
-      fields[m[1].toLowerCase()] = raw.startsWith("'")
-         ? raw.slice(1, -1).replace(/\\(.)/g, "$1")
-         : raw;
-   }
-   if (Object.keys(fields).length === 0) return undefined;
+   // Read as libpq reads it (postgres_conninfo.ts): escapes decoded in
+   // quoted and bare values alike, a nested dbname expanded in place, a
+   // later keyword winning, so the key is the database the attach opens.
+   const fields = pgConninfoParams(text);
+   if (!fields || fields.size === 0) return undefined;
+   const port = fields.get("port");
    return {
-      host: fields.host ?? fields.hostaddr,
-      port: fields.port === undefined ? undefined : Number(fields.port),
-      database: fields.dbname,
-      user: fields.user,
+      // libpq dials hostaddr when both are set: the database is there.
+      host: fields.get("hostaddr") ?? fields.get("host"),
+      port: port === undefined ? undefined : Number(port),
+      database: fields.get("dbname"),
+      user: fields.get("user"),
    };
 }
 
@@ -406,7 +451,14 @@ function laneOf(defaultLane: Lane, defaultPath: string): [Lane, string] {
 
 /** Whether an error a statement failed with left the session unusable. */
 function brokeSession(session: PgSession, error: unknown): boolean {
-   if (session.broken) return true;
+   return session.broken || errorBreaksSession(error);
+}
+
+/**
+ * Whether a statement that failed with `error` leaves its session unfit to
+ * lend again: a connection-level failure, or a cancel.
+ */
+export function errorBreaksSession(error: unknown): boolean {
    const code = (error as { code?: unknown } | undefined)?.code;
    // A database error carries a SQLSTATE; a connection-level one does not,
    // or is in class 08 (connection exception) or 57P (operator intervention).
@@ -422,7 +474,11 @@ function brokeSession(session: PgSession, error: unknown): boolean {
  * statement takes a lease from the broker in its scope's lane.
  */
 export class BrokeredPgPool {
-   constructor(private readonly member: BrokerMember<PgSession>) {}
+   constructor(
+      private readonly member: BrokerMember<PgSession>,
+      /** The connection's own `statementTimeoutMilliseconds`, which wins when lower. */
+      private readonly connectionStatementTimeoutMs?: number,
+   ) {}
 
    get connectionName(): string {
       return this.member.connectionName;
@@ -440,13 +496,37 @@ export class BrokeredPgPool {
       const [lane, path] = laneOf("query", "query");
       const lease = await this.member.acquire(lane, path);
       let destroy = false;
+      const client = lease.session.client;
+      if (typeof text === "string" && setsCustomSetting(text)) {
+         lease.session.customSet = true;
+      }
       try {
-         return (await lease.session.client.query(
-            text as string,
-            values,
-         )) as unknown as QueryResult | QueryResult[];
+         // A catalog read is read-only. A session that was lent its lane's
+         // settings is so already; one that was not (behind a
+         // transaction-mode pooler, or a connection test's) runs it in a
+         // read-only transaction of its own, which a pooler keeps on one
+         // backend, and rolls it back.
+         if (lane === "metadata" && lease.session.laneSettings === undefined) {
+            await beginReadOnlyCatalogRead(
+               client,
+               this.connectionStatementTimeoutMs,
+            );
+            try {
+               return (await client.query(
+                  text as string,
+                  values,
+               )) as unknown as QueryResult | QueryResult[];
+            } finally {
+               await client.query("ROLLBACK").catch(() => {
+                  destroy = true;
+               });
+            }
+         }
+         return (await client.query(text as string, values)) as unknown as
+            | QueryResult
+            | QueryResult[];
       } catch (err) {
-         destroy = brokeSession(lease.session, err);
+         destroy = destroy || brokeSession(lease.session, err);
          throw err;
       } finally {
          lease.release(destroy);
@@ -478,9 +558,26 @@ export class BrokeredPgPool {
                   (err !== undefined && err !== false) || lease.session.broken,
                );
             };
+            const query = (...args: unknown[]) => {
+               const first = args[0] as { text?: unknown } | string | undefined;
+               const sql =
+                  typeof first === "string"
+                     ? first
+                     : typeof first?.text === "string"
+                       ? first.text
+                       : undefined;
+               if (sql !== undefined && setsCustomSetting(sql)) {
+                  lease.session.customSet = true;
+               }
+               return (client.query as (...a: unknown[]) => unknown).apply(
+                  client,
+                  args,
+               );
+            };
             return new Proxy(client, {
                get(target, prop) {
                   if (prop === "release") return release;
+                  if (prop === "query") return query;
                   if (prop === LANE_SETTINGS) return lease.session.laneSettings;
                   const value = Reflect.get(target, prop) as unknown;
                   return typeof value === "function"
@@ -523,6 +620,8 @@ export function brokeredPgPool(args: {
    buildStatementTimeoutMs?: number;
    /** A connection test's: a group of its own, never reused, so every session is a fresh login. */
    probe?: boolean;
+   /** The environment that names the connection, for /status. */
+   environment?: string;
 }): BrokeredPgPool {
    const pooler = args.pooler ?? "none";
    // Sessions differ by their build timeout too: their lane settings say so.
@@ -544,11 +643,16 @@ export function brokeredPgPool(args: {
          ? {}
          : { onGroupRetired: () => retirePostgresGroupKey(groupKey) }),
       connectionName: args.connectionName,
+      ...(args.environment !== undefined
+         ? { environment: args.environment }
+         : {}),
       ...(args.sessionLimit !== undefined
          ? { sessionLimit: args.sessionLimit }
          : {}),
       // A probe's session is closed after its statement, never kept.
       reuse: pooler === "none" && !args.probe,
+      // A pooler's logins are per statement; a probe's still take a token.
+      ...(pooler === "transaction" ? { loginRateExempt: true } : {}),
       driver: postgresSessionDriver({
          clientConfig: args.clientConfig,
          setup: args.setup,
@@ -560,5 +664,68 @@ export function brokeredPgPool(args: {
             : {}),
       }),
    });
-   return new BrokeredPgPool(member);
+   return new BrokeredPgPool(member, args.statementTimeoutMs);
+}
+
+/** A member no statement is lent from: it only declares its connection on its database. */
+const DECLARED: SessionDriver<PgSession> = {
+   open: () =>
+      Promise.reject(new Error("a declared connection opens no session")),
+   reset: async () => undefined,
+   lend: async () => undefined,
+   cancel: async () => undefined,
+   close: () => undefined,
+   broken: () => true,
+   isRefusal: () => false,
+};
+
+/**
+ * Declare a configured connection on its database before its first use, so
+ * /status lists the database and its `sessionLimit` lowers the cap from the
+ * start. Opens no session. Returns how to withdraw the declaration.
+ */
+export function declarePostgresConnection(args: {
+   databaseKey: string;
+   connectionName: string;
+   environment?: string;
+   sessionLimit?: number;
+}): () => Promise<void> {
+   const member = sessionBroker().register<PgSession>({
+      databaseKey: args.databaseKey,
+      groupKey: "declared",
+      connectionName: args.connectionName,
+      ...(args.environment !== undefined
+         ? { environment: args.environment }
+         : {}),
+      ...(args.sessionLimit !== undefined
+         ? { sessionLimit: args.sessionLimit }
+         : {}),
+      reuse: false,
+      driver: DECLARED,
+   });
+   return () => member.close();
+}
+
+/**
+ * Open a catalog read's own read-only transaction on a session that was
+ * lent no lane settings (behind a transaction-mode pooler, a connection
+ * test's), with the catalog lane's timeouts set for it alone: a pooler
+ * keeps a transaction, and SET LOCAL with it, on one backend. The caller
+ * rolls it back.
+ */
+export async function beginReadOnlyCatalogRead(
+   client: { query(sql: string): Promise<unknown> },
+   connectionStatementTimeoutMs: number | undefined,
+): Promise<void> {
+   await client.query("BEGIN READ ONLY");
+   const timeout = lowerTimeout(
+      laneStatementTimeoutMs("metadata"),
+      connectionStatementTimeoutMs,
+   );
+   await client.query(
+      [
+         ...(timeout > 0 ? [`SET LOCAL statement_timeout = ${timeout}`] : []),
+         `SET LOCAL lock_timeout = ${METADATA_LOCK_TIMEOUT_MS}`,
+      ].join("; "),
+   );
 }

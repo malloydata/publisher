@@ -19,6 +19,7 @@ import {
    ducklakeMetadataCatalog,
 } from "./dialects/ducklake";
 import { capPostgresAttachPool } from "./postgres_conninfo";
+import { withRolledBackTransaction } from "../test_helpers/rolled_back_transaction";
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
@@ -89,22 +90,26 @@ describe.skipIf(!url)("a DuckLake catalog in Postgres, capped", () => {
          await duck.runSQL(
             "CREATE TABLE lake.t AS SELECT range AS i FROM range(10)",
          );
-         await duck.runSQL("BEGIN");
-         await duck.runSQL("INSERT INTO lake.t SELECT range FROM range(5)");
-         await duck.runSQL(
-            `SELECT * FROM postgres_query('${ducklakeMetadataCatalog("lake")}', 'SELECT count(*) FROM ducklake_snapshot')`,
+         await withRolledBackTransaction(
+            (sql) => duck.runSQL(sql),
+            async () => {
+               await duck.runSQL(
+                  "INSERT INTO lake.t SELECT range FROM range(5)",
+               );
+               await duck.runSQL(
+                  `SELECT * FROM postgres_query('${ducklakeMetadataCatalog("lake")}', 'SELECT count(*) FROM ducklake_snapshot')`,
+               );
+            },
+            { commit: true },
          );
-         await duck.runSQL("COMMIT");
          return "committed";
       } catch (error) {
          return error instanceof Error ? error.message : String(error);
       } finally {
-         // End the transaction the wait at 1 left open, and detach, before
-         // afterAll drops the database: a DuckDB transaction left open over
-         // a Postgres session the server then terminates is rolled back when
-         // the instance is torn down, the ROLLBACK throws in a destructor,
-         // and the process aborts.
-         await duck.runSQL("ROLLBACK").catch(() => undefined);
+         // Detach before afterAll drops the database (the transaction the
+         // wait at 1 left open is rolled back by withRolledBackTransaction):
+         // a DuckDB transaction left open over a Postgres session the server
+         // then terminates aborts the process when it is rolled back.
          await duck.runSQL("DETACH lake").catch(() => undefined);
          await duck.close();
       }

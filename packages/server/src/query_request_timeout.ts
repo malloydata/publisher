@@ -17,14 +17,19 @@ export const MAX_REQUEST_TIMEOUT_MS = 2_147_483_647;
  * timer the runtime keeps.
  */
 export function requestTimeoutMs(raw: unknown): number | undefined {
-   if (raw === undefined || raw === null) return undefined;
+   if (raw === undefined) return undefined;
    const max = settings.get("query.maxTimeoutMs");
-   const most = max > 0 ? max : MAX_REQUEST_TIMEOUT_MS;
+   // A cap derived from a query.timeoutMs past the longest timer (its
+   // default) is still held to that timer.
+   const most = Math.min(
+      max > 0 ? max : MAX_REQUEST_TIMEOUT_MS,
+      MAX_REQUEST_TIMEOUT_MS,
+   );
    if (
       typeof raw !== "number" ||
       !Number.isInteger(raw) ||
       raw < 1 ||
-      (max === 0 && raw > MAX_REQUEST_TIMEOUT_MS)
+      raw > MAX_REQUEST_TIMEOUT_MS
    ) {
       throw new BadRequestError(
          `timeoutMs must be a whole number of milliseconds, at least 1, and at most ${most}${max > 0 ? " (query.maxTimeoutMs)" : ""}; got ${JSON.stringify(raw)}.`,

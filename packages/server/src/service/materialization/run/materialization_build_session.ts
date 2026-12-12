@@ -72,6 +72,7 @@ import {
 import { DUCKDB_FATAL_ERROR } from "../../duckdb_fatal";
 import { hardCloseWhenIdle } from "../../duckdb_hard_close";
 import { withDuckDBIsolationScope } from "../../duckdb_instance_sharing";
+import { TRANSACTION_PROBE } from "../../duckdb_open_transaction";
 import { withStatementGate } from "../../duckdb_statement_gate";
 import { showAliasAsConnection } from "../../dialects/postgres";
 import {
@@ -315,9 +316,6 @@ export function answeredByDuckDB(error: unknown): boolean {
    const message = errMessage(error);
    return DUCKDB_ERROR.test(message) && !PARSER_ERROR.test(message);
 }
-
-/** Asks whether a transaction is open: a BEGIN inside one fails, and with none open the pair leaves none. */
-const TRANSACTION_PROBE = "BEGIN; ROLLBACK";
 
 /** After a fatal error, keeps a local DuckDB-file catalog's write-ahead log instead of checkpointing possibly broken in-memory state into it on close. */
 const NO_SHUTDOWN_CHECKPOINT = "PRAGMA disable_checkpoint_on_shutdown";
@@ -575,7 +573,7 @@ const SESSION_CLOSED =
  * disconnect's destructor rolls an open DuckLake transaction back itself, and
  * a failure there throws past the destructor and aborts the process. DuckDB
  * clears the transaction before it rolls back, so this protects even when the
- * ROLLBACK fails. Never throws.
+ * ROLLBACK fails (the rule in duckdb_open_transaction.ts). Never throws.
  */
 async function rollbackBeforeDisconnect(
    session: IsolatedSessionConnection,
@@ -1366,9 +1364,15 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
    snowflakeConnection?: components["schemas"]["SnowflakeConnection"];
    postgresConnection?: components["schemas"]["PostgresConnection"];
    proxy?: components["schemas"]["ConnectionProxy"];
+   sessionLimit?: number;
 } {
    return {
       name: sourceConnection.name ?? "src",
+      // The source's own limit holds for its build's attach too, whether or
+      // not the connection itself has opened a session yet.
+      ...(typeof sourceConnection.sessionLimit === "number"
+         ? { sessionLimit: sourceConnection.sessionLimit }
+         : {}),
       bigqueryConnection: sourceConnection.bigqueryConnection,
       snowflakeConnection: sourceConnection.snowflakeConnection,
       postgresConnection: sourceConnection.postgresConnection,

@@ -262,8 +262,15 @@ export async function readTableColumns(args: {
                args.deadline,
             );
             if (timeoutMs === undefined) {
+               // Never sent: nothing about these tables was learnt, so a
+               // refresh keeps what it has, as for a read that ran out of
+               // time waiting for a session.
                for (const key of batch.keys) {
-                  out.set(key, { unread: "timed_out", detail: OUT_OF_TIME });
+                  out.set(key, {
+                     unread: "timed_out",
+                     detail: OUT_OF_TIME,
+                     transient: true,
+                  });
                }
                return Promise.resolve();
             }
@@ -553,8 +560,11 @@ async function readBatch(
       rows = result.rows as Record<string, unknown>[];
    } catch (err) {
       const detail = redactConnectionSecrets(errMessage(err), connection);
+      // The database cancelling the read for its own statement timeout
+      // (57014, the metadata lane's) is a timeout too: retrying it would
+      // spend the same budget again.
       const unread =
-         err instanceof CatalogReadTimeout
+         err instanceof CatalogReadTimeout || isStatementTimeout(err)
             ? "timed_out"
             : "catalog_query_failed";
       // A read that ran out of time while it still waited for a session of
@@ -651,5 +661,13 @@ function withTimeout<T>(read: () => Promise<T>, ms: number): Promise<T> {
       ms,
       () => inMetadataLane("bind", read),
       (waitingForSession) => new CatalogReadTimeout(ms, waitingForSession),
+   );
+}
+
+/** Whether `err` is the database cancelling a statement for its statement timeout (SQLSTATE 57014). */
+function isStatementTimeout(err: unknown): boolean {
+   return (
+      (err as { code?: unknown } | undefined)?.code === "57014" &&
+      /statement timeout/i.test(errMessage(err))
    );
 }

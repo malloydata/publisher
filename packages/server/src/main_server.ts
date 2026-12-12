@@ -34,7 +34,7 @@ import {
    registerSignalHandlers,
    type StoreCloser,
 } from "./health";
-import { logListening, longTimeouts } from "./listen";
+import { logListening, longTimeouts, querySocketTimeoutMs } from "./listen";
 import { getPrometheusMetricsHandler } from "./instrumentation";
 import { logger } from "./logger";
 import {
@@ -76,7 +76,9 @@ import { observePackageStates } from "./package_state_metrics";
 import {
    observeDuckDBAbandonedInstances,
    observeDuckDBInstances,
+   observeDuckDBMemory,
 } from "./duckdb_instance_metrics";
+import { readDuckDBMemory } from "./service/duckdb_instance_memory";
 import {
    dbDuckDBInternalsMatch,
    openDuckDBInstancesByOwner,
@@ -95,7 +97,7 @@ import type { Environment } from "./service/environment";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
 import { PackageMemoryGovernor } from "./service/package_memory_governor";
 import { ThemeStore } from "./service/theme_store";
-import { createAdminApp } from "./routes/admin";
+import { createAdminApp, resolveAdminAllowedHosts } from "./routes/admin";
 import { CatalogAdmin, catalogAdminConfig } from "./service/catalog_admin";
 import { createMainApp } from "./routes/main_app";
 import { createMcpApp } from "./routes/mcp";
@@ -231,6 +233,14 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // here so a malformed port fails startup before anything binds.
    const ADMIN_PORT = settings.get("admin.port") ?? null;
    const ADMIN_HOST = settings.get("admin.host");
+   // Resolved here so a bad entry fails startup before storage opens.
+   const ADMIN_ALLOWED_HOSTS =
+      ADMIN_PORT === null
+         ? []
+         : resolveAdminAllowedHosts(
+              ADMIN_HOST,
+              settings.get("admin.allowedHosts"),
+           );
    // The catalog database the admin API finds catalogs in, read here so a malformed
    // storage setting fails startup. Null leaves the catalog routes answering 503.
    const ADMIN_CATALOG_CONFIG =
@@ -379,6 +389,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    observePackageStates(environmentStore);
    observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
    observeDuckDBInstances(openDuckDBInstancesByOwner);
+   observeDuckDBMemory(readDuckDBMemory);
    // The one query-slot pool: every gated REST route, the MCP tools that take a
    // slot, the query use case and retrieval's value lookups share it, so the
    // cap bounds the process's aggregate query load.
@@ -557,19 +568,24 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const adminApp =
       ADMIN_PORT === null
          ? null
-         : createAdminApp(
-              ADMIN_CATALOGS,
-              watchModeController,
-              undefined,
-              () => environmentStore.getLoadProblems(),
-              () => environmentStore.getUnrecoverable(),
-           );
+         : createAdminApp(ADMIN_CATALOGS, watchModeController, {
+              loadProblems: () => environmentStore.getLoadProblems(),
+              unrecoverable: () => environmentStore.getUnrecoverable(),
+              allowedHosts: ADMIN_ALLOWED_HOSTS,
+           });
    // Persist builds and storage cleanup open build sessions too, so sweep whether or not the admin listener is on.
    removeStaleBuildDirs();
 
    function listen(): RunningServers {
+      // A query may ask for up to query.maxTimeoutMs: its socket stays open
+      // that long, and a margin, past the ten minutes every listener keeps.
+      const querySocketMs = querySocketTimeoutMs(
+         settings.get("query.maxTimeoutMs"),
+      );
       const mainServer = longTimeouts(
          http.createServer({ maxHeaderSize: 262144 }, app),
+         undefined,
+         { requestTimeoutMs: querySocketMs },
       );
 
       // The .mcp.json write waits on this, so a process whose REST port fails to
@@ -682,7 +698,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          fatalListenError("MCP", MCP_PORT, "--mcp-port", mainServer),
       );
 
-      longTimeouts(mcpServer);
+      // MCP execute_query takes timeoutMs too.
+      longTimeouts(mcpServer, undefined, { requestTimeoutMs: querySocketMs });
 
       const adminServer =
          adminApp === null || ADMIN_PORT === null

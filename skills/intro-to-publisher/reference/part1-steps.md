@@ -66,6 +66,12 @@ these kinds of things:
 - A **ratio measure** beside the plain totals, for instance birds per checklist beside birds
   counted and checklists.
 - A **`#(doc)` on every field**, in plain words, with an example value.
+- **A count of species counts full species only.** The species table holds more than species:
+  "this or that" pairs (a slash in the name), "sp." entries, hybrids, and subspecies groups
+  that belong to a parent species. Counting every code gives 472 where 394 are full species.
+  The finished example shows one way: `species_level_code` in
+  `examples/feederwatch/species.malloy` maps each code to the full species it counts as, and
+  leaves out the ones that are not one. Say the choice in the field's `#(doc)`.
 - A few **views**, and one **nested view** as the showpiece, with a chart tag, for instance the
   top states, each with its top species.
 
@@ -149,7 +155,15 @@ Write the working state first: `label` "Building the report, under a minute", `s
 package page, `show.summary` what the report will show. Then write a grid report with
 malloy-reports: a `.malloy` file at the package root with an `## artifact` tag,
 `layout="grid"`, a `title`, and `tiles=[...]` naming two to four of the model's views (a report
-with no `tiles=` loads with a warning and shows nothing). Once the file compiles, point
+with no `tiles=` loads with a warning and shows nothing). Give it a 12-column grid,
+`dashboard { columns=12 }` beside the tag, and a `colspan` on each tile entry so the first layout
+reads well, for instance
+`## artifact { layout="grid" title="..." tiles=["overview -> by_state" { colspan=6 }, ...] } dashboard { columns=12 }`.
+Without `columns`, the grid has two columns: a tile is half or full width, a smaller drag snaps
+back, and Done writes nothing. Name each view the report declares for what it shows
+(`top_species`, `by_state`), never the bare name of a join, dimension or measure the source
+already has: a view `species` on a source with a join `species` is "Cannot redefine 'species'".
+Once the file compiles, point
 `show.url` at the report, which updates as you save. When it is done, show it without
 `working`.
 
@@ -162,7 +176,9 @@ with no `tiles=` loads with a warning and shows nothing). Once the file compiles
   2. Drag a tile's edge to resize it, or click **+ Add** for a new tile.
   3. Click **Done**, then **View code** to see the file. Then, in Claude Code, type *done*.
 - When they are back, run `diff -u` on the copy and the file, show the changed lines in the
-  chat, and say in one sentence what each change does. Delete the copy.
+  chat, and say in one sentence what each change does, then delete the copy. If the diff is
+  empty, say so plainly (the file did not change) and offer to try again, keeping the copy for
+  the next diff. Never present an empty change as a result.
 
 ## Step 4: ask questions
 
@@ -213,12 +229,15 @@ list:
 3. Under it, read the query it ran: the source it read and how long it took. Then, in
    Claude Code, type *done*.
 
-If that address answers 404 (`curl -s -o /dev/null -w '%{http_code}'`), this Publisher has no
-logs app; show the logs model page instead:
+If the version step 1 read is older than 0.24.0, or that address answers 404
+(`curl -s -o /dev/null -w '%{http_code}'`), this Publisher has no logs app; show the logs model
+page instead. Older releases do not have every view main has, so list the `tool_calls` source's
+views first (`get_context` scoped to the `logs` package) and name only one that exists there,
+one that lists calls newest first if there is one:
 
 - `show.url`: http://localhost:4000/logs/logs/logs.malloy?source=tool_calls
 - The list:
-  1. Under **Views**, click `recent`: the newest calls, first.
+  1. Under **Views**, click `<a view that lists the calls>` to run it.
   2. Find a `get_context` row: its `arguments` hold the search targets I sent.
   3. Find an `execute_query` row: its `arguments` hold the Malloy I ran. Then, in Claude Code,
      type *done*.
@@ -249,7 +268,9 @@ model compiles, not before. Tell the person in one line when it is built, and ch
 
 As in SKILL.md, "Step 6: who sees what", and `labs.md`. Curate first: `index.malloy` exports
 only the sources people should use. Then the access rules (`#(authorize)`, `#(access_filter)`,
-with givens). Then show the app, with this list:
+with givens). Then fix every report's import and check each report, as SKILL.md says
+under "Step 6: who sees what": a report that imports only the source is denied on every query
+once the source has an access rule. Then show the app, with this list:
 
 1. In the app's **Viewing as** menu, pick an analyst role.
 2. Watch the rows change: only that state's.

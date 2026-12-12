@@ -109,10 +109,18 @@ import {
 } from "./postgres_conninfo";
 import { secretFreeDigest } from "./secret_free_digest";
 import { recordSessionCapConnections } from "./sessions/cap_findings";
-import { releaseAttachReservations } from "./sessions/duckdb_attach";
+import {
+   attachEnvironmentOf,
+   noteAttachEnvironment,
+   releaseAttachReservations,
+} from "./sessions/duckdb_attach";
 import { sessionBroker } from "./sessions/instance";
 import {
+   beginReadOnlyCatalogRead,
    brokeredPgPool,
+   declarePostgresConnection,
+   errorBreaksSession,
+   LANE_SETTINGS,
    type BrokeredPgPool,
    postgresDatabaseKey,
    reapplyLaneSettings,
@@ -1400,6 +1408,8 @@ export interface PostgresSessionOptions {
    buildStatementTimeoutMs?: number;
    /** A connection test's: a group of its own, every session a fresh login, closed after use. */
    probe?: boolean;
+   /** The environment that names the connection, for /status. */
+   environment?: string;
 }
 
 /**
@@ -1426,6 +1436,7 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    private readonly sessionOptions: PostgresSessionOptions;
    private brokered?: BrokeredPgPool;
    private brokeredOpening?: Promise<BrokeredPgPool>;
+   private drained = false;
 
    constructor(
       options: PostgresConnectionOptions & {
@@ -1452,10 +1463,20 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
 
    /** This connection's member of its database's pool in the broker. */
    private async brokeredPool(): Promise<BrokeredPgPool> {
+      if (this.drained) {
+         throw new Error(
+            `Connection '${this.name}' was closed: its configuration was replaced or removed`,
+         );
+      }
       if (this.brokered) return this.brokered;
       this.brokeredOpening ??= (async () => {
          const clientConfig = this.buildClientConfig(await this.readConfig());
          const setupSQL = (this as unknown as { setupSQL?: string }).setupSQL;
+         if (this.behindPooler) {
+            logger.warn(
+               `Connection '${this.name}' is behind a transaction-mode pooler: its per-session setup (setupSQL, the statement timeout and lane settings) is not run, since a pooler can hand each statement another backend`,
+            );
+         }
          const pool = brokeredPgPool({
             connectionName: this.name,
             clientConfig,
@@ -1483,13 +1504,50 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    protected async getClient(): Promise<Client> {
       const pool = await this.brokeredPool();
       let held: (Client & { release(err?: unknown): void }) | undefined;
+      // A statement that cancelled or lost the session (a statement timeout
+      // included) has it destroyed on end, not reset and lent again.
+      let broke: unknown;
+      let inTransaction = false;
       const own: Record<PropertyKey, unknown> = {
          connect: async () => {
             held = await pool.connect("metadata", "schema");
+            // A session lent no lane settings (behind a pooler): its schema
+            // read runs read-only, with the catalog timeouts, in a
+            // transaction of its own, rolled back on end.
+            if (
+               (held as unknown as Record<symbol, unknown>)[LANE_SETTINGS] ===
+               undefined
+            ) {
+               await beginReadOnlyCatalogRead(
+                  held,
+                  this.sessionOptions.statementTimeoutMs,
+               );
+               inTransaction = true;
+            }
+         },
+         query: async (...args: unknown[]) => {
+            if (held === undefined) {
+               throw new Error("query before connect on a schema-read client");
+            }
+            try {
+               return await (
+                  held.query as (...a: unknown[]) => Promise<unknown>
+               )(...args);
+            } catch (error) {
+               if (errorBreaksSession(error)) broke = error;
+               throw error;
+            }
          },
          end: async () => {
-            held?.release();
+            if (inTransaction && held) {
+               inTransaction = false;
+               await held.query("ROLLBACK").catch((error: unknown) => {
+                  broke = broke ?? error;
+               });
+            }
+            held?.release(broke);
             held = undefined;
+            broke = undefined;
          },
       };
       return new Proxy(own, {
@@ -1513,8 +1571,15 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    async connectionSetup(
       client: Parameters<PooledPostgresConnection["connectionSetup"]>[0],
    ): Promise<void> {
+      // Behind a transaction-mode pooler a session setting lands on
+      // whichever backend serves it, then on no one: none is run.
+      if (this.behindPooler) return;
       await super.connectionSetup(client);
       await reapplyLaneSettings(client);
+   }
+
+   private get behindPooler(): boolean {
+      return this.sessionOptions.pooler === "transaction";
    }
 
    // A table's schema read is a catalog read: the `metadata` lane, whatever
@@ -1542,7 +1607,11 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
 
    /** Leave the broker; resolves once every statement this connection runs has given its session back (an SSH tunnel then closes behind none). */
    async drain(): Promise<void> {
-      const pool = this.brokered;
+      // Closed for good: a caller still holding this wrapper (a retired
+      // generation's) is refused rather than opening a new member with the
+      // retired configuration, which nothing would close.
+      this.drained = true;
+      const pool = this.brokered ?? (await this.brokeredOpening);
       this.brokered = undefined;
       this.brokeredOpening = undefined;
       await pool?.end();
@@ -1641,6 +1710,9 @@ function postgresSessionOptions(
          : {}),
       ...(timeout !== undefined ? { statementTimeoutMs: timeout } : {}),
       ...(metadata.probe ? { probe: true } : {}),
+      ...(metadata.environmentName !== undefined
+         ? { environment: metadata.environmentName }
+         : {}),
    };
 }
 
@@ -1884,6 +1956,7 @@ export function buildEnvironmentMalloyConfig(
       sessionsPerDestination,
       destinations = [],
       probe = false,
+      environmentName,
    }: {
       origin?: ConnectionOrigin;
       openProxy?: typeof openProxy;
@@ -1903,6 +1976,8 @@ export function buildEnvironmentMalloyConfig(
       destinations?: readonly ApiConnection[];
       /** A connection test's: every session logs in fresh (`probe`). */
       probe?: boolean;
+      /** The environment the connections belong to, as /status names them. */
+      environmentName?: string;
    } = {},
 ): EnvironmentMalloyConfig {
    const poolSize =
@@ -1914,9 +1989,10 @@ export function buildEnvironmentMalloyConfig(
       environmentPath,
       origin,
    );
-   if (probe) {
-      for (const metadata of assembled.metadata.values()) {
-         metadata.probe = true;
+   for (const metadata of assembled.metadata.values()) {
+      if (probe) metadata.probe = true;
+      if (environmentName !== undefined) {
+         metadata.environmentName = environmentName;
       }
    }
    // Orders this build's attachments against other builds' on a shared
@@ -1985,7 +2061,10 @@ export function buildEnvironmentMalloyConfig(
             releaseAttachReservations(connection);
             // A removed or replaced connection's refused attaches leave
             // /status with it; a replacement that is refused again says so.
-            sessionBroker().forgetRefusedAttaches(connection.name);
+            sessionBroker().forgetRefusedAttaches(
+               connection.name,
+               attachEnvironmentOf(connection),
+            );
          });
          closePromises.set(connection, closePromise);
       }
@@ -2033,7 +2112,7 @@ export function buildEnvironmentMalloyConfig(
    // Long-lived DuckDB attaches to Postgres on a database too small for one
    // (sessions-cap-too-small), for its packages' warnings.
    if (origin === "connection") {
-      recordSessionCapConnections(malloyConfig, connections);
+      recordSessionCapConnections(malloyConfig, connections, environmentName);
    }
    // Each DuckLake destination keeps its own sessions, all waiting on the
    // process's one native pool: warn when the sum outgrows it.
@@ -2065,6 +2144,10 @@ export function buildEnvironmentMalloyConfig(
 
       let attachPromise = attachPromises.get(connection);
       if (!attachPromise) {
+         // The environment its attaches are reported under in /status.
+         if (metadata.environmentName !== undefined) {
+            noteAttachEnvironment(connection, metadata.environmentName);
+         }
          // One ATTACH run per connection object per config generation.
          attachPromise = attachDatabasesToDuckDB(
             connection,
@@ -3008,6 +3091,44 @@ export function buildEnvironmentMalloyConfig(
       },
    );
 
+   // Every configured Postgres connection is on its database before its
+   // first use: /status lists the database, and its sessionLimit lowers the
+   // cap from the start. No session opens until a statement asks for one.
+   const declarations: (() => Promise<void>)[] = [];
+   if (origin === "connection" && !probe) {
+      for (const [name, metadata] of assembled.metadata) {
+         const pg = metadata.apiConnection.postgresConnection;
+         if (metadata.apiConnection.type !== POSTGRES.type || !pg) continue;
+         const limit = metadata.apiConnection.sessionLimit;
+         if (metadata.proxy) {
+            // Keyed as its tunnelled connection will be: the far end.
+            declarations.push(
+               declarePostgresConnection({
+                  databaseKey: postgresDatabaseKey({
+                     host: pg.host,
+                     port: pg.port ?? 5432,
+                     database: pg.databaseName ?? pg.userName,
+                  }),
+                  connectionName: name,
+                  ...(environmentName !== undefined
+                     ? { environment: environmentName }
+                     : {}),
+                  ...(typeof limit === "number" ? { sessionLimit: limit } : {}),
+               }),
+            );
+            continue;
+         }
+         // The connection a lookup will use, built now and registered.
+         try {
+            const connection = buildEnvironmentPostgresConnection(metadata);
+            postgresConnectionCache.set(name, Promise.resolve(connection));
+            void connection.getPool().catch(() => undefined);
+         } catch {
+            // Its lookup builds it again and reports what is wrong.
+         }
+      }
+   }
+
    return {
       malloyConfig,
       apiConnections: assembled.apiConnections,
@@ -3015,6 +3136,9 @@ export function buildEnvironmentMalloyConfig(
          retired = true;
       },
       releaseConnections: async () => {
+         await Promise.all(
+            declarations.splice(0).map((withdraw) => withdraw()),
+         );
          if (origin === "storage-destination") {
             forgetDestinationSessions(environmentPath, malloyConfig);
          }

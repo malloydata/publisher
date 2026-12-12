@@ -30,12 +30,19 @@ import {
 import { logger } from "../../logger";
 import {
    capForLongLivedAttaches,
+   buildAttachAdmits,
+   FEDERATED_BUILD_MIN_CAP,
+   grantAdmits,
    laneAdmits,
    laneLimits,
    longLivedAttachesAllowed,
    METADATA_STATEMENT_LIMIT,
 } from "./lanes";
-import { SESSIONS_CAP_TOO_SMALL, sessionCapMessage } from "./cap_messages";
+import {
+   buildSessionCapMessage,
+   SESSIONS_CAP_TOO_SMALL,
+   sessionCapMessage,
+} from "./cap_messages";
 import {
    type CloseReason,
    type DatabaseGaugeReading,
@@ -110,10 +117,17 @@ export interface MemberSpec<S> {
    groupKey: string;
    /** The connection's name: in messages and metrics. */
    connectionName: string;
+   /** The environment that names the connection, for /status. */
+   environment?: string;
    /** The connection's `sessionLimit`, if it sets one. */
    sessionLimit?: number;
-   /** false (`pooler: "transaction"`): one session per statement, no lane settings. */
+   /** false (`pooler: "transaction"`, a connection test): one session per statement, no lane settings. */
    reuse: boolean;
+   /**
+    * Behind a transaction-mode pooler: each statement logs in to the pooler,
+    * so its logins skip the login rate (the cap and the breaker still hold).
+    */
+   loginRateExempt?: boolean;
    driver: SessionDriver<S>;
    /** A long-lived DuckDB attach's reservation ({@link DatabaseStatus} findings). */
    longLivedAttach?: true;
@@ -169,11 +183,47 @@ export class NestedSessionLeaseError extends Error {
 }
 
 /** `/status`'s `databases` entry for one database. */
+/** A long-lived attach the broker refused, by its environment and connection. */
+interface RefusedAttach {
+   environment?: string;
+   connection: string;
+   /** The attaches the database's connections then declared, this one included. */
+   attaches: number;
+   /** A federated build's attach, which needs FEDERATED_BUILD_MIN_CAP. */
+   build?: boolean;
+}
+
+/** The refusal map's key: environment and connection, never confused across environments. */
+function refusalKey(
+   environment: string | undefined,
+   connection: string,
+): string {
+   return `${environment ?? ""}\u0000${connection}`;
+}
+
+/** A connection that reaches a database, by the environment that names it. */
+export interface DatabaseConnectionRef {
+   /** Absent for a session no environment's connection owns (a connection test's, a build's own attach). */
+   environment?: string;
+   connection: string;
+}
+
+/** `sessions-cap-too-small`: a long-lived attach the broker refused. */
+export interface DatabaseFinding {
+   code: string;
+   /** The environment of the refused connection, when it has one. */
+   environment?: string;
+   connection: string;
+   cap: number;
+   message: string;
+}
+
 export interface DatabaseStatus {
-   /** The name its metrics carry: the first connection that reached it. */
-   name: string;
-   /** Every connection that reaches it now. */
-   connections: string[];
+   /**
+    * Every connection that reaches this physical database now, with its
+    * environment: the cap is per database, shared by all of them.
+    */
+   connections: DatabaseConnectionRef[];
    open: number;
    inUse: number;
    waiting: number;
@@ -184,12 +234,7 @@ export interface DatabaseStatus {
     * `sessions-cap-too-small`: each connection whose long-lived DuckDB attach
     * holds a session of a database whose cap is below 2. Absent when none.
     */
-   findings?: {
-      code: string;
-      connection: string;
-      cap: number;
-      message: string;
-   }[];
+   findings?: DatabaseFinding[];
 }
 
 interface Entry<S> {
@@ -281,7 +326,7 @@ interface Database<S> {
    /** Sessions long-lived attaches hold, within `reserved`. */
    longLived: number;
    /** Connections whose long-lived attach found no room, to the attaches then declared. */
-   refusedAttaches: Map<string, number>;
+   refusedAttaches: Map<string, RefusedAttach>;
    /** After a refused login, no other is tried before this (the cool-down). */
    loginsHeldUntil?: number;
    /** Wakes the waiters the cool-down held, as it ends, whatever the breaker does meanwhile. */
@@ -514,10 +559,7 @@ export class SessionBroker {
    /** `/status`'s `databases` block. */
    status(): DatabaseStatus[] {
       return [...this.databases.values()].map((db) => ({
-         name: db.label,
-         connections: [
-            ...new Set([...db.members].map((m) => m.connectionName)),
-         ].sort(),
+         connections: connectionRefs(db.members),
          open: db.open,
          inUse: LANES.reduce((sum, l) => sum + db.inUse[l], 0),
          waiting: LANES.reduce((sum, l) => sum + db.queues[l].length, 0),
@@ -529,21 +571,63 @@ export class SessionBroker {
    }
 
    private findings<S>(db: Database<S>): Pick<DatabaseStatus, "findings"> {
-      if (db.refusedAttaches.size === 0) return {};
       const cap = this.attachCap(db);
+      const standing = this.standingRefusals(db);
+      if (standing.length === 0) return {};
       return {
-         findings: [...db.refusedAttaches]
-            .sort(([a], [b]) => a.localeCompare(b))
-            .map(([connection, attaches]) => {
-               const needed = capForLongLivedAttaches(attaches);
-               return {
-                  code: SESSIONS_CAP_TOO_SMALL,
-                  connection,
-                  cap,
-                  message: sessionCapMessage(connection, cap, attaches, needed),
-               };
-            }),
+         findings: standing.map((r) => this.finding(r, cap)),
       };
+   }
+
+   /**
+    * Refusals that still stand: the cap still has no room for them (raised
+    * since, the attach is made at its next load). In a stable order.
+    */
+   private standingRefusals<S>(db: Database<S>): RefusedAttach[] {
+      const cap = this.attachCap(db);
+      // Read against the attaches held now: one whose room came free (its
+      // neighbour removed) needs only another load, not a larger cap.
+      const attachesNow = db.longLived + 1;
+      return [...db.refusedAttaches.entries()]
+         .filter(([, r]) =>
+            r.build
+               ? cap < FEDERATED_BUILD_MIN_CAP
+               : attachesNow > longLivedAttachesAllowed(cap),
+         )
+         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+         .map(([, r]) => (r.build ? r : { ...r, attaches: attachesNow }));
+   }
+
+   private finding(r: RefusedAttach, cap: number): DatabaseFinding {
+      return {
+         code: SESSIONS_CAP_TOO_SMALL,
+         ...(r.environment !== undefined ? { environment: r.environment } : {}),
+         connection: r.connection,
+         cap,
+         message: r.build
+            ? buildSessionCapMessage(r.connection, cap, FEDERATED_BUILD_MIN_CAP)
+            : sessionCapMessage(
+                 r.connection,
+                 cap,
+                 r.attaches,
+                 capForLongLivedAttaches(r.attaches),
+              ),
+      };
+   }
+
+   /**
+    * The refusals that stand for `environment`'s connections, on every
+    * database: what the broker actually refused, for its packages' warnings.
+    */
+   refusalsFor(environment: string): DatabaseFinding[] {
+      const out: DatabaseFinding[] = [];
+      for (const db of this.databases.values()) {
+         const cap = this.attachCap(db);
+         for (const r of this.standingRefusals(db)) {
+            if (r.environment === environment) out.push(this.finding(r, cap));
+         }
+      }
+      return out;
    }
 
    /** The cap long-lived attaches are measured against: the database's, or the server's where lower. */
@@ -555,9 +639,11 @@ export class SessionBroker {
     * Forget `connectionName`'s refused long-lived attaches: the connection
     * is gone, so /status no longer reports them.
     */
-   forgetRefusedAttaches(connectionName: string): void {
-      for (const db of this.databases.values()) {
-         db.refusedAttaches.delete(connectionName);
+   forgetRefusedAttaches(connectionName: string, environment?: string): void {
+      for (const db of [...this.databases.values()]) {
+         db.refusedAttaches.delete(refusalKey(environment, connectionName));
+         // Kept only for its refusals: gone with them.
+         this.forget(db);
       }
    }
 
@@ -600,11 +686,12 @@ export class SessionBroker {
    }
 
    /**
-    * The cap in force: the configured cap, or while the breaker is open its
-    * cap on statement sessions plus the sessions attaches hold.
+    * The cap in force: the configured cap, or the server's total where that
+    * is lower, or while the breaker is open its cap on statement sessions
+    * plus the sessions attaches hold.
     */
    private effectiveCap<S>(db: Database<S>): number {
-      const cap = this.configuredCap(db);
+      const cap = this.attachCap(db);
       return db.breakerCap === undefined
          ? cap
          : Math.min(cap, db.breakerCap + db.reserved);
@@ -642,7 +729,7 @@ export class SessionBroker {
    private raiseBreaker<S>(db: Database<S>): void {
       if (db.breakerCap === undefined) return;
       db.breakerCap++;
-      if (db.breakerCap + db.reserved >= this.configuredCap(db)) {
+      if (db.breakerCap + db.reserved >= this.attachCap(db)) {
          db.breakerCap = undefined;
          clearTimeout(db.breakerTimer);
          db.breakerTimer = undefined;
@@ -685,6 +772,43 @@ export class SessionBroker {
             reject(abortError(signal));
             return;
          }
+         if (reservation && lane === "build") {
+            // A federated build needs its attach and its own statement
+            // beside the floors: below that cap it is refused, never waited.
+            const cap = this.attachCap(db);
+            if (cap < FEDERATED_BUILD_MIN_CAP) {
+               db.refusedAttaches.set(
+                  refusalKey(member.spec.environment, member.connectionName),
+                  {
+                     ...(member.spec.environment !== undefined
+                        ? { environment: member.spec.environment }
+                        : {}),
+                     connection: member.connectionName,
+                     attaches: 1,
+                     build: true,
+                  },
+               );
+               logger.warn(
+                  "Database session cap too small for a federated build",
+                  {
+                     code: SESSIONS_CAP_TOO_SMALL,
+                     connection: member.connectionName,
+                     cap,
+                     needed: FEDERATED_BUILD_MIN_CAP,
+                  },
+               );
+               reject(
+                  new SessionsCapTooSmallError(
+                     buildSessionCapMessage(
+                        member.connectionName,
+                        cap,
+                        FEDERATED_BUILD_MIN_CAP,
+                     ),
+                  ),
+               );
+               return;
+            }
+         }
          if (reservation && member.spec.longLivedAttach) {
             // Only the query sessions above the floor: never waited for.
             // Attaches still queued count, so two at once cannot both fit.
@@ -694,7 +818,16 @@ export class SessionBroker {
             const attaches = db.longLived + queued + k;
             const cap = this.attachCap(db);
             if (attaches > longLivedAttachesAllowed(cap)) {
-               db.refusedAttaches.set(member.connectionName, attaches);
+               db.refusedAttaches.set(
+                  refusalKey(member.spec.environment, member.connectionName),
+                  {
+                     ...(member.spec.environment !== undefined
+                        ? { environment: member.spec.environment }
+                        : {}),
+                     connection: member.connectionName,
+                     attaches,
+                  },
+               );
                const needed = capForLongLivedAttaches(attaches);
                const message = sessionCapMessage(
                   member.connectionName,
@@ -851,13 +984,10 @@ export class SessionBroker {
             // other builds, or other statements of this one.
             const ownGrantFull =
                waiter.grant !== undefined && outcome === "lane";
-            if (
-               outcome !== "total" &&
-               outcome !== "login_rate" &&
-               !ownGrantFull
-            ) {
-               break;
-            }
+            // Strictly first in, first out otherwise: a waiter held for the
+            // login rate or the server's total keeps its place, and the
+            // token's timer or a session coming free wakes it.
+            if (!ownGrantFull) break;
             i++;
          }
       }
@@ -867,32 +997,74 @@ export class SessionBroker {
       const db = waiter.db;
       const cap = this.effectiveCap(db);
       const { lane, k } = waiter;
+      // A long-lived attach still has room above the query floor: the
+      // cap may have dropped (a new sessionLimit) while it waited.
+      if (waiter.reservation && waiter.member.spec.longLivedAttach) {
+         const allowed = longLivedAttachesAllowed(this.attachCap(db));
+         if (db.longLived + k > allowed) {
+            const attaches = db.longLived + k;
+            db.refusedAttaches.set(
+               refusalKey(
+                  waiter.member.spec.environment,
+                  waiter.member.connectionName,
+               ),
+               {
+                  ...(waiter.member.spec.environment !== undefined
+                     ? { environment: waiter.member.spec.environment }
+                     : {}),
+                  connection: waiter.member.connectionName,
+                  attaches,
+               },
+            );
+            const cap = this.attachCap(db);
+            this.served(waiter);
+            waiter.settle({
+               error: new SessionsCapTooSmallError(
+                  sessionCapMessage(
+                     waiter.member.connectionName,
+                     cap,
+                     attaches,
+                     capForLongLivedAttaches(attaches),
+                  ),
+               ),
+            });
+            return "served";
+         }
+      }
       if (waiter.grant) {
          // A build's own statement on a database it holds a reservation on:
          // admitted under the reservation, as many at once as it reserved,
          // whatever its lane's ceiling; a real session, so still under the
          // cap.
          if (waiter.grant.active >= waiter.grant.k) return "lane";
+         // Never the slots held for catalog reads' floor and for direct
+         // queries: both always find theirs beside a build's statements.
+         if (!grantAdmits(k, cap, db.inUse, db.longLived)) return "lane";
       } else if (
-         !laneAdmits(
-            lane,
-            k,
-            cap,
-            db.inUse,
-            db.longLived,
-            waiter.reservation && waiter.member.spec.longLivedAttach === true,
-         )
+         waiter.reservation && lane === "build"
+            ? // A federated build's attach: only with room for its statement.
+              !buildAttachAdmits(k, cap, db.inUse, db.longLived)
+            : !laneAdmits(
+                 lane,
+                 k,
+                 cap,
+                 db.inUse,
+                 db.longLived,
+                 waiter.reservation &&
+                    waiter.member.spec.longLivedAttach === true,
+              )
       ) {
          if (
             !waiter.reservation &&
             this.loginsHeld(db) &&
+            db.loginsHeldFailFast &&
             this.failFastDuringCooldown(waiter)
          ) {
             return "served";
          }
          const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
          if (used + k > cap || laneLimits(cap).ceiling[lane] < k) {
-            return cap < this.configuredCap(db) ? "breaker" : "cap";
+            return cap < this.attachCap(db) ? "breaker" : "cap";
          }
          return "lane";
       }
@@ -920,7 +1092,12 @@ export class SessionBroker {
          db.reserved += k;
          if (waiter.member.spec.longLivedAttach) {
             db.longLived += k;
-            db.refusedAttaches.delete(waiter.member.connectionName);
+            db.refusedAttaches.delete(
+               refusalKey(
+                  waiter.member.spec.environment,
+                  waiter.member.connectionName,
+               ),
+            );
          }
          this.totalOpen += k;
          db.inUse[lane] += k;
@@ -930,6 +1107,16 @@ export class SessionBroker {
          return "served";
       }
       if (!waiter.grant && !this.statementRoom(waiter)) return "statements";
+      // A build's own catalog read is held to the catalog lane's ceiling of
+      // concurrent statements too; only sessions.statementsPerDatabase
+      // exempts it.
+      if (
+         waiter.grant &&
+         lane === "metadata" &&
+         db.metadataStatements >= METADATA_STATEMENT_LIMIT
+      ) {
+         return "statements";
+      }
       let idle = waiter.group.idle.pop();
       // One the database ended while it sat idle is closed, never lent.
       while (idle && waiter.group.driver.broken(idle.session)) {
@@ -960,9 +1147,12 @@ export class SessionBroker {
       // Room for a login: under the caps, or by closing an idle session,
       // checked first and closed only once the login may run, so a login
       // the token bucket holds back closes nothing.
-      const overCap = db.open + db.opening + 1 > cap;
-      if (overCap && !this.idleIn(db)) {
-         return cap < this.configuredCap(db) ? "breaker" : "cap";
+      // Over a lowered cap by more than one, as many idle sessions must
+      // close as it is over.
+      const overBy = db.open + db.opening + 1 - cap;
+      const overCap = overBy > 0;
+      if (overCap && this.idleCount(db) < overBy) {
+         return cap < this.attachCap(db) ? "breaker" : "cap";
       }
       const overTotal =
          this.totalOpen + this.totalOpening + 1 - (overCap ? 1 : 0) >
@@ -978,8 +1168,10 @@ export class SessionBroker {
       // A connection behind a transaction-mode pooler logs in to the pooler,
       // once per statement: the login rate would cap its statements, so it
       // skips the bucket. The cap and the breaker still hold.
-      if (waiter.group.reuse && !this.takeToken(db)) return "login_rate";
-      if (overCap) this.evictIdle(db, waiter.group);
+      if (!waiter.member.spec.loginRateExempt && !this.takeToken(db)) {
+         return "login_rate";
+      }
+      for (let i = 0; i < overBy; i++) this.evictIdle(db, waiter.group);
       if (this.totalOpen + this.totalOpening + 1 > limits.total) {
          this.evictIdleAnywhere(db);
       }
@@ -1085,7 +1277,12 @@ export class SessionBroker {
          return true;
       }
       if (!db.tokenTimer) {
-         const ms = Math.ceil(((1 - db.tokens) / loginsPerSecond) * 1000);
+         // Bounded to the longest timer the runtime keeps: a longer one fires
+         // at once, and a tiny rate would spin.
+         const ms = Math.min(
+            2_147_483_647,
+            Math.ceil(((1 - db.tokens) / loginsPerSecond) * 1000),
+         );
          db.tokenTimer = setTimeout(() => {
             db.tokenTimer = undefined;
             this.pump(db);
@@ -1103,6 +1300,9 @@ export class SessionBroker {
       group.open++;
       let session: S;
       waiter.loggingIn = true;
+      // Its own login, not a wait for a session: a deadline that falls now
+      // is the database's slowness, not a full pool.
+      if (waiter.observer) waiter.observer.waitingForSession = false;
       try {
          session = await this.bounded(
             group.driver.open(),
@@ -1138,6 +1338,8 @@ export class SessionBroker {
             this.untake(waiter);
             waiter.settle({ error: err });
          }
+         // The last member may have closed during the login: nothing left.
+         this.forget(db);
          this.pumpAll();
          return;
       }
@@ -1371,7 +1573,22 @@ export class SessionBroker {
       // Its deadline's timer still runs: it answers this wait as well.
       if (waiter.done()) return;
       waiter.serving = false;
-      waiter.db.queues[waiter.lane].unshift(waiter);
+      const queue = waiter.db.queues[waiter.lane];
+      // In the breaker's cool-down, one only a login could serve is told so
+      // (cause breaker, with its Retry-After) before any queue_full.
+      if (
+         this.loginsHeld(waiter.db) &&
+         waiter.db.loginsHeldFailFast &&
+         this.failFastDuringCooldown(waiter)
+      ) {
+         return;
+      }
+      // Back in a queue that is already full: refused, as on arrival.
+      if (queue.length >= this.limits().queueMax) {
+         waiter.settle({ error: this.exhausted(waiter, "queue_full") });
+         return;
+      }
+      queue.unshift(waiter);
    }
 
    /** Whether a returned session closes rather than being kept or handed on. */
@@ -1487,6 +1704,7 @@ export class SessionBroker {
    private forget<S>(db: Database<S>): void {
       if (
          db.members.size === 0 &&
+         db.refusedAttaches.size === 0 &&
          db.open === 0 &&
          db.opening === 0 &&
          LANES.every((l) => db.queues[l].length === 0)
@@ -1497,4 +1715,24 @@ export class SessionBroker {
          if (this.databases.get(db.key) === db) this.databases.delete(db.key);
       }
    }
+}
+
+/** Each environment and connection of `members`, once, in a stable order. */
+function connectionRefs(
+   members: Iterable<{
+      connectionName: string;
+      spec: { environment?: string };
+   }>,
+): DatabaseConnectionRef[] {
+   const byKey = new Map<string, DatabaseConnectionRef>();
+   for (const m of members) {
+      const environment = m.spec.environment;
+      byKey.set(`${environment ?? ""}\u0000${m.connectionName}`, {
+         ...(environment !== undefined ? { environment } : {}),
+         connection: m.connectionName,
+      });
+   }
+   return [...byKey.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, ref]) => ref);
 }

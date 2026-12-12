@@ -87,8 +87,13 @@ async function createTrackedConnections(
    return created;
 }
 afterEach(async () => {
+   // Every set is released, then a release that failed is reported.
+   const failures: unknown[] = [];
    for (const release of unreleased.splice(0)) {
-      await release().catch(() => undefined);
+      await release().catch((error: unknown) => failures.push(error));
+   }
+   if (failures.length > 0) {
+      throw new AggregateError(failures, "connections were not released");
    }
 });
 
@@ -2239,7 +2244,9 @@ describe("connection integration tests", () => {
                   await connection.runSQL("SELECT 1");
                   const status = sessionBroker()
                      .status()
-                     .find((d) => d.connections.includes("pg_pooled"));
+                     .find((d) =>
+                        d.connections.some((c) => c.connection === "pg_pooled"),
+                     );
                   expect(status?.cap).toBe(3);
                } finally {
                   await config.releaseConnections();
@@ -2288,8 +2295,11 @@ describe("connection integration tests", () => {
                   expect(
                      sessionBroker()
                         .status()
-                        .find((d) => d.connections.includes("pg_pooled"))
-                        ?.inUse ?? 0,
+                        .find((d) =>
+                           d.connections.some(
+                              (c) => c.connection === "pg_pooled",
+                           ),
+                        )?.inUse ?? 0,
                   ).toBe(0);
                   const result = await connection.runSQL(
                      "SELECT row_to_json(t) AS row FROM (SELECT 42 AS answer) t",
@@ -2441,8 +2451,11 @@ describe("connection integration tests", () => {
                   const inUse = () =>
                      sessionBroker()
                         .status()
-                        .find((d) => d.connections.includes("pg_sql_schema"))
-                        ?.inUse ?? 0;
+                        .find((d) =>
+                           d.connections.some(
+                              (c) => c.connection === "pg_sql_schema",
+                           ),
+                        )?.inUse ?? 0;
                   // A free pool: the read takes one of its sessions and gives
                   // it back after.
                   const read = await connection.fetchSchemaForSQLStruct(
@@ -4312,7 +4325,9 @@ describe("environment connection lookup for a proxied Postgres connection", () =
          // Keyed by the far end, not the tunnel's local endpoint.
          const entry = sessionBroker()
             .status()
-            .find((d) => d.connections.includes("pg_tunneled"));
+            .find((d) =>
+               d.connections.some((c) => c.connection === "pg_tunneled"),
+            );
          expect(entry).toMatchObject({ cap: 5, open: 0 });
       } finally {
          await config.releaseConnections();
@@ -5438,7 +5453,9 @@ describe("a connection test", () => {
          const capNow = () =>
             sessionBroker()
                .status()
-               .find((d) => d.connections.includes("pg_live"))?.cap;
+               .find((d) =>
+                  d.connections.some((c) => c.connection === "pg_live"),
+               )?.cap;
          const before = capNow();
          const testing = testConnectionConfig({
             name: "pg_probe",
@@ -5446,14 +5463,87 @@ describe("a connection test", () => {
             postgresConnection: pg,
             sessionLimit: 1,
          });
-         await new Promise((r) => setTimeout(r, 300));
+         // Wait until the probe's login reached the database.
+         const until = Date.now() + 5_000;
+         while (sockets.length === 0 && Date.now() < until) {
+            await new Promise((r) => setTimeout(r, 20));
+         }
+         expect(sockets.length).toBeGreaterThan(0);
          // The probe is on the database, and the cap is what it was.
          expect(capNow()).toBe(before);
          for (const socket of sockets) socket.destroy();
          expect((await testing).status).toBe("failed");
       } finally {
+         for (const socket of sockets) socket.destroy();
          silent.close();
          await live.releaseConnections();
       }
+   });
+});
+
+describe("a closed Postgres connection", () => {
+   it("refuses a later statement rather than opening a member with its retired configuration", async () => {
+      const connection = new EnvironmentPooledPostgresConnection({
+         name: "pg_closed",
+         host: "127.0.0.1",
+         port: 1,
+         databaseName: "d",
+         username: "u",
+      });
+      await connection.getPool();
+      await connection.close();
+      const members = () =>
+         sessionBroker()
+            .status()
+            .filter((d) =>
+               d.connections.some((c) => c.connection === "pg_closed"),
+            ).length;
+      expect(members()).toBe(0);
+      await expect(connection.getPool()).rejects.toThrow(
+         "Connection 'pg_closed' was closed",
+      );
+      expect(members()).toBe(0);
+   });
+});
+
+describe("a configured Postgres connection before its first use", () => {
+   it("lists its database in /status, its sessionLimit in force, with no session opened", async () => {
+      const pg = { host: "127.0.0.1", port: 1, databaseName: "declared_db" };
+      const config = buildEnvironmentMalloyConfig(
+         [
+            { name: "pg_a", type: "postgres", postgresConnection: pg },
+            {
+               name: "pg_b",
+               type: "postgres",
+               postgresConnection: pg,
+               sessionLimit: 2,
+            },
+         ],
+         "/tmp",
+         false,
+         { environmentName: "env_declared" },
+      );
+      try {
+         // Registration is lazy only as far as the client config is read.
+         await new Promise((r) => setTimeout(r, 20));
+         const entry = sessionBroker()
+            .status()
+            .find((d) => d.connections.some((c) => c.connection === "pg_a"));
+         expect(entry).toMatchObject({
+            connections: [
+               { environment: "env_declared", connection: "pg_a" },
+               { environment: "env_declared", connection: "pg_b" },
+            ],
+            cap: 2,
+            open: 0,
+         });
+      } finally {
+         await config.releaseConnections();
+      }
+      expect(
+         sessionBroker()
+            .status()
+            .some((d) => d.connections.some((c) => c.connection === "pg_a")),
+      ).toBe(false);
    });
 });

@@ -985,8 +985,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             const b = await rowsObject("b");
             await merge("rd_count", [a]);
             const noop = await lockReads(() => outcome("rd_count", [a]));
-            // The load's own reads (one asks whether a define made the table) and the fence's query, which has nothing to end.
-            expect(noop).toBe(5);
+            // The load's own reads (one asks whether a define made the table, one for the table's ownership mark) and the fence's query, which has nothing to end.
+            expect(noop).toBe(6);
+            // A replay and a refused key never reach the write, so they make no ownership read.
+            const unmarked = noop - 1;
             expect(await lockReads(() => outcome("rd_count", [b]))).toBe(
                noop + 1,
             );
@@ -995,14 +997,14 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             );
             // A replay asks nothing of a define, but reads the next load's and the oldest compaction's snapshots, to bound the check, and the files its load wrote.
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
-               noop + 3,
+               unmarked + 3,
             );
             expect(await lockReads(() => outcome("rd_count", [a], "j"))).toBe(
                noop + 1,
             );
             expect(
                await lockReads(() => refusal(outcome("rd_count", [b], "k"))),
-            ).toBe(noop - 1);
+            ).toBe(unmarked - 1);
             // On the success path the fence ends nothing.
             expect(fenced.length).toBeGreaterThan(0);
             expect(fenced).toEqual(fenced.map(() => ({ ended: 0, stuck: [] })));

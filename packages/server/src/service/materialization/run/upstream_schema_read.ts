@@ -264,6 +264,9 @@ async function readOnce(
          // A model's `connection.table('...')` path, resolved as SQL resolves it.
          foldUnquoted: true,
          timeoutMs,
+         // One deadline for every batch: a batch that waited for a worker
+         // or a session gets what is left, not the whole budget again.
+         deadline: Date.now() + timeoutMs,
       }),
    );
    const out = new Map<string, TableRead>();

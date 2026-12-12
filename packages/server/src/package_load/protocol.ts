@@ -123,8 +123,10 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * `LoadPackageResult.refused`.
  *
  * 17: `SerializedModel.physicalTableReads`.
+ *
+ * 18: `ConnectionMetadataRequest.defaulted`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 17;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 18;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -664,6 +666,12 @@ export interface ConnectionMetadataRequest {
    requestId: string;
    jobId: string;
    connectionName: string;
+   /**
+    * Set when the compile named no connection and `connectionName` is the
+    * job's default, so the main thread can tell what opened a package's
+    * sandbox (package_sandbox_use.ts). Telemetry only.
+    */
+   defaulted?: true;
 }
 
 export interface ConnectionMetadataResponse {

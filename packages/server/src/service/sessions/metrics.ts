@@ -14,6 +14,8 @@ import {
    lazyInstrument,
    publisherMeter,
 } from "../../telemetry";
+import { errorCodeOf } from "../../error_code";
+import { logger } from "../../logger";
 import type { Lane } from "./scope";
 
 /** Why a caller got no session ({@link ExhaustionCause}). */
@@ -102,6 +104,7 @@ export interface DatabaseGaugeReading {
 }
 
 let observed: (() => DatabaseGaugeReading[]) | null = null;
+let lastGaugeFailureLog = 0;
 
 const gauges = lazyInstrument(() => {
    const meter = publisherMeter();
@@ -111,7 +114,7 @@ const gauges = lazyInstrument(() => {
    });
    const inUse = meter.createObservableGauge("publisher_db_sessions_in_use", {
       description:
-         "Sessions of a database lent out now. Labels: connection, lane.",
+         "Sessions of a database taken now: lent to a statement, logging in for one, or reserved by a DuckDB attach. Labels: connection, lane.",
    });
    const waiting = meter.createObservableGauge(
       "publisher_db_sessions_waiting",
@@ -132,7 +135,15 @@ const gauges = lazyInstrument(() => {
          let readings: DatabaseGaugeReading[];
          try {
             readings = observed?.() ?? [];
-         } catch {
+         } catch (error) {
+            // Logged at most once a minute: the export interval would repeat it.
+            const now = Date.now();
+            if (now - lastGaugeFailureLog > 60_000) {
+               lastGaugeFailureLog = now;
+               logger.warn("Could not read the session broker's gauges", {
+                  code: errorCodeOf(error),
+               });
+            }
             return;
          }
          for (const r of readings) {

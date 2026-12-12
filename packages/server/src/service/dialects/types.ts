@@ -118,6 +118,8 @@ export interface FederationConfig {
     * bastion exists to keep unreachable.
     */
    proxy?: components["schemas"]["ConnectionProxy"];
+   /** The connection's `sessionLimit`: its attach is counted under it. */
+   sessionLimit?: number;
 }
 
 /** Injection seam for tests: how a proxied federation opens its tunnel. */

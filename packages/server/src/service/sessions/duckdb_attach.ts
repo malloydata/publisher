@@ -10,6 +10,7 @@
 
 import { attachReservation } from "./lanes";
 import { sessionBroker } from "./instance";
+import { pgConninfoParams } from "../postgres_conninfo";
 import { postgresDatabaseKey, postgresTarget } from "./postgres_sessions";
 import type { SessionDriver } from "./broker";
 import { currentSessionScope, type ReservationGrant } from "./scope";
@@ -55,55 +56,189 @@ export async function reservePostgresAttach(args: {
    };
    kind: "long-lived" | "build";
    sessionLimit?: number;
+   /** The environment the attaching connection belongs to, for /status. */
+   environment?: string;
 }): Promise<AttachReservation> {
-   const databaseKey = postgresDatabaseKey(
-      postgresTarget({
-         host: args.target.host,
-         port: args.target.port,
-         database: args.target.databaseName,
-         user: args.target.userName,
-         connectionString: args.target.connectionString,
-      }),
-   );
-   const member = sessionBroker().register<never>({
-      databaseKey,
-      groupKey: ATTACH_GROUP,
-      connectionName: args.connectionName,
-      ...(args.sessionLimit !== undefined
-         ? { sessionLimit: args.sessionLimit }
-         : {}),
-      reuse: false,
-      driver: NO_SESSIONS,
-      ...(args.kind === "long-lived" ? { longLivedAttach: true as const } : {}),
-   });
+   const keys = attachDatabaseKeys(args.target);
    const { lane, k } = attachReservation(args.kind);
-   let release: () => void;
+   const reservations =
+      args.kind === "build" ? currentSessionScope()?.reservations : undefined;
+   // One slot on every host the attach may reach, so no host's cap is
+   // exceeded whichever libpq dials; all or none.
+   const held: {
+      key: string;
+      release: () => void;
+      close: () => Promise<void>;
+   }[] = [];
    try {
-      release = await member.reserve(lane, k, "attach");
+      for (const databaseKey of keys) {
+         const member = sessionBroker().register<never>({
+            databaseKey,
+            groupKey: ATTACH_GROUP,
+            connectionName: args.connectionName,
+            ...(args.environment !== undefined
+               ? { environment: args.environment }
+               : {}),
+            ...(args.sessionLimit !== undefined
+               ? { sessionLimit: args.sessionLimit }
+               : {}),
+            reuse: false,
+            driver: NO_SESSIONS,
+            ...(args.kind === "long-lived"
+               ? { longLivedAttach: true as const }
+               : {}),
+         });
+         try {
+            const release = await member.reserve(lane, k, "attach");
+            held.push({
+               key: databaseKey,
+               release,
+               close: () => member.close(),
+            });
+         } catch (err) {
+            void member.close();
+            throw err;
+         }
+      }
    } catch (err) {
-      void member.close();
+      for (const h of held) {
+         h.release();
+         void h.close();
+      }
       throw err;
    }
    // A build's reservation: its own statements on this database run under
    // it (the broker reads the grant from the build's scope), so the build
    // never waits behind its own attach.
-   const reservations =
-      args.kind === "build" ? currentSessionScope()?.reservations : undefined;
    const grant: ReservationGrant = { k, active: 0 };
-   reservations?.set(databaseKey, grant);
+   for (const h of held) reservations?.set(h.key, grant);
    let released = false;
    return {
       sessions: k,
       release: () => {
          if (released) return;
          released = true;
-         if (reservations?.get(databaseKey) === grant) {
-            reservations.delete(databaseKey);
+         for (const h of held) {
+            if (reservations?.get(h.key) === grant) reservations.delete(h.key);
+            h.release();
+            void h.close();
          }
-         release();
-         void member.close();
       },
    };
+}
+
+/**
+ * The database key of every host an attach's connection may reach: one,
+ * or one per entry of a libpq host list (`host=a,b port=5432,5433`), each
+ * with its own port or the one port given.
+ */
+export function attachDatabaseKeys(target: {
+   host?: string;
+   port?: number;
+   databaseName?: string;
+   userName?: string;
+   connectionString?: string;
+}): string[] {
+   const uri = target.connectionString
+      ? multiHostUri(target.connectionString)
+      : undefined;
+   let hosts: string[];
+   let ports: string[];
+   let database: string;
+   if (uri) {
+      ({ hosts, ports } = uri);
+      database = uri.database ?? uri.user ?? target.userName ?? "";
+   } else {
+      const resolved = postgresTarget({
+         host: target.host,
+         port: target.port,
+         database: target.databaseName,
+         user: target.userName,
+         connectionString: target.connectionString,
+      });
+      const params = target.connectionString
+         ? pgConninfoParams(target.connectionString)
+         : undefined;
+      hosts = (
+         params?.get("hostaddr") ??
+         params?.get("host") ??
+         target.host ??
+         ""
+      ).split(",");
+      if (hosts.filter((h) => h.trim() !== "").length <= 1) {
+         return [postgresDatabaseKey(resolved)];
+      }
+      ports = (params?.get("port") ?? String(target.port ?? "")).split(",");
+      database = resolved.database;
+   }
+   // Positions kept, as libpq pairs them: the i-th host with the i-th port,
+   // or the one port given; an empty entry means the default.
+   const keys = hosts.map((h, i) =>
+      postgresDatabaseKey({
+         host: h.trim() || "localhost",
+         port:
+            Number((ports.length === 1 ? ports[0] : ports[i])?.trim()) || 5432,
+         database,
+      }),
+   );
+   // One reservation per database, however often a host is listed.
+   return [...new Set(keys)];
+}
+
+/**
+ * A `postgres://` URI with a host list in its authority
+ * (`postgres://u:p@h1:5432,h2:5433/db`), which libpq and DuckDB accept and
+ * the WHATWG URL parser does not. Undefined for any other string.
+ */
+function multiHostUri(
+   text: string,
+):
+   | { hosts: string[]; ports: string[]; database?: string; user?: string }
+   | undefined {
+   const m =
+      /^postgres(?:ql)?:\/\/(?:([^@/]*)@)?([^/?#]*)(?:\/([^?#]*))?/i.exec(
+         text.trim(),
+      );
+   if (!m || !m[2].includes(",")) return undefined;
+   const entries = m[2].split(",");
+   const hosts: string[] = [];
+   const ports: string[] = [];
+   for (const entry of entries) {
+      // [v6]:port, host:port, or a bare host.
+      const v6 = /^\[([^\]]*)\](?::(\d*))?$/.exec(entry);
+      if (v6) {
+         hosts.push(v6[1]);
+         ports.push(v6[2] ?? "");
+         continue;
+      }
+      const at = entry.lastIndexOf(":");
+      hosts.push(decodeURIComponent(at >= 0 ? entry.slice(0, at) : entry));
+      ports.push(at >= 0 ? entry.slice(at + 1) : "");
+   }
+   const user = m[1] ? decodeURIComponent(m[1].split(":")[0]) : undefined;
+   const database = m[3] ? decodeURIComponent(m[3]) : undefined;
+   return {
+      hosts,
+      ports,
+      ...(database ? { database } : {}),
+      ...(user ? { user } : {}),
+   };
+}
+
+/** The environment each DuckDB connection's long-lived attaches are reported under. */
+const attachEnvironments = new WeakMap<object, string>();
+
+/** Report `owner`'s long-lived attaches under `environment` in /status. */
+export function noteAttachEnvironment(
+   owner: object,
+   environment: string,
+): void {
+   attachEnvironments.set(owner, environment);
+}
+
+/** The environment `owner`'s attaches are reported under, if any. */
+export function attachEnvironmentOf(owner: object): string | undefined {
+   return attachEnvironments.get(owner);
 }
 
 /** Long-lived attaches' reservations, by the DuckDB connection and catalog name they attach under. */

@@ -117,11 +117,12 @@ describe("the lane rule", () => {
       ).toBe(true);
    });
 
-   it("leaves long-lived attaches only the query sessions above the floor", () => {
+   it("leaves long-lived attaches only the query sessions above the floor, and room for a federated build", () => {
+      // Cap 4 holds a federated build or an attach, not both: the build.
       expect(
          [1, 2, 3, 4, 5, 6, 7, 8, 10].map(longLivedAttachesAllowed),
-      ).toEqual([0, 1, 0, 1, 1, 2, 2, 3, 4]);
-      expect(capForLongLivedAttaches(1)).toBe(4);
+      ).toEqual([0, 1, 0, 0, 1, 2, 2, 3, 4]);
+      expect(capForLongLivedAttaches(1)).toBe(5);
       expect(capForLongLivedAttaches(2)).toBe(6);
       for (const n of [1, 2, 3, 5]) {
          expect(
@@ -139,4 +140,42 @@ describe("the lane rule", () => {
          ceiling: { query: 9, metadata: 4, build: 3 },
       });
    });
+
+   it.each([5, 6])(
+      "cap %i: admits a build's attach beside a long-lived attach",
+      (cap) => {
+         // An attach holds a slot above the floors.
+         expect(longLivedAttachesAllowed(cap)).toBeGreaterThanOrEqual(1);
+         expect(
+            laneAdmits("build", 1, cap, { query: 1, metadata: 0, build: 0 }, 1),
+         ).toBe(true);
+      },
+   );
+
+   it.each([3, 4, 5, 6, 8, 10, 16])(
+      "cap %i: with every attach and build held, catalog reads cannot take a direct query's last slot",
+      (cap) => {
+         const { floor, ceiling } = laneLimits(cap);
+         const attached = longLivedAttachesAllowed(cap);
+         const inUse = { query: attached, metadata: 0, build: 0 };
+         // Every build the lane admits, then every catalog read admitted.
+         while (laneAdmits("build", 1, cap, inUse, attached)) inUse.build++;
+         while (laneAdmits("metadata", 1, cap, inUse, attached)) {
+            inUse.metadata++;
+         }
+         expect(inUse.build).toBeGreaterThanOrEqual(1);
+         // Then direct queries: at least one whenever their floor is more
+         // than one, however the others filled up first.
+         let direct = 0;
+         while (laneAdmits("query", 1, cap, inUse, attached)) {
+            inUse.query++;
+            direct++;
+         }
+         expect(direct).toBeGreaterThanOrEqual(floor.query > 1 ? 1 : 0);
+         expect(inUse.query + inUse.metadata + inUse.build).toBeLessThanOrEqual(
+            cap,
+         );
+         void ceiling;
+      },
+   );
 });

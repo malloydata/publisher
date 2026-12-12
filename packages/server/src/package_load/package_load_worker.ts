@@ -773,6 +773,8 @@ function buildWorkerMalloyConfig(
                            requestId,
                            jobId: job.requestId,
                            connectionName: effectiveName,
+                           // The first lookup of a name sends the one request: it says what opened the connection.
+                           ...(name ? {} : { defaulted: true as const }),
                         };
                         port.postMessage(req);
                      },
