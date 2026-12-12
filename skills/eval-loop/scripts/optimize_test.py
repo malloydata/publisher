@@ -198,7 +198,7 @@ class SearchFirstOptimizeTest(OptimizeBase):
         pin.server_of = lambda d: record_test.argparse.Namespace(
             mcp_url="http://m/mcp", publisher="http://p", environment="e", package=TARGET, model_path="", model_repo=None)
         pin.subject = lambda server: values.Subject(
-            content_hash=f"hash-{self.fake.serving}", environment="e", package=TARGET, model_path="",
+            content_hash=self.fake.serving, environment="e", package=TARGET, model_path="",
             mcp_url="http://m/mcp", publisher="http://p", search_mode="lexical", gate="")
         pin.fields = lambda server: (None, None)
         found = {"baseline": [self.TOTAL], "bad": []}

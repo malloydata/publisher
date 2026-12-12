@@ -3896,14 +3896,13 @@ def search_refusal(a, st: State) -> tuple[str, str] | None:
     acc = search_account(a, st)
     if acc is None or acc["next"] == "go_on":
         return None
-    from boxes import search_loop
     if acc["next"] == "answer_check":
         return (f"the search loop reached its bar: {acc['why']}.",
                 "the answer check of the kept edits: R measure, R measure, R check, R decide")
     return (f"the search loop stopped: {acc['why']}.",
             ("the answer check of the kept edits (R measure, R measure, R check, R decide), or R end"
              if acc["kept"] else "R end, and report what is still missed")
-            + f"; or a candidate search cannot test, with --skip-search \"<why>\" ({search_loop.NEXT_WORDS['stop']})")
+            + "; or a candidate search cannot test, with --skip-search \"<why>\"")
 
 
 def measure_search(a, st: State) -> int:
@@ -3963,6 +3962,12 @@ def measure_search(a, st: State) -> int:
         who, cid = f"c{oc[0]}", oc[1]["id"]
     else:
         runs = search_runs(st)
+        # The base's searches are measured on the model its check measured.
+        measured = pin.subject_of_run(json.loads((need_dir(run_dir(a, runs[0]), "Run") / "run.json").read_text()))
+        if measured.content_hash != s.content_hash:
+            raise Refused(f"the model server serves content {s.content_hash[:12]}, and the base check's run "
+                          f"{runs[0]} measured {measured.content_hash[:12]}.",
+                          "serve the base's model (undo any edit and reload), then R measure --search")
         w, k, where = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs])
         st["search_n"] = int(st.get("search_n") or 0) + 1
         who, cid = f"base{st['search_n']}", ""
@@ -5321,9 +5326,10 @@ def repaired_since(a, c: dict, at: datetime.datetime) -> list[str]:
 def reopen_changes(a, st: State, c: dict) -> list[str]:
     """What changed since the keep rule dropped candidate c, in words: a new
     keep rule, or a golden its decision read repaired after it. Empty when
-    nothing did, or when no rule decided it (R reject closed it)."""
+    nothing did, or when no rule decided it (R reject closed it), or the
+    search check decided it (its rule read no golden: measure it again)."""
     import accept
-    if c.get("kind") != "quality" or c.get("last") not in ("dropped", "undecided"):
+    if c.get("kind") != "quality" or c.get("last") not in ("dropped", "undecided") or c.get("search"):
         return []
     at = decided_at(a, c)
     if at is None:

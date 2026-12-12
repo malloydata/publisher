@@ -1304,7 +1304,8 @@ class SearchFirstTest(Base):
         pin.server_of = lambda d: argparse.Namespace(mcp_url="http://m/mcp", publisher="http://p", environment="e",
                                                      package=TARGET, model_path="", model_repo=None)
         pin.subject = lambda server: __import__("boxes.values", fromlist=["x"]).Subject(
-            content_hash=f"hash-{self.served}", environment="e", package=TARGET, model_path="",
+            content_hash="c0ffee" if self.served == "base" else f"hash-{self.served}", environment="e",
+            package=TARGET, model_path="",
             mcp_url="http://m/mcp", publisher="http://p", search_mode="lexical", gate="")
         pin.fields = lambda server: (None, None)
 
@@ -1327,6 +1328,10 @@ class SearchFirstTest(Base):
     def test_search_first_drops_for_free_keeps_and_asks_for_the_answer_check_at_the_bar(self):
         self.baseline()
         wf = self.state()["workflow"]
+        # The base's search check is of the model its check measured.
+        self.served = "bad"
+        self.assertIn("the base check's run", self.refused("measure", "--search"))
+        self.served = "base"
         self.R("measure", "--search")
         self.assertIn("10 question(s) from what the answerer sent", self.err)
         self.assertIn("ready 7", self.err)
@@ -1363,6 +1368,8 @@ class SearchFirstTest(Base):
 
         # The answer check: the confirm check of the kept edits, on every question.
         self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "holdout held": {"ok": True}}
+        for side in "ab":
+            self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"modelSha": "hash-good"}
         self.R("measure"), self.R("measure"), self.R("check")
         self.assertEqual(len(self.answer_runs()), paid + 2)
         self.R("decide")
