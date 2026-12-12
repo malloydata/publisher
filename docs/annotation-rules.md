@@ -218,11 +218,14 @@ about, and for some findings by whether a generation is already bound, not by it
   `extract-unknown-key`, `extract-not-query`, `extract-into-invalid` and the rest of the
   declaration table.
 - An author's or configuration's finding fails the load whether or not a generation is bound.
-- An origin-state finding (`extract-type-unmapped`, `extract-origin-incompatible` and the others in
-  that row) fails the load when nothing is bound, and holds when a generation is bound: it keeps
-  serving that generation, warned, and its next build fails.
-- `extract-origin-unreachable` with nothing bound, and `extract-upstream-refused` always, refuse that
-  extract alone (409 `EXTRACT_REFUSED`), and the rest of the package serves.
+- An origin-state finding (`extract-origin-unreachable`, `extract-type-unmapped`,
+  `extract-origin-incompatible` and the others in that row) refuses that extract alone when nothing
+  is bound (409 `EXTRACT_REFUSED`), and the rest of the package serves. With a generation bound it
+  holds: it keeps serving that generation, warned. Whether its next build is attempted, and what a
+  run then serves, is in [extracts.md](extracts.md#findings). A query that cannot compile against its
+  origin, with no generation bound at its address, fails the load instead when a file reads its
+  target's columns.
+- `extract-upstream-refused` always refuses that extract alone, whatever is bound.
 - `extract-merge-key-invalid` is a `merge_key=` list of more than one column, and fails the load
   (compound keys are not supported on extracts yet). A key that is not unique or null in a delta
   fails that one build instead, as `extract-merge-key-not-unique` or `extract-merge-key-null`.
