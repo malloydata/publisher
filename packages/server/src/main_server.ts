@@ -33,6 +33,7 @@ import {
    drainAndShutdown,
    exitStuckProcess,
    registerSignalHandlers,
+   whenListening,
    setMemoryStuckProbe,
    type StoreCloser,
 } from "./health";
@@ -751,16 +752,22 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       // A stuck memory governor's exit takes the shutdown SIGTERM takes, minus
       // the drain (readiness has been failing for memory.stuckExitAfterMs), so
       // access records and telemetry are flushed and the store is closed.
-      memoryGovernor?.setExit((code) =>
-         exitStuckProcess(code, SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS, () =>
-            drainAndShutdown(
-               mainServer,
-               mcpServer,
-               0,
-               SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
-               otherServers,
-               closableStore(environmentStore),
+      // Armed once every listener has bound, so the shutdown closes them all.
+      void whenListening([mainServer, mcpServer, ...otherServers]).then(() =>
+         memoryGovernor?.setExit((code) =>
+            exitStuckProcess(
                code,
+               SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
+               () =>
+                  drainAndShutdown(
+                     mainServer,
+                     mcpServer,
+                     0,
+                     SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
+                     otherServers,
+                     closableStore(environmentStore),
+                     code,
+                  ),
             ),
          ),
       );

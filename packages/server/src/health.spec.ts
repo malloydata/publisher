@@ -11,6 +11,7 @@ import {
    mock,
    spyOn,
 } from "bun:test";
+import { EventEmitter } from "events";
 import express from "express";
 import { readFileSync } from "fs";
 import { Server } from "http";
@@ -342,6 +343,23 @@ describe("readiness while the memory governor is stuck", () => {
       expect(
          (await request(appFor(health)).get("/health/readiness")).status,
       ).toBe(200);
+   });
+});
+
+describe("whenListening: when a stuck exit is armed", () => {
+   it("resolves only once every server has bound", async () => {
+      const health = await freshHealth();
+      const pending = Object.assign(new EventEmitter(), { listening: false });
+      const bound = Object.assign(new EventEmitter(), { listening: true });
+      let armed = false;
+      void health
+         .whenListening([bound, pending] as never)
+         .then(() => (armed = true));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(armed).toBe(false);
+      pending.emit("listening");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(armed).toBe(true);
    });
 });
 

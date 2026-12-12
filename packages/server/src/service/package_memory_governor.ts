@@ -84,7 +84,7 @@ export interface MemoryGovernorProbes {
    /**
     * Ends the process. Until it is given, or installed with
     * {@link PackageMemoryGovernor.setExit} (the composition root does so once
-    * its listeners and graceful shutdown exist), the exit is not armed: a
+    * every listener has bound its port), the exit is not armed: a
     * stuck governor fails readiness and waits.
     */
    exit?: (code: number) => void;

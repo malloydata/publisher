@@ -290,6 +290,25 @@ export async function performGracefulShutdownAfterDrain(
 }
 
 /**
+ * Resolves once every server has bound its port. A server that never binds
+ * leaves it pending, which is right: such a server ends the process
+ * (main_server.ts fatalListenError), and nothing armed on it should fire.
+ */
+export function whenListening(
+   servers: readonly Pick<Server, "listening" | "once">[],
+): Promise<void> {
+   return Promise.all(
+      servers.map((server) =>
+         server.listening
+            ? Promise.resolve()
+            : new Promise<void>((resolve) =>
+                 server.once("listening", () => resolve()),
+              ),
+      ),
+   ).then(() => undefined);
+}
+
+/**
  * End a process the memory governor found stuck: through `shutdown`, the
  * graceful sequence, with a backstop that exits anyway should it hang. A
  * shutdown already under way (SIGTERM) is left to finish as it is.
