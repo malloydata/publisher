@@ -752,6 +752,54 @@ class CostCap(unittest.TestCase):
         self.assertEqual(diagnose.default_cap(3), measure_rules.calls_cap(4))
 
 
+class VocabularyAndSetDenial(unittest.TestCase):
+    """Two fixes that had no test: a reply outside the skill's vocabulary is not
+    grouped, and every diagnosing agent is denied Read on the set's folder."""
+
+    setUp = CostCap.setUp
+
+    def test_a_reply_off_the_vocabulary_is_not_grouped(self):
+        import contextlib
+        import io
+        code = sorted(c for c, k in diagnose_rules.CODES.items() if k == "quality")[0]
+        ok = {"component": "get_context/model", "primary_code": code, "owner": "model",
+              "sufficiency": "sufficient", "probes": ["get_context"], "cost_usd": 0}
+        replies = {"q1": ok, "q2": {**ok, "owner": "platform"}, "q3": {**ok, "primary_code": "MADE-UP"}}
+        grouped = []
+
+        def clustered(issues, *a, **k):
+            grouped.extend(i["qid"] for i in issues)
+            return {"clusters": []}
+        with mock.patch.object(diagnose, "diagnose_one", lambda q, *a, **k: {"qid": q, **replies[q]}), \
+                mock.patch.object(diagnose, "cluster", clustered), contextlib.redirect_stdout(io.StringIO()):
+            diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
+                           "--parallel", "1"])
+        self.assertEqual(grouped, ["q1"])
+
+    def test_every_diagnosing_agent_is_denied_read_on_the_set(self):
+        # The command line that is built, from the real spawn path; no agent starts.
+        import argparse
+        import agent_harness as ah
+        cmds = []
+
+        def fake_cli(cmd, **k):
+            cmds.append(cmd)
+            return [], "", "", 1, 0.0
+        a = argparse.Namespace(force=True, target="local", scope=None, environment="e", package="p",
+                               role_skills=[], roots=[diagnose.SKILLS_ROOT], model="m", cluster_model="m",
+                               mcp_url=None, hosted_mcp_server="publisher", set_dir=self.set_dir,
+                               model_dir=self.run, max_turns=3, timeout=5, retries=0)
+        with mock.patch.object(ah, "run_cli", fake_cli):
+            diagnose.diagnose_one("q1", {"qid": "q1", "question": "?"}, [], a, self.run / "art")
+            diagnose.cluster([{"qid": "q1"}], a, self.run)
+        rule = f"Read(/{self.set_dir.resolve()}/**)"
+        self.assertEqual(len(cmds), 2)
+        for cmd in cmds:
+            denied = cmd[cmd.index("--disallowedTools") + 1:]
+            self.assertIn(rule, denied[:denied.index(next(x for x in denied if x.startswith("--")))]
+                          if any(x.startswith("--") for x in denied) else denied)
+
+
 class Help(unittest.TestCase):
     def test_the_help_names_the_label_the_readmes_pass(self):
         # The storefront tour's README runs `eval.py diagnose --label baseline-01`; --help named only --run.

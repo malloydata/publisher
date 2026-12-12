@@ -769,6 +769,21 @@ class Main(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
+    def test_it_says_not_calibrated_until_the_speeds_are_measured(self):
+        def run(label):
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(sim.main(["--set", str(self.set), "--from", "perf-01", "--label", label]), 0)
+            got = json.loads((self.root / "w" / "simulations" / label / "options.json").read_text())
+            return got["calibrated"], [a for a in got["assumptions"] if a.startswith("NOT CALIBRATED")], out.getvalue()
+        calibrated, said, printed = run("before")
+        self.assertEqual((calibrated, said), (False, [sim.NOT_CALIBRATED]))
+        self.assertIn("NOT CALIBRATED", printed)
+        # A speed eval.toml sets from a measurement of this target calibrates it.
+        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text() + "table_read_ms = 25\n")
+        calibrated, said, printed = run("after")
+        self.assertEqual((calibrated, said), (True, []))
+        self.assertNotIn("NOT CALIBRATED", printed)
+
     def test_a_simulation_writes_its_options_predictions_and_assumptions(self):
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(sim.main(["--set", str(self.set), "--from", "perf-01"]), 0)
