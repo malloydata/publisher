@@ -4,6 +4,7 @@
 import { lazyCounter, lazyInstrument, publisherMeter } from "./telemetry";
 
 import { getQueryTimeoutMs } from "./config";
+import { causeChain } from "./driver_errors";
 import { QueryTimeoutError } from "./errors";
 import { withSessionScope } from "./service/sessions/scope";
 
@@ -98,6 +99,15 @@ export async function runWithQueryTimeout<T>(
    if (timeoutMs <= 0) {
       try {
          return await inQueryScope(ac.signal, fn, statementTimeoutMs);
+      } catch (error) {
+         // A connection's own statementTimeoutMilliseconds: still a timeout.
+         if (isDatabaseStatementTimeout(error)) {
+            queryTimeoutCounter().add(1, { timeout_ms: timeoutMs });
+            throw new QueryTimeoutError(
+               `Query exceeded the database's statement timeout and was cancelled there. Refine the query (add a more selective WHERE, lower LIMIT, or simplify joins), or ask for a longer timeoutMs.`,
+            );
+         }
+         throw error;
       } finally {
          detach();
       }
@@ -124,11 +134,37 @@ export async function runWithQueryTimeout<T>(
             `Query exceeded PUBLISHER_QUERY_TIMEOUT_MS (${timeoutMs}ms) and was aborted. Refine the query (add a more selective WHERE, lower LIMIT, or simplify joins) or raise the timeout.`,
          );
       }
+      // The database's own statement timeout (sessions.queryStatementTimeoutMs,
+      // set under this one so the database cancels first) is a timeout too:
+      // 504, as every other timeout, not the 400 a query's error answers.
+      if (isDatabaseStatementTimeout(error)) {
+         queryTimeoutCounter().add(1, { timeout_ms: timeoutMs });
+         throw new QueryTimeoutError(
+            `Query exceeded the database's statement timeout and was cancelled there. Refine the query (add a more selective WHERE, lower LIMIT, or simplify joins), or ask for a longer timeoutMs.`,
+         );
+      }
       throw error;
    } finally {
       clearTimeout(timer);
       detach();
    }
+}
+
+/**
+ * Whether `error`, or one it wraps, is Postgres cancelling a statement for
+ * its statement timeout: SQLSTATE 57014 with that reason (a cancel request
+ * shares the code and says "user request").
+ */
+export function isDatabaseStatementTimeout(error: unknown): boolean {
+   for (const e of causeChain(error)) {
+      const code = (e as { code?: unknown }).code;
+      const message = e instanceof Error ? e.message : String(e);
+      if (/canceling statement due to statement timeout/i.test(message)) {
+         return true;
+      }
+      if (code === "57014" && /statement timeout/i.test(message)) return true;
+   }
+   return false;
 }
 
 /**

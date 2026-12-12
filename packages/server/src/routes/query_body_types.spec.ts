@@ -48,3 +48,41 @@ describe("a non-string query field answers 400", () => {
       });
    }
 });
+
+describe("a request's own timeoutMs, on both query routes alike", () => {
+   for (const route of ROUTES) {
+      it(`POST ${route} with a timeoutMs over the cap answers 400 naming it`, async () => {
+         const res = await request(app).post(route).send({
+            query: "run: s -> { group_by: a }",
+            timeoutMs: 999_999_999,
+         });
+         expect(res.status).toBe(400);
+         expect(res.body.message).toContain("query.maxTimeoutMs");
+         expect(getEnvironment.called).toBe(false);
+      });
+   }
+
+   it("is passed to the query by the legacy route as by the environments route", async () => {
+      const seen: (number | undefined)[] = [];
+      const controller = new QueryController(
+         new QueryUseCase(
+            fakeOf<PackageLookup>({ getEnvironment }),
+            querySlots,
+         ),
+      );
+      sinon.stub(controller, "getQuery").callsFake(async (args) => {
+         seen.push((args as { timeoutMs?: number }).timeoutMs);
+         return { result: "[]" } as never;
+      });
+      const recording = buildRouteApp({
+         querySlots,
+         queryController: controller,
+      });
+      for (const route of ROUTES) {
+         await request(recording)
+            .post(route)
+            .send({ query: "run: s -> { group_by: a }", timeoutMs: 1_000 });
+      }
+      expect(seen).toEqual([1_000, 1_000]);
+   });
+});

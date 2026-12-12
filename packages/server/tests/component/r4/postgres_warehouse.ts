@@ -83,101 +83,119 @@ export async function openPostgresWarehouse(
    settingsEnv: Record<string, string> = {},
 ): Promise<PostgresWarehouse> {
    const restore = installSettings({ env: settingsEnv }).restore;
-   await freshLoadPool();
-   const token = `${process.pid}_${Date.now().toString(36)}`;
-   const warehouseDb = `${prefix}_wh_${token}`;
-   const { root, envPath, db, repo } = await openTempStorage(`${prefix}-`, {
-      id: "env-1",
-      name: ENV,
-   });
-   writePackageFiles(path.join(envPath, PKG), files, {
-      manifest: { name: PKG, description: "fixture" },
-   });
-   const parsed = new URL(POSTGRES_URL!);
-   const pg = {
-      host: parsed.hostname,
-      port: Number(parsed.port || 5432),
-      userName: decodeURIComponent(parsed.username),
-      password: decodeURIComponent(parsed.password),
-   };
-   const admin = new PostgresConnection({
-      name: "admin",
-      connectionString: POSTGRES_URL!,
-   });
-   await admin.runSQL(
-      `CREATE DATABASE ${warehouseDb} LOCALE 'en_US.utf8' ENCODING 'UTF8' TEMPLATE template0`,
-   );
-   const warehouseUrl = `${parsed.protocol}//${parsed.username}:${parsed.password}@${parsed.host}/${warehouseDb}`;
-   const seeder = new PostgresConnection({
-      name: "seed",
-      connectionString: warehouseUrl,
-   });
-   for (const sql of seedSql) await seeder.runSQL(sql);
-   await seeder.close();
-   const env = await Environment.create(ENV, envPath, [
-      {
-         name: "warehouse",
-         type: "postgres",
-         postgresConnection: { ...pg, databaseName: warehouseDb },
-      } as never,
-   ]);
-   await env.addPackage(PKG);
-   let pkg: Package = await env.getPackage(parsePackageName(PKG), false);
-   const service: MaterializationService = serviceOverEnvironment(
-      () => repo as ResourceRepository,
-      () => env,
-   );
+   // Settings restored whatever fails before the fixture is handed back.
+   try {
+      return await openWarehouse();
+   } catch (error) {
+      restore();
+      throw error;
+   }
 
-   return {
-      env,
-      warehouseUrl,
-      async reload() {
-         try {
-            pkg = await env.getPackage(parsePackageName(PKG), true, {
-               refreshSchemas: true,
-            });
-         } finally {
-            pkg = await env.getPackage(parsePackageName(PKG), false);
-         }
-      },
-      async ask(model, query, givens) {
-         const result = await pkg
-            .getModel(model)!
-            .runQuery(
-               unrecordedAudit(),
-               { query, ...(givens ? { givens } : {}) } as never,
-               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-            );
-         const considered = (result.path?.considered ?? []) as {
-            detail?: string;
-         }[];
-         return {
-            rows: (result.compactResult as Record<string, unknown>[]).map((r) =>
-               Object.fromEntries(
-                  Object.entries(r).map(([k, v]) => [k, asString(v)]),
+   async function openWarehouse(): Promise<PostgresWarehouse> {
+      await freshLoadPool();
+      const token = `${process.pid}_${Date.now().toString(36)}`;
+      const warehouseDb = `${prefix}_wh_${token}`;
+      const { root, envPath, db, repo } = await openTempStorage(`${prefix}-`, {
+         id: "env-1",
+         name: ENV,
+      });
+      writePackageFiles(path.join(envPath, PKG), files, {
+         manifest: { name: PKG, description: "fixture" },
+      });
+      const parsed = new URL(POSTGRES_URL!);
+      const pg = {
+         host: parsed.hostname,
+         port: Number(parsed.port || 5432),
+         userName: decodeURIComponent(parsed.username),
+         password: decodeURIComponent(parsed.password),
+      };
+      const admin = new PostgresConnection({
+         name: "admin",
+         connectionString: POSTGRES_URL!,
+      });
+      await admin.runSQL(
+         `CREATE DATABASE ${warehouseDb} LOCALE 'en_US.utf8' ENCODING 'UTF8' TEMPLATE template0`,
+      );
+      const warehouseUrl = `${parsed.protocol}//${parsed.username}:${parsed.password}@${parsed.host}/${warehouseDb}`;
+      const seeder = new PostgresConnection({
+         name: "seed",
+         connectionString: warehouseUrl,
+      });
+      for (const sql of seedSql) await seeder.runSQL(sql);
+      await seeder.close();
+      const env = await Environment.create(ENV, envPath, [
+         {
+            name: "warehouse",
+            type: "postgres",
+            postgresConnection: { ...pg, databaseName: warehouseDb },
+         } as never,
+      ]);
+      await env.addPackage(PKG);
+      let pkg: Package = await env.getPackage(parsePackageName(PKG), false);
+      const service: MaterializationService = serviceOverEnvironment(
+         () => repo as ResourceRepository,
+         () => env,
+      );
+
+      return {
+         env,
+         warehouseUrl,
+         async reload() {
+            try {
+               pkg = await env.getPackage(parsePackageName(PKG), true, {
+                  refreshSchemas: true,
+               });
+            } finally {
+               pkg = await env.getPackage(parsePackageName(PKG), false);
+            }
+         },
+         async ask(model, query, givens) {
+            const result = await pkg
+               .getModel(model)!
+               .runQuery(
+                  unrecordedAudit(),
+                  { query, ...(givens ? { givens } : {}) } as never,
+                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+               );
+            const considered = (result.path?.considered ?? []) as {
+               detail?: string;
+            }[];
+            return {
+               rows: (result.compactResult as Record<string, unknown>[]).map(
+                  (r) =>
+                     Object.fromEntries(
+                        Object.entries(r).map(([k, v]) => [k, asString(v)]),
+                     ),
                ),
-            ),
-            kind: result.path?.servedBy?.kind,
-            detail: considered.find((c) => c.detail)?.detail,
-         };
-      },
-      async build() {
-         const run = await runToSettled(service, repo, ENV, PKG, 120_000);
-         expect([run.status, run.error]).toEqual(["MANIFEST_FILE_READY", null]);
-         pkg = await env.getPackage(parsePackageName(PKG), false);
-      },
-      async close() {
-         await env.closeAllConnections().catch(() => undefined);
-         await (db as DuckDBConnection).close();
-         for (const name of [warehouseDb]) {
-            await admin
-               .runSQL(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
-               .catch(() => undefined);
-         }
-         await admin.close().catch(() => undefined);
-         fs.rmSync(root, { recursive: true, force: true });
-         restore();
-         await freshLoadPool();
-      },
-   };
+               kind: result.path?.servedBy?.kind,
+               detail: considered.find((c) => c.detail)?.detail,
+            };
+         },
+         async build() {
+            const run = await runToSettled(service, repo, ENV, PKG, 120_000);
+            expect([run.status, run.error]).toEqual([
+               "MANIFEST_FILE_READY",
+               null,
+            ]);
+            pkg = await env.getPackage(parsePackageName(PKG), false);
+         },
+         async close() {
+            try {
+               await env.closeAllConnections().catch(() => undefined);
+               await (db as DuckDBConnection).close();
+               for (const name of [warehouseDb]) {
+                  await admin
+                     .runSQL(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
+                     .catch(() => undefined);
+               }
+               await admin.close().catch(() => undefined);
+               fs.rmSync(root, { recursive: true, force: true });
+            } finally {
+               // Settings restored however the cleanup ends.
+               restore();
+               await freshLoadPool();
+            }
+         },
+      };
+   }
 }

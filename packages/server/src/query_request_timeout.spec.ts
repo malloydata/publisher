@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { BadRequestError } from "./errors";
+import {
+   BadRequestError,
+   internalErrorToHttpError,
+   QueryTimeoutError,
+} from "./errors";
 import { requestTimeoutMs } from "./query_request_timeout";
 import { runWithQueryTimeout } from "./query_timeout";
 import { currentSessionScope } from "./service/sessions/scope";
@@ -76,8 +80,21 @@ describe("a query request's own timeoutMs", () => {
       }
    });
 
+   it("is refused past the longest timer, though query.timeoutMs (the cap's default) is longer", () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_QUERY_TIMEOUT_MS: "2147483648" },
+      });
+      try {
+         expect(() => requestTimeoutMs(2_147_483_648)).toThrow(
+            "at most 2147483647",
+         );
+      } finally {
+         restore();
+      }
+   });
+
    it("is refused when not a whole number of milliseconds", () => {
-      for (const bad of [0, -5, 1.5, "100"]) {
+      for (const bad of [0, -5, 1.5, "100", null]) {
          expect(() => requestTimeoutMs(bad)).toThrow(BadRequestError);
       }
    });
@@ -97,5 +114,33 @@ describe("a query request's own timeoutMs", () => {
       expect(laneSettingsSQL("query", "q", 5_000, 1_170_000)).toContain(
          "SET statement_timeout = 5000",
       );
+   });
+});
+
+describe("a query the database cancelled for its statement timeout", () => {
+   const timedOut = Object.assign(
+      new Error("canceling statement due to statement timeout"),
+      { code: "57014" },
+   );
+
+   it("answers as a timeout (504), with or without the wall-clock timer", async () => {
+      for (const wall of [60_000, 0]) {
+         const err = await runWithQueryTimeout(async () => {
+            throw new Error("Malloy query failed", { cause: timedOut });
+         }, wall).catch((e) => e);
+         expect(err).toBeInstanceOf(QueryTimeoutError);
+         expect(internalErrorToHttpError(err, { log: false }).status).toBe(504);
+      }
+   });
+
+   it("leaves a cancel the caller asked for, and other errors, as they were", async () => {
+      const cancelled = Object.assign(
+         new Error("canceling statement due to user request"),
+         { code: "57014" },
+      );
+      const err = await runWithQueryTimeout(async () => {
+         throw cancelled;
+      }, 60_000).catch((e) => e);
+      expect(err).toBe(cancelled);
    });
 });

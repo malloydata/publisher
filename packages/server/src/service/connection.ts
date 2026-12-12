@@ -110,12 +110,14 @@ import {
 import { secretFreeDigest } from "./secret_free_digest";
 import { recordSessionCapConnections } from "./sessions/cap_findings";
 import {
+   attachEnvironmentOf,
    noteAttachEnvironment,
    releaseAttachReservations,
 } from "./sessions/duckdb_attach";
 import { sessionBroker } from "./sessions/instance";
 import {
    brokeredPgPool,
+   declarePostgresConnection,
    errorBreaksSession,
    type BrokeredPgPool,
    postgresDatabaseKey,
@@ -1463,6 +1465,11 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       this.brokeredOpening ??= (async () => {
          const clientConfig = this.buildClientConfig(await this.readConfig());
          const setupSQL = (this as unknown as { setupSQL?: string }).setupSQL;
+         if (this.behindPooler) {
+            logger.warn(
+               `Connection '${this.name}' is behind a transaction-mode pooler: its per-session setup (setupSQL, the statement timeout and lane settings) is not run, since a pooler can hand each statement another backend`,
+            );
+         }
          const pool = brokeredPgPool({
             connectionName: this.name,
             clientConfig,
@@ -1537,8 +1544,15 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    async connectionSetup(
       client: Parameters<PooledPostgresConnection["connectionSetup"]>[0],
    ): Promise<void> {
+      // Behind a transaction-mode pooler a session setting lands on
+      // whichever backend serves it, then on no one: none is run.
+      if (this.behindPooler) return;
       await super.connectionSetup(client);
       await reapplyLaneSettings(client);
+   }
+
+   private get behindPooler(): boolean {
+      return this.sessionOptions.pooler === "transaction";
    }
 
    // A table's schema read is a catalog read: the `metadata` lane, whatever
@@ -2015,7 +2029,10 @@ export function buildEnvironmentMalloyConfig(
             releaseAttachReservations(connection);
             // A removed or replaced connection's refused attaches leave
             // /status with it; a replacement that is refused again says so.
-            sessionBroker().forgetRefusedAttaches(connection.name);
+            sessionBroker().forgetRefusedAttaches(
+               connection.name,
+               attachEnvironmentOf(connection),
+            );
          });
          closePromises.set(connection, closePromise);
       }
@@ -2063,7 +2080,7 @@ export function buildEnvironmentMalloyConfig(
    // Long-lived DuckDB attaches to Postgres on a database too small for one
    // (sessions-cap-too-small), for its packages' warnings.
    if (origin === "connection") {
-      recordSessionCapConnections(malloyConfig, connections);
+      recordSessionCapConnections(malloyConfig, connections, environmentName);
    }
    // Each DuckLake destination keeps its own sessions, all waiting on the
    // process's one native pool: warn when the sum outgrows it.
@@ -3000,6 +3017,44 @@ export function buildEnvironmentMalloyConfig(
       },
    );
 
+   // Every configured Postgres connection is on its database before its
+   // first use: /status lists the database, and its sessionLimit lowers the
+   // cap from the start. No session opens until a statement asks for one.
+   const declarations: (() => Promise<void>)[] = [];
+   if (origin === "connection" && !probe) {
+      for (const [name, metadata] of assembled.metadata) {
+         const pg = metadata.apiConnection.postgresConnection;
+         if (metadata.apiConnection.type !== POSTGRES.type || !pg) continue;
+         const limit = metadata.apiConnection.sessionLimit;
+         if (metadata.proxy) {
+            // Keyed as its tunnelled connection will be: the far end.
+            declarations.push(
+               declarePostgresConnection({
+                  databaseKey: postgresDatabaseKey({
+                     host: pg.host,
+                     port: pg.port ?? 5432,
+                     database: pg.databaseName ?? pg.userName,
+                  }),
+                  connectionName: name,
+                  ...(environmentName !== undefined
+                     ? { environment: environmentName }
+                     : {}),
+                  ...(typeof limit === "number" ? { sessionLimit: limit } : {}),
+               }),
+            );
+            continue;
+         }
+         // The connection a lookup will use, built now and registered.
+         try {
+            const connection = buildEnvironmentPostgresConnection(metadata);
+            postgresConnectionCache.set(name, Promise.resolve(connection));
+            void connection.getPool().catch(() => undefined);
+         } catch {
+            // Its lookup builds it again and reports what is wrong.
+         }
+      }
+   }
+
    return {
       malloyConfig,
       apiConnections: assembled.apiConnections,
@@ -3007,6 +3062,9 @@ export function buildEnvironmentMalloyConfig(
          retired = true;
       },
       releaseConnections: async () => {
+         await Promise.all(
+            declarations.splice(0).map((withdraw) => withdraw()),
+         );
          if (origin === "storage-destination") {
             forgetDestinationSessions(environmentPath, malloyConfig);
          }

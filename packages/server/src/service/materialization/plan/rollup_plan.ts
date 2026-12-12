@@ -753,10 +753,7 @@ function rollupDeclarationsOf(
    const declarations: Declaration[] = [];
    // A grain with no container of its own is created beside its base's
    // database `name=`.
-   const inherited = basePersistNamespace(
-      { annotations: def.annotations },
-      { materialize: true },
-   );
+   const inherited = basePersistNamespace({ annotations: def.annotations });
    const placed = (decl: Declaration): Declaration =>
       decl.namespace === undefined && inherited !== undefined
          ? { ...decl, namespace: inherited }

@@ -20,6 +20,7 @@ import {
    loadLabelOf,
    withRequestLoadDeadline,
 } from "./service/package_load_deadline";
+import { requestTimeoutMs } from "./query_request_timeout";
 import { TABLE_INCLUDES } from "./controller/connection.controller";
 import type { Express, Request } from "express";
 import { CompileController } from "./controller/compile.controller";
@@ -474,6 +475,9 @@ export function registerLegacyRoutes(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName/models/*?/query`,
       querySlots.middleware,
       apiRoute(async (req) => {
+         // The query's own timeout, read and capped as the environments
+         // route does (a 400 over query.maxTimeoutMs).
+         const timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
          return queryController.getQuery({
             environmentName: req.params.projectName,
             packageName: req.params.packageName,
@@ -486,6 +490,7 @@ export function registerLegacyRoutes(
             bypassFilters: req.body.bypassFilters === true ? true : undefined,
             versionId: queryVersionRefOf(req),
             identity: accessIdentityOf(req.headers),
+            ...(timeoutMs !== undefined ? { timeoutMs } : {}),
          });
       }),
       recordGateRefusal((req, error) =>

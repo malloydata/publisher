@@ -21,6 +21,7 @@ const sessionBrokerStatus = () => sessionBroker().status();
 import {
    postgresSessionDriver,
    sendCancel,
+   setsCustomSetting,
    type PgSession,
 } from "./postgres_sessions";
 import { withSessionScope } from "./scope";
@@ -31,6 +32,7 @@ import {
    testConnectionConfig,
 } from "../connection";
 import * as metrics from "./metrics";
+import { logger } from "../../logger";
 import { installSettings } from "../../test_helpers/settings_env";
 
 describe("the database a Postgres connection reaches", () => {
@@ -84,6 +86,29 @@ describe("the database a Postgres connection reaches", () => {
             connectionString: "dbname='host=inner.example dbname=sales'",
          }),
       ).toMatchObject({ host: "inner.example", database: "sales" });
+   });
+
+   it("lets a later keyword win over a nested dbname's, as libpq does", () => {
+      expect(
+         postgresTarget({
+            connectionString:
+               "dbname='host=inner port=5432 dbname=sales' host=remote port=6543",
+         }),
+      ).toEqual({ host: "remote", port: 6543, database: "sales" });
+      expect(
+         postgresTarget({
+            connectionString:
+               "host=remote port=6543 dbname='host=inner port=5432 dbname=sales'",
+         }),
+      ).toEqual({ host: "inner", port: 5432, database: "sales" });
+   });
+
+   it("decodes an escape in a bare value, so one database has one key", () => {
+      const key = (connectionString: string) =>
+         postgresDatabaseKey(postgresTarget({ connectionString }));
+      expect(key("host=h dbname=my\\db user=u")).toBe(
+         key("host=h dbname=mydb user=u"),
+      );
    });
 
    it("keys a keyword string by hostaddr when it also names a host, as libpq dials it", () => {
@@ -210,6 +235,19 @@ describe("a cancel request over TLS", () => {
    });
 });
 
+describe("a statement that sets a custom setting", () => {
+   it.each([
+      ["SELECT set_config('app.tenant', '7', false)", true],
+      ["SET app.tenant = '7'", true],
+      ["SET SESSION app.tenant TO '7'", true],
+      ['SET LOCAL "app"."tenant" = 1', true],
+      ["SET search_path = public", false],
+      ["SELECT a.b FROM t AS a", false],
+   ])("%s: %p", (sql, sets) => {
+      expect(setsCustomSetting(sql)).toBe(sets);
+   });
+});
+
 describe("a Postgres login", () => {
    it("gives up on an address that accepts and never answers", async () => {
       // Accepts the socket, never speaks: a blackholed database.
@@ -269,33 +307,46 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          }),
       });
       const pool = new BrokeredPgPool(member);
-      const controller = new AbortController();
-      const started = Date.now();
-      const marker = `cancel_spec_${process.pid}_${Date.now()}`;
-      const sleeping = withSessionScope({ signal: controller.signal }, () =>
-         pool.query(`SELECT pg_sleep(30) AS ${marker}`),
-      ).catch((err: { code?: string }) => err);
-      setTimeout(() => controller.abort(), 300);
-      const err = (await sleeping) as { code?: string; message?: string };
-      // Cancelled by the server (57014), or the session closed under it.
-      expect(Date.now() - started).toBeLessThan(5_000);
-      expect(err).toBeInstanceOf(Error);
-      // The statement stopped on the database, not only for the caller.
       const watcher = new Client({ connectionString: url });
       await watcher.connect();
       try {
-         const { rows } = await watcher.query(
-            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1 AND pid <> pg_backend_pid()",
-            [`%${marker}%`],
-         );
-         expect(rows[0].n).toBe(0);
+         const controller = new AbortController();
+         const marker = `cancel_spec_${process.pid}_${Date.now()}`;
+         const running = async () =>
+            (
+               await watcher.query(
+                  "SELECT pid FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1 AND pid <> pg_backend_pid()",
+                  [`%${marker}%`],
+               )
+            ).rows.map((r: { pid: number }) => r.pid);
+         const sleeping = withSessionScope({ signal: controller.signal }, () =>
+            pool.query(`SELECT pg_sleep(30) AS ${marker}`),
+         ).catch((err: { code?: string }) => err);
+         // Aborted only once the statement runs on the database.
+         let pids: number[] = [];
+         const until = Date.now() + 5_000;
+         while (pids.length === 0 && Date.now() < until) {
+            pids = await running();
+            if (pids.length === 0) await new Promise((r) => setTimeout(r, 20));
+         }
+         expect(pids).toHaveLength(1);
+         const started = Date.now();
+         controller.abort();
+         const err = (await sleeping) as { code?: string; message?: string };
+         // Cancelled by the server (57014), or the session closed under it.
+         expect(Date.now() - started).toBeLessThan(5_000);
+         expect(err).toBeInstanceOf(Error);
+         // The statement stopped on the database, not only for the caller.
+         expect(await running()).toEqual([]);
+         // A fresh session for the next statement: the cancelled one is gone.
+         const next = (await pool.query("SELECT pg_backend_pid() AS pid")) as {
+            rows: { pid: number }[];
+         };
+         expect(next.rows[0].pid).not.toBe(pids[0]);
       } finally {
          await watcher.end();
+         await pool.end();
       }
-      // A fresh session for the next statement: the cancelled one is gone.
-      const next = await pool.query("SELECT 1 AS one");
-      expect((next as { rows: unknown[] }).rows).toEqual([{ one: 1 }]);
-      await pool.end();
    });
 
    it("keeps a catalog read's lane timeout when a .sql() read runs the setup again", async () => {
@@ -323,6 +374,63 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          } finally {
             await client.end();
          }
+      } finally {
+         await connection.close();
+      }
+   });
+
+   it("runs no per-session setup behind a transaction-mode pooler, and says so once", async () => {
+      const warnings = spyOn(logger, "warn");
+      const connection = new EnvironmentPooledPostgresConnection({
+         name: "pg_pooler_setup",
+         connectionString: url!,
+         setupSQL: "SET TIME ZONE 'Pacific/Chatham'",
+         sessions: { pooler: "transaction" },
+      });
+      try {
+         const tz = async () =>
+            (
+               await connection.runSQL(
+                  "SELECT row_to_json(t) AS row FROM (SELECT current_setting('TimeZone') AS tz) t",
+               )
+            ).rows[0] as { tz: string };
+         expect((await tz()).tz).not.toBe("Pacific/Chatham");
+         expect((await tz()).tz).not.toBe("Pacific/Chatham");
+         const named = warnings.mock.calls.filter(([message]) =>
+            String(message).includes(
+               "'pg_pooler_setup' is behind a transaction-mode pooler",
+            ),
+         );
+         expect(named).toHaveLength(1);
+      } finally {
+         warnings.mockRestore();
+         await connection.close();
+      }
+   });
+
+   it("runs a catalog read read-only behind a transaction-mode pooler, whose sessions get no lane settings", async () => {
+      const connection = new EnvironmentPooledPostgresConnection({
+         name: "pg_pooler_ro",
+         connectionString: url!,
+         sessions: { pooler: "transaction" },
+      });
+      try {
+         const readOnly = async (lane: "metadata" | "query") =>
+            (
+               await withSessionScope({ lane, path: "collation" }, () =>
+                  connection.runSQL(
+                     "SELECT row_to_json(t) AS row FROM (SELECT current_setting('transaction_read_only') AS ro, current_setting('statement_timeout') AS st, current_setting('lock_timeout') AS lt) t",
+                  ),
+               )
+            ).rows[0];
+         // Read-only, with the catalog read's own timeouts.
+         expect(await readOnly("metadata")).toEqual({
+            ro: "on",
+            st: "30s",
+            lt: "5s",
+         });
+         // A query's statement is not wrapped.
+         expect((await readOnly("query")).ro).toBe("off");
       } finally {
          await connection.close();
       }
@@ -369,11 +477,51 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       }
    });
 
+   it("closes a session that set a custom setting, so the next borrower reads null, not ''", async () => {
+      const broker = new SessionBroker(() => ({
+         perDatabase: 2,
+         total: 64,
+         waitMs: 5_000,
+         queueMax: 10,
+         idleMs: 10_000,
+         maxLifetimeMs: 0,
+         loginsPerSecond: 100,
+         loginBurst: 100,
+         statementsPerDatabase: undefined,
+         breaker: true,
+      }));
+      const pool = new BrokeredPgPool(
+         broker.register<PgSession>({
+            databaseKey: "custom-setting-spec",
+            groupKey: "g",
+            connectionName: "pg",
+            reuse: true,
+            driver: postgresSessionDriver({
+               clientConfig: { connectionString: url },
+               setup: async () => undefined,
+            }),
+         }),
+      );
+      try {
+         await pool.query("SELECT set_config('left.behind', 'yes', false)");
+         // Its reset ends; the next statement finds a session of its own.
+         await new Promise((r) => setTimeout(r, 100));
+         const next = (await pool.query(
+            "SELECT current_setting('left.behind', true) AS custom",
+         )) as { rows: { custom: string | null }[] };
+         expect(next.rows[0].custom).toBeNull();
+      } finally {
+         await pool.end();
+      }
+   });
+
    it("resets everything a caller left on a session, on the same backend", async () => {
       const driver = postgresSessionDriver({
          clientConfig: { connectionString: url },
+         // A setup the server's default would not give, so a reset that
+         // skipped it shows.
          setup: async (client) => {
-            await client.query("SET TIME ZONE 'UTC'");
+            await client.query("SET TIME ZONE 'Pacific/Chatham'");
          },
       });
       const session = await driver.open();
@@ -389,11 +537,11 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          await c.query(`CREATE ROLE ${role} NOLOGIN`);
          // Everything a caller can leave behind on its session.
          await c.query("SET search_path = nowhere");
+         await c.query("SET TIME ZONE 'UTC'");
          await c.query("CREATE TEMP TABLE left_behind (x int)");
          await c.query("PREPARE left_plan AS SELECT 1");
          await c.query("SELECT pg_advisory_lock(4242)");
          await c.query("LISTEN left_channel");
-         await c.query("SELECT set_config('left.behind', 'yes', false)");
          await c.query("BEGIN");
          await c.query("DECLARE left_cursor CURSOR WITH HOLD FOR SELECT 1");
          await c.query("COMMIT");
@@ -407,24 +555,24 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          const { rows } = await c.query(`SELECT
             pg_backend_pid() AS pid,
             current_user AS who,
+            current_setting('TimeZone') AS tz,
             current_setting('search_path') AS search_path,
             to_regclass('pg_temp.left_behind') IS NULL AS no_temp,
             (SELECT count(*)::int FROM pg_prepared_statements) AS prepared,
             (SELECT count(*)::int FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()) AS advisory,
             (SELECT count(*)::int FROM pg_listening_channels()) AS listening,
-            coalesce(current_setting('left.behind', true), '') AS custom,
             (SELECT count(*)::int FROM pg_cursors) AS cursors,
             current_setting('default_transaction_read_only') AS read_only,
             now() = statement_timestamp() AS no_open_transaction`);
          expect(rows[0]).toEqual({
             pid,
             who: login,
+            tz: "Pacific/Chatham",
             search_path: '"$user", public',
             no_temp: true,
             prepared: 0,
             advisory: 0,
             listening: 0,
-            custom: "",
             cursors: 0,
             read_only: "off",
             no_open_transaction: true,

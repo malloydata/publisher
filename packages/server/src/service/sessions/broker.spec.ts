@@ -335,6 +335,8 @@ describe("SessionBroker", () => {
          // No timer past what the runtime keeps, which would fire at once.
          const delays = timers.mock.calls.map(([, ms]) => Number(ms ?? 0));
          expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
+         // The wait for the next token, set at the bound, not spinning.
+         expect(delays).toContain(2_147_483_647);
       } finally {
          timers.mockRestore();
       }
@@ -670,26 +672,50 @@ describe("SessionBroker", () => {
       await m.close();
    });
 
+   it("shows and applies the server's total as the cap in force where it is lower", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ perDatabase: 8, total: 4, waitMs: 50 }),
+      );
+      const m = member(broker, f.driver);
+      // The configured cap stays 8; the one that applies is the total, 4.
+      expect(broker.status()[0]).toMatchObject({ cap: 8, capEffective: 4 });
+      // And the lanes are read at 4: the query ceiling is 3.
+      const queries = await Promise.all(
+         [1, 2, 3].map(() => m.acquire("query", "q")),
+      );
+      const fourth = await m.acquire("query", "q").catch((e) => e);
+      expect(fourth).toBeInstanceOf(ConnectionPoolExhaustedError);
+      for (const q of queries) q.release();
+      await m.close();
+   });
+
    it("closes no idle session for a reservation that could not fit anyway", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(
          limits({ perDatabase: 10, total: 6, waitMs: 50 }),
       );
-      const m = member(broker, f.driver);
-      const held = await Promise.all(
-         Array.from({ length: 6 }, () => m.acquire("query", "q")),
+      // Another database holds four of the server's six.
+      const other = member(broker, f.driver, { db: "db2" });
+      const elsewhere = await Promise.all(
+         [1, 2, 3, 4].map(() => other.acquire("query", "q")),
       );
+      const m = member(broker, f.driver);
+      const held = await Promise.all([1, 2].map(() => m.acquire("query", "q")));
       held.pop()!.release();
       await tick();
-      // Two more than the total's room, even with the idle one closed.
+      const opened = f.opened.length;
+      // Two more than the server's total has room for, even with this
+      // database's idle session closed.
       const refused = await m.reserve("query", 2, "attach").catch((e) => e);
       expect(refused).toBeInstanceOf(ConnectionPoolExhaustedError);
       // The idle session is still there for a statement to reuse.
       const reused = await m.acquire("query", "q");
-      expect(f.opened).toHaveLength(6);
+      expect(f.opened).toHaveLength(opened);
       reused.release();
-      for (const l of held) l.release();
+      for (const l of [...held, ...elsewhere]) l.release();
       await m.close();
+      await other.close();
    });
 
    it("counts a reservation against the cap until it is released", async () => {
@@ -1186,6 +1212,34 @@ describe("SessionBroker", () => {
          expect(broker.status()[0]).toMatchObject({ open: 0, inUse: 0 });
          await m.close();
       });
+
+      it("frees the slot of a login it outlasted that then fails, so the next caller logs in", async () => {
+         const f = fakeDriver();
+         let finish: () => void = () => undefined;
+         let first = true;
+         const driver: SessionDriver<FakeSession> = {
+            ...f.driver,
+            open: async () => {
+               if (first) {
+                  first = false;
+                  await new Promise<void>((r) => (finish = r));
+                  throw new Error("connect ETIMEDOUT 10.0.0.1:5432");
+               }
+               return f.driver.open();
+            },
+         };
+         // A cap of 1: a slot still counted as opening would refuse the next.
+         const broker = new SessionBroker(
+            limits({ waitMs: 30, perDatabase: 1 }),
+         );
+         const m = member(broker, driver);
+         await m.acquire("query", "q").catch(() => undefined);
+         finish();
+         await tick();
+         const next = await m.acquire("query", "q");
+         next.release();
+         await m.close();
+      });
    });
 
    describe("a round trip the database never answers", () => {
@@ -1433,6 +1487,107 @@ describe("SessionBroker", () => {
       await m.close();
    });
 
+   it("tells a caller refused at login in the cool-down why, though its queue is full", async () => {
+      const f = fakeDriver({ refuse: () => true });
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 2_000, queueMax: 0 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 3_000 },
+      );
+      const m = member(broker, f.driver);
+      const err = (await m
+         .acquire("query", "q")
+         .catch((e) => e)) as ConnectionPoolExhaustedError;
+      expect(err.pool?.cause).toBe("breaker");
+      expect(err.retryAfterSeconds).toBe(3);
+      await m.close();
+   });
+
+   it("refuses a queued long-lived attach whose room went while it waited", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ perDatabase: 6, waitMs: 2_000 }),
+      );
+      const direct = member(broker, f.driver, { name: "pg" });
+      // The query lane at its ceiling of 5: the attach waits.
+      const held = await Promise.all(
+         [1, 2, 3, 4, 5].map(() => direct.acquire("query", "q")),
+      );
+      const attach = broker.register<FakeSession>({
+         databaseKey: "db1",
+         groupKey: "duckdb-attach",
+         connectionName: "duck",
+         reuse: false,
+         driver: f.driver,
+         longLivedAttach: true,
+      });
+      const waiting = attach.reserve("query", 1, "attach").catch((e) => e);
+      await tick();
+      // A connection with a sessionLimit of 3 leaves no room above the floor.
+      const limited = member(broker, f.driver, {
+         name: "pg_limited",
+         sessionLimit: 3,
+      });
+      for (const l of held) l.release();
+      expect(await waiting).toBeInstanceOf(SessionsCapTooSmallError);
+      await limited.close();
+      await attach.close();
+      await direct.close();
+   });
+
+   it.each([4, 5])(
+      "at cap %i admits a build's attach beside a long-lived attach",
+      async (cap) => {
+         const f = fakeDriver();
+         const broker = new SessionBroker(
+            limits({ perDatabase: cap, waitMs: 50 }),
+         );
+         const attach = broker.register<FakeSession>({
+            databaseKey: "db1",
+            groupKey: "duckdb-attach",
+            connectionName: "duck",
+            reuse: false,
+            driver: f.driver,
+            longLivedAttach: true,
+         });
+         const releaseLongLived = await attach.reserve("query", 1, "attach");
+         const build = member(broker, f.driver, { name: "pg" });
+         // Builds never starve beside the attach.
+         const releaseBuild = await build.reserve("build", 1, "attach");
+         // And a direct query still runs.
+         const query = await build.acquire("query", "q");
+         query.release();
+         releaseBuild();
+         releaseLongLived();
+         await build.close();
+         await attach.close();
+      },
+   );
+
+   it("never lets a build's own statement take the slot held for catalog reads", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const m = member(broker, f.driver);
+      // The query floor, and a build's attach: four of five, metadata's
+      // floor the one left.
+      const queries = await Promise.all(
+         [1, 2, 3].map(() => m.acquire("query", "q")),
+      );
+      const releaseAttach = await m.reserve("build", 1, "attach");
+      const reservations = new Map([["db1", { k: 1, active: 0 }]]);
+      const own = await withSessionScope({ lane: "build", reservations }, () =>
+         m.acquire("build", "b").catch((e) => e),
+      );
+      expect(own).toBeInstanceOf(ConnectionPoolExhaustedError);
+      // A catalog read still gets its floor.
+      const read = await m.acquire("metadata", "m");
+      read.release();
+      for (const q of queries) q.release();
+      releaseAttach();
+      await m.close();
+   });
+
    it("serves another build while one build's statements fill its own reservation", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(
@@ -1452,10 +1607,15 @@ describe("SessionBroker", () => {
             return { own, queued };
          },
       );
+      let got = false;
+      void queued.then(() => (got = true));
       // Another build, with no reservation here, fits the lane's ceiling.
       const other = await withSessionScope({ lane: "build" }, () =>
          m.acquire("build", "b"),
       );
+      // The first build's second statement still waits for its own.
+      await tick();
+      expect(got).toBe(false);
       other.release();
       own.release();
       (await queued).release();
@@ -1465,16 +1625,19 @@ describe("SessionBroker", () => {
 
    it("tries the waiters behind one that leaves at its deadline", async () => {
       const f = fakeDriver();
-      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 200 }));
       const m = member(broker, f.driver);
       const held = await Promise.all(
          [1, 2, 3].map(() => m.acquire("query", "q")),
       );
       // Two more than the query ceiling of 4 leaves: it waits, at the head.
       const big = m.reserve("query", 2, "attach").catch((e) => e);
-      await new Promise((r) => setTimeout(r, 25));
-      // One fits, but waits behind it until it leaves.
+      await new Promise((r) => setTimeout(r, 100));
+      // One fits, but waits behind it until it leaves, 100 ms before its
+      // own deadline: only the head's leaving can serve it in time.
       const small = m.acquire("query", "q");
+      await tick();
+      expect(m.waiting()).toBe(2);
       expect(await big).toBeInstanceOf(ConnectionPoolExhaustedError);
       const lease = await small;
       lease.release();

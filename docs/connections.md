@@ -757,7 +757,11 @@ A build's or an extract's DuckDB attach of a Postgres source reserves 1 session 
 for as long as the build holds it (DuckDB's pool for the attach is capped at 1, waiting for it when
 a scan wants more), and the build's own statements on that database run under that reservation, so
 a build never waits behind its own attach. As many builds run at once on one database as the build
-lane's ceiling allows: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
+lane's ceiling allows: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8; one still runs
+beside a long-lived attach, borrowing the top slot of the query floor. An attach whose connection lists several hosts
+(`host=a,b`) reserves its session on every listed host's database, so no host's cap is exceeded
+whichever one libpq reaches. A build's statements under
+its reservation are not held to `sessions.statementsPerDatabase`. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
 Postgres (DuckDB opens at most 2 sessions to it: at 1, a DuckLake transaction that
 reads its catalog again waits on itself; if DuckDB refuses that cap, the catalog keeps DuckDB's own
 pool and the log says so), the admin API's DuckLake table lock (one session per write on the admin
@@ -770,9 +774,14 @@ catalog's database), and each admin catalog read running at once (one session ea
   of `sessions.perDatabase`: it now applies per database, not per connection.
 - **Reuse.** A session goes back to the pool after each statement, reset (`ROLLBACK`, `DISCARD ALL`,
   the connection's setup again), and closes after 10 s idle (`sessions.idleMs`) or 30 min of life
-  (`sessions.maxLifetimeMs`). A connection behind a transaction-mode pooler (PgBouncer in
+  (`sessions.maxLifetimeMs`). A session on which a statement set a custom (dotted) setting
+  (`set_config(...)`, `SET app.tenant = ...`) is closed instead of reset: Postgres keeps such a
+  setting's name past `DISCARD ALL`, so the next caller would read `''` where a fresh session reads
+  null. A setting set inside a function the statement calls is not seen. A connection behind a transaction-mode pooler (PgBouncer in
   transaction mode, a cloud proxy) sets `pooler: "transaction"`, which turns reuse and every
-  per-session setting off.
+  per-session setting off, the connection's own setup (`setupSQL`, its statement timeout) included:
+  a session setting would land on whichever backend the pooler hands the statement, then on no one.
+  The log says so once for the connection.
 - **Logins** go through a token bucket per database: 5 a second, a burst of 5
   (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends its token. A
   connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the
@@ -787,9 +796,14 @@ catalog's database), and each admin catalog read running at once (one session ea
   (at caps 1 and 2, the cap less one). An attach past that room is refused at load, and the
   environment's packages, `/status` and the log carry a `sessions-cap-too-small` warning naming the
   connection and the cap that would hold every attach (raise `sessions.perDatabase`, or the
-  connections' `sessionLimit`). The packages count only their own environment's attaches: one
-  refused because another environment's attaches hold the room is reported in `/status` and the
-  log only.
+  connections' `sessionLimit`). A package's warning comes from the refusal itself, for its own
+  environment's connection, never another environment's of the same name, including one refused
+  because another environment's attaches hold the room; the log also names, at load, each attach
+  a database's configured connections declare past its room. A build is never starved beside them: where the floors and the attaches leave the build
+  lane no room (a cap of 3; a cap of 4 or 5 with an attached database), a running build borrows the
+  top slot of the query floor, and direct queries keep at least one slot of their floor whenever it
+  is more than one. A build's own statements under its reservation never take the slot held for
+  catalog reads' floor. The lanes serve their waiters strictly first in, first out.
 - **Waiting.** A statement that finds no session waits up to 10 s (`sessions.waitMs`) in a queue of
   at most 100 per database and lane (`sessions.queueMax`), then fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
@@ -816,7 +830,7 @@ catalog's database), and each admin catalog read running at once (one session ea
   is abandoned after 35 s with its setup); a session's reset or its lane settings after 10 s, the
   session then destroyed and its slot freed. A lent session gets `statement_timeout` by lane:
   `sessions.queryStatementTimeoutMs` for queries (30 s less than the query's timeout, so the
-  database cancels it first and the caller gets its error: 270 s at the default 300 s; under 60 s,
+  database cancels it first, which answers `504` as a timeout: 270 s at the default 300 s; under 60 s,
   half; never under 1 s),
   `sessions.metadataStatementTimeoutMs` (30 s) for catalog reads, `sessions.buildStatementTimeoutMs`
   (60 min) for builds, which a connection's `buildStatementTimeoutMs` replaces, higher or lower (a
@@ -824,9 +838,13 @@ catalog's database), and each admin catalog read running at once (one session ea
   as a timed-out build does), and a
   connection's own `statementTimeoutMilliseconds` when lower; `lock_timeout` 5 s and read-only on
   the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
-  `application_name` naming its lane and path.
+  `application_name` naming its lane and path. A session behind a transaction-mode pooler, or a
+  connection test's, is lent none of these: its catalog reads run in a read-only transaction of
+  their own with the catalog lane's statement and lock timeouts set for it. A pooler's sessions run
+  no setup of the connection's at all; a connection test's runs it.
 
-`GET /api/v0/status` reports each physical database under `databases`, one entry per database
+`GET /api/v0/status` reports each physical database under `databases` from when its environment
+loads, before any statement (so a `sessionLimit` is in force from the start), one entry per database
 (the cap is per database), its `connections` listing every environment and connection that reaches
 it as `{ environment, connection }`: two environments' `warehouse` connections to different
 databases are two entries, each naming its environment, and two connections to one database are

@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": patch
+"@malloy-publisher/server": minor
 ---
 
 Postgres sessions: one budget per database, reused, with lanes and a login rate

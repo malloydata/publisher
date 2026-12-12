@@ -175,6 +175,11 @@ describe("a refused persisted view or query: its code follows its spelling", () 
                names,
             );
             expect(collisions.map((c) => c.code)).toEqual([code]);
+            // Named for what they are, whichever spelling declared them.
+            for (const c of collisions) {
+               expect(c.message).toStartWith("Stored sources ");
+               expect(c.enforced).not.toContain("#@ persist sources");
+            }
          }
       });
    }

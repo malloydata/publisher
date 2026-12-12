@@ -50,7 +50,6 @@ ORDER BY 3 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -68,8 +67,13 @@ source: `month` is orders_raw -> {
   aggregate: total is amount.sum()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { month__mat__base is `month` } from 'm.malloy'
+import { order__mat__base is order } from 'm.malloy'
+
 #@ persist name="month"
-source: month__persist is `month`
+source: month__mat is month__mat__base
 
 #@ persist name="order"
-source: order__persist is order
+source: order__mat is order__mat__base

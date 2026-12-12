@@ -5505,3 +5505,45 @@ describe("a closed Postgres connection", () => {
       expect(members()).toBe(0);
    });
 });
+
+describe("a configured Postgres connection before its first use", () => {
+   it("lists its database in /status, its sessionLimit in force, with no session opened", async () => {
+      const pg = { host: "127.0.0.1", port: 1, databaseName: "declared_db" };
+      const config = buildEnvironmentMalloyConfig(
+         [
+            { name: "pg_a", type: "postgres", postgresConnection: pg },
+            {
+               name: "pg_b",
+               type: "postgres",
+               postgresConnection: pg,
+               sessionLimit: 2,
+            },
+         ],
+         "/tmp",
+         false,
+         { environmentName: "env_declared" },
+      );
+      try {
+         // Registration is lazy only as far as the client config is read.
+         await new Promise((r) => setTimeout(r, 20));
+         const entry = sessionBroker()
+            .status()
+            .find((d) => d.connections.some((c) => c.connection === "pg_a"));
+         expect(entry).toMatchObject({
+            connections: [
+               { environment: "env_declared", connection: "pg_a" },
+               { environment: "env_declared", connection: "pg_b" },
+            ],
+            cap: 2,
+            open: 0,
+         });
+      } finally {
+         await config.releaseConnections();
+      }
+      expect(
+         sessionBroker()
+            .status()
+            .some((d) => d.connections.some((c) => c.connection === "pg_a")),
+      ).toBe(false);
+   });
+});

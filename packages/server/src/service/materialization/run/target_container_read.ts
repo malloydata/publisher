@@ -105,11 +105,14 @@ export async function readTargetContainerOrUnread(
          options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS,
       );
    } catch (err) {
-      if (
-         options.throwPoolExhausted &&
-         err instanceof ConnectionPoolExhaustedError
-      ) {
-         throw err;
+      if (options.throwPoolExhausted) {
+         if (err instanceof ConnectionPoolExhaustedError) throw err;
+         // Timed out still queued for a session: the pool was full too.
+         if (err instanceof ContainerReadTimeout && err.waitingForSession) {
+            throw new ConnectionPoolExhaustedError(
+               `Connection '${target.connectionName}' has no free database session for its metadata lane: none came free within ${(options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS) / 1000} s, so the build's container check could not run.`,
+            );
+         }
       }
       logger.warn(
          "A table's container could not be read; nothing is refused or stopped for it",
@@ -327,7 +330,11 @@ function unquoted(segment: string): string {
 
 /** A read that outlived its bound. */
 class ContainerReadTimeout extends Error {
-   constructor(ms: number) {
+   constructor(
+      ms: number,
+      /** Still waiting for a session of this server's own: the pool was full, not the database slow. */
+      readonly waitingForSession = false,
+   ) {
       super(`the container read timed out after ${ms}ms`);
       this.name = "ContainerReadTimeout";
    }
@@ -342,6 +349,6 @@ function withTimeout<T>(read: () => Promise<T>, ms: number): Promise<T> {
    return withStatementDeadline(
       ms,
       () => inMetadataLane("container", read),
-      () => new ContainerReadTimeout(ms),
+      (waitingForSession) => new ContainerReadTimeout(ms, waitingForSession),
    );
 }
