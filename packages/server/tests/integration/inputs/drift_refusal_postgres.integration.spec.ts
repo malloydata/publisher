@@ -1,0 +1,295 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Drift to refusal, end to end, on Postgres (docs/inputs.md, §5 and §6):
+ *
+ * - A published version whose Postgres table loses a column its model reads
+ *   refuses, on its next check, the source that reads it and everything that
+ *   depends on it (409 SOURCE_REFUSED), and serves the rest. When the column
+ *   comes back, the next check heals it with no republish.
+ * - F-58, full isolation: an extract whose origin table is dropped refuses
+ *   only its own readers. The file that declares it still compiles from the
+ *   version's contract, even where a definition names one of the extract's
+ *   columns, so the file's other sources serve.
+ *
+ * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
+ * create and drop databases on.
+ */
+
+import { DuckDBInstance } from "@duckdb/node-api";
+import { PostgresConnection } from "@malloydata/db-postgres";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setDefaultTimeout,
+} from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import {
+   spawnServer,
+   tempDir,
+   type SpawnedServer,
+} from "../../harness/spawn_server";
+
+setDefaultTimeout(300_000);
+
+const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
+const ENV = "e";
+
+const DRIFT = `source: orders is pg.table('public.orders') extend {
+   measure: revenue is amount.sum()
+}
+source: customers is pg.table('public.customers')
+source: customer_orders is customers extend {
+   join_many: orders on orders.cid = id
+}
+`;
+
+// The reader names the extract's column `amount` in a definition: with no
+// contract to compile it from, the whole file fails once the origin is gone.
+const ISOLATED = `#(extract) into="credible.iso_src"
+query: iso_src is pg.table('public.src') -> { select: id, amount }
+
+source: reader is credible.table('iso_src') extend {
+   dimension: twice is amount * 2
+}
+source: other is pg.table('public.customers')
+`;
+
+describe.skipIf(!url)("drift to refusal, on Postgres", () => {
+   const token = Math.random().toString(36).slice(2, 8);
+   const catalogDb = `inputs_catalog_${token}`;
+   const originDb = `inputs_origin_${token}`;
+   let admin: PostgresConnection;
+   let origin: PostgresConnection;
+   let server: SpawnedServer;
+   let boot: () => Promise<void>;
+   const cleanups: (() => void)[] = [];
+
+   const api = (pkg: string) =>
+      `${server.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}`;
+   const query = async (pkg: string, file: string, q: string) => {
+      const res = await fetch(`${api(pkg)}/models/${file}/query`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ query: q, compactJson: true }),
+      });
+      return {
+         status: res.status,
+         body: (await res.json()) as Record<string, unknown>,
+      };
+   };
+   const recheck = async (pkg: string) => {
+      const res = await fetch(`${api(pkg)}/versions/1.0.0/checks`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ mode: "refused" }),
+      });
+      const body = (await res.json()) as {
+         inputs?: { handle: string; verdict?: string; reason: string }[];
+         message?: string;
+      };
+      expect([res.status, body.message ?? null]).toEqual([200, null]);
+      return body.inputs ?? [];
+   };
+
+   beforeAll(async () => {
+      const parsed = new URL(url!);
+      const pg = {
+         host: parsed.hostname,
+         port: Number(parsed.port || 5432),
+         userName: decodeURIComponent(parsed.username),
+         password: decodeURIComponent(parsed.password),
+      };
+      admin = new PostgresConnection({ name: "admin", connectionString: url! });
+      for (const db of [catalogDb, originDb]) {
+         await admin.runSQL(`CREATE DATABASE ${db}`);
+      }
+      origin = new PostgresConnection({
+         name: "seed",
+         connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
+      });
+      await origin.runSQL(
+         "CREATE TABLE public.orders (id bigint primary key, cid bigint, amount numeric(12,2))",
+      );
+      await origin.runSQL("INSERT INTO public.orders VALUES (1, 7, 2.50)");
+      await origin.runSQL(
+         "CREATE TABLE public.customers (id bigint primary key, name text)",
+      );
+      await origin.runSQL("INSERT INTO public.customers VALUES (7, 'ann')");
+      await origin.runSQL(
+         "CREATE TABLE public.src (id bigint primary key, amount numeric(12,2))",
+      );
+      await origin.runSQL("INSERT INTO public.src VALUES (1, 1.10)");
+
+      const data = tempDir("inputs-lake-");
+      cleanups.push(data.cleanup);
+      const dataPath = data.dir + "/";
+      const instance = await DuckDBInstance.create(":memory:");
+      const w = await instance.connect();
+      await w.run(
+         "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+      );
+      await w.run(
+         `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}')`,
+      );
+      await w.run("CREATE SCHEMA lake.extracts");
+      w.closeSync();
+      instance.closeSync();
+
+      const packages: { name: string; location: string }[] = [];
+      for (const [name, file, text] of [
+         ["drift", "drift.malloy", DRIFT],
+         ["isolated", "isolated.malloy", ISOLATED],
+      ]) {
+         const dir = tempDir(`inputs-${name}-`);
+         cleanups.push(dir.cleanup);
+         fs.writeFileSync(path.join(dir.dir, file), text);
+         fs.writeFileSync(
+            path.join(dir.dir, "publisher.json"),
+            JSON.stringify({ name, version: "1.0.0" }),
+         );
+         packages.push({ name, location: dir.dir });
+      }
+      const catalog = {
+         postgresConnection: { ...pg, databaseName: catalogDb },
+      };
+      const root = tempDir("inputs-root-");
+      cleanups.push(root.cleanup);
+      boot = async () => {
+         server = await spawnServer({
+            serverRoot: root.dir,
+            config,
+         });
+         await server.waitUntilServing(150_000);
+      };
+      const config = {
+         frozenConfig: false,
+         environments: [
+            {
+               name: ENV,
+               packages,
+               connections: [
+                  {
+                     name: "pg",
+                     type: "postgres",
+                     postgresConnection: { ...pg, databaseName: originDb },
+                  },
+                  {
+                     name: "credible",
+                     type: "ducklake",
+                     managed: true,
+                     ducklakeConnection: {
+                        catalog,
+                        storage: { bucketUrl: dataPath },
+                     },
+                  },
+               ],
+               storageDestinations: [
+                  {
+                     name: "lake",
+                     type: "ducklake",
+                     ducklakeConnection: {
+                        catalog,
+                        storage: { bucketUrl: dataPath },
+                        destinationSchema: "extracts",
+                     },
+                  },
+               ],
+            },
+         ],
+      };
+      await boot();
+   });
+
+   afterAll(async () => {
+      await server?.stop();
+      await origin?.close();
+      for (const db of [catalogDb, originDb]) {
+         await admin
+            ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
+            .catch(() => undefined);
+      }
+      await admin?.close();
+      for (const cleanup of cleanups) cleanup();
+   });
+
+   it("refuses a dropped column's source and its dependents, serves the rest, and heals when it comes back", async () => {
+      const count = "run: orders -> { aggregate: n is count() }";
+      expect((await query("drift", "drift.malloy", count)).status).toBe(200);
+
+      await origin.runSQL("ALTER TABLE public.orders DROP COLUMN amount");
+      const after = await recheck("drift");
+      expect(after.find((i) => i.handle.includes("orders"))?.verdict).toBe(
+         "refused",
+      );
+      const refused = await query("drift", "drift.malloy", count);
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({
+         reason: "SOURCE_REFUSED",
+         finding: { code: "load-type-field-missing" },
+      });
+      expect(
+         (
+            await query(
+               "drift",
+               "drift.malloy",
+               "run: customer_orders -> { group_by: name }",
+            )
+         ).status,
+      ).toBe(409);
+      expect(
+         (
+            await query(
+               "drift",
+               "drift.malloy",
+               "run: customers -> { group_by: name }",
+            )
+         ).status,
+      ).toBe(200);
+
+      await origin.runSQL(
+         "ALTER TABLE public.orders ADD COLUMN amount numeric(12,2)",
+      );
+      const healed = await recheck("drift");
+      expect(healed.find((i) => i.handle.includes("orders"))).toMatchObject({
+         verdict: "bound",
+         reason: "healed",
+      });
+      expect((await query("drift", "drift.malloy", count)).status).toBe(200);
+   });
+
+   it("F-58: refuses only an undescribable extract's readers; the rest of its file serves", async () => {
+      expect(
+         (
+            await query(
+               "isolated",
+               "isolated.malloy",
+               "run: other -> { group_by: name }",
+            )
+         ).status,
+      ).toBe(200);
+      await origin.runSQL("DROP TABLE public.src");
+      // A restart: the version loads from its stored contract, with no
+      // schema this process read before the origin went.
+      await server.stop();
+      await boot();
+      const other = await query(
+         "isolated",
+         "isolated.malloy",
+         "run: other -> { group_by: name }",
+      );
+      expect([other.status, other.body.message ?? null]).toEqual([200, null]);
+      const reader = await query(
+         "isolated",
+         "isolated.malloy",
+         "run: reader -> { group_by: twice }",
+      );
+      expect(reader.status).toBe(409);
+      expect(String(reader.body.reason)).toMatch(/^(EXTRACT|SOURCE)_REFUSED$/);
+   });
+});

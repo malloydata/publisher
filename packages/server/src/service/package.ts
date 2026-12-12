@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { recordInputCheckIncomplete } from "./inputs/inputs_metrics";
 import { inputKey } from "./governance/ir/column_reads";
 import { settings } from "../settings";
 import {
@@ -96,6 +97,7 @@ import {
    Model as MalloyModel,
    SourceDef,
    type ModelDef,
+   type TableSourceDef,
 } from "@malloydata/malloy";
 import { lazyHistogram, withSpan } from "../telemetry";
 import {
@@ -1556,7 +1558,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             typeof environmentMalloyConfig === "function"
                ? environmentMalloyConfig
                : () => Package.toMalloyConfig(environmentMalloyConfig),
-            extracts ? { packageName, environment: extracts } : undefined,
+            extracts
+               ? {
+                    packageName,
+                    environment: withContractExtractSchemas(
+                       extracts,
+                       inputs?.contract,
+                    ),
+                 }
+               : undefined,
          );
 
          // Everything the load runs on the package's own sandbox (the data-file
@@ -2278,6 +2288,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             ),
          );
       }
+      recordInputCheckIncomplete(
+         pkg.inputFindings.filter((f) => f.code === "load-check-incomplete")
+            .length,
+      );
       pkg.applyInputVerdicts(inputs?.previousVerdicts, detectedAt);
       if (pkg.inputFindings.length > 0) {
          logger.warn("A published version's inputs do not match its contract", {
@@ -6986,4 +7000,31 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.applySiblingModelResolverToModels();
       this.applyInputRefusalsToModels();
    }
+}
+
+/**
+ * `extracts` answering an undescribable target's readers from `contract`
+ * (docs/inputs.md, §5, F-58): under enforce, a published version's readers
+ * of an extract whose origin cannot be described compile against the schema
+ * its contract captured, so only they are refused.
+ */
+function withContractExtractSchemas(
+   extracts: ExtractEnvironment,
+   contract: VersionContract | undefined,
+): ExtractEnvironment {
+   if (!contract || inputCheckMode() !== "enforce") return extracts;
+   const byPath = new Map<string, TableSourceDef>();
+   for (const input of contract.inputs) {
+      if (input.kind !== "table" || input.schema === undefined) continue;
+      byPath.set(
+         JSON.stringify([input.connectionName, input.handle.toLowerCase()]),
+         input.schema as TableSourceDef,
+      );
+   }
+   if (byPath.size === 0) return extracts;
+   return {
+      ...extracts,
+      contractSchemaOf: (connectionName, qualified) =>
+         byPath.get(JSON.stringify([connectionName, qualified.toLowerCase()])),
+   };
 }

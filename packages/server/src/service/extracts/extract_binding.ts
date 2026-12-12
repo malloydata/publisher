@@ -265,6 +265,19 @@ export interface ExtractEnvironment {
     * does.
     */
    entriesAtLoad?: Promise<readonly ExtractManifestEntry[]>;
+   /**
+    * The schema a published version's input contract holds for a reader's
+    * read of an extract's target (docs/inputs.md, §5, F-58), by connection
+    * and the target's qualified path. A target whose origin cannot be
+    * described now answers its readers' compile with it, so a definition
+    * naming one of its columns still compiles and only its readers are
+    * refused (EXTRACT_REFUSED), while the rest of the file serves. Absent,
+    * or undefined for a target, the readers' compile fails as before.
+    */
+   contractSchemaOf?(
+      connectionName: string,
+      qualified: string,
+   ): TableSourceDef | undefined;
    describe?(
       origin: Connection,
       query: { sql: string; columns: ReturnType<typeof extractColumnShapes> },
@@ -1871,6 +1884,30 @@ export class ExtractBoundConnection implements Connection {
          // A refused extract whose query cannot even be described says why
          // it is refused, the cause its compile failure most often shares.
          const refusal = target.unaddressable ?? target.originState;
+         // A published version's contract holds what its readers compiled
+         // against: answered with that, the readers' file compiles and only
+         // they are refused, when they run (F-58).
+         const held = this.args.env.contractSchemaOf?.(
+            this.args.name,
+            target.qualified,
+         );
+         if (held) {
+            this.refusals.set(
+               target.address,
+               refusal ?? {
+                  code: "extract-origin-incompatible",
+                  message: `${target.declared}: ${prediction.error}`,
+               },
+            );
+            return {
+               schema: {
+                  ...structuredClone(held),
+                  name: `${this.args.name}:${path}`,
+                  connection: this.args.name,
+                  tablePath: target.qualified,
+               },
+            };
+         }
          return {
             error: refusal
                ? `${target.declared}: ${refusal.code}: ${refusal.message}${refusal.why ? ` (${refusal.why})` : ""}`

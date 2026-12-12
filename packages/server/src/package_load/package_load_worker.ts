@@ -388,6 +388,15 @@ class JobInputs {
     */
    readonly live = new Map<string, LiveRelation>();
 
+   /**
+    * The table paths a connection answered for another path than the one
+    * asked for (an extract's target, answered at its address): the
+    * extract binder's reads, whose state it owns. Their schema is kept, so a
+    * version's contract holds what its readers compiled against (F-58), but
+    * the binding check does not read them.
+    */
+   private readonly answeredElsewhere = new Set<string>();
+
    recordTables(
       connectionName: string,
       requested: Record<string, string>,
@@ -403,6 +412,34 @@ class JobInputs {
             );
          }
       }
+      this.noteAnsweredElsewhere(connectionName, requested, schemas);
+   }
+
+   /** Note each table `schemas` answers at another path than `requested` asked. */
+   noteAnsweredElsewhere(
+      connectionName: string,
+      requested: Record<string, string>,
+      schemas: Record<string, TableSourceDef>,
+   ): void {
+      for (const [key, schema] of Object.entries(schemas)) {
+         const asked = requested[key];
+         const answered = schema?.tablePath;
+         if (
+            asked !== undefined &&
+            typeof answered === "string" &&
+            answered !== asked
+         ) {
+            const k = inputKey(connectionName, answered);
+            this.answeredElsewhere.add(k);
+            if (!this.tables.has(k))
+               this.tables.set(k, structuredClone(schema));
+         }
+      }
+   }
+
+   /** Whether `tablePath` on `connectionName` was answered for another path asked. */
+   isAnsweredElsewhere(connectionName: string, tablePath: string): boolean {
+      return this.answeredElsewhere.has(inputKey(connectionName, tablePath));
    }
 
    recordSql(connectionName: string, structDef: SQLSourceDef): void {
@@ -490,6 +527,7 @@ class ProxyConnection {
       );
       if (contract.mode === "observe") {
          const answer = await this.fetchTables(tables, options);
+         this.inputs?.noteAnsweredElsewhere(this.name, tables, answer.schemas);
          for (const [key, path] of held) {
             const live = answer.schemas[key];
             this.inputs?.live.set(inputKey(this.name, path), {
@@ -507,6 +545,7 @@ class ProxyConnection {
          Object.keys(toFetch).length > 0
             ? await this.fetchTables(toFetch, options)
             : { schemas: {}, errors: {} };
+      this.inputs?.noteAnsweredElsewhere(this.name, toFetch, answer.schemas);
       const schemas: Record<string, TableSourceDef> = { ...answer.schemas };
       const errors: Record<string, string> = { ...answer.errors };
       for (const [key, path] of held) {
@@ -2260,6 +2299,10 @@ async function readLiveInputs(
          }
          path = bound;
       }
+      // An extract's target, answered at its address: the extract binder
+      // holds it to its own state (EXTRACT_REFUSED, awaiting build), not
+      // this check.
+      if (jobInputs.isAnsweredElsewhere(read.connectionName, path)) continue;
       const byPath = tables.get(read.connectionName) ?? new Map();
       byPath.set(key, path);
       tables.set(read.connectionName, byPath);
