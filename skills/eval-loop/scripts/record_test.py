@@ -5,6 +5,7 @@
 No eval, agent or network is run: `record.call` is replaced by a fake that
 writes the run folders an eval run, a replay, flip triage or accept would.
 """
+import argparse
 import contextlib
 import csv
 import datetime
@@ -152,6 +153,7 @@ class FakeEval:
                 for q in qids:
                     f.write(json.dumps({"kind": "attempt", "qid": q, "sample": 0, **self.attempt}) + "\n")
                     f.write(json.dumps({"kind": "tool_call", "qid": q, "sample": 0, "tool": "get_context",
+                                        "search_targets": [{"target_type": "measure", "search_text": f"total {q}"}],
                                         "rankedSummary": {"entityIds": ["measure:s:total"]}}) + "\n")
                     f.write(json.dumps({"kind": "score", "qid": q, "sample": 0, "verdict": vs.get(q),
                                         "reason": self.reasons.get(label, {}).get(q), **self.score}) + "\n")
@@ -1273,6 +1275,112 @@ class SelectionBase(Base):
     def measurement(self, run_id):
         return next(r for r in self.rows("opt_measurement__") if r["run_id"] == run_id)
 
+
+
+class SearchFirstTest(Base):
+    """The free search check first (R measure --search): the base's searches
+    come from its check's runs; an edit dropped by search gets no answer run;
+    one kept waits, and the answer check of the kept edits runs once search
+    improved by the bar; then the searches are taken again."""
+    TOTAL, REGION = "measure:s:total", "dimension:s:region"
+    MISSING = ("q0", "q1", "q2")  # need the region: the base's search does not return it
+
+    def setUp(self):
+        super().setUp()
+        from boxes import pin
+        import run_baseline
+        golden = {"kind": "rubric", "rubric": "anything", "status": "verified"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps({
+            "qid": q, "split": "dev", "golden": golden,
+            "expectedEntities": {"required": [self.REGION if q in self.MISSING else self.TOTAL]}}) + "\n"
+            for q in QIDS))
+        self.served = "base"
+        self.sent = []
+        self.saved = [(record, "served_guards", record.served_guards), (record, "wait_for_index", record.wait_for_index),
+                      (pin, "server_of", pin.server_of), (pin, "subject", pin.subject), (pin, "fields", pin.fields),
+                      (run_baseline, "mcp_call", run_baseline.mcp_call)]
+        record.served_guards = lambda a, st, role: None
+        record.wait_for_index = lambda a, st: None
+        pin.server_of = lambda d: argparse.Namespace(mcp_url="http://m/mcp", publisher="http://p", environment="e",
+                                                     package=TARGET, model_path="", model_repo=None)
+        pin.subject = lambda server: __import__("boxes.values", fromlist=["x"]).Subject(
+            content_hash=f"hash-{self.served}", environment="e", package=TARGET, model_path="",
+            mcp_url="http://m/mcp", publisher="http://p", search_mode="lexical", gate="")
+        pin.fields = lambda server: (None, None)
+
+        def mcp_call(url, tool, args, timeout=None):
+            from boxes import fixtures
+            self.sent.append(args)
+            text = args["search_targets"][0]["search_text"]
+            ids = {"base": [self.TOTAL], "bad": [], "good": [self.TOTAL, self.REGION]}[self.served]
+            return fixtures.response(*ids, text=text) if ids else {"sources": []}
+        run_baseline.mcp_call = mcp_call
+
+    def tearDown(self):
+        for mod, name, fn in self.saved:
+            setattr(mod, name, fn)
+        super().tearDown()
+
+    def answer_runs(self):
+        return [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
+
+    def test_search_first_drops_for_free_keeps_and_asks_for_the_answer_check_at_the_bar(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("measure", "--search")
+        self.assertIn("10 question(s) from what the answerer sent", self.err)
+        self.assertIn("ready 7", self.err)
+        sr = self.state()["search"]
+        self.assertEqual(set(sr["from"].values()), {"run"})
+        self.assertEqual(self.sent[0]["search_targets"], [{"target_type": "measure", "search_text": "total q0"}])
+        self.assertIn("the base's search check is measured", self.refused("measure", "--search"))
+
+        # An edit that loses what search found: dropped for free, no answer run.
+        self.R("candidate", "--targets", "q0", "--title", "bad")
+        self.served = "bad"
+        self.assertIn("has had no search check", self.refused("measure"))
+        paid = len(self.answer_runs())
+        self.R("measure", "--search")
+        c1 = self.state()["candidates"]["1"]
+        self.assertEqual((c1["last"], c1["search"]["result"]), ("dropped", "dropped"))
+        self.assertIn("No answer run was started for it", self.err)
+        self.assertEqual(len(self.answer_runs()), paid)
+
+        # An edit that finds the region: kept at search, and the gain reaches the bar.
+        self.served = "base"
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
+        self.served = "good"
+        self.R("measure", "--search")
+        st = self.state()
+        self.assertEqual((st["candidates"]["2"]["last"], st["candidates"]["2"]["selection"]), ("kept", "search"))
+        self.assertIn("found 7 of 10 working items (70.0%) before, 10 of 10", self.err)
+        self.assertIn("Next: the answer check of the kept edits", self.err)
+        self.assertEqual(len(self.answer_runs()), paid)
+        self.assertIn("the search loop reached its bar", self.refused("candidate", "--targets", "q3", "--title", "x"))
+        decisions = {r["candidate_id"]: r["result"] for r in self.rows("opt_decision__")
+                     if r.get("instrument") == "search"}
+        self.assertEqual(decisions, {f"{wf}_c1": "dropped", f"{wf}_c2": "kept"})
+
+        # The answer check: the confirm check of the kept edits, on every question.
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "holdout held": {"ok": True}}
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.assertEqual(len(self.answer_runs()), paid + 2)
+        self.R("decide")
+        st = self.state()
+        self.assertEqual((st["confirm"]["decided"], st["confirmed"]), ("kept", [f"{wf}_c2"]))
+        self.assertIsNone(st["search"])
+        self.assertEqual(st["base_labels"], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"])
+        # The searches are taken again, from the confirm check's runs.
+        self.R("measure", "--search")
+        self.assertEqual(self.state()["search"]["runs"][:2], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"])
+
+    def test_an_edit_search_cannot_test_skips_it_with_its_reason(self):
+        self.baseline()
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0", "--title", "t", "--skip-search", "the agent never asked for it")
+        self.assertIn("skips the free search check: the agent never asked for it", self.err)
+        self.assertIn("opened with --skip-search", self.refused("measure", "--search"))
+        self.assertEqual(self.R("measure")[0], 0)
 
 
 class SelectionTest(SelectionBase):

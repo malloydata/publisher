@@ -7,7 +7,9 @@ item, with what search delivered). Nothing is asked of a model or a server:
 the answer run's Measure reads the saved transcripts and its Score reads the
 saved judge replies. A latency replay goes the same way (`replay_run`): its
 Measure reads the replay's results.jsonl and rows/, and its Score checks each
-query's rows against the base replay's.
+query's rows against the base replay's. The search check (`search_check`)
+is the one chain that asks a server: it sends the searches an answer run
+sent (`searched_workload`) to the served model again, for free.
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ import pathlib
 from typing import Any
 
 from boxes import (measure_answer, measure_replay, pin, pin_replay, score_answer, score_replay,
-                   store as box_store, values)
+                   score_search, store as box_store, values)
 
 import ledger  # noqa: E402
 
@@ -113,3 +115,77 @@ def replay_run(st: box_store.Store, run_dir: pathlib.Path, base: str | None = No
         st.write_scorer(by)
     st.write_scorecard(sc)
     return m, sc
+
+
+# ------------------------------------------------------------ the search check
+# Where each question's searches came from (searched_workload).
+FROM_RUN, FROM_SET, FROM_NONE = "run", "set", "none"
+
+
+def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
+                      ) -> tuple[values.Workload, values.Golden, dict[str, str]]:
+    """The set's questions with the searches an answerer really sent, for
+    the search check. Each question takes the get_context targets of the
+    first of `runs` that searched for it (its first try,
+    targets_from_run.sent_targets): what this agent asks today, not what a
+    golden's author would ask. A question no run searched for keeps the
+    set's own `searchTargets`; one with neither has none, and Measure skips
+    it. Returns the Workload (its own id: its items differ from the set's),
+    its goldens (a run's target has no golden of its own: the question's
+    `expectedEntities` score it) and qid -> FROM_RUN, FROM_SET or FROM_NONE.
+    Reads files only: no model and no server."""
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "eval-import" / "scripts"))
+    from targets_from_run import sent_targets  # noqa: E402
+    events = [ledger.read_jsonl(r / "events.jsonl") if (r / "events.jsonl").is_file() else [] for r in runs]
+    cases = ledger.read_jsonl(set_dir / "cases.jsonl")
+    set_w = pin.workload(set_dir)
+    k = score_search.goldens(set_dir, set_w.id)
+    keys = {x["qid"]: x for x in k.items}
+    items, parts, gold, where = [], [], [], {}
+    for case in cases:
+        qid = case.get("qid")
+        sent = next((t for ev in events for t in [sent_targets(ev, qid)] if t), [])
+        item, part, key = pin.item_of(case), pin.key_part(case), dict(keys.get(qid) or {"qid": qid})
+        if sent:
+            item["searchTargets"] = [{f: t[f] for f in values.TARGET_FIELDS if f in t} for t in sent]
+            part = {**part, "searchTargets": [{} for _ in sent]}
+            key["targets"] = [None for _ in sent]
+            where[qid] = FROM_RUN
+        else:
+            where[qid] = FROM_SET if item.get("searchTargets") else FROM_NONE
+        items.append(item)
+        parts.append(part)
+        gold.append(key)
+    shas = pin.shas_of(items, parts)
+    items_version, goldens_version = values.versions(shas)
+    w = values.Workload(set_name=set_w.set_name, version=set_w.version, items=items, set_dir=str(set_dir),
+                        items_version=items_version, goldens_version=goldens_version, shas=shas)
+    return w, values.Golden(workload_id=w.id, items=gold), where
+
+
+def search_check(st: box_store.Store, w: values.Workload, k: values.Golden, s: values.Subject,
+                 send: Any, run_id: str, fields: list[dict[str, Any]] | None = None,
+                 bookkeeping: dict[str, Any] | None = None, batch: str = "", timeout: int | None = None
+                 ) -> tuple[values.Measurement, values.Scorecard, list[values.Finding]]:
+    """Measure, Score and Diagnose the search check of the served model `s`
+    with `w`'s searches, and store each value under `run_id`. `send` asks
+    the server one get_context; `fields` are the served model's fields
+    (pin.fields), for Diagnose."""
+    from boxes import diagnose_search, measure_search
+    if not any(r.get("goldens_version") == w.goldens_version for r in st.rows("workload", workload_id=w.id)):
+        st.write_workload(w)
+    if not st.rows("subject", subject_id=s.id):
+        st.write_subject(s)
+    if fields and st.subject_fields(s.id) is None:
+        st.write_subject_fields(s.id, fields)
+    m = measure_search.measure(w.items, s, w.id, send, settings={"timeout": timeout} if timeout else None)
+    by = score_search.scorer()
+    sc = score_search.score(m, k, w, by)
+    st.write_measurement(m, s, w, run_id=run_id, bookkeeping=bookkeeping, batch=batch)
+    if not st.rows("scorer", scorer_id=by.id):
+        st.write_scorer(by)
+    st.write_scorecard(sc)
+    found = diagnose_search.diagnose(sc, m, at=ledger.now(), fields=fields)
+    st.write_findings(sc.id, found)
+    return m, sc, found

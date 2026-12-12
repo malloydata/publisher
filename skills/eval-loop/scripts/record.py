@@ -33,6 +33,11 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     answers run a's questions); latency: one cold replay
   R measure --rerun quality: one rerun of the questions R decide asked for,
                     on the model it names (the candidate, or its base)
+  R measure --search
+                    quality: the free search check. No open candidate: of
+                    the base, sending the searches its check's runs sent.
+                    An open one: of the served edit, decided by the search
+                    rule; dropped there, it gets no answer run
   R check [--skip-triage]
                     quality, after run b: classify flips, test validity
   R judge-check [--run LABEL] [--sample 10] [--repeat 3] [--again] [--max-cost-usd X]
@@ -41,10 +46,12 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     It stops judging new answers at its cost cap (default
                     measure_rules.calls_cap) and then stores nothing
   R candidate --targets q1,q2 | --option O  --title "..." [--what "..."]
-              [--target-ok QIDS] [--max-tries N] [--why "..."]
+              [--target-ok QIDS] [--max-tries N] [--why "..."] [--skip-search "..."]
                     a gate it would refuse (no judge check, too many mixed
                     verdicts, past 3 candidates, a flagged target) opens with
-                    --why, stored on the candidate row
+                    --why, stored on the candidate row. --skip-search says
+                    why a quality edit cannot be tested by the search check
+                    (a search never asked, an answer built wrong)
   R decide [--no-auto]
                     quality: the keep rule, by eval.py accept: kept, dropped
                     or undecided (with a reason; more_runs asks for reruns).
@@ -1652,8 +1659,32 @@ def show_report(a, st: State) -> dict:
                                   "failed_rules": sorted(k for k, v in (r.get("rules") or {}).items()
                                                          if isinstance(v, dict) and v.get("ok") is False),
                                   "reopen": reopen_changes(a, st, c) if c.get("last") in ("dropped", "undecided") else []})
+    for c, k in zip(rep["candidates"], sorted(st.cands(), key=int)):
+        c["search"] = (st.cands()[k].get("search") or {}).get("result") or (
+            "skipped" if st.cands()[k].get("skip_search") else None)
+    rep["search"] = search_show(a, st, splits)
     rep["waiting_for"] = waiting_for(st)
     return rep
+
+
+def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
+    """The search loop for R show: where it stands, and the findings of its
+    current Scorecard over working questions (a held-out one is counted)."""
+    acc = search_account(a, st)
+    if acc is None:
+        return []
+    from boxes import search_loop, store as box_store
+    store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
+    out = list(search_loop.account_lines(acc))
+    found = store.findings(acc["current_scorecard_id"])
+    out.append(f"search findings on {acc['current_scorecard_id']} ({len(found)}; box.py diagnose prints the "
+               f"evidence):")
+    for f in found:
+        work = [i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS]
+        held = len(f.items) - len(work)
+        out.append(f"  {f.id}: {f.cause}: {f.need} ({f.code or 'no code'}, owner {f.owner}): "
+                   f"{', '.join(work) or 'no working question'}" + (f" and {held} held out" if held else ""))
+    return out
 
 
 def waiting_for(st: State) -> list[str]:
@@ -1670,6 +1701,8 @@ def waiting_for(st: State) -> list[str]:
             return [f"{c['id']}: rerun {nxt[1]} of {rerun_count(c['plan'], nxt[0])} on the "
                     f"{'candidate' if nxt[0] == 'candidate' else 'base'}, "
                     f"round {c['plan']['round']} (R decide runs them itself when it can serve each model)"]
+        if (st.get("search") or {}).get("base") and not c.get("skip_search") and not c.get("search"):
+            return [f"{c['id']}: its search check, free (R measure --search)"]
         if not c.get("check"):
             return [f"{c['id']}: its check (R measure, R measure, R check)"]
         return [f"{c['id']}: R decide"]
@@ -1712,10 +1745,12 @@ def cmd_show(a) -> int:
         out.append(f"{c['id']}: {c['status']}, targets {', '.join(c['targets'])}"
                    + (f"; gained {len(c['gained'] or [])}, lost {len(c['lost'] or [])}, net {c['net']:+d}"
                       if c["net"] is not None else "")
+                   + (f"; search check {c['search']}" if c.get("search") else "")
                    + (f"; failed {', '.join(c['failed_rules'])}" if c["failed_rules"] else "")
                    + (f"; held for repair {', '.join(c['held_for_repair'])}" if c["held_for_repair"] else "")
                    + (f"; can be decided again ({'; '.join(c['reopen'])}): R candidate --reopen {c['id']}"
                       if c["reopen"] else ""))
+    out += rep["search"]
     out += [f"waiting for: {w}" for w in rep["waiting_for"]]
     print("\n".join(out))
     return 0
@@ -2911,14 +2946,23 @@ def kept_quality(st: State) -> list[tuple[int, dict]]:
                    if c.get("kind") == "quality" and c.get("last") == "kept"), key=lambda x: x[0])
 
 
+# How a kept candidate may have been screened before every question was
+# answered on it: a focus check, or the free search check. Its edit then
+# waits for the confirm check.
+SCREENS = ("focus", "search")
+
+
 def confirm_due(st: State) -> list[str]:
     """The kept candidates a confirm check must still measure: every kept
-    edit, once any candidate of this run was screened on `focus` (a focus
-    check left most dev questions unanswered). Empty when no candidate was
-    screened on focus, which is today's loop: no confirm check."""
-    if not st.get("focus_used") or (st.get("confirm") or {}).get("decided"):
+    edit no confirm check decided yet, once any candidate of this run was
+    screened (on `focus`, which left most dev questions unanswered, or by
+    the search check, which answered none). Empty when none was screened:
+    no confirm check."""
+    if not (st.get("focus_used") or st.get("search_screened")):
         return []
-    return [c["id"] for _, c in kept_quality(st)]
+    cf = st.get("confirm") or {}
+    done = set(st.get("confirmed") or []) | (set(cf.get("cids") or []) if cf.get("decided") else set())
+    return [c["id"] for _, c in kept_quality(st) if c["id"] not in done]
 
 
 def base_is_origin(st: State, n: int) -> bool:
@@ -2933,7 +2977,7 @@ def base_is_origin(st: State, n: int) -> bool:
         return c["base_labels"] == origin["a"] + origin["b"]
     kept = [k for k, x in st.cands().items() if int(k) < n and x.get("kind") == "quality"
             and x.get("last") in ("kept", "pr_opened", "merged", "published")]
-    return not kept or st.cands()[max(kept, key=int)].get("selection") == "focus"
+    return not kept or st.cands()[max(kept, key=int)].get("selection") in SCREENS
 
 
 def side_verdicts(a, labels: list[str], rows_dir: str | None) -> dict[str, str | None]:
@@ -3559,6 +3603,11 @@ def cmd_measure(a) -> int:
         raise Refused(f"R measure has nothing to measure in the {st.task()} task.",
                       "R begin --task measure-quality (or measure-latency) first")
     extra = a.extra[1:] if a.extra[:1] == ["--"] else a.extra
+    if getattr(a, "search", False):
+        if kind != "quality" or a.select or a.quick or a.rerun or a.confirm or a.slice or a.workload or extra:
+            raise Refused("--search is the free search check, alone: it answers nothing, so it takes no "
+                          "selection, slice, rerun or runner flag.", "R measure --search")
+        return measure_search(a, st)
     narrow = [w for w in extra if w.split("=", 1)[0] in NARROWING_FLAGS]
     if kind == "quality" and narrow:
         # The row records the selection R chose; a runner flag that answers
@@ -3583,6 +3632,12 @@ def cmd_measure(a) -> int:
                       "purpose; it goes with --confirm and that workload.",
                       "R measure --confirm <candidate> --workload <rewritten workload> --rewritten <qids>")
     role, cand, cid = role_for(st, kind, a.confirm)
+    oc = st.open_candidate() if kind == "quality" else None
+    if oc and role == "candidate" and (st.get("search") or {}).get("base") and not oc[1].get("skip_search") \
+            and not oc[1].get("search"):
+        raise Refused(f"{cid} has had no search check, and this run checks search first: free, before any "
+                      f"answer run.", f"R measure --search; or, for an edit search cannot test, R reject it and "
+                                      f"open it again with --skip-search \"<why>\"")
     p = st.get("pending")
     served_guards(a, st, p["role"] if p and not a.confirm and role != "candidate" else role)
     if kind == "latency":
@@ -3805,6 +3860,181 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         print(f"# check {p['n']}: run {side} measured" + ("" if side_complete(p[side], slices)
               else " (part)") + ". Next: R measure", file=sys.stderr)
     st.save()
+    return 0
+
+
+# ---------------------------------------------------------------- the search check
+
+def search_runs(st: State) -> list[str]:
+    """The runs whose searches the search check sends: the base's runs, then
+    the base check's, run a first (chain.searched_workload takes each
+    question's from the first that searched for it)."""
+    ck = st["checks"][str(st["baseline_check"])]
+    origin = st.get("origin") or {}
+    return list(dict.fromkeys([*(st.get("base_labels") or []), *ck["a"], *ck["b"],
+                               *origin.get("a", []), *origin.get("b", [])]))
+
+
+def search_account(a, st: State) -> dict | None:
+    """Where this run's search loop stands (boxes/search_loop.account), from
+    the decisions R measure --search made on its base; None with no base."""
+    sr = st.get("search") or {}
+    if not sr.get("base"):
+        return None
+    from boxes import search_loop, store as box_store
+    store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
+    steps = [(store.decision(d), store.comparison(c)) for d, c in sr.get("decisions") or []]
+    cards = {c.candidate_scorecard_id: store.scorecard(c.candidate_scorecard_id)
+             for d, c in steps if d.result == "kept"}
+    base = store.scorecard(sr["base"])
+    return search_loop.account(base, steps, cards, search_loop.working(store.workload(base.workload_id)))
+
+
+def search_refusal(a, st: State) -> tuple[str, str] | None:
+    """Why a new candidate for the search check is refused now: the search
+    loop says go to the answer check, or stop. (said, fix), or None."""
+    acc = search_account(a, st)
+    if acc is None or acc["next"] == "go_on":
+        return None
+    from boxes import search_loop
+    if acc["next"] == "answer_check":
+        return (f"the search loop reached its bar: {acc['why']}.",
+                "the answer check of the kept edits: R measure, R measure, R check, R decide")
+    return (f"the search loop stopped: {acc['why']}.",
+            ("the answer check of the kept edits (R measure, R measure, R check, R decide), or R end"
+             if acc["kept"] else "R end, and report what is still missed")
+            + f"; or a candidate search cannot test, with --skip-search \"<why>\" ({search_loop.NEXT_WORDS['stop']})")
+
+
+def measure_search(a, st: State) -> int:
+    """R measure --search: the free search check (reference/boxes.md, "The
+    search check"). With no open candidate it measures the base: each
+    question's searches come from the base check's runs. With one open it
+    measures the served edit with the same searches, compares it with the
+    search loop's current Scorecard and decides it by the search rule. A
+    candidate dropped here costs nothing: no answer run is started for it."""
+    from boxes import chain, compare as compare_box, decide as decide_box, diagnose_search, measure_rules
+    from boxes import measure_search as measure_search_box, pin
+    from boxes import search_loop, store as box_store
+    import run_baseline as rb
+    if st.task() != "improve-quality":
+        raise Refused(f"the search check belongs to an improve-quality run, not {st.task()}.",
+                      "R begin --task improve-quality")
+    bck = st["checks"].get(str(st.get("baseline_check") or ""))
+    if not bck or bck["verdict"] != "VALID":
+        raise Refused("the search check sends the searches of a VALID base check, and there is none.",
+                      "R measure, R measure, R check on the base first")
+    if st.get("pending"):
+        raise Refused(f"check {st['pending']['n']} is half measured.", "R measure until it has run a and run b, "
+                      "then R check")
+    oc = st.open_candidate()
+    sr = st.get("search") or {}
+    if oc and oc[1].get("skip_search"):
+        raise Refused(f"{oc[1]['id']} was opened with --skip-search ({oc[1]['skip_search']}).",
+                      "R measure for its answer check")
+    if oc and not sr.get("base"):
+        raise Refused(f"there is no search check of the base to compare {oc[1]['id']} with.",
+                      "put the base back and reload it, R measure --search, then serve the edit again and R "
+                      "measure --search (the candidate stays open)")
+    if not oc and sr.get("base"):
+        raise Refused(f"the base's search check is measured (scorecard {sr['base']}).",
+                      "R candidate, edit, then R measure --search on the edit")
+    served_guards(a, st, "candidate" if oc else "baseline")
+    wait_for_index(a, st)
+    try:
+        server = pin.server_of(a.set_dir)
+        s = pin.subject(server)
+    except SystemExit as exc:
+        raise Refused(f"the search check could not pin the served model: {str(exc).splitlines()[0]}",
+                      "serve the model and wait for its index, then R measure --search") from None
+    s = pin.with_model(s, pathlib.Path(server.model_repo) if server.model_repo else None, a.set_dir)
+    store = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
+    if oc:
+        if s.content_hash == store.subject(sr["subject"]).content_hash:
+            raise Refused(f"the model server serves the base's content ({s.content_hash[:12]}), not "
+                          f"{oc[1]['id']}'s edit.", "save the edit and reload the target, then R measure --search")
+        # The same searches as the base's: made again from the same runs and set.
+        runs = sr["runs"]
+        w, k, where = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs])
+        if w.id != sr["workload"]:
+            raise Refused(f"the set or the base's runs changed since the base's search check (workload "
+                          f"{sr['workload']}, now {w.id}), so the two would not send the same searches.",
+                          "undo the edit, R measure --search on the base again, then the edit")
+        who, cid = f"c{oc[0]}", oc[1]["id"]
+    else:
+        runs = search_runs(st)
+        w, k, where = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs])
+        st["search_n"] = int(st.get("search_n") or 0) + 1
+        who, cid = f"base{st['search_n']}", ""
+        n = {x: sum(1 for v in where.values() if v == x) for x in (chain.FROM_RUN, chain.FROM_SET, chain.FROM_NONE)}
+        print(f"# searches: {n['run']} question(s) from what the answerer sent in {', '.join(runs[:2])}"
+              + (f" and {len(runs) - 2} more run(s)" if len(runs) > 2 else "")
+              + f"; {n['set']} from the set's own searchTargets (the runs held no search for them); {n['none']} "
+                f"with none (skipped)", file=sys.stderr)
+        if not n["run"] and not n["set"]:
+            raise Refused("no question has a search to send: the base check's runs hold no get_context call, "
+                          "and the set has no searchTargets.", "measure as before (R candidate, edit, R measure)")
+    label = f"s-{st.wf}-{who}"
+    fields, _ = pin.fields(server)
+    timeout = measure_rules.SEARCH_TIMEOUT_S
+    m, sc, found = chain.search_check(
+        store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout), label,
+        fields=fields, bookkeeping={**base_row(st), "run_id": label, "seq": st.next_seq(), "candidate_id": cid,
+                                    "role": ""},
+        batch=label, timeout=timeout)
+    t = sc.totals
+    print(f"# {label}: {measure_search_box.said(m.items)}; ready {t['ready']}, shaky {t['shaky']}, miss {t['miss']}, "
+          f"undecided {t['undecided']} of {t['items']}; {len(found)} finding(s) (R show, or box.py diagnose "
+          f"--scorecard {sc.id})", file=sys.stderr)
+    for f in found[:8]:
+        print(f"#   {diagnose_search.lines(f)[0]}", file=sys.stderr)
+    if not oc:
+        st["search"] = {"base": sc.id, "workload": w.id, "subject": s.id, "runs": runs, "from": where,
+                        "decisions": []}
+        st.save()
+        print("# Next: choose an edit from the search findings (not returned, low rank, a sibling source); R "
+              "candidate, edit, R measure --search", file=sys.stderr)
+        return 0
+    acc0 = search_account(a, st)
+    current = store.scorecard(acc0["current_scorecard_id"])
+    c = compare_box.compare(current, sc)
+    store.write_comparison(c)
+    cand = oc[1]
+    d = decide_box.decide(c, decide_box.SEARCH_RULE, cand.get("targets") or [], cid, at=now())
+    store.write_decision(d, c)
+    sr["decisions"].append([d.id, c.id])
+    cand["search"] = {"result": d.result, "decision": d.id, "comparison": c.id, "scorecard": sc.id}
+    g, lost = compare_box.moves(c, "gained"), compare_box.moves(c, "lost")
+    moved = f"gained {len(g)}" + (f" ({', '.join(g)})" if g else "") + f", lost {len(lost)}" \
+        + (f" ({', '.join(lost)})" if lost else "")
+    if d.result == "dropped":
+        event(a, st, cid, "dropped", reason=box_store.decision_reason(d))
+        cand["last"] = "dropped"
+        notes(a, cid, f"Dropped at the search check, for free ({moved}): {d.reason}")
+        record_change(a, st, cand)
+    elif d.result == "kept":
+        event(a, st, cid, "kept")
+        cand.update(last="kept", selection="search")
+        notes(a, cid, f"Kept at the search check ({moved}): {d.reason}. The answer check confirms it.")
+        st["search_screened"] = True
+        st["base_candidate"] = cid
+    else:
+        event(a, st, cid, "undecided", reason="search_undecided")
+        cand["last"] = "undecided"
+        notes(a, cid, f"Undecided at the search check ({moved}): {d.reason}")
+    st.save()
+    acc = search_account(a, st)
+    print(f"# {cid}: {d.result} at the search check ({moved}): {d.reason}", file=sys.stderr)
+    for line in search_loop.account_lines(acc):
+        print(f"# {line}", file=sys.stderr)
+    nxt = {"answer_check": "the answer check of the kept edits: R measure, R measure, R check, R decide",
+           "go_on": ("undo the edit, then " if d.result != "kept" else "")
+           + "the next edit from the search findings: R candidate, edit, R measure --search",
+           "stop": ("undo the edit; " if d.result != "kept" else "")
+           + ("the answer check of the kept edits (R measure, R measure, R check, R decide)" if acc["kept"]
+              else "R end, and report what is still missed")}[acc["next"]]
+    print(f"# Next: {nxt}" + ("" if d.result == "kept" else ". No answer run was started for it."),
+          file=sys.stderr)
     return 0
 
 
@@ -4953,12 +5183,22 @@ def cmd_candidate(a) -> int:
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is still open.", "R decide, R predict or R reject it first")
-    if len(st.cands()) >= a.max_tries:
-        raise Refused(f"{len(st.cands())} candidates were already tried in this workflow run "
+    skip = (getattr(a, "skip_search", "") or "").strip()
+    if skip and kind != "quality":
+        raise Refused("--skip-search is for a quality candidate.", "drop --skip-search")
+    if kind == "quality" and not skip:
+        held = search_refusal(a, st)
+        if held:
+            raise Refused(*held)
+    # The limit counts the candidates that cost answer runs: one decided at
+    # the free search check does not (the search loop has its own limits).
+    paid = sum(1 for c in st.cands().values() if not c.get("search"))
+    if paid >= a.max_tries:
+        raise Refused(f"{paid} candidates were already tried in this workflow run "
                       f"(at most {a.max_tries}).", "R end, and report what the candidates showed; or, with a "
-                      f'strong reason, --max-tries {len(st.cands()) + 1} --why "<the reason>"')
-    if len(st.cands()) >= MAX_TRIES:
-        past_gate(a, "max_tries", f"{len(st.cands())} candidates were already tried in this workflow run, "
+                      f'strong reason, --max-tries {paid + 1} --why "<the reason>"')
+    if paid >= MAX_TRIES:
+        past_gate(a, "max_tries", f"{paid} candidates were already tried in this workflow run, "
                   f"and the usual limit is {MAX_TRIES}.", "R end, and report what the candidates showed")
         gates.append("max_tries")
     n = len(st.cands()) + 1
@@ -5005,7 +5245,7 @@ def cmd_candidate(a) -> int:
         # questions, so the next is compared with the baseline check of every
         # question instead (concepts.md, "Selection").
         kept = kept_quality(st)
-        if kept and kept[-1][1].get("selection") == "focus" and st.get("origin"):
+        if kept and kept[-1][1].get("selection") in SCREENS and st.get("origin"):
             base_runs = st["origin"]["a"] + st["origin"]["b"]
         else:
             base_runs = st.get("base_labels") or ck["a"] + ck["b"]
@@ -5015,7 +5255,8 @@ def cmd_candidate(a) -> int:
                                                 "role": "baseline"} for r in base_runs])
     st.cands()[str(n)] = {"id": cid, "kind": kind, "last": "open", "targets": targets,
                           "option": a.option or "", "baseline": base_runs[0], "base_labels": base_runs,
-                          "baseline_check": st.get("baseline_check"), "base_candidate": base_cand or ""}
+                          "baseline_check": st.get("baseline_check"), "base_candidate": base_cand or "",
+                          **({"skip_search": skip} if skip else {})}
     # Where the edit starts: its change is the diff from here (record_change).
     repo = model_repo(a)
     if repo:
@@ -5023,9 +5264,16 @@ def cmd_candidate(a) -> int:
         st.cands()[str(n)].update(base_commit=point["commit"], branch=point["branch"],
                                   base_tree=getattr(a, "base_tree", None) or snapshot_tree(a))
     notes(a, cid, f"# {a.title}\n\n{a.what or ''}" + (
-        f"\n\nWent past: {'; '.join(GATE_WORDS[g] for g in gates)}. Why: {why_given(a)}" if gates else ""))
+        f"\n\nWent past: {'; '.join(GATE_WORDS[g] for g in gates)}. Why: {why_given(a)}" if gates else "")
+          + (f"\n\nNo search check: {skip}" if skip else ""))
     st.save()
     print(f"# candidate {cid} open; notes in {a.out / 'notes' / (cid + '.md')}", file=sys.stderr)
+    if skip:
+        print(f"# {cid} skips the free search check: {skip}. Next: edit, then its answer check (R measure)",
+              file=sys.stderr)
+    elif kind == "quality" and (st.get("search") or {}).get("base"):
+        print("# Next: edit, reload, then R measure --search (free); no answer run until search improves",
+              file=sys.stderr)
     return 0
 
 
@@ -5999,6 +6247,18 @@ def decide_confirm(a, st: State, cf: dict) -> int:
               f"against the baseline check (gained {len(sc.get('gained') or [])}, lost {len(sc.get('lost') or [])}, "
               f"net {sc.get('net', 0):+d}). "
               f"Report its test split as the improve result.", file=sys.stderr)
+    st["confirmed"] = sorted(set(st.get("confirmed") or []) | set(cf["cids"]))
+    if st.get("search"):
+        # The search loop starts again from the model this check measured,
+        # with the searches its runs sent (R measure --search).
+        if cf["decided"] == "kept":
+            st["origin"] = {"check": cf["check"], "a": list(cf["a"]), "b": list(cf["b"])}
+            st["baseline_check"], st["base_labels"] = cf["check"], list(cf["a"]) + list(cf["b"])
+        else:
+            st["base_candidate"] = next((c["id"] for _, c in reversed(kept_quality(st))), "")
+        st["search"] = None
+        print(f"# Next: {'' if cf['decided'] == 'kept' else 'put the base back and reload it; '}R measure "
+              f"--search, to take the searches again from the base check's runs", file=sys.stderr)
     st.save()
     return 0
 
@@ -8158,6 +8418,10 @@ def parser() -> argparse.ArgumentParser:
                         "questions; naming another selection for it is refused")
     m.add_argument("--slice", default=None, help="quality: one slice of the set (half-a, half-b)")
     m.add_argument("--quick", action="store_true", help="quality: one run, recorded as unverified")
+    m.add_argument("--search", action="store_true",
+                   help="quality: the free search check. With no open candidate, of the base, with the searches "
+                        "its check's runs sent; with one, of the served edit, decided by the search rule. A "
+                        "candidate dropped here gets no answer run")
     m.add_argument("--baseline-package", default=None, metavar="PACKAGE",
                    help="latency, with --confirm: replay this package on the same host first, as the "
                         "baseline the confirm is compared with (the untouched package beside a test one)")
@@ -8208,6 +8472,9 @@ def parser() -> argparse.ArgumentParser:
                     help="the reason to go past a gate R candidate would otherwise refuse (no judge check, "
                          "too many mixed verdicts, more than 3 candidates, a flagged target); stored on the "
                          "candidate row")
+    cd.add_argument("--skip-search", default="", metavar="WHY",
+                    help="quality: why the free search check cannot test this edit (a search the agent never "
+                         "asked, an answer built wrong with every field found); it goes to its answer check")
     cd.add_argument("--baseline-replay", default=None, metavar="LABEL",
                     help="latency: a baseline replay of the same model from an earlier workflow run "
                          "(refused only when the model content differs)")
