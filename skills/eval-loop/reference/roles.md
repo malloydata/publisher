@@ -1,10 +1,11 @@
 # Roles: who reads what
 
-Every agent the eval skills start, what starts it, and which files it reads. A spawned agent gets its
-skills copied into a scratch workspace by `agent_harness.spawn_agent`, which also copies every skill those
-skills name as `skill:<name>`, one level deep. So a `skill:` name in a SKILL.md puts that whole skill into
-the workspace of every agent that holds the first one. Name another skill in plain words when the reader
-does not need it.
+Every agent the eval skills start, what starts it, and which files it reads. `agent_harness.spawn_agent`
+copies a spawned role's files into a scratch workspace: the list for that role in
+`agent_harness.ROLE_FILES` (its eval files and the `malloy-*` skills it works with), and nothing else.
+The answerer and the judge keep their skill lists (`run_baseline.py`), where a `skill:` name in a
+SKILL.md also copies that skill, one level deep. Name another skill in plain words when the reader does
+not need it.
 
 | Role | Started by | Model (default) | Told by the script | Reads |
 | --- | --- | --- | --- | --- |
@@ -19,9 +20,9 @@ does not need it.
 | Repair agent | `optimize.py agent` (role `repair`), asked by `R repair` | `$OPTIMIZE_CLAUDE_FLAGS`, else the CLI's | follow `reference/repair-agent.md`; do not run `R repair`; reply with its JSON | `reference/repair-agent.md`, `workflows/concepts.md` "Who reads which golden", `reference/set-states.md` |
 | Coverage checker | `check_coverage.py` | sonnet (`--agent-model`), 2 turns | its four verdicts, complete in the prompt | nothing (its skill tools are blocked) |
 | Figure judge | `verify_goldens.py --verify-figures` | sonnet (`--figure-model`) | query the data to check one quoted figure | nothing named |
-| Diagnoser | `diagnose.py`, one per failed answer | sonnet (`--model`) | apply eval-diagnose to one case; reply per `## Per case` | eval-diagnose `SKILL.md` and `reference/output-contract.md` |
+| Diagnoser | `diagnose.py`, one per failed answer | sonnet (`--model`) | apply eval-diagnose to one case; reply per `## Per case` | eval-diagnose `SKILL.md` and `reference/output-contract.md`; for a speed finding, eval-loop `reference/query-performance.md` |
 | Cluster agent | `diagnose.py cluster` | opus (`--cluster-model`), no MCP | apply Step 5; reply per `## Per run, clustering` | eval-diagnose Step 5 and `reference/output-contract.md` |
-| Improver | `improve.py`, one per group of failures | opus (`--model`) | apply eval-improve to one group; never repeat a dropped edit | eval-improve `SKILL.md` and `reference/output-contract.md`; for latency, eval-loop `reference/latency-concepts.md` |
+| Improver | `improve.py`, one per group of failures | opus (`--model`) | apply eval-improve to one group; never repeat a dropped edit | eval-improve `SKILL.md` and `reference/output-contract.md`; for latency, eval-loop `reference/latency-concepts.md` and `reference/query-performance.md` |
 | Transcript reviewer | `review_transcripts.py` | opus (`--model`) | follow skill:eval-transcript-review; the rubric is pasted in | eval-transcript-review `SKILL.md` |
 | Scorer, by hand | the conductor, through skill:eval-answer | the session's | nothing | eval-answer `SKILL.md` and `reference/ledger-schema*.md` |
 | Importer | the conductor, through skill:eval-import | the session's | nothing | eval-import `SKILL.md` and `reference/case-format.md` |

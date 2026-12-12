@@ -114,6 +114,23 @@ class RunnerTest(unittest.TestCase):
             self.assertIn("You have no golden\nand must not look for one", rev.calls[0])
             self.assertNotIn("answer key", rev.calls[0])
 
+    def test_the_reviewer_holds_its_files_and_not_the_default_rubric(self):
+        # The rubric goes in the prompt; installing rubric.md beside it sent a
+        # set's own rubric and the default one together.
+        import argparse
+        from unittest import mock
+        import agent_harness
+        seen = {}
+
+        def spawn(prompt, **kw):
+            seen.update(kw)
+            return agent_harness.AgentResult(text="{}")
+        a = argparse.Namespace(mcp_url=None, mcp_server="publisher", model="m", turns=3, timeout=5)
+        with mock.patch.object(agent_harness, "spawn_agent", spawn):
+            rt.spawn_reviewer(a)("p", pathlib.Path("/tmp"))
+        self.assertEqual((list(seen["skills"]), seen["files"]), ([], agent_harness.role_files("reviewer")))
+        self.assertNotIn("eval-transcript-review/rubric.md", seen["files"])
+
     def test_facts_only_spawns_nothing(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

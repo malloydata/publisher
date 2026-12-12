@@ -65,8 +65,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-loop" / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
-from agent_harness import (NO_EDITS, NO_SHELL, default_manifest,  # noqa: E402
-                           manifest_skills, skills_roots, spawn_agent)
+from agent_harness import (NO_EDITS, NO_SHELL, manifest_skills,  # noqa: E402
+                           role_files, skills_roots, spawn_agent)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-improve" / "scripts"))
 import config  # noqa: E402
@@ -315,7 +315,7 @@ def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
             evidence=json.dumps(evidence_for(qid, case, events,
                                              passed_elsewhere, a.set_dir),
                                 indent=2)[:14000]),
-        skills=["eval-diagnose", *a.role_skills], skills_root=a.roots,
+        skills=[], files=role_files("diagnoser", a.role_skills, getattr(a, "no_role_skills", False)), skills_root=a.roots,
         model=a.model,
         mcp_url=a.mcp_url,
         tools=hosted_diagnose_tools(a.hosted_mcp_server) if platform
@@ -509,7 +509,7 @@ def cluster(issues: list[dict[str, Any]], a: argparse.Namespace,
     r = spawn_agent(
         CLUSTER_PROMPT.format(issues=json.dumps(compact, indent=2),
                               controls=controls_block(controls or [])),
-        skills=["eval-diagnose", *a.role_skills], skills_root=a.roots,
+        skills=[], files=role_files("cluster", a.role_skills, getattr(a, "no_role_skills", False)), skills_root=a.roots,
         model=a.cluster_model,
         # 14, not 8. The output contract moved into
         # reference/output-contract.md, and FETCHING it costs turns before the
@@ -879,30 +879,26 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--force", action="store_true",
                     help="re-diagnose cases that already have a diagnosis")
     ap.add_argument("--manifest", default=None,
-                    help="shipped manifest whose skills the diagnosing agents "
-                         "load, on top of skill:eval-diagnose. Modeling by "
-                         "default: deciding that a doc is ambiguous or a "
-                         "measure is missing needs the vocabulary of a good "
-                         "model, and without it diagnosis is biased away from "
-                         "model-owned causes. Deliberately NOT the answerer's "
-                         "manifest -- a diagnoser fluent in the answerer's own "
-                         "playbook over-attributes to how the query was built")
+                    help="a shipped manifest group whose skills the diagnosing "
+                         "agents also load, whole, on top of their files "
+                         "(agent_harness.ROLE_FILES, which already hold the "
+                         "modeling doctrine they need). None by default")
     ap.add_argument("--skills-root", default=None,
                     help="checkout holding skills/ and manifests/ for the role "
                          "skills (a Publisher checkout); this checkout still "
                          "supplies the eval-* skills. Also EVAL_SKILLS_ROOT")
     ap.add_argument("--no-role-skills", action="store_true",
-                    help="load only skill:eval-diagnose, as runs before "
-                         "2026-09-01 did")
+                    help="install only the eval-* files of the role, no "
+                         "malloy-* skill")
     a = ap.parse_args(argv)
     cfg = config.load(a.set_dir)
     a.skills_root = a.skills_root or cfg.get("paths", "skills_root")
     a.roots = skills_roots(a.skills_root)
     repo = a.roots[0].parent if a.skills_root else SKILLS_ROOT.parent
-    if not a.manifest:
-        a.manifest = default_manifest("modeling", repo)
-    a.role_skills = ([] if a.no_role_skills
-                     else manifest_skills(a.manifest, repo))
+    # The diagnoser's and the cluster agent's files are agent_harness.ROLE_FILES;
+    # a manifest group is installed on top only when one is named.
+    a.role_skills = (manifest_skills(a.manifest, repo)
+                     if a.manifest and not a.no_role_skills else [])
 
     # A diagnosis of version X whose probes hit latest describes a model no one
     # measured. Take the scope and version from the run unless told otherwise,

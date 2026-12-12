@@ -82,7 +82,7 @@ at a time, with exactly:
 It prints the rows as JSON. Use the source and field names in the model text."""
 
 PROMPT = """You derive the golden for one question people asked of a
-Malloy model. Follow the `eval-import` skill's `reference/deriving-a-golden.md`
+Malloy model. Follow {{skills_dir}}/eval-import/reference/deriving-a-golden.md
 exactly.
 
 Question: {question}
@@ -316,7 +316,8 @@ def main(argv: list[str]) -> int:
         if time.monotonic() > deadline:
             return None
         r = agent_harness.spawn_agent(
-            PROMPT.format(question=c["question"]) + ("\n\n" + how if how else ""), skills=["eval-import"],
+            PROMPT.format(question=c["question"]) + ("\n\n" + how if how else ""),
+            skills=[], files=agent_harness.role_files("deriver"),
             skills_root=agent_harness.skills_roots(), model=a.model,
             mcp_url=None if truth else a.mcp_url,
             tools=truth_tools() if truth else TOOLS, cwd=cwd, turns=30,

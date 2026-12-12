@@ -807,8 +807,13 @@ class VocabularyAndSetDenial(unittest.TestCase):
         import agent_harness as ah
         cmds = []
 
+        installed = []
+
         def fake_cli(cmd, **k):
             cmds.append(cmd)
+            root = pathlib.Path(k["env"]["CLAUDE_PROJECT_DIR"]) / ".claude" / "skills"
+            installed.append(sorted(str(f.relative_to(root)) for f in root.rglob("*.md")
+                                    if f.name == "SKILL.md" or f.relative_to(root).parts[0].startswith("eval-")))
             return [], "", "", 1, 0.0
         a = argparse.Namespace(force=True, target="local", scope=None, environment="e", package="p",
                                role_skills=[], roots=[diagnose.SKILLS_ROOT], model="m", cluster_model="m",
@@ -819,6 +824,14 @@ class VocabularyAndSetDenial(unittest.TestCase):
             diagnose.cluster([{"qid": "q1"}], a, self.run)
         rule = f"Read(/{self.set_dir.resolve()}/**)"
         self.assertEqual(len(cmds), 2)
+        # Each holds its role's files (agent_harness.ROLE_FILES), not eval-loop
+        # and eval-answer whole as a `skill:` name used to pull in.
+        diagnoser, cluster = installed
+        self.assertEqual([n for n in diagnoser if n.startswith("eval-")],
+                         ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md",
+                          "eval-loop/reference/query-performance.md"])
+        self.assertIn("malloy-gotchas-modeling/SKILL.md", diagnoser)
+        self.assertEqual(cluster, ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"])
         for cmd in cmds:
             denied = cmd[cmd.index("--disallowedTools") + 1:]
             self.assertIn(rule, denied[:denied.index(next(x for x in denied if x.startswith("--")))]

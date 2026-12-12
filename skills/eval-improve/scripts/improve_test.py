@@ -501,7 +501,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         def agent(prompt, **kw):
             path = pathlib.Path(prompt.split("is in ", 1)[1].split()[0].rstrip(".,:"))
             seen["file"], seen["text"], seen["add_dirs"] = path, path.read_text(), list(kw.get("add_dirs") or ())
-            seen["prompt"] = prompt
+            seen["prompt"], seen["kw"] = prompt, kw
             return types.SimpleNamespace(text="done", json={"edit": "NONE"}, cost_usd=0.1,
                                          wall_seconds=1, attempts=1, error=None)
         a = argparse.Namespace(
@@ -524,6 +524,10 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
             self.assertNotIn(secret, seen["text"])
         self.assertIn("the holdout and test cases as their questions only", seen["prompt"])
         self.assertIn("Never open the set's own folder", seen["prompt"])
+        # Its files are the improver's list (agent_harness.ROLE_FILES), not a
+        # closure that pulled eval-loop and eval-answer in whole.
+        self.assertEqual((list(seen["kw"]["skills"]), seen["kw"]["files"]),
+                         ([], improve.role_files("improver")))
 
     def test_it_is_told_to_list_suspects_not_to_re_derive(self):
         self.improve("  #(doc) Net sales.")

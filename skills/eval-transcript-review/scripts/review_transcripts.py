@@ -249,7 +249,9 @@ def spawn_reviewer(a: argparse.Namespace) -> Reviewer:
 
     def review(prompt: str, workdir: pathlib.Path) -> AgentResult:
         return agent_harness.spawn_agent(
-            prompt, skills=["eval-transcript-review"],
+            # The rubric is in the prompt, so the default rubric.md is not
+            # installed beside it (agent_harness.ROLE_FILES).
+            prompt, skills=[], files=agent_harness.role_files("reviewer"),
             skills_root=agent_harness.skills_roots(), model=a.model,
             mcp_url=a.mcp_url, mcp_server=a.mcp_server, tools=tools, blocked=blocked,
             add_dirs=[workdir], turns=a.turns, timeout=a.timeout)

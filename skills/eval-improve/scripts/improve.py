@@ -79,7 +79,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-loop" / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
-from agent_harness import default_manifest, manifest_skills, skills_roots, spawn_agent  # noqa: E402
+from agent_harness import manifest_skills, role_files, skills_roots, spawn_agent  # noqa: E402
 import config  # noqa: E402
 import ledger  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
@@ -595,7 +595,8 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
             + STORAGE_RULE.get(getattr(a, "table_storage", None), ""),
             prior=attempts.brief(attempts.relevant(a.prior, issue.get("qids", [])))[:6000],
             cases_file=case_file),
-        skills=["eval-improve", *a.role_skills], skills_root=a.roots,
+        skills=[], files=role_files("improver", a.role_skills, getattr(a, "no_role_skills", False)),
+        skills_root=a.roots,
         model=a.model,
         mcp_url=a.mcp_url, tools=IMPROVE_TOOLS, cwd=a.model_dir,
         add_dirs=(case_file.parent,),
@@ -785,22 +786,17 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     ap.add_argument("--no-isolate", dest="isolate", action="store_false",
                     help="keep each edit in the tree instead of reverting")
     ap.add_argument("--manifest", default=None,
-                    help="shipped manifest whose skills the improving agent "
-                         "loads, on top of skill:eval-improve. This is a "
-                         "modeling task and the edit ladder's top rungs are "
-                         "documentation edits, so the modeling manifest's "
-                         "skills are the doctrine the edit is supposed to "
-                         "follow")
+                    help="a shipped manifest group whose skills the improving "
+                         "agent also loads, whole, on top of its files "
+                         "(agent_harness.ROLE_FILES, which already hold the "
+                         "modeling doctrine an edit follows). None by default")
     ap.add_argument("--skills-root", default=None,
                     help="checkout holding skills/ and manifests/ for the role "
                          "skills (a Publisher checkout); this checkout still "
                          "supplies the eval-* skills. Also EVAL_SKILLS_ROOT")
     ap.add_argument("--no-role-skills", action="store_true",
-                    help="load only skill:eval-improve and its transitive "
-                         "closure, as runs before 2026-09-01 did. That closure "
-                         "is the eval-* skills alone, so the modeling doctrine "
-                         "the edit ladder assumes -- malloy-gotchas-modeling "
-                         "above all -- is NOT loaded")
+                    help="install only the eval-* files of the role, no "
+                         "malloy-* skill such as malloy-gotchas-modeling")
     a = ap.parse_args(argv)
     a.leak_ok, a.repeat_ok, a.why = (split_ids(a.leak_ok), split_ids(a.repeat_ok),
                                      " ".join(a.why.split()))
@@ -823,10 +819,10 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
         a.server_root = cfg.server_root("model")
     a.roots = skills_roots(a.skills_root)
     repo = a.roots[0].parent if a.skills_root else SKILLS_ROOT.parent
-    if not a.manifest:
-        a.manifest = default_manifest("modeling", repo)
-    a.role_skills = ([] if a.no_role_skills
-                     else manifest_skills(a.manifest, repo))
+    # The improver's files are agent_harness.ROLE_FILES; a manifest group is
+    # installed on top only when one is named.
+    a.role_skills = (manifest_skills(a.manifest, repo)
+                     if a.manifest and not a.no_role_skills else [])
 
     if not git(["rev-parse", "--git-dir"], a.model_dir).strip():
         raise SystemExit(f"{a.model_dir} is not a git repo; isolation and the "
