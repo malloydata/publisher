@@ -28,6 +28,9 @@ import type {
    InputContract,
    VersionContract,
 } from "./contract";
+// The leaf modules, not the barrel: the barrel imports this module's callers.
+import { spelledType } from "../materialization/domain/column_contract";
+import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { contractColumnOf } from "./contract";
 
 /**
@@ -66,54 +69,29 @@ export interface LiveRelation {
    nativeTypes?: ReadonlyMap<string, string>;
 }
 
-const INT_ORDER = ["TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT"];
-const INT_ALIASES: Record<string, string> = {
-   INT1: "TINYINT",
-   INT2: "SMALLINT",
-   INT4: "INTEGER",
-   INT: "INTEGER",
-   INT8: "BIGINT",
-   INT64: "BIGINT",
-   LONG: "BIGINT",
-   SHORT: "SMALLINT",
-};
-
 function normalizeNative(t: string): string {
    return t.replace(/\s+/g, "").toUpperCase();
 }
 
+/** A decimal's precision and scale, for the declared-number precision check. */
 function decimalOf(t: string): { p: number; s: number } | undefined {
    const m = /^(?:DECIMAL|NUMERIC)\((\d+),(\d+)\)$/.exec(t);
    return m ? { p: Number(m[1]), s: Number(m[2]) } : undefined;
 }
 
 /**
- * How native type `to` relates to `from`: `same`, `widened` (every value of
- * `from` is one of `to`: a wider integer, a decimal with as many integer and
- * fraction digits or more, a double from a float), or `changed`.
+ * How native type `to` relates to `from`: `same` (one spelling, case and
+ * spacing aside), `widened` (every value of `from` is one of `to`, by the one
+ * rule, {@link losslessWidening}), or `changed`.
  */
 export function nativeChange(
    from: string,
    to: string,
 ): "same" | "widened" | "changed" {
-   const a = normalizeNative(from);
-   const b = normalizeNative(to);
-   if (a === b) return "same";
-   const ia = INT_ORDER.indexOf(INT_ALIASES[a] ?? a);
-   const ib = INT_ORDER.indexOf(INT_ALIASES[b] ?? b);
-   if (ia >= 0 && ib >= 0) return ib > ia ? "widened" : "changed";
-   const da = decimalOf(a);
-   const db = decimalOf(b);
-   if (da && db) {
-      return db.s >= da.s && db.p - db.s >= da.p - da.s ? "widened" : "changed";
+   if (spelledType(from, undefined) === spelledType(to, undefined)) {
+      return "same";
    }
-   if (
-      (a === "FLOAT" || a === "REAL" || a === "FLOAT4") &&
-      /^(DOUBLE|FLOAT8|FLOAT64)$/.test(b)
-   ) {
-      return "widened";
-   }
-   return "changed";
+   return losslessWidening(from, to) ? "widened" : "changed";
 }
 
 /** The finding text for one code, in model names. */
@@ -200,7 +178,8 @@ function nestedShape(field: unknown): string {
          numberType: x?.numberType,
          rawType: x?.rawType,
          ...(x?.type === "array" ? { element: shape(x.elementTypeDef) } : {}),
-         ...(Array.isArray(x?.fields) && x?.type !== "array"
+         // An array of records keeps its members on its own `fields`.
+         ...(Array.isArray(x?.fields)
             ? { fields: (x.fields as unknown[]).map(shape) }
             : {}),
       };

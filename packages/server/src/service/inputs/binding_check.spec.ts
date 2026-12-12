@@ -196,6 +196,22 @@ describe("the binding check's rules", () => {
       expect(nativeChange("decimal(10, 2)", "DECIMAL(10,2)")).toBe("same");
    });
 
+   it("judges a widening by the one rule the materialization bind uses", () => {
+      // Each is a lossless widening (lossless_widening.ts), never a mismatch.
+      for (const [from, to] of [
+         ["VARCHAR(50)", "VARCHAR(100)"],
+         ["INTEGER", "DECIMAL(38,0)"],
+         ["INTEGER", "DOUBLE"],
+         ["NUMBER(10,2)", "NUMBER(12,2)"],
+         ["real", "double precision"],
+         ["UINTEGER", "BIGINT"],
+      ]) {
+         expect(nativeChange(from, to)).toBe("widened");
+      }
+      expect(nativeChange("VARCHAR(100)", "VARCHAR(50)")).toBe("changed");
+      expect(nativeChange("CHAR(5)", "VARCHAR(5)")).toBe("changed");
+   });
+
    it("hashes a finding's id as the published test vector says", () => {
       expect(
          loadFindingId({
@@ -247,6 +263,38 @@ describe("the binding check's rules", () => {
       );
       expect(
          checkInferred(input, { schema: record("string") }, ["s"]).map(
+            (f) => f.code,
+         ),
+      ).toEqual(["load-type-field-mismatch"]);
+   });
+
+   it("sees a change inside an array of records", () => {
+      // An array of records keeps its members on the array's own `fields`.
+      const records = (childType: string) => ({
+         fields: [
+            {
+               name: "items",
+               type: "array",
+               join: "many",
+               elementTypeDef: { type: "record_element" },
+               fields: [{ name: "child", type: childType }],
+            },
+         ],
+      });
+      const input = {
+         connectionName: "lake",
+         handle: "sql:q",
+         kind: "sql" as const,
+         origin: "inferred" as const,
+         columns: [{ name: "items", type: "array" }],
+         wholeRelation: true as const,
+         schema: records("number"),
+      };
+      expect(
+         checkInferred(input, { schema: records("number") }, ["s"]),
+      ).toEqual([]);
+      expect(
+         checkInferred(input, { schema: records("string") }, ["s"]).map(
             (f) => f.code,
          ),
       ).toEqual(["load-type-field-mismatch"]);
