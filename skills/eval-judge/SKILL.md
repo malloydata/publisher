@@ -111,11 +111,12 @@ Output, exactly this shape:
    right and every returned row legitimately qualifies. When the question does
    not specify a tie-break, any order consistent with the ties is a `match`,
    even if the golden pinned another.
-5. **Tolerances.** Two numbers are equal when they differ by at most 0.011
-   (so 0.1234 and 0.13 are equal), or by a relative 1e-9 when that is larger
-   (above about 11 million). This is the comparison the script that scores by
-   code uses (`close_enough`, which eval-loop's `scripts/boxes/score_rules.py`
-   calls). A value the answer rounds for display (1.83M) still matches when
+5. **Tolerances.** A number matches the key's when they differ by at most a
+   relative 1e-6 of the larger, plus half of the last decimal place the key
+   states: a key of 75.7 matches 75.74, and a key of 0.005 does not match
+   0.016. There is no absolute floor. This is the comparison the script that
+   scores by code uses (`close_enough` in eval-loop's
+   `scripts/boxes/key_rules.py`). A value the answer rounds for display (1.83M) still matches when
    the rows hold the exact value. A percentage and its fraction
    (50 and 0.5) are the same value in different units when the pairing says
    the column is a rate.

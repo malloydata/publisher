@@ -79,6 +79,14 @@ class NoSecondCopy(unittest.TestCase):
             for n in names:
                 self.assertNotIn(n, text, f"{f} keeps its own {n}")
 
+    def test_the_judge_is_told_keys_tolerance(self):
+        # The judge's rule 5 has to state the number in words; it states Key's.
+        rule5 = (SCRIPTS.parent.parent / "eval-judge" / "SKILL.md").read_text().split("5. **Tolerances.**")[1]
+        rule5 = " ".join(rule5.split("6. **")[0].split())
+        self.assertIn(f"relative {k.REL_TOLERANCE:.0e}".replace("e-0", "e-"), rule5)
+        self.assertIn("half of the last decimal place", rule5)
+        self.assertIn("no absolute floor", rule5)
+
 
 if __name__ == "__main__":
     unittest.main()
