@@ -50,13 +50,15 @@ without, directly or through another (`[]` when it stands alone). What the
 person said next is evidence about the answer, never the verdict by itself:
 people also ask again because they want a chart.
 
-Output, exactly this shape:
+Output, exactly this shape and order. `why` comes first: the verdict follows
+from it. Before you write `verdict`, re-read `why`: if it says the value and
+the filter agree with the golden, the verdict is `match`.
 
 ```json
 {
+  "why": "one or two sentences of reasoning",
   "verdict": "match | near_match | no_match | needs_human",
   "confidence": 7,
-  "why": "one short paragraph",
   "column_pairing": { "gold_col": "pred_col", ... },
   "judge_doubt": "verified | verified_benign | suspect | verified_wrong",
   "judge_doubt_note": "why, when not verified",
@@ -158,7 +160,7 @@ as written; do not re-weigh a reading the rubric has classified.
 |---|---|---|
 | `PREFERRED` | `match` | The reading the golden encodes. |
 | `ACCEPT` | `match` | Equally right: a different but faithful route to the same claim. Check the figure the way the clause says. |
-| `DIVERGENT` | `near_match` | Defensible and not what was asked for. Never `no_match`, however clearly the answer committed to it. |
+| `DIVERGENT` | `near_match` | Defensible and not what was asked for. Committing to it is never by itself `no_match`; a wrong value still is (rule 7). |
 | `WRONG` | `no_match` | Plausible and incorrect; the clause usually names the trap. |
 | `REQUIRED` | omitted: `no_match` | A disclosure without which the number misleads. |
 | `CREDITED` | omitted: `match` | Context a good analyst adds; its absence costs nothing. |
@@ -201,9 +203,15 @@ all at 5 or lower, the verdict is `needs_human`. So say how sure you are: a 9
 that should have been a 6 is never checked again.
 
 Some answers never reach you. A script scores a `match` where the golden is a
-value, every value of it is in the re-executed rows by rule 5, and the answer
-states each one. A script also decides `no_match` when the final query uses a
-`mustNotUse` field (rule 9). Neither sets `judge_doubt`.
+verified value of at most 12 numbers with no case rubric (or one that sets
+`"scorer": "code"`), every value is in
+the re-executed rows by rule 5, and the answer states each one. A script also
+decides `no_match` when the final query uses a `mustNotUse` field (rule 9).
+Neither sets `judge_doubt`.
+
+A script also reads your `why`. A `no_match` whose `why` says the answer
+matches the golden exactly, with no "but", "however", "except" or "although",
+is counted as `needs_human`: the verdict contradicts its own reasoning.
 
 ## Changing this file
 

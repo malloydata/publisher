@@ -104,8 +104,8 @@ credited recall (all three routes) is shown beside it.
 - Recall 1.0 with a wrong answer clears retrieval: everything arrived. The row
   reads `delivered, wrong`; who owns it is `eval-diagnose`'s call.
 - Recall below 1.0 with `coverage: covered`: the entity exists and search did
-  not surface it. That is a documentation finding (`NOT-RETURNED`, owner
-  model).
+  not surface it. eval-diagnose names the cause and owner (usually
+  `NOT-RETURNED`, owner model).
 - `derivable` or `absent`: there was nothing to surface.
 
 It uses the search terms the answerer chose, so it attributes a failure within
@@ -204,7 +204,8 @@ directory `eval.py run` printed). Shapes are in
    path.
 
 A stage never rewrites another stage's fields. End-of-run numbers come from
-counting events. Sample each case once: breadth across cases beats repeats.
+counting events. Answer each case once per run; the keep rule pools several
+runs (eval-loop `reference/keep-rule.md`).
 
 ## Re-score after a golden repair
 

@@ -136,8 +136,9 @@ Run-level metrics fall out by counting:
 
 - `coverage` = in-scope terms / valid terms: a property of the model and its
   data, reported on its own, never as a retrieval number.
-- `recall` (on in-scope terms) = fraction whose judgments contain a `match`.
-- `precision@N` = `match` judgments / judged, with N stated.
+- `recall` (on in-scope terms) = fraction whose judgments contain a `match`
+  or `near_match`.
+- `precision@N` = (`match` + `near_match`) judgments / judged, with N stated.
 
 ### `issue`
 
