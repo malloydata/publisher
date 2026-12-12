@@ -23,8 +23,10 @@ workload's own stored targets, not an agent's. No eval-diagnose code fits
 the last cause, so it has none.
 
 Per item a Finding says which searches could return the field, the first
-hits each returned in its place, and any field of the same name on another
-source. Per field it says what the record can tell about the model:
+hits each returned in its place, and the same field on another source (the
+same kind and name, or the source a joined path names). A search whose
+first hit was not needed is a `first hit not needed` cause only when its need
+came back somewhere: when it never did, `not returned` already says so. Per field it says what the record can tell about the model:
 `published` is known only when some search in the Measurement returned the
 field. Whether it has a description, and whether its values are indexed,
 are not in the record (a Measurement keeps returned ids and the identifiers
@@ -84,12 +86,18 @@ def searches_for(need: str, item: dict[str, Any]) -> list[dict[str, Any]]:
             if KINDS_BY_TARGET.get(str(t.get("target_type") or "").lower(), set()) & kinds]
 
 
+def same_field(need_id: str, other: str) -> bool:
+    """The same kind and name on another source, or the field a joined path names
+    (`order_items:customers.customer_id` is `customers:customer_id`)."""
+    nk, _, nn = split_entity(need_id)
+    ok, osrc, on = split_entity(other)
+    return other != need_id and nk == ok and (nn == on or nn == f"{osrc}.{on}")
+
+
 def siblings(need: str, event: dict[str, Any] | None) -> list[str]:
-    """Fields the item's searches returned with the need's kind and name on another source."""
+    """Fields the item's searches returned that are the needed field on another source."""
     returned = ((event or {}).get("rankedSummary") or {}).get("entityIds") or []
-    want = {(split_entity(m)[0], split_entity(m)[2]) for m in members(need)}
-    return [r for r in returned if r not in members(need)
-            and (split_entity(r)[0], split_entity(r)[2]) in want]
+    return [r for r in returned if r not in members(need) and any(same_field(m, r) for m in members(need))]
 
 
 def model_facts(need: str, m: values.Measurement) -> dict[str, Any]:
@@ -131,7 +139,10 @@ def causes(verdict: dict[str, Any], item: dict[str, Any]) -> list[tuple[str, str
     sent = sent_targets(item)
     for t in verdict.get("targets") or []:
         target = sent[t["index"] - 1] if 0 < t["index"] <= len(sent) else t
-        if t.get("best_pick_ok") is False:
+        # A search that put a field not needed first. When its need never came back at all,
+        # "not returned" already says so, and this would only repeat it.
+        missed = set(verdict.get("missed_needs") or [])
+        if t.get("best_pick_ok") is False and not (set(t.get("missing") or []) & missed and not t.get("found")):
             need = ", ".join(t.get("found") or t.get("missing") or [])
             out.append(("first hit not needed", need,
                         {"searches": [search_of(target, event)], "siblings": siblings(need, event) if need else []}))

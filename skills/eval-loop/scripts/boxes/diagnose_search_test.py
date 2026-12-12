@@ -15,9 +15,8 @@ class Findings(unittest.TestCase):
     def test_a_miss_names_the_field_the_search_and_what_came_back_instead(self):
         with tempfile.TemporaryDirectory() as t:
             _, m, _, sc = fixtures.chain(pathlib.Path(t))
-        f, low = diagnose_search.diagnose(sc, m)
-        # Its one search also put a field not needed first.
-        self.assertEqual((low.cause, low.need, [i["qid"] for i in low.items]), ("first hit not needed", SPEND, ["missed"]))
+        # Its one search also put a field not needed first; "not returned" already says so, once.
+        [f] = diagnose_search.diagnose(sc, m)
         self.assertEqual((f.need, f.cause, f.code, f.owner), (SPEND, "not returned", "NOT-RETURNED", "model"))
         self.assertEqual(f.items, [{"qid": "missed", "status": "miss", "siblings": [], "searches": [
             {"target_type": "measure", "search_text": "spend", "first_hits": [fixtures.SALES]}]}])
@@ -46,6 +45,9 @@ class Findings(unittest.TestCase):
             ("first hit not needed", SPEND, "LOW-RANK", ["a", "b"])])
         self.assertEqual(found[0].items[0]["siblings"], [OTHER_SPEND])
         self.assertEqual(found[1].items[0]["searches"][0]["first_hits"], [fixtures.SALES, OTHER_SPEND])
+        # A joined path names the field on the source it joins.
+        self.assertTrue(diagnose_search.same_field("dimension:order_items:customers.customer_id",
+                                                   "dimension:customers:customer_id"))
 
 
 if __name__ == "__main__":

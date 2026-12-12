@@ -548,7 +548,6 @@ class SearchLoop(unittest.TestCase):
                                  "base_found_share, candidate_found_share, items_same from {x}"),
                          f"{c.id},say spend,dropped,0.25,0.25,4")
         self.assertEqual(run_sql(self.d, "finding", "select cause, need, owner, qids from {x} order by cause"),
-                         "first hit not needed,measure:customers:total_spend,model,missed\n"
                          "not returned,measure:customers:total_spend,model,missed")
 
 
