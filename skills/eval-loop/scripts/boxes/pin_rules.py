@@ -8,7 +8,9 @@ instead of keeping a copy:
   will for the whole run, and the model it serves is not stale;
 - which items go in (`items`): a question whose golden cannot be scored is left
   out, by asking Key;
-- what identifies a run (`write_pins`): one writer for every runner's run.json.
+- what identifies a run (`write_pins`): one writer for every runner's run.json;
+- whether a set may be measured (`set_audit`): the set audit, and which of its
+  gaps stop a recorded quality run.
 """
 from __future__ import annotations
 
@@ -372,3 +374,20 @@ def write_pins(out: pathlib.Path, pins: dict[str, Any], indent: int = 1) -> dict
     record = ledger.run_config(**pins)
     (pathlib.Path(out) / "run.json").write_text(json.dumps(record, indent=indent) + "\n")
     return record
+
+
+# ---------------------------------------------------------------- the set audit
+
+def set_audit(set_dir: pathlib.Path, *, baseline: list[dict] | None = None,
+              declared: dict[str, set[str]] | None = None, growing: bool = False
+              ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Whether this set may be measured: the set audit over its cases
+    (set_audit.audit, which says what each check finds), and the gaps that stop
+    a recorded quality run (collect_rules.stopping_gaps: all of them, except
+    the ones more questions close when the run grows the set). R begin and
+    eval.py check both ask here. Raises OSError or ValueError when the cases
+    cannot be read: a set nobody could audit is not passed."""
+    import set_audit as audit_  # eval-loop/scripts, on the path through boxes/__init__
+    from boxes.collect_rules import stopping_gaps
+    r = audit_.audit(audit_.read_cases(set_dir), baseline, declared=declared)
+    return r, stopping_gaps(r["gaps"], growing)

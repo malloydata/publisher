@@ -2193,20 +2193,21 @@ def run_set_audit(a) -> dict | None:
     rule stores an --explain. Also reads which search mode the model server
     is set up for, and warns when it differs from the previous run's."""
     import set_audit
-    from boxes.collect_rules import GAPS_GROWING_FIXES, RECORDED_ONLY, gap_line, stopping_gaps
+    from boxes import pin_rules
+    from boxes.collect_rules import GAPS_GROWING_FIXES, RECORDED_ONLY, gap_line
     growing = a.task == "sample-logs"
     if growing and not (a.set_dir / "cases.jsonl").is_file():
         return None  # a set grown from nothing: there is nothing to audit yet
+    rows_dir = local_rows_dir(a)
+    target = a.target or set_target(a.set_dir)
     try:
-        cases = set_audit.read_cases(a.set_dir)
+        # Pin says whether this set may be measured.
+        r, stop = pin_rules.set_audit(a.set_dir, baseline=stored_baseline(rows_dir, target) if rows_dir else None,
+                                      declared=model_entities(a), growing=growing)
     except (OSError, ValueError) as e:
         # Never skipped: a run on a set the audit cannot read is a run nobody checked.
         raise Refused(f"the set audit cannot read {a.set_dir / 'cases.jsonl'}: {e}.",
                       "fix the file (check_set.py names each bad line), then R begin again")
-    rows_dir = local_rows_dir(a)
-    target = a.target or set_target(a.set_dir)
-    r = set_audit.audit(cases, stored_baseline(rows_dir, target) if rows_dir else None,
-                        declared=model_entities(a))
     mode, previous = configured_retrieval(a), previous_retrieval(rows_dir, target) if rows_dir else None
     for line in set_audit.lines(r):
         print(f"# set audit: {line}", file=sys.stderr)
@@ -2215,7 +2216,6 @@ def run_set_audit(a) -> dict | None:
               f"{previous}. Scores from the two are not comparable.", file=sys.stderr)
     skip = (getattr(a, "skip_set_audit", "") or "").strip()
     # A run that grows the set is not refused for the gaps more questions close.
-    stop = stopping_gaps(r["gaps"], growing)
     if growing and len(stop) < len(r["gaps"]):
         print(f"# set audit: this run grows the set, so it goes ahead with {len(r['gaps']) - len(stop)} gap(s) "
               f"that more questions close ({', '.join(GAPS_GROWING_FIXES)})", file=sys.stderr)

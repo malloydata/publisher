@@ -123,5 +123,32 @@ class OneHome(unittest.TestCase):
         self.assertNotIn("time.sleep(2)", serve)
 
 
+class SetAudit(unittest.TestCase):
+    """Pin says whether a set may be measured: R begin and eval.py check ask it."""
+
+    def test_the_gaps_that_stop_a_run_and_the_ones_growing_closes(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        (d / "cases.jsonl").write_text("".join(json.dumps({"qid": f"q{i}", "question": f"how many {i}",
+                                                           "split": "dev"}) + "\n" for i in range(3)))
+        r, stop = P.set_audit(d)
+        self.assertEqual(stop, r["gaps"])
+        self.assertTrue(stop)
+        _, growing = P.set_audit(d, growing=True)
+        from boxes.collect_rules import GAPS_GROWING_FIXES
+        self.assertEqual(growing, [g for g in r["gaps"] if g["check"] not in GAPS_GROWING_FIXES])
+
+    def test_an_unreadable_set_is_not_passed(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        (d / "cases.jsonl").write_text("[1]\n")
+        with self.assertRaises(ValueError):
+            P.set_audit(d)
+
+    def test_no_caller_applies_the_stop_rule_itself(self):
+        for f in ("record.py", "check_set.py"):
+            self.assertNotIn("stopping_gaps", (SCRIPTS / f).read_text(), f)
+
+
 if __name__ == "__main__":
     unittest.main()

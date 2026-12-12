@@ -31,7 +31,7 @@ import import_cases  # noqa: E402
 import init_truth_package  # noqa: E402
 import serve  # noqa: E402
 from boxes.collect_rules import RECORDED_ONLY, gap_line  # noqa: E402
-from boxes.collect_rules import stopping_gaps  # noqa: E402
+from boxes import pin_rules  # noqa: E402
 
 GUIDE = "skills/eval-loop/reference/setting-up-a-set.md"
 
@@ -242,13 +242,12 @@ def report(set_dir: pathlib.Path, workload_only: bool = False) -> tuple[list[str
 
 def recorded_run_gaps(set_dir: pathlib.Path, workload_only: bool) -> list[dict]:
     """The set audit's gaps R begin refuses a recorded quality run on
-    (collect_rules.stopping_gaps): the same function R begin asks. It reads the
-    set only; R begin also compares with a stored baseline, which can add one."""
-    import set_audit
+    (pin_rules.set_audit): the same function R begin asks. It reads the set
+    only; R begin also compares with a stored baseline, which can add one."""
     if workload_only or not (set_dir / "cases.jsonl").is_file():
         return []
     try:
-        return stopping_gaps(set_audit.audit(set_audit.read_cases(set_dir))["gaps"])
+        return pin_rules.set_audit(set_dir)[1]
     except (OSError, ValueError):
         return []
 
@@ -256,18 +255,16 @@ def recorded_run_gaps(set_dir: pathlib.Path, workload_only: bool) -> list[dict]:
 def audit_notes(set_dir: pathlib.Path, workload_only: bool) -> list[str]:
     """The set audit (set_audit.py), as notes: `R begin` is what refuses a
     quality run on a gap, so here it says what that refusal would be."""
-    import set_audit
     if workload_only or not (set_dir / "cases.jsonl").is_file():
         return []
     try:
-        r = set_audit.audit(set_audit.read_cases(set_dir))
+        r, stop = pin_rules.set_audit(set_dir)
     except (OSError, ValueError):
         return []
     head = [f"set audit: {r['label']}"]
     if r["ok"]:
         return head + ["set audit: no gaps"]
-    return head + [f"set audit gap, which R begin refuses a quality run on: {gap_line(g)}"
-                   for g in stopping_gaps(r["gaps"])]
+    return head + [f"set audit gap, which R begin refuses a quality run on: {gap_line(g)}" for g in stop]
 
 
 def git_toplevel(path: pathlib.Path) -> pathlib.Path | None:

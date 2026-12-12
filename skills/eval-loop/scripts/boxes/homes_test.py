@@ -21,7 +21,7 @@ HOMES = {
                   "rows_disagreement", "rows_agree", "MAX_REPAIRS_PER_RUN", "MAX_REPAIRS_PER_QUESTION",
                   "REPAIR_DERIVATIONS_MANUAL", "REPAIR_DERIVATIONS_AUTOMATIC"],
     "pin_rules": ["CONFIRMATIONS", "STALL_WINDOW_S", "PROBE_PAUSE_S", "index_reading", "stale_refusal",
-                  "unscorable_reason", "PIN_KEYS", "served_pins", "write_pins"],
+                  "unscorable_reason", "PIN_KEYS", "served_pins", "write_pins", "set_audit"],
     "measure_rules": ["MAX_TURNS", "ANSWER_TIMEOUT_S", "ABORT_AFTER_IN_A_ROW", "CAP_FLOOR_USD", "cost_cap", "calls_cap",
                       "NO_SEARCH_TARGETS",
                       "SEARCH_TIMEOUT_S", "QUERY_TIMEOUT_S", "ROWS_KEPT", "repeats", "weighted_percentile",
