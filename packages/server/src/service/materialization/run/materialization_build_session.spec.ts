@@ -1317,25 +1317,12 @@ describe("IsolatedSessionConnection", () => {
       expect(await countInFreshSession(dir)).toBe(4);
    });
 
-   it("rolls back on dispose a transaction its owner left open, before it closes the session", async () => {
+   it("leaves a transaction its owner left open to the dispose's disconnect, which rolls it back", async () => {
       const { dir, session, dispose } = await seededLake();
-      const raw = spyOn(session, "runRawSQL");
-      const close = spyOn(session, "close");
-      try {
-         await session.runSQL("BEGIN TRANSACTION");
-         await session.runSQL("INSERT INTO lake.t VALUES (4)");
-         await dispose();
-         const rolledBack = raw.mock.calls.findIndex(
-            ([sql]) => sql === "ROLLBACK",
-         );
-         expect(rolledBack).toBeGreaterThanOrEqual(0);
-         expect(raw.mock.invocationCallOrder[rolledBack]).toBeLessThan(
-            close.mock.invocationCallOrder[0],
-         );
-      } finally {
-         raw.mockRestore();
-         close.mockRestore();
-      }
+      await session.runSQL("BEGIN TRANSACTION");
+      await session.runSQL("INSERT INTO lake.t VALUES (4)");
+      // DuckDB 2.0 rolls it back as it disconnects (duckdb/duckdb#26869); 1.5 aborted the process.
+      await dispose();
       expect(await countInFreshSession(dir)).toBe(3);
    });
 

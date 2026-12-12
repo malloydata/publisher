@@ -72,7 +72,6 @@ import {
 import { DUCKDB_FATAL_ERROR } from "../../duckdb_fatal";
 import { hardCloseWhenIdle } from "../../duckdb_hard_close";
 import { withDuckDBIsolationScope } from "../../duckdb_instance_sharing";
-import { TRANSACTION_PROBE } from "../../duckdb_open_transaction";
 import { withStatementGate } from "../../duckdb_statement_gate";
 import { showAliasAsConnection } from "../../dialects/postgres";
 import {
@@ -317,6 +316,9 @@ export function answeredByDuckDB(error: unknown): boolean {
    return DUCKDB_ERROR.test(message) && !PARSER_ERROR.test(message);
 }
 
+/** Asks whether a transaction is open: a BEGIN inside one fails, and with none open the pair leaves none. */
+const TRANSACTION_PROBE = "BEGIN; ROLLBACK";
+
 /** After a fatal error, keeps a local DuckDB-file catalog's write-ahead log instead of checkpointing possibly broken in-memory state into it on close. */
 const NO_SHUTDOWN_CHECKPOINT = "PRAGMA disable_checkpoint_on_shutdown";
 
@@ -540,7 +542,7 @@ export function createIsolatedBuildSession(sessionName: string): {
       throw err;
    }
    const dispose = async () => {
-      await rollbackBeforeDisconnect(session, sessionName);
+      logFatal(session, sessionName);
       // close() leaves the native ClientContext, with its attaches and credentials, alive until disconnected.
       try {
          await session.close();
@@ -564,48 +566,22 @@ export function createIsolatedBuildSession(sessionName: string): {
    return { session, dispose, workDir };
 }
 
-/** A session already closed, or not yet open: a second dispose, or one before any statement. */
-const SESSION_CLOSED =
-   /^Connection not open$|^DuckDB connection ".*" is closed$/;
-
 /**
- * Roll back whatever `session` left open before it is disconnected: the
- * disconnect's destructor rolls an open DuckLake transaction back itself, and
- * a failure there throws past the destructor and aborts the process. DuckDB
- * clears the transaction before it rolls back, so this protects even when the
- * ROLLBACK fails (the rule in duckdb_open_transaction.ts). Never throws.
+ * Log the fatal error that ended `session`, if one did. A transaction it left
+ * open is the disconnect's to roll back: DuckDB 2.0 does that cleanly
+ * (duckdb/duckdb#26869), where 1.5 aborted the process on a DuckLake catalog.
  */
-async function rollbackBeforeDisconnect(
+function logFatal(
    session: IsolatedSessionConnection,
    sessionName: string,
-): Promise<void> {
-   if (session.fatal) {
-      // Only the matched type, never the message, which can quote a value.
-      const fatalType = DUCKDB_FATAL_ERROR.exec(session.fatal.message)?.[1];
-      logger.error("A fatal DuckDB error ended a build session", {
-         sessionName,
-         fatalType,
-      });
-   }
-   // No native connection (never opened, or its open failed) means no transaction, and a ROLLBACK would only raise the open's error.
-   if (!session.opened) return;
-   try {
-      // Queues behind a statement still in flight; no isolated session streams, which is what would hold the gate.
-      await session.runRawSQL("ROLLBACK");
-   } catch (err) {
-      const message = errMessage(err);
-      if (NO_TRANSACTION.test(message)) {
-         logger.debug("No transaction was open when a build session closed", {
-            sessionName,
-            code: errorCodeOf(err),
-         });
-      } else if (!SESSION_CLOSED.test(message)) {
-         logger.warn("Could not roll back a build session before closing it", {
-            sessionName,
-            code: errorCodeOf(err),
-         });
-      }
-   }
+): void {
+   if (!session.fatal) return;
+   // Only the matched type, never the message, which can quote a value.
+   const fatalType = DUCKDB_FATAL_ERROR.exec(session.fatal.message)?.[1];
+   logger.error("A fatal DuckDB error ended a build session", {
+      sessionName,
+      fatalType,
+   });
 }
 
 /**
