@@ -78,6 +78,19 @@ def rerun_plan(want: dict[str, int]) -> list[list[str]]:
             for i in range(1, min(max(want.values(), default=0), RERUNS) + 1)]
 
 
+def band_of(cfg: Any = None) -> float:
+    """The latency band a set uses: its eval.toml [performance] latency_band,
+    else LATENCY_BAND."""
+    value = cfg.get("performance", "latency_band") if cfg is not None else None
+    return float(LATENCY_BAND if value is None else value)
+
+
+def min_delta_of(cfg: Any = None) -> float:
+    """The latency floor a set uses: [performance] min_delta_ms, else MIN_DELTA_MS."""
+    value = cfg.get("performance", "min_delta_ms") if cfg is not None else None
+    return float(MIN_DELTA_MS if value is None else value)
+
+
 def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
           min_delta_ms: float = MIN_DELTA_MS) -> str:
     """`faster`, `slower` or `within`: a query's typical time moved by more
@@ -271,10 +284,10 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
 
 
 # ------------------------------------------------------------------ the app
-def _other_numbers() -> dict[str, Any]:
+def _other_numbers(cfg: Any = None) -> dict[str, Any]:
     """Numbers other boxes own that the app shows, read from their homes."""
     from boxes import measure_rules, score_rules
-    return {"timed_repeats": measure_rules.repeats(), "void_share_limit": measure_rules.VOID_SHARE_LIMIT,
+    return {"timed_repeats": measure_rules.repeats(cfg), "void_share_limit": measure_rules.VOID_SHARE_LIMIT,
             "judge_mixed_max": score_rules.JUDGE_MIXED_MAX}
 
 
@@ -312,11 +325,14 @@ def _score_line() -> dict[str, Any]:
 APP_RULES_FILE = "rules.json"
 
 
-def app_rules() -> dict[str, Any]:
+def app_rules(cfg: Any = None) -> dict[str, Any]:
     """What the history app shows of the rules, as data: rules.json beside
     the app (history_model.place_app writes it; the template keeps a copy
-    that a test holds equal to this). The app reads it and retypes no
-    number or word. A number another box owns is added in _other_numbers."""
+    that a test holds equal to this with no set). The app reads it and
+    retypes no number or word. A number another box owns is added in
+    _other_numbers. `cfg` is the set's config (config.load): a number a set
+    may change (the band, the floor, the timed repeats) is written as that
+    set uses it, else the built-in."""
     return {
         "outcomes": {k: OUTCOME_WORDS[k] for k in OUTCOMES},
         "reasons": {k: {"result": r, "words": w} for k, (r, w) in REASONS.items()},
@@ -325,18 +341,18 @@ def app_rules() -> dict[str, Any]:
         "owners": _owner_words(),
         "gates": _gate_words(),
         "score_line": _score_line(),
-        "numbers": {"latency_band": LATENCY_BAND, "min_delta_ms": MIN_DELTA_MS,
+        "numbers": {"latency_band": band_of(cfg), "min_delta_ms": min_delta_of(cfg),
                     "min_tries": MIN_TRIES, "min_tries_one_target": MIN_TRIES_ONE_TARGET,
                     "stable_base_tries": compare_rules.STABLE_BASE_TRIES,
                     "regression_fails": compare_rules.REGRESSION_FAILS,
                     "regression_tries": compare_rules.REGRESSION_TRIES,
                     "churn_lost_per_net": CHURN_LOST_PER_NET, "reruns": RERUNS,
                     "max_rerun_rounds": MAX_RERUN_ROUNDS,
-                    "explanation_min_chars": EXPLANATION_MIN_CHARS, **_other_numbers(),
+                    "explanation_min_chars": EXPLANATION_MIN_CHARS, **_other_numbers(cfg),
                     **_loop_numbers()},
     }
 
 
-def app_rules_text() -> str:
+def app_rules_text(cfg: Any = None) -> str:
     import json
-    return json.dumps(app_rules(), indent=1, sort_keys=True) + "\n"
+    return json.dumps(app_rules(cfg), indent=1, sort_keys=True) + "\n"

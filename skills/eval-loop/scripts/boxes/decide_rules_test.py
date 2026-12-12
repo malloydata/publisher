@@ -108,7 +108,7 @@ class LoopRules(unittest.TestCase):
 class OneHome(unittest.TestCase):
     def test_no_second_copy_of_a_rule_or_its_numbers(self):
         # Each pattern was a copy that now lives in the home: it must not come back.
-        gone = {"query_replay.py": [r"DEFAULT_MIN_DELTA_MS"],
+        gone = {"query_replay.py": [r"DEFAULT_MIN_DELTA_MS", r"--repeats 5", r"repeats, 5"],
                 "improve_mode.py": [r"RERUN_TRIES_MAX", r"total_ratio.*band", r"or 0\.2"],
                 "flip_table.py": [r"or 0\.2\b"],
                 "record.py": [r"^MAX_TRIES = ", r"^RERUNS = ", r"^MAX_RERUN_ROUNDS = ", r"^EXPLAIN_WORDS",
@@ -122,6 +122,31 @@ class OneHome(unittest.TestCase):
             text = src(f)
             for pat in patterns:
                 self.assertIsNone(re.search(pat, text, re.M), f"{f} holds a second copy: {pat}")
+
+    def test_no_band_floor_or_tries_typed_outside_their_home(self):
+        # Any script that mentions the band or the floor next to the built-in
+        # 0.2 or 10 retyped it (box.py, build_speed_package.py and run_index.py
+        # once did); and the app says the keep rule's tries from rules.json.
+        literal = re.compile(r"(?<![\w.])(0\.2|10(\.0)?)(?![\w.])")
+        files = [f for f in [*SCRIPTS.glob("*.py"), *SCRIPTS.glob("boxes/*.py")]
+                 if not f.name.endswith("_test.py") and f.name not in ("decide_rules.py", "set_audit.py")]
+        found = [f"{f.name}:{i}" for f in files for i, line in enumerate(f.read_text().splitlines(), 1)
+                 if re.search(r"(?i)latency_?band|min_?delta", line) and literal.search(line)]
+        self.assertEqual(found, [], "the band or the floor is typed outside boxes/decide_rules.py")
+        public = SCRIPTS.parent / "templates" / "history-package" / "public"
+        for name in ("app.js", "words.js", "guide.js"):
+            text = (public / name).read_text()
+            self.assertIsNone(re.search(r"\d+ tries a side|\(\d+ for a single target\)|\d+ tries here", text),
+                              f"{name} types the keep rule's tries: read rule('min_tries')")
+
+    def test_the_app_shows_the_numbers_the_set_uses(self):
+        class Cfg:
+            def get(self, section, key):
+                return {"repeats": 5, "latency_band": 0.3, "min_delta_ms": 25}.get(key)
+        got = dr.app_rules(Cfg())["numbers"]
+        self.assertEqual((got["timed_repeats"], got["latency_band"], got["min_delta_ms"]), (5, 0.3, 25.0))
+        plain = dr.app_rules()["numbers"]
+        self.assertEqual((plain["latency_band"], plain["min_delta_ms"]), (dr.LATENCY_BAND, dr.MIN_DELTA_MS))
 
     def test_the_app_reads_the_rules_the_homes_write(self):
         committed = SCRIPTS.parent / "templates" / "history-package" / "public" / dr.APP_RULES_FILE

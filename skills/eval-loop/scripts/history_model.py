@@ -3717,7 +3717,8 @@ def place_files(copy: pathlib.Path, db: str) -> None:
         note.write_text(TRUTH_NOTE)
 
 
-def place_app(copy: pathlib.Path, run: str | None, target: str | None = None, recording: bool = False) -> str:
+def place_app(copy: pathlib.Path, run: str | None, target: str | None = None, recording: bool = False,
+              cfg: object = None) -> str:
     """The app into <copy>/public: the template's own files and the data app
     kit it is built on (copied whole from the malloy-html-data-apps skill,
     never edited). One page, index.html: a console lists every .html file
@@ -3728,7 +3729,8 @@ def place_app(copy: pathlib.Path, run: str | None, target: str | None = None, re
     the target too, so the app shows whose history it is before it has asked
     the model for anything. With `recording`, it marks the app as a recording:
     every page then says so in a banner, dated from the runs' own rows. A
-    live install is never marked."""
+    live install is never marked. `cfg` is the set's config: the rule
+    numbers a set may change are written as it uses them."""
     public = copy / "public"
     public.mkdir(parents=True, exist_ok=True)
     if not (KIT / "kit.js").is_file():
@@ -3740,7 +3742,7 @@ def place_app(copy: pathlib.Path, run: str | None, target: str | None = None, re
     # The rule numbers and outcome words the app shows, as the rules' homes
     # say them now (boxes/decide_rules.py app_rules): the app retypes none.
     from boxes import decide_rules
-    (public / decide_rules.APP_RULES_FILE).write_text(decide_rules.app_rules_text())
+    (public / decide_rules.APP_RULES_FILE).write_text(decide_rules.app_rules_text(cfg))
     shutil.rmtree(public / "kit", ignore_errors=True)  # a file an older kit had and this one lacks goes
     shutil.copytree(KIT, public / "kit")
     (public / "run.html").unlink(missing_ok=True)  # what an older version of this script wrote
@@ -3909,7 +3911,11 @@ def main(argv: list[str]) -> int:
     print(f"{a.out}: " + ", ".join(f"{t} {len(v)}" for t, v in batches.items()))
     print("static " + ("yes" if is_static(batches, a.schema) else "no"))
     if a.package:
-        page = place_app(a.package, a.run, a.target, a.recording)
+        cfg = None
+        if a.set_dir:
+            import config
+            cfg = config.load(a.set_dir)
+        page = place_app(a.package, a.run, a.target, a.recording, cfg)
         place_files(a.package, db)
         version = next_version(a.package / "publisher.json", published,
                                new=a.new_package or bool(a.publisher and not published))

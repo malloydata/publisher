@@ -32,7 +32,7 @@ The latency instruments (reference/boxes.md, "The replay and the simulation"):
   python3 box.py score     --instrument simulation --record <dir> --measurement <base measurement id>
                            [--candidate <candidate-id>] [--set <set>]
   python3 box.py decide    --record <dir> --comparison <id> --candidate <id>
-                           [--latency-band 0.2] [--min-delta-ms 10]
+                           [--latency-band <fraction>] [--min-delta-ms <ms>]
 
 The answer run (instrument `answer`) reads a run run_baseline.py finished,
 and is tried several times a side, so its scorecards are pooled:
@@ -68,7 +68,7 @@ from boxes import compare as compare_box  # noqa: E402
 from boxes import finish as finish_box  # noqa: E402
 from boxes import redo as redo_box  # noqa: E402
 from boxes import decide as decide_box  # noqa: E402
-from boxes import instruments, pin, values  # noqa: E402
+from boxes import decide_rules, instruments, pin, values  # noqa: E402
 from boxes import pin_replay, score_answer, score_search, score_simulation  # noqa: E402
 from boxes import search_loop  # noqa: E402
 from boxes.store import Store  # noqa: E402
@@ -370,8 +370,8 @@ def cmd_redo(a: argparse.Namespace) -> int:
     changed_rule = a.final or a.explanation is not None or a.latency_band is not None or a.min_delta_ms is not None
     rule = None
     if changed_rule:
-        a.latency_band = 0.2 if a.latency_band is None else a.latency_band
-        a.min_delta_ms = 10.0 if a.min_delta_ms is None else a.min_delta_ms
+        a.latency_band = decide_rules.LATENCY_BAND if a.latency_band is None else a.latency_band
+        a.min_delta_ms = decide_rules.MIN_DELTA_MS if a.min_delta_ms is None else a.min_delta_ms
         rule = instruments.get(old.instrument).keep_rule(a)
     steps = redo_box.redo(st, old.id, scorer_for, rule, at=ledger.now())
     for s in steps:
@@ -481,8 +481,10 @@ def main(argv: list[str] | None = None) -> int:
     x = p("decide")
     x.add_argument("--comparison", required=True)
     x.add_argument("--candidate", required=True)
-    x.add_argument("--latency-band", type=float, default=0.2, help="replay and simulation: [performance] latency_band")
-    x.add_argument("--min-delta-ms", type=float, default=10.0, help="replay and simulation: a change under this is noise")
+    x.add_argument("--latency-band", type=float, default=decide_rules.LATENCY_BAND,
+                   help="replay and simulation: [performance] latency_band (default: boxes/decide_rules.py)")
+    x.add_argument("--min-delta-ms", type=float, default=decide_rules.MIN_DELTA_MS,
+                   help="replay and simulation: a change under this is noise (default: boxes/decide_rules.py)")
     x.add_argument("--final", action="store_true",
                    help="answer instrument: no more reruns; what is short of tries stays undecided")
     x.add_argument("--explanation", default=None,

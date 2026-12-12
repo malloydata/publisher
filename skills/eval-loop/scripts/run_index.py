@@ -51,6 +51,7 @@ import config  # noqa: E402
 from flip_table import incomparable, verdicts  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 from publisher_rest import package_versions  # noqa: E402
+from boxes.decide_rules import LATENCY_BAND  # noqa: E402
 
 WORKING_COPY = "working copy"
 PERF_PHASE = "query-replay"
@@ -306,7 +307,7 @@ def versions(rows: list[dict[str, Any]],
 def speed(a: pathlib.Path, b: pathlib.Path) -> dict[str, Any]:
     """Query-by-query comparison of two query replays, as `query_replay.compare` makes it."""
     from query_replay import compare, load_rows
-    band = json.loads((b / "run.json").read_text()).get("latencyBand") or 0.2
+    band = json.loads((b / "run.json").read_text()).get("latencyBand") or LATENCY_BAND
     c = compare(load_rows(a, read_jsonl(a / "results.jsonl")),
                 load_rows(b, read_jsonl(b / "results.jsonl")), band)
     return {"faster": len(c["faster"]), "slower": len(c["slower"]),

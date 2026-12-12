@@ -3,7 +3,7 @@
 
   python3 query_replay.py --set <set-dir> --from <run> [--label <name>]
                           [--baseline <replay>] [--target-version 1.2.0]
-                          [--repeats 5] [--slice <name> | --tag <t> | --only <qid>]
+                          [--repeats <n>] [--slice <name> | --tag <t> | --only <qid>]
   # or: python3 eval.py query-replay --set <set-dir> --from baseline-01 --label perf-01
 
 No answering agent and no judge run. The queries come from `--from`:
@@ -1230,7 +1230,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--target-version", default=None,
                     help="a published version to pin on every request; default: latest")
     ap.add_argument("--repeats", type=int, default=None,
-                    help="timed calls per query after one warm-up; default [performance] repeats, 5")
+                    help="timed calls per query after one warm-up; default [performance] repeats in eval.toml "
+                         "(boxes/measure_rules.py repeats)")
     ap.add_argument("--budget-ms", type=int, default=None,
                     help="mark a query slower than this; default [performance] budget_ms")
     ap.add_argument("--latency-band", type=float, default=None,
@@ -1256,7 +1257,8 @@ def main(argv: list[str] | None = None) -> int:
                          "so the warehouse's result cache answers none of them")
     a = ap.parse_args(argv)
     if a.repeats is not None and a.repeats < 1:
-        raise SystemExit("Invalid --repeats: expected 1 or more. Fix: --repeats 5")
+        raise SystemExit(f"Invalid --repeats {a.repeats}: expected 1 or more. "
+                         f"Fix: leave it out to use the set's [performance] repeats, or --repeats {measure_rules.repeats()}")
     try:
         cfg = resolve(a)
     except config.ConfigError as e:
