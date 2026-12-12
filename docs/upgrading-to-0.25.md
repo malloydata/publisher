@@ -127,8 +127,16 @@ has the detail.
 - **Storage.** Migration `0022_version_contracts` adds the `version_contracts` table to
   `publisher.db`; a standalone server keeps each published version's captured contract there. The
   migration is compatible with 0.24.x, which ignores the table.
-- **One more catalog read per load.** A version's first load reads each table's native types from
-  its catalog to capture its contract; later loads read them for the binding check.
+- **More catalog reads per load.** A version's first load reads each table's native types from
+  its catalog to capture its contract; each later load reads its inputs again, fresh, for the
+  binding check. Those reads are the check's own: they never change what a load compiles or plans.
+- **A package over 5000 columns warns.** A version whose inferred contract holds more columns than
+  `contractLargeColumns` (5000 by default) now carries the `load-contract-large` warning, which
+  fails `check` under `--check-fail-on-warnings`. Raise the setting, or narrow what the package
+  reads.
+- **A host-owned version with no contract compiles live** and is not checked until the host runs
+  its one-time capture load (`GET …/packages/{pkg}?reload=true&strict=true`) and names the
+  contract it returns as `contractLocation`.
 - **New settings.** `contractLargeColumns` (`PUBLISHER_CONTRACT_LARGE_COLUMNS`,
   `--contract-large-columns`, default 5000): the column count above which a contract warns
   `load-contract-large`. `contractLocationRoots` (`PUBLISHER_CONTRACT_LOCATION_ROOTS`,
