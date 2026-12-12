@@ -566,7 +566,9 @@ describe("a package's inventory walk", () => {
          }
          const treeInventory = (
             Package as unknown as {
-               treeInventory(packagePath: string): Promise<string | undefined>;
+               treeInventory(
+                  packagePath: string,
+               ): Promise<Map<string, string> | undefined>;
             }
          ).treeInventory.bind(Package);
          const disconnect = new AbortController();
@@ -586,7 +588,7 @@ describe("a package's inventory walk", () => {
          ).catch(() => undefined);
          expect(walk).toBe("stopped");
          // Outside a load it is read whole.
-         expect(typeof (await treeInventory(dir))).toBe("string");
+         expect(await treeInventory(dir)).toBeInstanceOf(Map);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }

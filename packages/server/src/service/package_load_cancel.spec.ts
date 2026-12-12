@@ -251,6 +251,15 @@ describe("a package load past its deadline", () => {
       expect(env.getRefusedReloads().has("pkg")).toBe(false);
       expect(packageLoadProblems("testEnv", env)).toEqual([]);
 
+      // A description PATCH rewrote publisher.json for the copy that
+      // serves: not an edit the cancelled reload left unserved.
+      await env.updatePackage("pkg", {
+         name: "pkg",
+         description: "patched",
+      } as Parameters<Environment["updatePackage"]>[1]);
+      await reloadLeft();
+      expect(env.getRefusedReloads().has("pkg")).toBe(false);
+
       // A file the served copy never had, every served model unchanged:
       // still reported stale.
       await fs.writeFile(path.join(pkgDir, "added.malloy"), NEW_MODEL);

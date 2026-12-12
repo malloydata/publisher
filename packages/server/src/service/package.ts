@@ -670,6 +670,18 @@ function boundedWait<T>(
    ]).finally(() => clearTimeout(timer));
 }
 
+/** Whether two package-tree inventories list the same files, unchanged. */
+function sameInventory(
+   a: ReadonlyMap<string, string>,
+   b: ReadonlyMap<string, string>,
+): boolean {
+   if (a.size !== b.size) return false;
+   for (const [file, stamp] of a) {
+      if (b.get(file) !== stamp) return false;
+   }
+   return true;
+}
+
 /** See {@link Package.reloadAllModels}. */
 interface ReloadAllModelsOptions {
    ifChanged?: boolean;
@@ -5132,10 +5144,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async servedFilesUnchanged(): Promise<boolean> {
       // The whole tree first: a file added, removed or edited anywhere
       // (a new model, publisher.json, a skill) since this copy loaded.
+      const now = await Package.treeInventory(this.packagePath);
       if (
          this.treeInventoryAtLoad === undefined ||
-         (await Package.treeInventory(this.packagePath)) !==
-            this.treeInventoryAtLoad
+         now === undefined ||
+         !sameInventory(now, this.treeInventoryAtLoad)
       ) {
          return false;
       }
@@ -5164,18 +5177,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    private static async treeInventory(
       packagePath: string,
-   ): Promise<string | undefined> {
+   ): Promise<Map<string, string> | undefined> {
       try {
-         const files = (await listPackageTree(packagePath)).sort();
-         const hash = createHash("sha256");
+         const files = await listPackageTree(packagePath);
+         const inventory = new Map<string, string>();
          for (const file of files) {
             // A load cancelled mid-walk stops here, not after the last stat.
             throwIfLoadAborted();
-            const stat = await fs.stat(file);
-            hash.update(`${file}\t${stat.size}\t${stat.mtimeMs}\n`);
+            inventory.set(file, await Package.fileStamp(file));
          }
          throwIfLoadAborted();
-         return hash.digest("hex");
+         return inventory;
       } catch (error) {
          // The cancel, not an unreadable tree.
          if (packageLoadSignal()?.aborted) throw error;
@@ -5183,8 +5195,33 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
    }
 
-   /** {@link treeInventory} as this copy was loaded from, for {@link servedFilesUnchanged}. */
-   private treeInventoryAtLoad: string | undefined;
+   /** A file's size and modification time, as {@link treeInventory} records them. */
+   private static async fileStamp(file: string): Promise<string> {
+      const stat = await fs.stat(file);
+      return `${stat.size}\t${stat.mtimeMs}`;
+   }
+
+   /**
+    * {@link treeInventory} as this copy was loaded from, for
+    * {@link servedFilesUnchanged}, moved on for a file this server wrote
+    * itself and applied to this copy ({@link noteServedFileWritten}).
+    */
+   private treeInventoryAtLoad: Map<string, string> | undefined;
+
+   /**
+    * This server wrote `relativePath` (publisher.json, by a metadata PATCH)
+    * and this copy serves what it wrote: the baseline moves for that file
+    * alone, so an edit no load has served anywhere else still reads as one.
+    */
+   public async noteServedFileWritten(relativePath: string): Promise<void> {
+      if (this.treeInventoryAtLoad === undefined) return;
+      const file = path.join(this.packagePath, relativePath);
+      try {
+         this.treeInventoryAtLoad.set(file, await Package.fileStamp(file));
+      } catch {
+         this.treeInventoryAtLoad.delete(file);
+      }
+   }
 
    /**
     * A reload that withdrew changed upstreams and then stopped before it

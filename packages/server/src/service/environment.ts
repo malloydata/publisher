@@ -6524,6 +6524,8 @@ export class Environment {
             ? body.materialization
             : undefined,
       });
+      // The copy serving now is the one this write describes.
+      await _package.noteServedFileWritten("publisher.json");
 
       // Apply a manifestLocation change now: a URI rebinds, null/empty binds
       // what this server's own store holds, else reverts to live.
@@ -6552,6 +6554,7 @@ export class Environment {
                   packageName,
                   manifestFileBefore ?? null,
                );
+               await _package.noteServedFileWritten("publisher.json");
                if (error.applied) {
                   await this.restoreBinding(_package, bindingBefore);
                }
