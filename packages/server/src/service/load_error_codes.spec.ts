@@ -103,6 +103,11 @@ describe("a load failure's code", () => {
       const [entry] = packageLoadProblems("env", env);
       expect(entry.codes).toEqual(["package-load-timeout"]);
       expect(entry.message).toContain("ran out of time");
+      // Only the last failure is known: earlier attempts may have failed
+      // another way, so the message claims nothing about them.
+      expect(entry.message).toContain("the retry window expired");
+      expect(entry.message).toContain("its last attempt's recompile");
+      expect(entry.message).not.toContain("every attempt");
       expect(entry.message).not.toContain("transient database error");
    });
 });

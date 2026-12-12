@@ -319,16 +319,18 @@ export function packageLoadProblems(
    for (const t of transient) {
       if (!t.serving) continue;
       const tried = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
-      // A recompile that ran out of time is said as such, not as a
-      // database's error.
-      const cause =
+      // Only the last failure is kept, so only it is described: the attempts
+      // before it may have failed another way. A recompile that ran out of
+      // time is said as such, not as a database's error.
+      const last =
          t.failure.lastErrorObject instanceof PackageLoadTimeoutError
-            ? "its recompile ran out of time on every attempt"
-            : "a transient database error stopped every attempt";
+            ? "its last attempt's recompile ran out of time"
+            : "its last attempt failed on a transient database error";
+      const expired = `the retry window expired (${tried}) and ${last}`;
       const message =
          t.work === "rebind"
-            ? `Version ${t.versionId} could not be rebound from the store: ${cause} for the whole retry window (${tried}), so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
-            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: ${cause} for the whole retry window (${tried}), so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
+            ? `Version ${t.versionId} could not be rebound from the store: ${expired}, so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
+            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: ${expired}, so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
       add(t.packageName, {
          message,
          failedAt: t.failure.failedAt,
