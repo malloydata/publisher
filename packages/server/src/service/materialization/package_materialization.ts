@@ -1105,6 +1105,10 @@ export class PackageMaterialization {
          ...this.gateJoinFreshnessWarnings(),
          ...this.repeatedJoinOneKeyWarnings(),
          ...this.lateRowWarnings(),
+         ...warnings.testGateSkippedWarnings(
+            this.plan.buildPlan,
+            this.binding.boundTestGateSkipped(),
+         ),
          ...this.simulationManifestWarnings(),
          ...this.incrementalCheckWarnings(),
          ...this.unprovenGenerationWarnings(),

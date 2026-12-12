@@ -2030,6 +2030,19 @@ export class BindingLifecycle implements BoundTables {
       return bound;
    }
 
+   /**
+    * The bound database entries a run built past the build gate
+    * (`testGateSkipped`), by content address: what the warning names. An
+    * extract's entry carries the flag too, and is not warned about yet.
+    */
+   boundTestGateSkipped(): ReadonlySet<string> {
+      const bound = new Set<string>();
+      for (const [id, entry] of Object.entries(this.databaseEntries ?? {})) {
+         if (entry.testGateSkipped) bound.add(id);
+      }
+      return bound;
+   }
+
    /** See incremental_upstream.ts, `boundParentReads`. */
    boundParentReads(): ReadonlyMap<string, readonly LedgerParent[]> {
       return boundParentReads([

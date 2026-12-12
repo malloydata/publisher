@@ -67,6 +67,30 @@ describe("the build gate on an incremental #(materialize) source (component)", (
       return (await connection.runSQL(text)).rows as Row[];
    }
 
+   /** Wait for a run to settle, whatever its outcome. */
+   async function settled(id: string): Promise<Materialization> {
+      const deadline = Date.now() + 60_000;
+      for (;;) {
+         const m = await repo.getMaterializationById(id);
+         if (
+            m &&
+            ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(m.status)
+         ) {
+            const running = (
+               service as unknown as {
+                  runningAbortControllers: Map<string, unknown>;
+               }
+            ).runningAbortControllers;
+            while (running.has(id)) {
+               await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            return (await repo.getMaterializationById(id))!;
+         }
+         if (Date.now() > deadline) throw new Error("run never settled");
+         await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+   }
+
    /** Start a run and wait for it to settle, whatever its outcome. */
    async function build(
       options: {
@@ -292,5 +316,103 @@ describe("the build gate on an incremental #(materialize) source (component)", (
       ).toBe(true);
       // The repeated id the gate would have refused now serves.
       expect(await served()).toEqual({ n: 3, servedFrom: "database" });
+      // The entry says it was built past the gate, and so does the package
+      // while it is bound; the source with no gated tests is not marked.
+      const entries = Object.values(
+         (
+            skipped.manifest as {
+               entries?: Record<
+                  string,
+                  { sourceName?: string; testGateSkipped?: boolean }
+               >;
+            }
+         ).entries ?? {},
+      );
+      expect(
+         entries.find((e) => e.sourceName === "events")?.testGateSkipped,
+      ).toBe(true);
+      expect(
+         entries.find((e) => e.sourceName === "ev_count")?.testGateSkipped,
+      ).toBeUndefined();
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const warnings = pkg.getPackageMetadata().warnings ?? [];
+      expect(
+         (warnings as { code?: string; subject?: string }[]).filter(
+            (w) => w.code === "test-gate-skipped",
+         ),
+      ).toEqual([
+         expect.objectContaining({
+            code: "test-gate-skipped",
+            subject: "events",
+         }),
+      ]);
+   }, 120_000);
+
+   it("carries the previous entry into a host's run the gate refuses", async () => {
+      // A full source with a table check, built by a host's instructions.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "m.malloy"),
+         `##! experimental.persistence
+source: ev is duckdb.table('ev')
+
+#(test) unique=["id"]
+#(materialize) name="uev"
+source: uev is ev -> { select: id, amt }
+
+#(materialize) name="uev_n"
+source: uev_n is ev -> { aggregate: n is count() }
+`,
+      );
+      const pkg = await env.getPackage(parsePackageName(PKG), true);
+      const plan = Object.entries(pkg.getBuildPlan()!.sources);
+      const [sourceID, planned] = plan.find(([, s]) => s.name === "uev")!;
+      const [countID, counted] = plan.find(([, s]) => s.name === "uev_n")!;
+      // Both sources, so the run builds one while the gate refuses the
+      // other: a run that builds nothing fails whole, and its host keeps
+      // the manifest it bound before.
+      const instruct = (table: string) =>
+         service
+            .createMaterialization(ENV, PKG, {
+               buildInstructions: [
+                  {
+                     sourceEntityId: planned.sourceEntityId,
+                     sourceID,
+                     materializedTableId: `mt-${table}`,
+                     physicalTableName: table,
+                     realization: "COPY",
+                  },
+                  {
+                     sourceEntityId: counted.sourceEntityId,
+                     sourceID: countID,
+                     materializedTableId: `mt-n-${table}`,
+                     physicalTableName: `${table}_n`,
+                     realization: "COPY",
+                  },
+               ],
+            } as never)
+            .then((created) => settled(created.id));
+      const first = await instruct("uev_t1");
+      expect(first.status).toBe("MANIFEST_FILE_READY");
+      await sql(
+         `INSERT INTO ev VALUES (2, date_trunc('second', LOCALTIMESTAMP - INTERVAL 1 HOUR)::TIMESTAMP, 5.0)`,
+      );
+      const refused = await instruct("uev_t2");
+      expect(failuresOf(refused)).toEqual([
+         expect.objectContaining({ code: "tests_failed" }),
+      ]);
+      // The manifest the host binds names the table built before, so the
+      // source keeps serving it, never live.
+      const entries = (
+         refused.manifest as {
+            entries?: Record<
+               string,
+               { physicalTableName?: string; error?: string }
+            >;
+         }
+      ).entries!;
+      expect(entries[planned.sourceEntityId]).toMatchObject({
+         physicalTableName: "uev_t1",
+      });
+      expect(entries[planned.sourceEntityId].error).toBeUndefined();
    }, 120_000);
 });

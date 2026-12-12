@@ -8003,8 +8003,12 @@ components:
             no count of a source gated by `#(authorize)` or
             `#(access_filter)`, which a warning would show every reader. A
             test written wrong fails the load instead (`test-invalid`,
-            `test-unknown-key`, `test-unparseable`). The message wording
-            may change; the code does not.
+            `test-unknown-key`, `test-unparseable`).
+            `test-gate-skipped`: a source served from a table a run built with
+            `skipTestGate` (`ManifestEntry.testGateSkipped`), so its
+            `error`-severity data tests have not passed on it; one per source
+            while the entry is bound, `model` its file, `subject` the source
+            (`warn`). The message wording may change; the code does not.
         reason:
           type: string
           description: >-
@@ -15914,6 +15918,15 @@ components:
             `refresh="full"`, or one whose declaration the delta path cannot act
             on at all (an unsupported source dialect), which the publish
             gate rejects anyway.
+        testGateSkipped:
+          type: boolean
+          description: >-
+            True on an entry whose table a run built with `skipTestGate`, for a
+            source with `error`-severity data tests the build gate would have
+            run: the table serves without its tests having passed on it. The
+            package warns `test-gate-skipped` while the entry is bound, and the
+            flag rides an unchanged entry a later run carries, until a build
+            with the gate replaces the table. Absent otherwise.
         lateRows:
           type: object
           required: [count, from, to]

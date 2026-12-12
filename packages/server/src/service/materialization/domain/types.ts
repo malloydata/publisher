@@ -215,6 +215,11 @@ export interface FreshnessAwareManifestEntry {
     */
    lateRows?: LateRows;
    /**
+    * The wire entry's `testGateSkipped`: built past the build gate, raised as
+    * a package warning while it is bound.
+    */
+   testGateSkipped?: boolean;
+   /**
     * The wire entry's `ledger` and `builtFrom`, as an incremental extension's
     * standalone refresh reads them: which build of its parent's table it last
     * read (run/incremental_upstream.ts, `boundParentReads`).

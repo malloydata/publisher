@@ -321,6 +321,8 @@ export class ManifestCommitter {
                // An incremental delta's late-row check, which the package
                // warning names (`incremental-late-rows`).
                ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
+               // Built past the build gate (`skipTestGate`): warned while bound.
+               ...(entry.testGateSkipped ? { testGateSkipped: true } : {}),
                ...(entry.contract !== undefined
                   ? { contract: entry.contract }
                   : {}),

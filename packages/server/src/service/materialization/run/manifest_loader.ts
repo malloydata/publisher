@@ -347,6 +347,7 @@ export function splitManifestEntries(
          ...boundSchemaOf(entry.schema),
          ...boundNativeSchemaOf(entry.nativeSchema),
          ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
+         ...(entry.testGateSkipped ? { testGateSkipped: true } : {}),
          // Every incremental entry's: which build of its table it describes
          // (`advancedBy`, `seededBy`, `advances`), what an extension over it
          // compares with the build it last read (incremental_upstream.ts).

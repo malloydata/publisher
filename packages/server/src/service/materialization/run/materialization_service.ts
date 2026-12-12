@@ -2134,7 +2134,12 @@ export class MaterializationService {
             entries: { ...derived.untouched, ...built.entries },
          };
       }
-      if (derived.extracts.length === 0) return built;
+      if (derived.extracts.length === 0) {
+         return {
+            ...built,
+            entries: this.markGateSkipped(run, target, derived, built.entries),
+         };
+      }
       const { environment } = target;
       const gates = run.opts.skipTestGate
          ? undefined
@@ -2195,7 +2200,49 @@ export class MaterializationService {
             { failures },
          );
       }
-      return { ...built, entries, failures };
+      return {
+         ...built,
+         entries: this.markGateSkipped(run, target, derived, entries),
+         failures,
+      };
+   }
+
+   /**
+    * `entries` with each table this run built past the build gate
+    * (`skipTestGate`) marked `testGateSkipped`, where its source has gated
+    * tests the gate would have run: the package warns while it is bound,
+    * and an unchanged entry a later run carries keeps the mark.
+    */
+   private markGateSkipped(
+      run: RunScope,
+      target: RunTarget,
+      derived: RunInstructions,
+      entries: Record<string, ManifestEntry>,
+   ): Record<string, ManifestEntry> {
+      if (!run.opts.skipTestGate) return entries;
+      const gates = target.pkg.buildTestGates?.();
+      if (!gates || gates.size === 0) return entries;
+      // What this run wrote: every entry it neither carried nor left
+      // untouched, each by its source in the package's plans.
+      const sourceIDOf = new Map<string, string>([
+         ...Object.entries(target.pkg.getBuildPlan()?.sources ?? {}).map(
+            ([sourceID, s]): [string, string] => [s.sourceEntityId, sourceID],
+         ),
+         ...derived.extracts.map((e): [string, string] => [
+            e.planned.sourceEntityId,
+            e.planned.sourceID,
+         ]),
+      ]);
+      const marked = { ...entries };
+      for (const [address, entry] of Object.entries(entries)) {
+         if (address in derived.carried || address in (derived.untouched ?? {}))
+            continue;
+         if (isLegacyFailedEntry(entry)) continue;
+         const sourceID = sourceIDOf.get(address);
+         if (!sourceID || !gateTestsFor(gates, sourceID)?.length) continue;
+         marked[address] = { ...entry, testGateSkipped: true };
+      }
+      return marked;
    }
 
    /**
@@ -2206,15 +2253,18 @@ export class MaterializationService {
     * runs that rebuild one anyway (`forceRefresh`, a table stored as of its
     * build), so the gate is never a new route to a live answer (D8: a test
     * never takes a serving table away). The gate runs before the swap or
-    * the commit, so that table is still there. A host's run is its own: it
-    * keeps its manifest.
+    * the commit, so that table is still there. A host's (orchestrated) run
+    * carries it too, into the manifest it hands the host, from the package's
+    * most recent run at that address, so binding the run never drops the
+    * source to live. A source with no entry at that address (its first
+    * build, or a definition that changed its address) has nothing to carry:
+    * it is refused, and answers by its tier's rule for an unbuilt table.
     */
    private async withGateRefusalsCarried(
       run: RunScope,
       target: RunTarget,
       built: InstructedBuildResult,
    ): Promise<InstructedBuildResult> {
-      if (run.orchestrated) return built;
       const refused = Object.values(built.failures ?? {}).filter(
          (f) => f.code === "tests_failed",
       );
