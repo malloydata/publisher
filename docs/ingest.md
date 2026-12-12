@@ -181,7 +181,7 @@ serves alone ([inputs §4](inputs.md#4-the-binding-check), "A build checks its o
 | Run | build failures `ingest-*` under `extract_finding`, with `extract-merge-key-null` for a NULL key, `ingest-child-unavailable` and `ingest-child-lost` among them (Appendix F) |
 | Manifest | cursor and key in the snapshot's tag; `failureCode` on a prefix commit; `importedFrom` |
 | Merge key | compound keys; the staged copy keeps one row per key and drops rows older than the head's, then the extract's own apply commits it (Appendix C) |
-| Status | `kind: "ingest"`; a row without `kind` is an extract |
+| Status | `kind: "ingest"`, with `sourceVersion`, `sourceDigest` and `sourceAccount`; a row without `kind` is an extract |
 | Configuration | `syncs`; `sync.command` or `sync.socket`, and `sync.sourcesDir` (§8, Appendix F) |
 
 **One commit per entry per run.** On any stream failure, a type mismatch (`ingest-type-mismatch`) included,
@@ -211,8 +211,7 @@ sequenceDiagram
   H->>L: one commit of the checked prefix, under the head check, tagged with the new boundary
   H-->>H: manifest entry and an extracts row of kind ingest
 ```
-*Picture 2. Progress is written in the same commit as the rows, so it can't run ahead of the data; a crash or cancel
-before the commit changes nothing that serves.*
+*Picture 2. A crash or cancel before the commit changes nothing that serves.*
 
 ## 6. Progress within a chain
 
@@ -264,7 +263,8 @@ keeps serving.*
   `ingest-stream-too-large`, `ingest-row-drop-guard`, `ingest-source-account-changed`, `ingest-plan-invalid`, or `ingest-staging-full` when
   nothing committed (Appendix G). Parked is derived from the last build's failure code and holds while the sync's
   `definitionRevision` is unchanged since that build, so it survives a restart. A write that changes `source`, `settings` or
-  `secrets` bumps it and re-arms the ingest, a no-op write or push doesn't, and a manual run re-arms it too. This is an exception to the freshness draft's
+  `secrets` bumps it and re-arms the ingest; a no-op write or push doesn't. Only Publisher's scheduler skips a parked
+  ingest; a host parks one by not instructing it. This is an exception to the freshness draft's
   rule 4 ([freshness](freshness.md#rules-proposed)), which the maintainers ruled fits.
 
 ## 8. Execution and security
@@ -277,8 +277,9 @@ bind the manifest the host distributes ([build runner §1](build-runner.md#1-wha
 
 - **Whose code runs:** never a package's. A sync's `source` is `builtin:<name>`, inside the `-dlt` image variant
   (Python, `uv`, and the built-in sources `stripe`, `github` and `url`), or `<name>.py:<fn>` inside `sync.sourcesDir`, a launch setting (environment
-  variable or flag only): no path separators, realpath-checked. A path is refused when the sync is written; unset,
-  only `builtin:` runs. Each run copies the whole directory, 50 MiB at most. A sync, by REST or push, only names an
+  variable or flag only): no path separators, realpath-checked, and neither it nor a parent up to `/` modifiable by
+  Publisher's user (ssh's StrictModes); unset, or under a root Publisher, only `builtin:` runs. A path is refused
+  when the sync is written. Each run copies the whole directory, 50 MiB at most. A sync, by REST or push, only names an
   installed file; no `sync.*` setting is writable over either. A host may accept only built-in sources.
 - **Who starts a pull:** now, whoever runs the skill with the admin API's address; from M1, the publisher of a
   package with `#(ingest)` over a sync.
@@ -289,7 +290,7 @@ bind the manifest the host distributes ([build runner §1](build-runner.md#1-wha
 **Behind a host, the child's isolation is the build runner's.** A lake credential no wider than the tenant's
 storage, a network boundary for the child and an image with Python and `uv` are
 [build runner Decision 4](build-runner.md#9-open-decisions); a host runs
-no dlt child until it provides them. Appendix F lists what the child asks of whatever starts it.
+no dlt child until it provides them.
 
 ## 9. API and status
 
@@ -463,7 +464,7 @@ them, so a v0 client that rejects an unknown enum value meets one only from a pa
 
 **The manifest entry** is an extract's ([manifest entries](extracts.md#manifest-entries)), plus:
 - an imported generation 1 adds `importedFrom {address, snapshot}` (D16);
-- a prefix commit adds `failureCode`; `failures` names only sources that built nothing.
+- a prefix commit adds `failureCode` and `definitionRevision`; `failures` names only sources that built nothing.
 
 **The commit's snapshot tag** holds the address, the generation, the boundary (the end of the last range committed
 in order, §6), the stream's cursor, key and mode as the source code gave them, that code's identity (the sources
