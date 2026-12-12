@@ -115,6 +115,38 @@ describe("QuerySlots.middleware", () => {
       expect([slots.active, slots.running]).toEqual([0, 0]);
    });
 
+   it("releases the running count when a guarded handler settles without ending the response", async () => {
+      setCap("2");
+      const res = makeRes();
+      let handlerDone!: () => void;
+      const done = new Promise<void>((resolve) => (handlerDone = resolve));
+      const guarded = slots.guard(async () => {
+         await done;
+         // Returns without ending the response, as after a client went away.
+      });
+      callMiddleware(makeReq(), res);
+      res.fireClose();
+      const settled = guarded(makeReq(), res, () => undefined);
+      expect(slots.running).toBe(1);
+      handlerDone();
+      await settled;
+      expect(slots.running).toBe(0);
+   });
+
+   it("passes a guarded handler's failure to next, and still releases", async () => {
+      setCap("2");
+      const res = makeRes();
+      callMiddleware(makeReq(), res);
+      let passed: unknown;
+      await slots.guard(async () => {
+         throw new Error("boom");
+      })(makeReq(), res, (err?: unknown) => {
+         passed = err;
+      });
+      expect((passed as Error).message).toBe("boom");
+      expect(slots.running).toBe(0);
+   });
+
    it("counts running queries with the cap on and off, for the memory governor", () => {
       setCap("0");
       const uncapped = makeRes();

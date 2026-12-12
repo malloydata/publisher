@@ -103,8 +103,8 @@ The governor counts itself stuck when all of these hold for `memory.stuckReadine
 
 - back-pressure is active;
 - native memory (RSS less the heap in use, `publisher_memory_native_bytes`) outweighs the heap;
-- no work is in flight at any sample: a query, until its handler ends the response (even after its
-  client went away), a package load, dry run, build-plan
+- no work is in flight at any sample: a query, until its handler ends the response or settles (even
+  after its client went away), a package load, dry run, build-plan
   re-derivation, container check or manifest bind, an environment being added, an admin table load,
   a materialization run from its create until it settles, or a retrieval index build. A query that
   begins under back-pressure counts once it has run a second: admission refuses queries and loads

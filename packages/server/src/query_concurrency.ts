@@ -109,6 +109,9 @@ export interface QuerySlotHandle {
 /** Marks the middleware a QuerySlots hands out, so a route table can tell a gated route. */
 const QUERY_SLOT_MIDDLEWARE = Symbol("querySlotMiddleware");
 
+/** Marks a handler {@link QuerySlots.guard} wrapped. */
+const QUERY_SLOT_GUARD = Symbol("querySlotGuard");
+
 /**
  * In-flight query slots. The composition root builds one pool per process and
  * hands it to every gated REST route, the MCP tools that take a slot, the
@@ -134,6 +137,8 @@ const realClock: QuerySlotsClock = { now: () => performance.now() };
 export class QuerySlots {
    #active = 0;
    readonly #runs = new Set<{ startedAt: number; underPressure: boolean }>();
+   /** The running count each gated response holds, for {@link guard}. */
+   readonly #runOf = new WeakMap<Response, QuerySlotHandle>();
    #underPressure: () => boolean = () => false;
 
    constructor(private readonly clock: QuerySlotsClock = realClock) {}
@@ -300,9 +305,10 @@ export class QuerySlots {
          // the release is idempotent. A disconnect gives the slot back but not
          // the running count: a handler with no abort signal (compile,
          // sqlSource) is still working, and the memory governor must not read
-         // the process as idle until it ends the response. A handler that
-         // never ended one would hold the count up, which keeps the governor
-         // from acting rather than acting early.
+         // the process as idle until it ends the response or, through
+         // {@link guard}, settles: a handler that returns without ending a
+         // response its client abandoned is still released.
+         this.#runOf.set(res, run);
          res.on("finish", handle.release);
          res.on("finish", run.release);
          res.on("close", handle.release);
@@ -323,6 +329,31 @@ export class QuerySlots {
       },
       { [QUERY_SLOT_MIDDLEWARE]: true },
    );
+
+   /**
+    * The handler of a route behind {@link middleware}, wrapped so the
+    * query's running count is released once the handler settles, however it
+    * settles. A handler that returns without ending the response (a client
+    * gone, an early return) would otherwise hold the count up for good, and
+    * the memory governor would never act. Every gated route wraps its handler
+    * (a spec over the route table checks it).
+    */
+   guard(handler: RequestHandler): RequestHandler {
+      return Object.assign(
+         async (req: Request, res: Response, next: NextFunction) => {
+            try {
+               await handler(req, res, next);
+            } catch (error) {
+               // As Express does for a handler that throws, not an unhandled
+               // rejection.
+               next(error);
+            } finally {
+               this.#runOf.get(res)?.release();
+            }
+         },
+         { [QUERY_SLOT_GUARD]: true },
+      );
+   }
 }
 
 /** How long a heavy admin write waits for a slot before it is refused. */
@@ -377,5 +408,13 @@ export function isQuerySlotMiddleware(handle: unknown): boolean {
       typeof handle === "function" &&
       (handle as unknown as Record<symbol, unknown>)[QUERY_SLOT_MIDDLEWARE] ===
          true
+   );
+}
+
+/** Whether `handle` is a handler {@link QuerySlots.guard} wrapped. */
+export function isQuerySlotGuard(handle: unknown): boolean {
+   return (
+      typeof handle === "function" &&
+      (handle as unknown as Record<symbol, unknown>)[QUERY_SLOT_GUARD] === true
    );
 }
