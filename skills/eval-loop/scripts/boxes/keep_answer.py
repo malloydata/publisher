@@ -330,16 +330,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                 **{q: "doubted only with the edit" for q in doubted_with_edit}}
     # The result and its reason: the first rule that failed drops it; a
     # doubted golden it hinges on, or a rule short of tries, leaves it undecided.
-    failed = [k for k, r in rules.items() if r["ok"] is False]
-    unread = [k for k, r in rules.items() if r["ok"] is None]
-    if failed:
-        result, reason = "dropped", dr.rule_code(failed[0])
-    elif halted:
-        result, reason = "undecided", "doubted_golden"   # a person repairs the golden first
-    elif unread:
-        result, reason = "undecided", dr.rule_code(unread[0]) if final else "more_runs"
-    else:
-        result, reason = "kept", None
+    result, reason = result_of(rules, bool(halted), final)
 
     # Each question the rules read, with its role and its tallies on each
     # side: what record.py stores as decision_question, so the app shows the
@@ -404,6 +395,23 @@ def flips(earlier_gained: dict[str, str], earlier_lost: dict[str, str],
         elif qid in earlier_lost and ca >= dr.FLIP_FAILS and passes == ca:
             out[qid] = f"lost by the earlier kept {earlier_lost[qid]}, and passes every try with this one"
     return out
+
+
+def result_of(rules: dict[str, dict[str, Any]], halted: bool, final: bool) -> tuple[str, str | None]:
+    """The result and its reason code from the rules' outcomes, in order: the
+    first rule that failed drops it; a doubted golden it hinges on (`halted`)
+    leaves it undecided until a person repairs the golden; a rule short of
+    tries leaves it undecided (`more_runs`, or with `final` that rule's code);
+    else kept."""
+    failed = [k for k, r in rules.items() if r["ok"] is False]
+    unread = [k for k, r in rules.items() if r["ok"] is None]
+    if failed:
+        return "dropped", dr.rule_code(failed[0])
+    if halted:
+        return "undecided", "doubted_golden"
+    if unread:
+        return "undecided", dr.rule_code(unread[0]) if final else "more_runs"
+    return "kept", None
 
 
 # ------------------------------------------------------------ over a Comparison
@@ -475,6 +483,26 @@ def rerun_words(r: dict[str, Any]) -> str:
     tb, tc = r["rerunTries"]["baseline"], r["rerunTries"]["candidate"]
     parts = ([f"{times(tb)} on the base"] if tb else []) + ([f"{times(tc)} on the candidate"] if tc else [])
     return ("; rerun " + " and ".join(parts)) if parts else ""
+
+
+def reason_code(conditions: list[dict[str, Any]], final: bool) -> str | None:
+    """The reason code R decide records (decide_rules.REASONS) for a Decision
+    of the answer rule, read from its conditions: result_of over accept's
+    rules, then a trigger with no written reason (`needs_reason`, as
+    decide_rules.decide_quality says it). None when kept."""
+    held = {x["name"]: x["held"] for x in conditions}
+    rules = {rule: {"ok": held[name]} for name, rule in RULE_NAMES if name in held and rule not in ("doubt", "explain")}
+    result, reason = result_of(rules, held.get("doubt_does_not_decide") is None, final)
+    if result == "kept" and held.get("reason_written") is None:
+        return "needs_reason"
+    return reason
+
+
+def lost(c: Any, aims: list[str], params: dict[str, Any]) -> list[str]:
+    """The questions the answer rule counts as lost: working questions it
+    scores that passed a smaller share of their tries (keep's score), not
+    every item Compare saw move."""
+    return from_comparison(c, aims, final=bool(params.get("final")), numbers=params.get("numbers"))["score"]["lost"]
 
 
 def condition(cond: dict[str, Any], c: Any, aims: list[str]) -> tuple[bool | None, str]:

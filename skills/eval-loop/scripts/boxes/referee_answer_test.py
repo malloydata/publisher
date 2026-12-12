@@ -1,9 +1,10 @@
 """The answer run's referee, and the pooled Compare it needs. No model call.
 
 The referee runs one fixture through today's path (run_baseline.py --rebuild,
-then accept.check) and through the boxes (Measure, Score, compare.pool,
-Decide), and checks they decide alike, case by case. Where they differ, the
-test names the difference.
+then accept.check and decide_rules.decide_quality, as R decide records it) and
+through the boxes (Measure, Score, compare.pool, Decide), and checks, case by
+case, that they reach the same result, the same reason code and the same lost
+questions.
 """
 import contextlib
 import dataclasses
@@ -16,8 +17,8 @@ from unittest import mock
 
 import boxes  # noqa: F401
 from boxes import answer_fixtures as F
-from boxes import compare, decide, keep_answer, measure_answer, pin, score_answer, values
-from boxes.store import Store
+from boxes import compare, decide, decide_rules, keep_answer, measure_answer, pin, score_answer, values
+from boxes.store import Store, decision_reason
 
 import accept  # noqa: E402
 import box as box_cli  # noqa: E402
@@ -50,7 +51,7 @@ class Referee(unittest.TestCase):
         cls.set = F.write_set(cls.root)
         cls.cfg = config.load(cls.set)
         runs = cls.root / "w" / "runs"
-        patterns = {"b": cls.BASE, "kept": cls.ALL, "holdout": {**cls.ALL, "held": "no_match"},
+        cls.patterns = patterns = {"b": cls.BASE, "kept": cls.ALL, "holdout": {**cls.ALL, "held": "no_match"},
                     "reason": {**cls.ALL, "keep": "no_match"},
                     "doubt": {**cls.ALL, "fix2": "no_match", "keep": ("no_match", "suspect")}}
         cls.runs = {k: [F.finish(F.make_run(runs / f"{k}{i}", v), cls.set, "m-base" if k == "b" else "m-cand")
@@ -62,9 +63,14 @@ class Referee(unittest.TestCase):
         shutil.rmtree(cls.root, ignore_errors=True)
 
     def both(self, kind, n_base=5, n_cand=5, final=False, explanation=""):
+        """Both paths on one case, and the equalities every case holds: the
+        result and reason code R decide records, and the lost questions."""
         old = accept.check(self.cfg, self.runs["b"][:n_base], self.runs[kind][:n_cand], None, None, final=final)
         c = compare.pool(self.cards["b"][:n_base], self.cards[kind][:n_cand])
         d = decide.decide(c, decide.answer_rule(final=final, explanation=explanation), [], "cd-1")
+        r = decide_rules.decide_quality(old, explanation=explanation or None)
+        self.assertEqual((d.result, decision_reason(d) or None), (r["result"], r["reason"]))
+        self.assertEqual(d.lost, old["score"]["lost"])
         return old, c, d
 
     def same_reasons(self, old, d):
@@ -91,11 +97,15 @@ class Referee(unittest.TestCase):
         self.assertEqual([k for k, r in old["rules"].items() if r["ok"] is False], ["holdout held"])
         self.assertEqual([x["name"] for x in d.conditions if x["held"] is False], ["holdout_held"])
         self.assertIn("holdout regressed: held (5 of 5 candidate attempts failed)", d.reason)
+        self.assertEqual(decision_reason(d), "holdout_held")
         self.same_reasons(old, d)
-        # DIFFERENCE: accept's `lost` is over dev questions only; the
-        # Comparison, and so the Decision's `lost`, names every item that
-        # passed a smaller share of its tries, the held-out one included.
-        self.assertEqual((old["score"]["lost"], d.lost), ([], ["held"]))
+        # The held-out question is the holdout rule's regression, not a loss
+        # the score counts: lost is the working questions' (as accept's).
+        self.assertEqual((d.lost, [i["moved"] for i in c.items if i["qid"] == "held"]), ([], ["lost"]))
+
+    def test_dropped_with_one_candidate_run(self):
+        old, c, d = self.both("kept", n_cand=1)
+        self.assertEqual((d.result, decision_reason(d)), ("dropped", "twice"))
 
     def test_undecided_until_more_tries(self):
         old, c, d = self.both("kept", n_base=1, n_cand=2)
@@ -104,19 +114,19 @@ class Referee(unittest.TestCase):
         self.assertIn("rerun fix 2 more times, fix2 2 more times on the base and fix 1 more time, fix2 1 more "
                       "time on the candidate", d.reason)
         self.same_reasons(old, d)
-        # With no more reruns allowed, both say it cannot be decided.
+        self.assertEqual(decision_reason(d), "more_runs")
+        # With no more reruns allowed, both say it cannot be decided, and which rule is short.
         old, c, d = self.both("kept", n_base=1, n_cand=2, final=True)
-        self.assertEqual((old["result"], d.result), ("undecided", "undecided"))
+        self.assertEqual((d.result, decision_reason(d)), ("undecided", "targets_tried"))
 
     def test_a_trigger_needs_a_written_reason(self):
         old, c, d = self.both("reason")
         self.assertEqual(old["explain"], {"movement": ["keep"], "easy_lost": ["keep"]})
         self.assertEqual((self.moved(c, "gained"), self.moved(c, "lost")), (["fix", "fix2"], ["keep"]))
         self.same_reasons(old, d)
-        # DIFFERENCE: accept.check says `kept` and leaves the reason to R
-        # decide, which refuses to record it until one is written. Decide
-        # holds that rule itself: undecided until the reason is given.
-        self.assertEqual((old["result"], d.result), ("kept", "undecided"))
+        # accept.check alone says kept; R decide (decide_quality) and Decide
+        # both say undecided until the reason is written.
+        self.assertEqual((old["result"], d.result, decision_reason(d)), ("kept", "undecided", "needs_reason"))
         self.assertEqual(d.reason, "undecided: needs a written reason before it is kept "
                                    "(movement: keep; easy_lost: keep)")
         _, _, d = self.both("reason", explanation="keep's old reading was wrong")
@@ -131,11 +141,35 @@ class Referee(unittest.TestCase):
         self.assertEqual([x["name"] for x in d.conditions if x["held"] is None],
                          ["score_rises", "doubt_does_not_decide"])
         self.assertEqual([x["name"] for x in d.conditions if x["held"] is False], [])
+        self.assertEqual(decision_reason(d), "doubted_golden")
         self.same_reasons(old, d)
         # The doubted golden is flagged on each candidate verdict, and counted.
         self.assertTrue(all(v["doubted"] for s in self.cards["doubt"] for v in s.items if v["qid"] == "keep"))
         self.assertEqual(self.cards["doubt"][0].totals["working_tries"], 3)
 
+    def test_a_question_whose_golden_changed_is_set_aside_on_both_paths(self):
+        # The golden of `keep` changes between the base's runs and the
+        # candidate's. Each side is scored against the workload pinned when it
+        # was measured, so the box sees the change as accept.check does.
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        cases = [{**c, "goldenRevision": 1} for c in F.CASES]
+        s = F.write_set(root, cases)
+        b = [F.finish(F.make_run(root / "w" / "runs" / f"b{i}", self.BASE), s, "m-base") for i in range(5)]
+        base_cards = chain(s, b, "m-base")
+        F.write_set(root, [{**c, "goldenRevision": 2, "golden": {**c["golden"], "rubric": "another"}}
+                           if c["qid"] == "keep" else c for c in cases])
+        k = [F.finish(F.make_run(root / "w" / "runs" / f"k{i}", self.patterns["reason"]), s, "m-cand")
+             for i in range(5)]
+        old = accept.check(config.load(s), b, k, None, None)
+        c = compare.pool(base_cards, chain(s, k, "m-cand"))
+        d = decide.decide(c, decide.answer_rule(), [], "cd-1")
+        r = decide_rules.decide_quality(old)
+        self.assertEqual(old["setAside"], ["keep"])
+        self.assertEqual([i["qid"] for i in c.items if i["moved"] == "set_aside"], ["keep"])
+        # Without it, keep is no loss and fires no trigger: kept on both paths.
+        self.assertEqual((d.result, decision_reason(d) or None, d.lost), (r["result"], r["reason"], []))
+        self.assertEqual(d.result, "kept")
 
     def test_box_py_runs_the_chain_through_the_record(self):
         rec = self.root / "record"

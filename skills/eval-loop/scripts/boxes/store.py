@@ -20,7 +20,7 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import instruments, values
+from boxes import instruments, keep_answer, values
 from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
@@ -71,7 +71,12 @@ def typed(table: str, row: dict[str, str]) -> dict[str, Any]:
 
 
 def decision_reason(d: values.Decision) -> str:
-    """The first condition that failed (dropped) or could not be read (undecided); "" when kept."""
+    """The first condition that failed (dropped) or could not be read
+    (undecided); "" when kept. The answer rule's is the reason code R decide
+    records (keep_answer.reason_code)."""
+    if any(cond.get("check") == "answer_keep" for cond in d.rule.get("conditions") or []):
+        final = bool(((d.rule["conditions"][0].get("params")) or {}).get("final"))
+        return keep_answer.reason_code(d.conditions, final) or ""
     want = {"dropped": False, "undecided": None}.get(d.result, "")
     return next((x["name"] for x in d.conditions if x.get("held") is want), "") if want != "" else ""
 

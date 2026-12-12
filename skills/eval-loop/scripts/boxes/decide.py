@@ -202,7 +202,12 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
     for cond in rule["conditions"]:
         held, detail = evaluate(cond, c, aims)
         conds.append({"name": cond["name"], "held": held, "detail": detail})
-    lost = moves(c, "lost")
+    # Which items count as lost is the rule's: the answer rule counts only the
+    # working questions its score reads (keep_answer.lost); every other rule,
+    # every item that moved lost.
+    answer = next((cond for cond in rule["conditions"] if cond["check"] == "answer_keep"), None)
+    lost = (keep_answer.lost(dataclasses.replace(c, items=judged(c)), aims, answer.get("params") or {})
+            if answer else moves(c, "lost"))
     unread = [x for x, cond in zip(conds, rule["conditions"]) if cond.get("required") and x["held"] is None]
     first = next((x for x in conds if x["held"] is not True), None) if rule.get("in_order") else None
     if first is not None:
