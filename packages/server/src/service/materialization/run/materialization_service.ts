@@ -1462,10 +1462,13 @@ export class MaterializationService {
             instructions.map((instruction) => instruction.sourceEntityId),
          );
 
-         const built = await this.withGateRefusalsCarried(
+         // A refused rebuild's previous table is carried before the
+         // extracts build, so an extract over it reads that table.
+         const built = await this.withExtractBuilds(
             run,
             target,
-            await this.withExtractBuilds(
+            derived,
+            await this.withGateRefusalsCarried(
                run,
                target,
                derived,
@@ -2263,6 +2266,7 @@ export class MaterializationService {
    private async withGateRefusalsCarried(
       run: RunScope,
       target: RunTarget,
+      derived: RunInstructions,
       built: InstructedBuildResult,
    ): Promise<InstructedBuildResult> {
       const refused = Object.values(built.failures ?? {}).filter(
@@ -2281,6 +2285,10 @@ export class MaterializationService {
          const previous = prior[failure.sourceEntityId];
          if (!previous || isLegacyFailedEntry(previous)) continue;
          entries[failure.sourceEntityId] = previous;
+         // Carried, as the run's other kept tables are: the commit keeps its
+         // `dataAsOf` rather than stamping this run's start on rows it
+         // did not write.
+         derived.carried[failure.sourceEntityId] = previous;
          kept.push(failure.sourceName ?? failure.sourceEntityId);
       }
       if (kept.length === 0) return built;

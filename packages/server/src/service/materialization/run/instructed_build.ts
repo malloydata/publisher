@@ -1657,8 +1657,10 @@ function addressGateTests(
       if (run.compiled.tables[id]?.materialize?.readTimeTerms?.length) {
          continue;
       }
+      // One declaration is one check, however many sibling ids reach it;
+      // two declarations that share a name in different models are two.
       for (const test of gateTestsFor(run.testGates, id) ?? []) {
-         if (!tests.some((t) => t.name === test.name)) tests.push(test);
+         if (!tests.includes(test)) tests.push(test);
       }
    }
    return tests.length > 0 ? tests : undefined;

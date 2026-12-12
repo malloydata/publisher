@@ -31,6 +31,21 @@ export function parseSourceID(
 }
 
 /**
+ * Every way `id` reads as `name@<package-relative path>` (the second form
+ * {@link mkSourceID} writes), first split first: a name or a path may hold
+ * `@`, so a caller looks each one up until one is known.
+ */
+export function relativeSourceIDSplits(
+   id: string,
+): { name: string; url: string }[] {
+   const out: { name: string; url: string }[] = [];
+   for (let i = id.indexOf("@"); i > 0; i = id.indexOf("@", i + 1)) {
+      out.push({ name: id.slice(0, i), url: id.slice(i + 1) });
+   }
+   return out;
+}
+
+/**
  * The sourceID Malloy writes for `name` declared in `url`: `name@url`.
  * `url` may also be a package-relative path (`models/m.malloy`), which
  * Publisher uses for keys that must not depend on the checkout.

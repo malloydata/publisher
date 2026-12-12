@@ -2,9 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { pathToFileURL } from "url";
 import {
    gateSQL,
    gateTestOfForSpec,
+   gateTestsFor,
+   gateTestsOf,
    runBuildGate,
    type GateTest,
 } from "./build_gate";
@@ -128,6 +134,17 @@ describe("the SQL the gate writes", () => {
          ),
       ).toBe(
          "SELECT COUNT(*) AS n FROM `t` WHERE `region` IS NOT NULL AND `region` NOT IN ('a\\'b', 'c\\\\d')",
+      );
+      // MySQL: a backslash as CHAR(92), read alike with or without
+      // NO_BACKSLASH_ESCAPES.
+      expect(
+         gateSQL(
+            test({ kind: "accepted_values", values: ["a'b", "c\\d"] }),
+            "`t`",
+            "mysql",
+         ),
+      ).toBe(
+         "SELECT COUNT(*) AS n FROM `t` WHERE `region` IS NOT NULL AND `region` NOT IN ('a''b', CONCAT('c', CHAR(92 USING utf8mb4), 'd'))",
       );
    });
 
@@ -294,6 +311,47 @@ describe("runBuildGate on what a warehouse answers", () => {
       expect(verdicts.map((v) => [v.name, v.passed, v.failures])).toEqual([
          ["o.recency", true, 1],
          ["o.rows", true, 1],
+      ]);
+   });
+});
+
+describe("which source's gate a build reads", () => {
+   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-keys-"));
+   const url = pathToFileURL(path.join(dir, "models/orders.malloy")).href;
+   const declared = (note: string) =>
+      readTestNote(note, "source", "orders", {
+         url,
+         range: {
+            start: { line: 0, character: 0 },
+            end: { line: 0, character: 0 },
+         },
+      }).tests;
+
+   it("finds an extract's gate by its package-relative id, and no namesake's", () => {
+      const gates = gateTestsOf([declared("#(test) rows.min=1")], dir);
+      expect(gateTestsFor(gates, `orders@${url}`)?.map((t) => t.name)).toEqual([
+         "orders.rows",
+      ]);
+      expect(
+         gateTestsFor(gates, "orders@models/orders.malloy")?.map((t) => t.name),
+      ).toEqual(["orders.rows"]);
+      expect(gateTestsFor(gates, "orders@models/other.malloy")).toBeUndefined();
+   });
+
+   it("an override the runner refuses changes nothing in the gate", () => {
+      fs.writeFileSync(
+         path.join(dir, "publisher.json"),
+         JSON.stringify({
+            tests: {
+               overrides: {
+                  "orders.rows": { severity: "fatal", max_failures: -1 },
+               },
+            },
+         }),
+      );
+      const gates = gateTestsOf([declared("#(test) rows.min=1")], dir);
+      expect(gateTestsFor(gates, `orders@${url}`)).toMatchObject([
+         { name: "orders.rows", maxFailures: 0 },
       ]);
    });
 });

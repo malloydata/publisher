@@ -36,6 +36,7 @@ import {
    type IncrementalCheckFinding,
 } from "./domain/incremental";
 import type { UnprovenGeneration } from "./run/incremental_upstream";
+import type { PlannedExtract } from "./domain/extract_generation";
 import {
    isPersistedQuerySourceID,
    isRollupOrigin,
@@ -335,25 +336,38 @@ export const TEST_GATE_SKIPPED_CODE = "test-gate-skipped";
 export function testGateSkippedWarnings(
    plan: BuildPlan | null,
    bound: ReadonlySet<string>,
+   extracts: readonly Pick<
+      PlannedExtract,
+      "sourceEntityId" | "queryName" | "modelPath"
+   >[] = [],
 ): ApiPackageWarning[] {
    if (bound.size === 0) return [];
-   return Object.values(plan?.sources ?? {}).flatMap((source) =>
-      source.sourceEntityId && bound.has(source.sourceEntityId)
-         ? [
-              {
-                 ...(source.modelPath ? { model: source.modelPath } : {}),
-                 subject: source.name,
-                 code: TEST_GATE_SKIPPED_CODE,
-                 severity: "warn" as const,
-                 message:
-                    `its table was built with skipTestGate, so it serves ` +
-                    `without its error-severity data tests having passed on ` +
-                    `it (docs/testing.md, "Building past the gate"). The ` +
-                    `next build with the gate checks it again.`,
-              },
-           ]
-         : [],
-   );
+   const warning = (
+      modelPath: string | undefined,
+      subject: string,
+   ): ApiPackageWarning => ({
+      ...(modelPath ? { model: modelPath } : {}),
+      subject,
+      code: TEST_GATE_SKIPPED_CODE,
+      severity: "warn" as const,
+      message:
+         `its table was built with skipTestGate, so it serves ` +
+         `without its error-severity data tests having passed on ` +
+         `it (docs/testing.md, "Building past the gate"). The ` +
+         `next build with the gate checks it again.`,
+   });
+   return [
+      ...Object.values(plan?.sources ?? {}).flatMap((source) =>
+         source.sourceEntityId && bound.has(source.sourceEntityId)
+            ? [warning(source.modelPath, source.name)]
+            : [],
+      ),
+      ...extracts.flatMap((extract) =>
+         bound.has(extract.sourceEntityId)
+            ? [warning(extract.modelPath, extract.queryName)]
+            : [],
+      ),
+   ];
 }
 
 /** A source's unpassed incremental checks (PackageMaterialization's record). */

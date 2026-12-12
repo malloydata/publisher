@@ -30,9 +30,11 @@ export function PackageProblems({
 }) {
    const [showNotes, setShowNotes] = useState(false);
    // A failing test is not a problem with the package's files: it has its
-   // own section (PackageTests).
+   // own section (PackageTests). A table built past its tests
+   // (`test-gate-skipped`) is a note on what serves, and stays here.
    const shown = (warnings ?? []).filter(
-      (w) => !(w.code ?? "").startsWith("test-"),
+      (w) =>
+         !(w.code ?? "").startsWith("test-") || w.code === "test-gate-skipped",
    );
    const errors = shown.filter((w) => w.severity === "error");
    const notes = shown.filter((w) => w.severity !== "error");

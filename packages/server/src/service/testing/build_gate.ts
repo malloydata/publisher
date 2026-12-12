@@ -19,11 +19,12 @@
 
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import { BuildTestsFailedError } from "../../errors";
 import { logger } from "../../logger";
 import { BuildCancelledError } from "../materialization/domain/build_cancelled";
 import { duckdbStringExpression, quoteIdentifier, sqlString } from "../quoting";
-import { parseSourceID } from "../source_identity";
+import { parseSourceID, relativeSourceIDSplits } from "../source_identity";
 import type { FieldCheck, TestDeclaration, TestScalar } from "./test_note";
 
 /** One test the gate runs, as the source's build sees it. */
@@ -114,13 +115,57 @@ export function gateKeyOf(sourceID: string): string | undefined {
    return parsed ? gateKey(parsed.name, parsed.url) : undefined;
 }
 
-/** The gated tests of the source `sourceID` names. */
+/**
+ * The gated tests of the source `sourceID` names: a compiled source's
+ * `name@<url>`, or an extract's `name@<package-relative path>`, which
+ * {@link gateTestsOf} holds each test under too.
+ */
 export function gateTestsFor(
    gates: ReadonlyMap<string, readonly GateTest[]> | undefined,
    sourceID: string,
 ): readonly GateTest[] | undefined {
    const key = gateKeyOf(sourceID);
-   return key === undefined ? undefined : gates?.get(key);
+   if (key !== undefined) return gates?.get(key);
+   const aliases = gates ? relativeKeys.get(gates) : undefined;
+   // Each split, the file kept in the key.
+   for (const { name, url } of relativeSourceIDSplits(sourceID)) {
+      const key = aliases?.get(gateKey(name, url));
+      if (key !== undefined) return gates?.get(key);
+   }
+   return undefined;
+}
+
+/**
+ * For each map {@link gateTestsOf} made, its keys by package-relative path
+ * (an extract's id), each to the key by URL it stands for.
+ */
+const relativeKeys = new WeakMap<
+   ReadonlyMap<string, readonly GateTest[]>,
+   Map<string, string>
+>();
+
+/** A model's file URL as the package-relative path an extract's id names. */
+function packageRelative(url: string, packagePath: string): string | undefined {
+   if (!url.startsWith("file:")) return undefined;
+   let file: string;
+   try {
+      file = fileURLToPath(url);
+   } catch {
+      return undefined;
+   }
+   let real = packagePath;
+   try {
+      real = fs.realpathSync(packagePath);
+   } catch {
+      // the path as given
+   }
+   for (const root of new Set([packagePath, real])) {
+      const rel = path.relative(root, file);
+      if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+         return rel.split(path.sep).join("/");
+      }
+   }
+   return undefined;
 }
 
 /**
@@ -137,16 +182,21 @@ export function gateTestsOf(
 ): ReadonlyMap<string, readonly GateTest[]> {
    const overrides = readOverrides(packagePath);
    const bySource = new Map<string, GateTest[]>();
+   const aliases = new Map<string, string>();
    for (const written of models) {
       for (const test of written) {
          const gated = gateTestOf(test, overrides[test.name]);
          if (!gated || !test.at) continue;
-         const key = gateKey(test.subject.split(".")[0], test.at.url);
+         const name = test.subject.split(".")[0];
+         const key = gateKey(name, test.at.url);
          const list = bySource.get(key) ?? [];
          if (!list.some((t) => t.name === gated.name)) list.push(gated);
          bySource.set(key, list);
+         const rel = packageRelative(test.at.url, packagePath);
+         if (rel !== undefined) aliases.set(gateKey(name, rel), key);
       }
    }
+   relativeKeys.set(bySource, aliases);
    return bySource;
 }
 
@@ -206,9 +256,36 @@ function readOverrides(
          fs.readFileSync(path.join(packagePath, "publisher.json"), "utf8"),
       ) as { tests?: { overrides?: unknown } };
       const o = raw.tests?.overrides;
-      return o && typeof o === "object"
-         ? (o as Record<string, { severity?: string; max_failures?: number }>)
-         : {};
+      if (!o || typeof o !== "object") return {};
+      // As the test runner reads them: an override it refuses
+      // (`test-config-invalid`) changes nothing here either, so a malformed
+      // severity or allowance never drops a check from the gate.
+      const out: Record<string, { severity?: string; max_failures?: number }> =
+         Object.create(null);
+      for (const [name, v] of Object.entries(o as Record<string, unknown>)) {
+         const { severity, max_failures: max } = (v ?? {}) as Record<
+            string,
+            unknown
+         >;
+         if (
+            severity !== undefined &&
+            severity !== "error" &&
+            severity !== "warn"
+         ) {
+            continue;
+         }
+         if (
+            max !== undefined &&
+            (typeof max !== "number" || !Number.isInteger(max) || max < 0)
+         ) {
+            continue;
+         }
+         out[name] = {
+            ...(severity !== undefined ? { severity } : {}),
+            ...(max !== undefined ? { max_failures: max as number } : {}),
+         };
+      }
+      return out;
    } catch {
       return {};
    }
@@ -216,15 +293,19 @@ function readOverrides(
 
 /**
  * A string as a literal `dialect` reads: {@link sqlString}, with two
- * exceptions it leaves to its callers. MySQL takes backslash escapes unless
- * `NO_BACKSLASH_ESCAPES` is set, so a backslash is doubled and a quote is
- * doubled, which reads the same in both modes. DuckDB's connector splits a
- * statement on a separator, which {@link duckdbStringExpression} keeps out of
- * a literal.
+ * exceptions it leaves to its callers. MySQL reads a backslash by its
+ * `sql_mode`, so the warehouse statements' own writer spells one as
+ * `CHAR(92)`, which reads the same in both modes. DuckDB's connector splits
+ * a statement on a separator, which {@link duckdbStringExpression} keeps out
+ * of a literal.
  */
 function stringLiteral(value: string, dialect: string): string {
    if (dialect === "mysql") {
-      return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
+      // As warehouse_sql.ts's mysqlString writes one: a backslash as
+      // CHAR(92), so NO_BACKSLASH_ESCAPES reads the value the same.
+      const piece = (p: string) => `'${p.replace(/'/g, "''")}'`;
+      if (!value.includes("\\")) return piece(value);
+      return `CONCAT(${value.split("\\").map(piece).join(", CHAR(92 USING utf8mb4), ")})`;
    }
    if (dialect === "duckdb") return duckdbStringExpression(value);
    return sqlString(value, dialect);
@@ -340,6 +421,9 @@ export async function runBuildGate(
       const { rows } = await target.read(
          gateSQL(test, target.table, target.dialect),
       );
+      // A read that returned after its run was cancelled says nothing
+      // the build may act on.
+      if (target.signal?.aborted) throw new BuildCancelledError();
       const raw = rows[0] ? Object.values(rows[0])[0] : undefined;
       verdicts.push(judge(test, raw, now));
    }
