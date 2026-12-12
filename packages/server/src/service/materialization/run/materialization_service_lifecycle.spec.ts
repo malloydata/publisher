@@ -1409,7 +1409,12 @@ describe("runBuild (branch behavior)", () => {
    it("hands the run the bound tables' late rows, repeated merge keys, entries and parent reads", async () => {
       const lateRows = new Map([["build-orders", { rows: 1 }]]);
       const notUnique = new Map([["build-orders", { mergeKeys: ["id"] }]]);
-      const entries = new Map([["build-orders", { builtAt: "2026-11-01" }]]);
+      const entries = new Map([
+         [
+            "build-orders",
+            { builtAt: "2026-11-01", ledger: { advancedBy: "run-1" } },
+         ],
+      ]);
       const parentReads = new Map([
          ["build-orders", [{ sourceEntityId: "build-parent", builtAt: "p1" }]],
       ]);
@@ -1425,7 +1430,12 @@ describe("runBuild (branch behavior)", () => {
       expect(standalone.priorLateRows).toBe(lateRows);
       // Each with the build it is of, from the same bound snapshot.
       expect(standalone.priorMergeKeysNotUnique).toEqual(
-         new Map([["build-orders", { finding: { mergeKeys: ["id"] } }]]),
+         new Map([
+            [
+               "build-orders",
+               { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" },
+            ],
+         ]),
       );
       // The run merges each with what its own store holds (none here), so
       // they arrive as copies.
