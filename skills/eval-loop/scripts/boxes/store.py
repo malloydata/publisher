@@ -26,6 +26,10 @@ import search_rows  # noqa: E402
 
 # The boxes' Decision words, and the decision table's.
 RESULT_TO_ROW = {"kept": "kept", "dropped": "rejected", "undecided": "inconclusive"}
+# Instruments whose Measurement is a `latency` measurement row.
+LATENCY_INSTRUMENTS = ("replay", "simulation")
+# Instruments whose verdicts are `box_verdict` rows, read back whole.
+OWN_VERDICTS = ("replay", "simulation")
 ROW_TO_RESULT = {v: k for k, v in RESULT_TO_ROW.items()}
 
 
@@ -97,7 +101,8 @@ class Store:
 
     def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload) -> str:
         self.put("measurement", m.id, [{
-            "run_id": m.id, "target": self.target, "kind": "quality", "content_hash": s.content_hash,
+            "run_id": m.id, "target": self.target,
+            "kind": "latency" if m.instrument in LATENCY_INSTRUMENTS else "quality", "content_hash": s.content_hash,
             "set_sha": w.version, "retrieval_mode": m.search_mode, "started_at": m.started_at,
             "ended_at": m.ended_at, "status": "complete" if m.finished else "incomplete",
             "package": s.package, "environment": s.environment, "host": record.host_of(s.publisher),
@@ -125,6 +130,8 @@ class Store:
         return m.id
 
     def write_scorecard(self, sc: values.Scorecard) -> str:
+        if sc.instrument in OWN_VERDICTS:
+            return self.write_box_scorecard(sc)
         t = sc.totals
         self.put("scorecard", sc.id, [{
             "scorecard_id": sc.id, "target": self.target, "measurement_id": sc.measurement_id,
@@ -213,6 +220,8 @@ class Store:
 
     def scorecard(self, sid: str) -> values.Scorecard:
         r = self.one("scorecard", "scorecard", scorecard_id=sid)
+        if r["instrument"] in OWN_VERDICTS:
+            return self.box_scorecard(r)
         needs: dict[str, list[dict[str, Any]]] = {}
         for n in self.rows("retrieval_need", scorecard_id=sid):
             needs.setdefault(n["qid"], []).append({k: n[k] for k in ("need", "kind", "found", "delivery",
@@ -255,3 +264,25 @@ class Store:
             rule=json.loads(r["rule_json"]), aims=json.loads(r["aims_json"]),
             conditions=json.loads(r["conditions_json"]),
             lost=[q for q in r["regressions"].split(",") if q], reason=r["explanation"], at=r["at"])
+
+    # ------------------------------------------------ a verdict kept whole
+    def write_box_scorecard(self, sc: values.Scorecard) -> str:
+        self.put("scorecard", sc.id, [{
+            "scorecard_id": sc.id, "target": self.target, "measurement_id": sc.measurement_id,
+            "key_id": sc.key_id, "workload_id": sc.workload_id, "workload_version": sc.workload_version,
+            "subject_id": sc.subject_id, "instrument": sc.instrument, "search_mode": sc.search_mode,
+            "statuses_json": j(sc.statuses), "totals_json": j(sc.totals), "items": sc.totals.get("items"),
+            "undecided": sc.totals.get("undecided"), "at": sc.at}])
+        self.put("box_verdict", sc.id, [{
+            "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
+            "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
+            "why": v.get("why"), "item_json": j(v)} for n, v in enumerate(sc.items, 1)])
+        return sc.id
+
+    def box_scorecard(self, r: dict[str, Any]) -> values.Scorecard:
+        items = [json.loads(v["item_json"]) for v in self.rows("box_verdict", scorecard_id=r["scorecard_id"])]
+        return values.Scorecard(
+            instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
+            workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
+            search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
+            totals=json.loads(r["totals_json"]), at=r["at"])

@@ -1052,6 +1052,15 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("seq", "integer", V), ("base_status", "varchar", V), ("candidate_status", "varchar", V),
         ("base_score", "double", V), ("candidate_score", "double", V),
         ("moved", "varchar", ("gained", "lost", "same", "undecided"))]),
+    # One verdict of a Scorecard whose instrument keeps no table of its own
+    # (the replay, the simulation): its status, its score (higher is better)
+    # and why, as columns, and the verdict whole in `item_json`, which is what
+    # reads back.
+    "box_verdict": (("scorecard_id", "qid"), [
+        ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
+        ("target", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS), ("qid", "varchar", V),
+        ("seq", "integer", V), ("status", "varchar", V), ("score", "double", V), ("why", "varchar", V),
+        ("item_json", "varchar", V)]),
 }
 
 # The package that holds every target's history in an environment (the history
