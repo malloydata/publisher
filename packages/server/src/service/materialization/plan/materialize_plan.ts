@@ -2769,7 +2769,10 @@ function chainExtensionTables(
       ) {
          continue;
       }
-      const verdict = chainVerdict(plan, parent);
+      const verdict = chainVerdict(plan, parent, {
+         own: map.node(plan.sourceID)?.def,
+         parent: map.node(parent.sourceID)?.def,
+      });
       if ("refuse" in verdict) {
          refused.push(
             extensionRefusal(plan, parent.sourceName, verdict.refuse),
@@ -2991,8 +2994,9 @@ export function persistParentOf(
 export function chainVerdict(
    plan: MaterializePlan,
    parent: StoredParent,
+   defs: ChainDefs = {},
 ): ChainVerdict {
-   const incrementalMode = chainIncremental(plan, parent);
+   const incrementalMode = chainIncremental(plan, parent, defs);
    if ("refuse" in incrementalMode) return incrementalMode;
    const terms = parentTermsLeftOut(plan, parent);
    if ("refuse" in terms) return terms;
@@ -3070,6 +3074,7 @@ function isIncremental(p: MaterializePlan): boolean {
 function chainIncremental(
    plan: MaterializePlan,
    parent: StoredParent,
+   defs: ChainDefs,
 ): { incremental?: ChainMode["incremental"] } | { refuse: string } {
    const own = isIncremental(plan);
    const theirs = parent.incremental !== undefined;
@@ -3089,13 +3094,14 @@ function chainIncremental(
    const { watermark: parentWatermark, mergeKeys: parentMergeKeys } =
       parent.incremental;
    const ownWatermark = plan.persist.watermark;
+   const same =
+      parentWatermark === undefined
+         ? "other"
+         : sameStoredColumn(plan, parent, ownWatermark, parentWatermark, defs);
    return {
       incremental: {
-         coordinate:
-            parentWatermark !== undefined &&
-            sameStoredColumn(plan, parent, ownWatermark, parentWatermark)
-               ? "delta"
-               : "reseed_on_parent_change",
+         coordinate: same === "same" ? "delta" : "reseed_on_parent_change",
+         ...(same === "redefined" ? { watermarkRedefined: true as const } : {}),
          ...(parentWatermark !== undefined ? { parentWatermark } : {}),
          ...(parentMergeKeys !== undefined ? { parentMergeKeys } : {}),
       },
@@ -3103,29 +3109,218 @@ function chainIncremental(
 }
 
 /**
+ * The compiled sources a chain's incremental rule compares a computed
+ * watermark on ({@link sameStoredColumn}): the extension's and its
+ * parent's. One that is missing proves no computed watermark the same.
+ */
+export interface ChainDefs {
+   own?: unknown;
+   parent?: unknown;
+}
+
+/**
  * Whether the extension's field `own` is its parent's field `theirs` read
- * through: one name, stored under it on both tables, computed on both or
- * neither (an extension that renames the parent's field away and declares
- * another of the name computes it). A watermark renamed on the way is not
- * proven the same column, so it reseeds: correct, at a full rebuild's cost.
+ * through (`same`), both store a computed field of that name defined
+ * differently (`redefined`), or neither (`other`). The same column is one
+ * name, stored under it on both tables, computed on both or neither, and,
+ * when computed, defined alike ({@link sameComputedDefinition}). An
+ * extension that renames the parent's field away and declares another of
+ * the name computes it from whatever it likes: `loaded_at is event_time`
+ * over a parent's `loaded_at is ingest_time` is another column, and a delta
+ * coordinated on the parent's start would not re-read the rows the parent's
+ * refresh restated, so a late event below the extension's own start would
+ * be missed. A watermark renamed on the way, or one whose definition cannot
+ * be read, is not proven the same column, so it reseeds: correct, at a full
+ * rebuild's cost.
  */
 function sameStoredColumn(
    plan: MaterializePlan,
    parent: StoredParent,
    own: string | undefined,
    theirs: string,
-): boolean {
-   if (own !== theirs) return false;
+   defs: ChainDefs,
+): "same" | "redefined" | "other" {
+   if (own !== theirs) return "other";
    const ours = plan.columns.find((c) => c.dimension === own && !c.join);
    const parents = parent.columns.find(
       (c) => c.dimension === theirs && !c.join,
    );
-   return (
-      ours !== undefined &&
-      parents !== undefined &&
-      ours.column === parents.column &&
-      ours.computed === parents.computed
-   );
+   if (
+      ours === undefined ||
+      parents === undefined ||
+      ours.column !== parents.column ||
+      ours.computed !== parents.computed
+   ) {
+      return "other";
+   }
+   if (!ours.computed) return "same";
+   return sameComputedDefinition(defs.own, defs.parent, own)
+      ? "same"
+      : "redefined";
+}
+
+/**
+ * Whether `a` and `b` each compute the field `name` alike: the same type
+ * and expression, less where the source text wrote it, and the same for
+ * every computed field it reads by a bare name, down to the columns they
+ * read, and for every join it reads through (`j.ts`), compared whole, so a
+ * redefined input or join differs too. Each field and join is compared
+ * once, by its own definition with each field it reads named rather than
+ * unfolded, so a definition that reads one input many ways costs no more
+ * than its fields. False when either is not a computed field there.
+ */
+export function sameComputedDefinition(
+   a: unknown,
+   b: unknown,
+   name: string,
+): boolean {
+   const left = computedFields(a);
+   const right = computedFields(b);
+   if (left === undefined || right === undefined) return false;
+   if (left.get(name)?.e === undefined) return false;
+   const compared = new Set<string>();
+   const joinsCompared = new Set<string>();
+   const pending = [name];
+   while (pending.length > 0) {
+      const field = pending.pop()!;
+      if (compared.has(field)) continue;
+      compared.add(field);
+      const ours = localDefinition(left, field);
+      const theirs = localDefinition(right, field);
+      if (ours.text !== theirs.text) return false;
+      pending.push(...ours.reads);
+      const joins = [...ours.joins];
+      while (joins.length > 0) {
+         const join = joins.pop()!;
+         if (joinsCompared.has(join)) continue;
+         joinsCompared.add(join);
+         const oursJoin = joinDefinition(left, join);
+         if (oursJoin.text !== joinDefinition(right, join).text) return false;
+         // What its condition reads by name is the extension's own field
+         // or join, which may be defined differently under the same text.
+         pending.push(...oursJoin.reads);
+         joins.push(...oursJoin.joins);
+      }
+   }
+   return true;
+}
+
+/**
+ * A join's whole definition as text, less where the source text wrote it,
+ * or one marked unknown when `name` is no join of the source; with the
+ * source's computed fields (`reads`) and other joins (`joins`) it names
+ * anywhere in it, such as a condition's `j.k = key_dim`, which the caller
+ * compares by their own definitions. A name the joined source's own fields
+ * happen to share is compared too: at worst a reseed, never a wrong delta.
+ */
+function joinDefinition(
+   fields: ReadonlyMap<string, FieldLike>,
+   name: string,
+): { text: string; reads: string[]; joins: string[] } {
+   const reads: string[] = [];
+   const joins: string[] = [];
+   const f = fields.get(name);
+   if (f === undefined || f.join === undefined) {
+      return { text: JSON.stringify({ unknown: name }), reads, joins };
+   }
+   const walk = (node: unknown): void => {
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      if (node === null || typeof node !== "object") return;
+      const n = node as Record<string, unknown>;
+      const path = n.node === "field" && Array.isArray(n.path) ? n.path : [];
+      const head = path[0];
+      if (typeof head === "string" && head !== name) {
+         const target = fields.get(head);
+         if (path.length === 1 && target?.e !== undefined) reads.push(head);
+         if (path.length > 1 && target?.join !== undefined) joins.push(head);
+      }
+      Object.values(n).forEach(walk);
+   };
+   walk(f);
+   return { text: JSON.stringify(locationless(f)), reads, joins };
+}
+
+/** `node` with every `at` and `location` left out, its keys in order. */
+function locationless(node: unknown): unknown {
+   if (Array.isArray(node)) return node.map(locationless);
+   if (node === null || typeof node !== "object") return node;
+   const n = node as Record<string, unknown>;
+   const out: Record<string, unknown> = {};
+   for (const key of Object.keys(n).sort()) {
+      if (key === "at" || key === "location") continue;
+      out[key] = locationless(n[key]);
+   }
+   return out;
+}
+
+/** `def`'s fields by the name a query reads each by. */
+function computedFields(def: unknown): Map<string, FieldLike> | undefined {
+   const fields = (def as SourceDefLike | undefined)?.fields;
+   if (!Array.isArray(fields)) return undefined;
+   const byName = new Map<string, FieldLike>();
+   for (const raw of fields) {
+      const field = raw as FieldLike;
+      const as = typeof field.as === "string" ? field.as : field.name;
+      if (typeof as === "string") byName.set(as, field);
+   }
+   return byName;
+}
+
+/**
+ * One field's definition as text, with each field it reads by a bare name
+ * left named, the computed fields among those (`reads`), and the joins it
+ * reads through by a longer path (`joins`), which the caller compares
+ * whole: a plain field is the column it reads, a missing one is marked
+ * unknown.
+ */
+function localDefinition(
+   fields: ReadonlyMap<string, FieldLike>,
+   name: string,
+): { text: string; reads: string[]; joins: string[] } {
+   const reads: string[] = [];
+   const joins: string[] = [];
+   const f = fields.get(name);
+   if (f === undefined) {
+      return { text: JSON.stringify({ unknown: name }), reads, joins };
+   }
+   if (f.e === undefined) {
+      return { text: JSON.stringify({ column: f.name }), reads, joins };
+   }
+   const canonical = (node: unknown): unknown => {
+      if (Array.isArray(node)) return node.map(canonical);
+      if (node === null || typeof node !== "object") return node;
+      const n = node as Record<string, unknown>;
+      const path = n.node === "field" && Array.isArray(n.path) ? n.path : [];
+      if (path.length > 1 && typeof path[0] === "string") {
+         joins.push(path[0]);
+         return { field: path };
+      }
+      if (path.length === 1 && typeof path[0] === "string") {
+         const read = path[0];
+         const target = fields.get(read);
+         if (target?.e !== undefined) {
+            reads.push(read);
+            return { field: read };
+         }
+         return {
+            field:
+               target === undefined
+                  ? { unknown: read }
+                  : { column: target.name },
+         };
+      }
+      const out: Record<string, unknown> = {};
+      for (const key of Object.keys(n).sort()) {
+         if (key === "at" || key === "location") continue;
+         out[key] = canonical(n[key]);
+      }
+      return out;
+   };
+   const text = JSON.stringify({ type: f.type, e: canonical(f.e) });
+   return { text, reads, joins };
 }
 
 /**
@@ -3510,6 +3705,23 @@ export function extensionFullRefreshFinding(
    const incremental = parent?.mode.incremental;
    if (incremental?.coordinate !== "reseed_on_parent_change") return undefined;
    const own = plan.persist.watermark;
+   // Both store a computed watermark of one name, defined differently
+   // (sameStoredColumn): the extension declares it again.
+   const redefined = incremental.watermarkRedefined === true;
+   const why = redefined
+      ? `its watermark "${own}" has the name of the parent's watermark but ` +
+        `not its definition (the extension defines "${own}", or a field ` +
+        `or join it reads, differently), so it is another column and a ` +
+        `delta of its own cannot tell which of its rows the parent's ` +
+        `refresh moved. To refresh it by delta, its watermark must be the ` +
+        `parent's "${own}" as it inherits it: drop its own definition, or ` +
+        `keep it under another name that is not the watermark.`
+      : `its watermark ${own !== undefined ? `"${own}"` : "(none)"} is not ` +
+        `the same stored column as the parent's watermark ` +
+        `"${incremental.parentWatermark ?? "(none)"}", so a delta of its own ` +
+        `cannot tell which of its rows the parent's refresh moved. Declare ` +
+        `the parent's watermark on the extension, unrenamed, to refresh it ` +
+        `by delta.`;
    return {
       route: MATERIALIZE_ROUTE,
       outcome: "unservable",
@@ -3517,13 +3729,8 @@ export function extensionFullRefreshFinding(
       message:
          `#(materialize) on source "${plan.sourceName}" declares ` +
          `refresh="incremental", but it is rebuilt in full over its parent ` +
-         `"${parent!.sourceName}"'s table whenever that table changes: its ` +
-         `watermark ${own !== undefined ? `"${own}"` : "(none)"} is not the ` +
-         `same stored column as the parent's watermark ` +
-         `"${incremental.parentWatermark ?? "(none)"}", so a delta of its own ` +
-         `cannot tell which of its rows the parent's refresh moved. Declare ` +
-         `the parent's watermark on the extension, unrenamed, to refresh it ` +
-         `by delta.`,
+         `"${parent!.sourceName}"'s table whenever that table changes: ` +
+         why,
       subject: plan.sourceName,
       model,
    };

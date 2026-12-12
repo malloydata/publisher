@@ -9,7 +9,11 @@ import {
    generatedPlans,
    PAIRED,
 } from "../../../test_helpers/materialize_spec_models";
-import { chainVerdict, storedParentOf } from "./materialize_plan";
+import {
+   chainVerdict,
+   sameComputedDefinition,
+   storedParentOf,
+} from "./materialize_plan";
 import type { MaterializePlan, StoredParent } from "../domain/table_plans";
 import { buildCopyText } from "./materialize_build_copy";
 
@@ -414,6 +418,270 @@ describe("an incremental extension's plan", () => {
                parentWatermark: "order_date",
             },
          });
+      },
+      { timeout: 60000 },
+   );
+});
+
+/**
+ * Two timestamps, so a computed watermark can be declared over either: an
+ * extension that redeclares the parent's computed watermark over the other
+ * one has a column of the parent's name holding other values.
+ */
+const TWO_TIMES = `source: ev2 is duckdb.sql("select 1 as id, timestamp '2026-01-02' as ingest_time, timestamp '2026-01-01' as event_time, 2.0 as amount")
+`;
+
+const PARENT_COMPUTED = `#(materialize) refresh="incremental" watermark="loaded_at"
+source: p is ev2 extend { dimension: loaded_at is ingest_time }
+`;
+
+describe("an incremental extension on a computed watermark of its parent's name", () => {
+   const modeOf = (c: Awaited<ReturnType<typeof packages.plan>>["c"]) =>
+      new Map(generatedPlans(c).map((p) => [p.sourceName, p.buildsOver?.mode]));
+   const DELTA = {
+      incremental: { coordinate: "delta", parentWatermark: "loaded_at" },
+   } as const;
+   const RESEED = {
+      incremental: {
+         coordinate: "reseed_on_parent_change",
+         parentWatermark: "loaded_at",
+      },
+   } as const;
+   /** Rebuilt for a watermark of the parent's name defined differently. */
+   const REDEFINED = {
+      incremental: { ...RESEED.incremental, watermarkRedefined: true },
+   } as const;
+
+   it(
+      "deltas only when the extension computes it as the parent does",
+      async () => {
+         const { c } = await packages.plan(`${TWO_TIMES}
+${PARENT_COMPUTED}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: other_expr is p extend {
+  rename: parent_loaded_at is loaded_at
+  dimension: loaded_at is event_time
+}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: same_expr is p extend {
+  rename: parent_loaded_at is loaded_at
+  dimension: loaded_at is ingest_time
+}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: inherited is p extend { dimension: big is amount > 1 }
+`);
+         const modes = modeOf(c);
+         // A delta here would start at the parent's start, an ingest_time,
+         // over a column of event_times: a late event a refresh ingested
+         // would be missed.
+         expect(modes.get("other_expr")).toEqual(REDEFINED);
+         expect(modes.get("same_expr")).toEqual(DELTA);
+         expect(modes.get("inherited")).toEqual(DELTA);
+         const warned = (c.annotationFindings ?? []).filter(
+            (f) => f.code === "materialize-extension-full-refresh",
+         );
+         expect(warned.map((f) => f.subject)).toEqual(["other_expr"]);
+         expect(warned[0].message).toContain(
+            `its watermark "loaded_at" has the name of the parent's watermark but not its definition`,
+         );
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "reseeds when a field the watermark reads is redefined",
+      async () => {
+         const { c } = await packages.plan(`${TWO_TIMES}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: p is ev2 extend {
+  dimension: stamp is ingest_time
+  dimension: loaded_at is stamp
+}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: other_input is p extend {
+  rename: parent_stamp is stamp
+  rename: parent_loaded_at is loaded_at
+  dimension: stamp is event_time
+  dimension: loaded_at is stamp
+}
+`);
+         expect(modeOf(c).get("other_input")).toEqual(REDEFINED);
+      },
+      { timeout: 60000 },
+   );
+
+   it("compares each field once, however often a definition reads it", () => {
+      // Each field reads the one before twice: unfolded, the watermark's
+      // definition would be 2^40 leaves.
+      const ref = (name: string) => ({ node: "field", path: [name] });
+      const defOf = (input: string) => ({
+         fields: [
+            { name: "ingest_time", type: "timestamp" },
+            { name: "event_time", type: "timestamp" },
+            { name: "s0", type: "number", e: ref(input) },
+            ...Array.from({ length: 40 }, (_, i) => ({
+               name: `s${i + 1}`,
+               type: "number",
+               e: {
+                  node: "+",
+                  kids: { left: ref(`s${i}`), right: ref(`s${i}`) },
+               },
+            })),
+            { name: "loaded_at", type: "number", e: ref("s40") },
+         ],
+      });
+      const started = performance.now();
+      expect(
+         sameComputedDefinition(
+            defOf("ingest_time"),
+            defOf("ingest_time"),
+            "loaded_at",
+         ),
+      ).toBe(true);
+      // The input at the bottom of the diamond differs.
+      expect(
+         sameComputedDefinition(
+            defOf("ingest_time"),
+            defOf("event_time"),
+            "loaded_at",
+         ),
+      ).toBe(false);
+      expect(performance.now() - started).toBeLessThan(1000);
+   });
+
+   it(
+      "reseeds when an inlined join the watermark reads is redefined",
+      async () => {
+         const { c } =
+            await packages.plan(`source: base is duckdb.sql("select 1 as id, 1 as k, 2.0 as amount")
+source: dim1 is duckdb.sql("select 1 as k, timestamp '2026-01-02' as ts") extend { primary_key: k }
+source: dim2 is duckdb.sql("select 1 as k, timestamp '2025-01-01' as ts") extend { primary_key: k }
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: p is base extend {
+  primary_key: id
+  join_one: j is dim1 with k
+  dimension: loaded_at is j.ts
+}
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: redeclared is p extend {
+  rename: parent_j is j
+  rename: parent_loaded_at is loaded_at
+  join_one: j is dim2 with k
+  dimension: loaded_at is j.ts
+}
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: inherited_over_other_join is p extend {
+  rename: parent_j is j
+  join_one: j is dim2 with k
+}
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: same_join is p extend { dimension: big is amount > 1 }
+`);
+         const modes = modeOf(c);
+         expect([
+            modes.get("redeclared"),
+            modes.get("inherited_over_other_join"),
+            modes.get("same_join"),
+         ]).toEqual([REDEFINED, REDEFINED, DELTA]);
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "reseeds when a computed key the join's condition reads is redefined",
+      async () => {
+         const { c } =
+            await packages.plan(`source: base is duckdb.sql("select 1 as id, 'a' as code, 2.0 as amount")
+source: dim is duckdb.sql("select 'a' as k, timestamp '2026-01-02' as ts") extend { primary_key: k }
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: p is base extend {
+  primary_key: id
+  dimension: key_dim is lower(code)
+  join_one: j is dim on j.k = key_dim
+  dimension: loaded_at is j.ts
+}
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: other_key is p extend {
+  rename: parent_key_dim is key_dim
+  dimension: key_dim is upper(code)
+}
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: same_key is p extend { dimension: big is amount > 1 }
+`);
+         const modes = modeOf(c);
+         expect([modes.get("other_key"), modes.get("same_key")]).toEqual([
+            REDEFINED,
+            DELTA,
+         ]);
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "keeps the generic warning when the extension does not store the watermark",
+      async () => {
+         // Without inline=, the extension's `loaded_at` reads a reference
+         // join and is computed at read, not stored: not a redefinition.
+         const { c } =
+            await packages.plan(`source: base is duckdb.sql("select 1 as id, 1 as k, 2.0 as amount")
+source: dim1 is duckdb.sql("select 1 as k, timestamp '2026-01-02' as ts") extend { primary_key: k }
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: p is base extend {
+  primary_key: id
+  join_one: j is dim1 with k
+  dimension: loaded_at is j.ts
+}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: unstored is p extend { dimension: big is amount > 1 }
+`);
+         const plan = generatedPlans(c).find(
+            (p) => p.sourceName === "unstored",
+         );
+         if (plan?.buildsOver) {
+            expect(plan.buildsOver.mode).toEqual(RESEED);
+            const warned = (c.annotationFindings ?? []).find(
+               (f) =>
+                  f.code === "materialize-extension-full-refresh" &&
+                  f.subject === "unstored",
+            );
+            expect(warned?.message).toContain(
+               `is not the same stored column as the parent's watermark "loaded_at"`,
+            );
+            expect(warned?.message).not.toContain("but not its definition");
+         } else {
+            throw new Error(
+               `unstored was not chained: ${JSON.stringify(
+                  (c.annotationFindings ?? []).map((f) => [
+                     f.code,
+                     f.subject,
+                     f.message,
+                  ]),
+               )}`,
+            );
+         }
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "compares across files too",
+      async () => {
+         const { c } = await packages.plan({
+            "p.malloy": `${TWO_TIMES}
+${PARENT_COMPUTED}`,
+            "m.malloy": `import "p.malloy"
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: other_expr is p extend {
+  rename: parent_loaded_at is loaded_at
+  dimension: loaded_at is event_time
+}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: inherited is p extend { dimension: big is amount > 1 }
+`,
+         });
+         const modes = modeOf(c);
+         expect(modes.get("other_expr")).toEqual(REDEFINED);
+         expect(modes.get("inherited")).toEqual(DELTA);
       },
       { timeout: 60000 },
    );
