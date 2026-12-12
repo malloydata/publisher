@@ -498,13 +498,17 @@ export function storedMaterializeUpstreams(
    // further file's import (`m` imports `b`, whose source extends `a`'s):
    // this compile holds no declaration of it to build over, so the
    // downstream cannot be built from its table, and never recomputes it.
-   // A root with its own table is built over that table, so what its own
-   // chain reaches beneath it is never read; its joins still are.
+   // A root whose own extend chain reaches a stored base here (its own
+   // table, or the nearest one it extends) is built over that table, so
+   // what the chain reaches beneath it is never read; the joins still are.
    const own = (root as { sourceID?: unknown } | undefined)?.sourceID;
    const ownTable = typeof own === "string" && ids.includes(own);
+   const chainStored =
+      typeof own === "string" &&
+      map.refinementChain(own).some((id) => ids.includes(id));
    const unseen = [
       ...transitiveReach(
-         reachableSourceIDs(ownTable ? joinsOf(root) : [root], modelDef),
+         reachableSourceIDs(chainStored ? joinsOf(root) : [root], modelDef),
          materialized?.crossFileReach,
          blocked,
       ),

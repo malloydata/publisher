@@ -202,6 +202,35 @@ source: s is ${sBody} extend {
    });
 });
 
+describe("a persisted view on an extension of a stored source over a base files away", () => {
+   const files = (n: number, t: string) => {
+      const f = chain(n, "#(materialize)");
+      f["m.malloy"] = `##! experimental { persistence }
+import { o${n} } from "f${n}.malloy"
+${t}source: t is o${n} extend { dimension: x is cat }
+source: s is t extend {
+  #(materialize) name="tr_v"
+  view: v is { group_by: cat; aggregate: tt is amt.sum() }
+}
+`;
+      return f;
+   };
+   for (const n of [1, 2]) {
+      it(`builds over the stored source it extends, ${n} files from the base`, async () => {
+         expect(
+            await outcome(files(n, '#(materialize) name="tr_t"\n')),
+         ).toEqual({ planned: true, over: ["t"], refused: [] });
+      });
+      it(`refuses it when that source has no table, ${n} files from the base`, async () => {
+         expect(await outcome(files(n, ""))).toEqual({
+            planned: false,
+            over: null,
+            refused: ["upstream_table_unusable"],
+         });
+      });
+   }
+});
+
 describe("the pass-through copies between a model and a #@ persist base's file", () => {
    // Malloy refuses an import cycle, so the walk's guard is checked on the
    // text alone: `b` and `x` import each other.
