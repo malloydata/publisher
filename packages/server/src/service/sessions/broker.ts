@@ -973,11 +973,27 @@ export class SessionBroker {
       this.closeOverCap(db);
       for (const lane of LANES) {
          const queue = db.queues[lane];
+         // Set once a waiter with no grant is blocked: the waiters with no
+         // grant behind it keep their place behind it.
+         let ungrantedBlocked = false;
          for (let i = 0; i < queue.length; ) {
             const waiter = queue[i];
+            if (ungrantedBlocked && waiter.grant === undefined) {
+               i++;
+               continue;
+            }
             const outcome = this.tryServe(waiter);
             if (outcome === "served") continue; // it left the queue
             waiter.blockedOn = outcome;
+            if (waiter.grant === undefined && outcome === "lane") {
+               // A statement of a build that holds a reservation runs inside
+               // it, so it passes the waiters without one (another build's
+               // attach, say): it takes none of their room, and waiting
+               // behind them could outlast its own build.
+               ungrantedBlocked = true;
+               i++;
+               continue;
+            }
             // The lane is full for every waiter in it: the rest wait too.
             // Not when the waiter is held by its own build's reservation,
             // full with that build's statements: the waiters behind it are
