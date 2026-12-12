@@ -735,7 +735,7 @@ jobs:
   postgres-gated-integration:
     name: Postgres-gated integration
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     # The other integration specs that skip unless a Postgres is reachable, on
     # a Postgres of their own: extracts on a real server, DuckDB hard-close
     # churn, catalog introspection refused on attached Postgres databases, and

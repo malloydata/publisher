@@ -49,4 +49,6 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
       "2b0923cd609784c7245b8b26070e655edbee73234f168840e20d3967acac8420",
    "0021_incremental_ledger_mark_rule":
       "ac2a11a0dfdaa7aac7708101048aa56df9dd245a309c3b50aa2fffd45f37d428",
+   "0022_version_contracts":
+      "de06682c915dc533af51796f0ae282b5fb6308845c1ff625d238e84135eba016",
 };
