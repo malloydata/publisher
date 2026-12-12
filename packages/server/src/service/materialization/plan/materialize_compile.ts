@@ -404,7 +404,8 @@ function namesPlannedIn(
  * chains refine in this file (read in the file's own compile, `contents`:
  * the importing model's map may hold no node for a parent it reaches
  * through an unplanned extension), with every parent a kept plan builds
- * over, transitively; all of it without `only`.
+ * over and every stored side it joins (`joinedStored`), transitively; all
+ * of it without `only`.
  */
 function selected(
    planned: ReturnType<typeof planModelMaterialize>,
@@ -421,6 +422,7 @@ function selected(
       for (const up of map.refinementChain(id)) keep(up);
       const over = byID.get(id)?.buildsOver;
       if (over && !over.crossFile) keep(over.sourceID);
+      for (const side of byID.get(id)?.joinedStored ?? []) keep(side.sourceID);
    };
    for (const id of only) keep(id);
    return {
@@ -1124,7 +1126,7 @@ async function withBuildCopies(
       copies,
       foreign,
    };
-   // Parents first: a stable sort by depth in the planned chains.
+   // Parents and joined stored sides first: a stable sort by level.
    const depth = chainLevels(plans);
    const visitOrder = plans
       .map((plan, index) => ({ plan, index }))

@@ -29,6 +29,7 @@ import {
    buildSourceName,
    pairKeyChecks,
    givenReadTerms,
+   storedJoinCycles,
    type SourceDefLike,
    type FieldLike,
 } from "./build_file_generator";
@@ -1864,7 +1865,36 @@ export function planModelMaterialize(
    const chained = chainExtensionTables(plans, map, unbuilt);
    refused.push(...chained.refused);
    recordJoinedStored(chained.plans, map);
-   return { plans: chained.plans, refused };
+   const cycles = storedJoinCycleRefusals(chained.plans);
+   refused.push(...cycles);
+   const onCycle = new Set(cycles.map((r) => r.sourceID));
+   return {
+      plans: chained.plans.filter((p) => !onCycle.has(p.sourceID)),
+      refused,
+   };
+}
+
+/**
+ * A refusal, `stored_join_cycle`, of each plan whose build reads, through
+ * the parent it extends and the stored sources it joins, a table built from
+ * its own ({@link storedJoinCycles}): no order builds any of them first, so
+ * each is answered live. Its message lists the cycle.
+ */
+export function storedJoinCycleRefusals(
+   plans: readonly MaterializePlan[],
+): MaterializeRefusal[] {
+   return [...storedJoinCycles(plans)].map(([sourceID, cycle]) => ({
+      sourceName: plans.find((p) => p.sourceID === sourceID)
+         ?.sourceName as string,
+      sourceID,
+      reason:
+         `its build reads stored sources that read its own table ` +
+         `(${cycle.map(quotedName).join(" reads ")}), so no order builds ` +
+         `any of them first; it is not built and is answered live. Break ` +
+         `the cycle: drop #(materialize) from one of them, or stop reading ` +
+         `one through a join`,
+      outcome: { refused: { reason: "stored_join_cycle", tier: "database" } },
+   }));
 }
 
 /** What planning one source reads beyond the source itself. */

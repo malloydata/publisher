@@ -677,37 +677,100 @@ export function levelFileName(modelFileName: string, level: number): string {
 }
 
 /**
- * Each plan's depth in its chain of extension tables, by sourceID: 0
- * for one built over the raw chain and no joined stored side, otherwise
- * one more than the deepest of its parent and its joined stored sides
- * (`joinedStored`), whose build sources its copy imports from their level
- * files. A plan whose parent is not among `plans` is depth 0 (its copy
- * then refuses it); a joined side not among them is not counted.
+ * The plans `plan`'s build reads the tables of, among `byID`: the parent it
+ * extends (`buildsOver`) and each joined stored side (`joinedStored`).
+ */
+function storedInputsOf(
+   plan: MaterializePlan,
+   byID: ReadonlyMap<string, MaterializePlan>,
+): MaterializePlan[] {
+   return [
+      ...(plan.buildsOver ? [plan.buildsOver.sourceID] : []),
+      ...(plan.joinedStored ?? []).map((j) => j.sourceID),
+   ].flatMap((id) => {
+      const p = byID.get(id);
+      return p ? [p] : [];
+   });
+}
+
+/**
+ * Each plan's level, by sourceID: 0 for one that reads no other plan's
+ * table, otherwise one more than the highest of its parent and its joined
+ * stored sides (`joinedStored`), whose build sources its copy imports from
+ * their level files. Visited depth first with three colours: an input met
+ * while it is still being visited closes a cycle, and that edge is not
+ * counted, so every plan gets a level ({@link storedJoinCycles} finds the
+ * cycles, which the planner refuses). A parent or side not among `plans`
+ * is not counted (a copy then refuses or reads it from its origin).
  */
 export function chainLevels(
    plans: readonly MaterializePlan[],
 ): Map<string, number> {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    const levels = new Map<string, number>();
-   const levelOf = (plan: MaterializePlan, depth = 0): number => {
+   const visiting = new Set<string>();
+   const levelOf = (plan: MaterializePlan): number => {
       const known = levels.get(plan.sourceID);
       if (known !== undefined) return known;
-      const below = [
-         ...(plan.buildsOver ? [plan.buildsOver.sourceID] : []),
-         ...(plan.joinedStored ?? []).map((j) => j.sourceID),
-      ].flatMap((id) => {
-         const p = byID.get(id);
-         return p ? [p] : [];
-      });
-      const level =
-         below.length > 0 && depth < plans.length
-            ? Math.max(...below.map((p) => levelOf(p, depth + 1))) + 1
-            : 0;
+      visiting.add(plan.sourceID);
+      let level = 0;
+      for (const input of storedInputsOf(plan, byID)) {
+         if (visiting.has(input.sourceID)) continue;
+         level = Math.max(level, levelOf(input) + 1);
+      }
+      visiting.delete(plan.sourceID);
       levels.set(plan.sourceID, level);
       return level;
    };
    for (const plan of plans) levelOf(plan);
    return levels;
+}
+
+/**
+ * Each plan whose build reads, through its parent and joined stored sides,
+ * a table built from its own (a cycle no level order can build), with the
+ * shortest such cycle as the plans' names, from it back to it, each reading
+ * the next. Empty when there is none.
+ */
+export function storedJoinCycles(
+   plans: readonly MaterializePlan[],
+): Map<string, string[]> {
+   const byID = new Map(plans.map((p) => [p.sourceID, p]));
+   const out = new Map<string, string[]>();
+   for (const plan of plans) {
+      // Breadth first from its inputs, so the cycle named is a shortest one.
+      const from = new Map<string, string | undefined>();
+      let frontier = storedInputsOf(plan, byID);
+      for (const p of frontier) from.set(p.sourceID, undefined);
+      let closed = false;
+      while (frontier.length > 0 && !closed) {
+         const next: MaterializePlan[] = [];
+         for (const p of frontier) {
+            if (p.sourceID === plan.sourceID) {
+               closed = true;
+               break;
+            }
+            for (const input of storedInputsOf(p, byID)) {
+               if (from.has(input.sourceID)) continue;
+               from.set(input.sourceID, p.sourceID);
+               next.push(input);
+            }
+         }
+         frontier = next;
+      }
+      if (!closed) continue;
+      const path: string[] = [];
+      for (
+         let id: string | undefined = plan.sourceID;
+         id !== undefined;
+         id = from.get(id)
+      ) {
+         path.push(byID.get(id)?.sourceName ?? id);
+         if (path.length > plans.length + 1) break;
+      }
+      out.set(plan.sourceID, [plan.sourceName, ...path.reverse()]);
+   }
+   return out;
 }
 
 /** A plan built over the raw chain instead of its parent's build source. */

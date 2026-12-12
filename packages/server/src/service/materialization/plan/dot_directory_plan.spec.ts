@@ -222,6 +222,29 @@ describe("a stored source declared under a dot-directory", () => {
          );
          expect(outcome(parts).planned).toEqual(["a"]);
       });
+
+      it(`plans the stored side a source it reaches joins, and builds over it (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: regions_raw is duckdb.sql("SELECT 'e' AS code, 'East' AS label")
+#(materialize) name="dd_regions"
+source: regions is regions_raw extend { primary_key: code }
+#(materialize) name="dd_orders" inline=["regions"]
+source: orders is duckdb.sql("SELECT 1 AS id, 'e' AS region") extend {
+  join_one: regions with region
+}
+`,
+               "m.malloy": importing(".shared", "orders"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(outcome(parts)).toEqual({
+            planned: ["orders", "regions"],
+            edges: ["orders<-regions"],
+         });
+      });
    }
 });
 

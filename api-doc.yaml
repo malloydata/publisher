@@ -13959,6 +13959,7 @@ components:
               upstream_table_unusable,
               container_not_found,
               cross_connection_location,
+              stored_join_cycle,
               bound_invocation_unkeyable,
               address_unresolved,
               extract_finding,
@@ -14097,6 +14098,11 @@ components:
             database. Publisher never moves a source on its own. A dataset
             whose location cannot be read refuses nothing; other dialects are
             not checked).
+            `stored_join_cycle` (a `#(materialize)` source whose build reads,
+            through the parent it extends and the stored sources it joins,
+            a table built from its own, so no order builds any of them
+            first: each source on the cycle is refused when the package is
+            planned and answered live; `message` lists the cycle).
 
 
             A persisted view or named query: `materialization_off` (retained,
