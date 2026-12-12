@@ -14,7 +14,7 @@ def case(qid, split, family, *patterns, state="selected"):
     return {"qid": qid, "split": split, "family": family, "patterns": list(patterns), "state": state}
 
 
-def two_groups(n_dev=28, n_hold=12):
+def two_groups(n_dev=49, n_hold=21):
     return ([case(f"d{i}", "dev", f"fd{i}", "count") for i in range(n_dev)]
             + [case(f"h{i}", "holdout", f"fh{i}", "count") for i in range(n_hold)])
 
@@ -43,7 +43,7 @@ class Checks(unittest.TestCase):
     def test_a_clean_two_group_set(self):
         r = A.audit(two_groups())
         self.assertTrue(r["ok"], r["gaps"])
-        self.assertEqual(r["label"], "40 questions: 28 working, 12 holdout. This checks for regressions, and "
+        self.assertEqual(r["label"], "70 questions: 49 working, 21 holdout. This checks for regressions, and "
                                      "the holdout shows whether a kept edit carries over to questions the loop "
                                      "never read; it can't support a reliability claim (that needs about 300).")
         self.assertEqual(r["checks"]["parity"]["status"], "not_run")
@@ -51,10 +51,10 @@ class Checks(unittest.TestCase):
 
     def test_a_retired_question_is_not_measured(self):
         r = A.audit(two_groups() + [case("x", "test", "fx", "count", state="retired")])
-        self.assertEqual(r["counts"], {"dev": 28, "holdout": 12, "test": 0})
+        self.assertEqual(r["counts"], {"dev": 49, "holdout": 21, "test": 0})
 
     def test_untagged_cases_are_named(self):
-        r = A.audit([{"qid": "q1", "split": "dev"}, *two_groups(27, 12)])
+        r = A.audit([{"qid": "q1", "split": "dev"}, *two_groups(48, 21)])
         [p, f] = [g for g in r["gaps"] if g["check"] == "tagged"]
         self.assertIn("1 question(s) have no `patterns`: q1", p["what"])
         self.assertIn("no `family`", f["what"])
@@ -117,12 +117,25 @@ class Checks(unittest.TestCase):
     def test_a_small_set_with_a_test_group_is_told_to_fold_it(self):
         cs = two_groups(28, 5) + [case(f"t{i}", "test", f"ft{i}", "count") for i in range(7)]
         [g] = [g for g in A.audit(cs)["gaps"] if g["check"] == "groups"]
-        self.assertIn("fold the test questions into working and holdout", g["fix"])
+        # Test may move only into working, never into holdout (collect_rules.may_move).
+        self.assertIn("move the test questions into working, whole families, as a new revision", g["fix"])
+
+    def test_a_holdout_under_twenty_is_a_gap(self):
+        [g] = [g for g in A.audit(two_groups(28, 12))["gaps"] if g["check"] == "groups"]
+        self.assertEqual(g["what"], "the holdout holds 12 questions, under 20, too few to show whether an edit "
+                                    "carries over")
+        self.assertEqual(g["fix"], "grow the set until the holdout has 20, or move the holdout into working, "
+                                   "whole families, as a new revision of the set")
 
     def test_a_lopsided_two_group_split(self):
-        [g] = [g for g in A.audit(two_groups(36, 4))["gaps"] if g["check"] == "groups" and "working" in g["what"]]
-        self.assertEqual(g["what"], "working holds 36 of 40 (90%); this tier wants 60% to 80%")
-        self.assertEqual(g["fix"], "move out about 8 working questions, whole families at a time")
+        [g] = [g for g in A.audit(two_groups(180, 20))["gaps"] if g["check"] == "groups" and "working" in g["what"]]
+        self.assertEqual(g["what"], "working holds 180 of 200 (90%); this tier wants 60% to 80%")
+        # A working question is never moved out: (180 + 0.7 N) / (200 + N) = 0.8 at N = 200.
+        self.assertEqual(g["fix"], "add about 200 new questions; they are split by their hash, and a working "
+                                   "question stays working")
+        [g] = [g for g in A.audit(two_groups(100, 100))["gaps"] if g["check"] == "groups" and "holdout" in g["what"]]
+        self.assertEqual(g["fix"], "move about 40 holdout questions into working, whole families, as a new "
+                                   "revision of the set")
 
     def test_a_large_set_needs_a_test_group(self):
         cs = two_groups(240, 100)
@@ -189,7 +202,7 @@ class OneGroup(unittest.TestCase):
 
     def test_a_large_set_in_one_group_is_told_to_split(self):
         [g] = A.audit(self.one(120))["gaps"]
-        self.assertIn("split off a holdout", g["fix"])
+        self.assertIn("new questions are split into working and holdout by their hash", g["fix"])
 
     def test_duplicate_keys_and_near_identical_questions(self):
         cs = self.one(4)
@@ -290,7 +303,7 @@ class Cli(unittest.TestCase):
         whats = [g["what"] for g in A.audit(A.read_cases(d))["gaps"] if g["check"] == "duplicates"]
         self.assertEqual(whats, ["d0 and d1 have the same key query"])
 
-    def test_a_line_that_is_not_a_case_is_skipped_and_named(self):
+    def test_a_line_that_is_not_a_case_refuses_the_audit(self):
         import contextlib
         import io
         d = pathlib.Path(tempfile.mkdtemp())
@@ -299,8 +312,9 @@ class Cli(unittest.TestCase):
         (d / "cases.jsonl").write_text("\n".join(rows) + "\n")
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(A.main(["--set", str(d)]), 0)
-            self.assertEqual(len(A.read_tags(d)), 40)
+            self.assertEqual(A.main(["--set", str(d)]), 2)   # the audit is refused, not run on part of the set
+            self.assertEqual(len(A.read_tags(d)), 70)        # the after-run report still skips and names it
+        self.assertIn("line 2 is not a case (a JSON list). Fix: make it an object", err.getvalue())
         self.assertEqual(err.getvalue().count("line 2 is not a case"), 2, err.getvalue())
 
 if __name__ == "__main__":
