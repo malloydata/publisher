@@ -891,8 +891,11 @@ ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.qu
       m.role as measurement_role, m.rerun as measurement_rerun, m.candidate_id as measurement_candidate, m.check_n, m.base_version, m.draft,
       f.cause as flip_cause, f.owner as flip_owner, {cause_label} as flip_cause_label,
       -- `needs_human` is scored as not right (record.answer_outcome reads it as near), but it is no near
-      -- match: the judges disagreed, or were not sure enough, and left it to a person
-      case when a.outcome = 'near' and a.verdict = 'needs_human' then 'judges disagreed'
+      -- match: the judges disagreed, or were not sure enough, and left it to a person. judge_agree
+      -- says which; it is null for one vote and on a row stored before it, and then neither is said
+      case when a.outcome = 'near' and a.verdict = 'needs_human' then
+             case try_cast(a.judge_agree as boolean) when false then 'judges disagreed'
+                  when true then 'judges not sure' else 'left for a person' end
            when a.outcome = 'pass' then 'right' when a.outcome = 'fail' then 'wrong'
            when a.outcome = 'near' then 'near match' else 'no verdict' end as outcome
     from ({answer_retrieval}) a

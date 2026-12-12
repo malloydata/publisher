@@ -6,7 +6,7 @@ export const GLOSSARY = [
   { term: 'Run', match: ['runs'], plain: 'One request to the eval loop, start to finish: for example "improve quality on this package".' },
   { term: 'Measurement', match: ['measurements'], plain: 'One pass over the questions (each answered once and judged) or over the workload queries (each timed).' },
   { term: 'Check', match: ['checks', 'try 1', 'try 2', 'tries'], plain: 'The same model measured twice, try 1 and try 2, so a lucky answer is not taken for a real change. A number from a check is the average of its two tries.' },
-  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, a near match, or, when the judges disagreed, left for a person to decide. Only right counts as right.' },
+  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, a near match, or, when the judges disagreed or were not sure, left for a person to decide. Only right counts as right.' },
   { term: 'Near match', match: ['near matches'], plain: 'The judge found the answer close to the right one, but not the same. It counts as not right.' },
   { term: 'Right answer', match: ['key', 'keys', 'answer key', 'golden'], plain: 'The answer a question should get: a value worked out ahead of time by two different queries on the raw data, without the model. The judge compares each answer’s result with it.' },
   { term: 'Split', match: ['working questions', 'test split'], plain: 'Each question’s one use, chosen once: a working question (the loop reads it to choose a change) or a holdout question.' },
@@ -1780,7 +1780,7 @@ export function verdictParts(rows) {
   const parts = [
     { key: 'right', n: n('right'), word: () => 'right' },
     { key: 'near', n: n('near'), word: (k) => (k === 1 ? 'near match' : 'near matches') },
-    { key: 'human', n: n('human'), word: () => 'where the judges disagreed' },
+    { key: 'human', n: n('human'), word: () => 'left for a person' },
     { key: 'wrong', n: n('wrong'), word: () => 'wrong' },
     { key: 'none', n: n('none'), word: () => 'with no verdict' },
   ].filter((p) => p.n || p.key === 'right').map((p) => ({ key: p.key, n: p.n, text: `${p.n} ${p.word(p.n)}` }))
@@ -1795,9 +1795,15 @@ export function verdictKey(a) {
   if (a?.verdict === 'needs_human' && !['right', 'wrong'].includes(a?.outcome)) return 'human'
   return { right: 'right', wrong: 'wrong', 'near match': 'near' }[a?.outcome] || 'none'
 }
+/**
+ * Why one answer was left for a person: `judge_agree` false is a split vote, true is votes that agreed but were
+ * not sure. It is null for one vote and on a row stored before it, and then neither is said.
+ */
+export const humanWhy = (a) => (a?.judge_agree === false ? 'the judges disagreed'
+  : a?.judge_agree === true ? 'the judges agreed but were not sure' : 'the judges disagreed, or were not sure')
 /** One answer's verdict in words, with a mark a reader can scan for. */
 export const verdictText = (a) => (a?.no_golden ? '– Not scored: no right answer to compare with'
-  : { right: '✓ Right', wrong: '✗ Wrong', near: '~ Near match, not right', human: '? The judges disagreed: left for a person to decide (not counted as right)', none: '– No verdict' }[verdictKey(a)])
+  : { right: '✓ Right', wrong: '✗ Wrong', near: '~ Near match, not right', human: `? Left for a person to decide, because ${humanWhy(a)} (not counted as right)`, none: '– No verdict' }[verdictKey(a)])
 /** What a verdict left to a person means, said wherever one is counted. */
 export const NEEDS_HUMAN = 'The judges disagreed, or were not sure enough, so the answer is left for a person to check. Until one does, it counts as not right.'
 /** "81 right + 1 near match + 6 wrong = 88". */

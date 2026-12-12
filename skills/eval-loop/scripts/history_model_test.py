@@ -230,10 +230,12 @@ class AnswerWords(unittest.TestCase):
             self.skipTest("no DuckDB CLI")
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
-        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": "near"}
-                            for q, v in (("q1", "needs_human"), ("q2", "near_match"))])
+        # q3: the votes agreed but were not sure, which is no disagreement; q4: one vote, so neither is said.
+        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": "near", "judge_agree": g}
+                            for q, v, g in (("q1", "needs_human", "false"), ("q2", "near_match", ""),
+                                            ("q3", "needs_human", "true"), ("q4", "needs_human", ""))])
         self.assertEqual(run_sql(d, "answer_detail", "select outcome from {x} order by qid").splitlines(),
-                         ["judges disagreed", "near match"])
+                         ["judges disagreed", "near match", "judges not sure", "left for a person"])
 
 
 class OptionChosen(unittest.TestCase):
