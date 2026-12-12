@@ -697,8 +697,28 @@ class PiecesTest(record_test.Base):
                          {"action": "edit", "targets": ["q1"]})
         self.assertEqual(optimize.last_json("no object"), {})
         text = optimize.prompt("conductor", {"task": "candidate", "show": {"working": {}}})
-        self.assertIn("held-out/", text)
         self.assertIn("R show", text)
+
+    def test_each_conductor_prompt_points_at_its_rules_and_states_none(self):
+        skill = str(optimize.SKILL)
+        edit = optimize.prompt("conductor", {"task": "candidate"})
+        self.assertIn(f"Do steps 2.1 and 2.3 of {skill}/workflows/improve-quality.md", edit)
+        self.assertIn("Reply with this JSON object, last, and not eval-improve's report", edit)
+        for rule in ("Check every claim", "Never write an answer", "owned by"):
+            self.assertNotIn(rule, edit)
+        explain = optimize.prompt("conductor", {"task": "explain", "candidate": "c1", "message": "m"})
+        self.assertIn(f'Decide as {skill}/reference/keep-rule.md, section "When it asks for your judgement"',
+                      explain)
+        self.assertNotIn("reshuffles", explain)
+        for text in (edit, explain):
+            self.assertIn(f'{skill}/workflows/concepts.md, "Who reads which golden"', text)
+            self.assertIn("the golden audit voids the run if you open one", text)
+
+    def test_the_repair_prompt_points_at_its_rules_and_states_none(self):
+        text = optimize.prompt("repair", {"qid": "q1", "why": "x", "set": "s"})
+        self.assertIn("R started you. Do not run R repair yourself.", text)
+        self.assertNotIn("three derivations", text)
+        self.assertNotIn("changed key", text)
 
     def test_the_repair_reply_names_the_needs(self):
         """R decide passes the reply's `needs` on to R repair; an example

@@ -428,31 +428,30 @@ import subprocess  # noqa: E402
 
 SKILL = pathlib.Path(__file__).resolve().parent.parent
 
-RULES = ("Never open a run's folder (events.jsonl, artifacts/), the set's held-out/ folder, or the stored "
-         "golden or answer rows: the golden audit voids the run if you do. Everything you need is in the request.")
+# Each role's rules are in the file its prompt names (reference/roles.md); the
+# prompt gives the case, the reply's shape and the pointer.
+RULES = ("The files you may never open are in {skill}/workflows/concepts.md, \"Who reads which golden\": "
+         "the golden audit voids the run if you open one. Take what you need from the request below.")
 
 PROMPTS = {
     ("conductor", "candidate"): (
-        "You conduct an improve-quality run of the eval loop ({skill}/workflows/improve-quality.md, step 2, "
-        "and the eval-improve skill). The request below holds `R show`: each check's scores per group, each "
+        "You are the unattended conductor of an improve-quality run of the eval loop. Do steps 2.1 and 2.3 of "
+        "{skill}/workflows/improve-quality.md, as its paragraph on an unattended conductor says, and edit the "
+        "model's files in {repo}. The request below holds `R show`: each check's scores per group, each "
         "working question's verdicts, the failure clusters, and every candidate so far with its notes. "
-        "Choose the working questions to target from a cluster owned by " + " or ".join(
-            record.propose_rules.ACTIONABLE_OWNERS) + " (`R candidate` leaves out a target in no such "
-        "cluster), and make the smallest edit to the model's files in {repo} that fixes them. Check every "
-        "claim about the data with a query before you write it. Never write an answer into the model. "
-        "{rules} Reply with one "
-        'JSON object, last: {{"action": "edit", "targets": [...], "title": "...", "what": "..."}}, or '
+        "{rules} Reply with this JSON object, last, and not eval-improve's report: "
+        '{{"action": "edit", "targets": [...], "title": "...", "what": "..."}}, or '
         '{{"action": "stop", "why": "..."}} when nothing is worth trying.'),
     ("conductor", "explain"): (
-        "The keep rule asks for your judgement on candidate {candidate} of an eval-loop run "
-        "({skill}/reference/keep-rule.md). Its message: {message}. Judge from the request alone. {rules} "
+        "The keep rule asks for your judgement on candidate {candidate} of an eval-loop run. Decide as "
+        "{skill}/reference/keep-rule.md, section \"When it asks for your judgement\", says. The keep rule's "
+        "message: {message}. {rules} "
         'Reply with one JSON object, last: {{"explain": "<what changed in behaviour, and why the gains '
-        'outweigh the losses>"}}, or {{"reject": true, "why": "..."}} when it only reshuffles which questions pass.'),
+        'outweigh the losses>"}}, or {{"reject": true, "why": "..."}}.'),
     ("repair", ""): (
         "You are the repair agent of an eval-loop run: follow {skill}/reference/repair-agent.md for question "
-        "{qid} of the set {set}; the judge doubted its golden ({why}). A changed key needs three derivations that "
-        "return the same rows: yours on the truth model, an independent agent's that saw only the question "
-        "and the raw tables, and a direct query of the raw data. Do not run R repair yourself. Reply with one "
+        "{qid} of the set {set}; the judge doubted its golden ({why}). R started you. Do not run R repair "
+        "yourself. Reply with one "
         'JSON object, last: {{"outcome": "repaired", "golden": {{...}}, "record": {{"truthQuery": "...", '
         '"truthRows": [...], "independent": {{"saw": ["question", "tables"], "query": "...", "rows": [...]}}, '
         '"direct": {{"query": "...", "rows": [...]}}}}, "needs": "<the entity ids the new golden needs, joined by '
@@ -464,7 +463,7 @@ PROMPTS = {
 
 def prompt(role: str, req: dict) -> str:
     key = (role, req.get("task") or "") if role == "conductor" else (role, "")
-    fields = {"skill": SKILL, "rules": RULES, "repo": req.get("repo") or "the model repo", **req}
+    fields = {"skill": SKILL, "rules": RULES.format(skill=SKILL), "repo": req.get("repo") or "the model repo", **req}
     body = PROMPTS[key].format(**{k: v for k, v in fields.items() if isinstance(v, (str, int, float, pathlib.Path))},
                                **{k: "" for k in ("candidate", "message", "qid", "set", "why") if k not in fields})
     return body + "\n\nThe request:\n" + json.dumps(req, indent=1, default=str)[:60000]
