@@ -117,11 +117,12 @@ describe("the lane rule", () => {
       ).toBe(true);
    });
 
-   it("leaves long-lived attaches only the query sessions above the floor", () => {
+   it("leaves long-lived attaches only the query sessions above the floor, and room for a federated build", () => {
+      // Cap 4 holds a federated build or an attach, not both: the build.
       expect(
          [1, 2, 3, 4, 5, 6, 7, 8, 10].map(longLivedAttachesAllowed),
-      ).toEqual([0, 1, 0, 1, 1, 2, 2, 3, 4]);
-      expect(capForLongLivedAttaches(1)).toBe(4);
+      ).toEqual([0, 1, 0, 0, 1, 2, 2, 3, 4]);
+      expect(capForLongLivedAttaches(1)).toBe(5);
       expect(capForLongLivedAttaches(2)).toBe(6);
       for (const n of [1, 2, 3, 5]) {
          expect(
@@ -140,11 +141,11 @@ describe("the lane rule", () => {
       });
    });
 
-   it.each([4, 5])(
+   it.each([5, 6])(
       "cap %i: admits a build's attach beside a long-lived attach",
       (cap) => {
-         // The attach holds the one slot above the floors.
-         expect(longLivedAttachesAllowed(cap)).toBe(1);
+         // An attach holds a slot above the floors.
+         expect(longLivedAttachesAllowed(cap)).toBeGreaterThanOrEqual(1);
          expect(
             laneAdmits("build", 1, cap, { query: 1, metadata: 0, build: 0 }, 1),
          ).toBe(true);

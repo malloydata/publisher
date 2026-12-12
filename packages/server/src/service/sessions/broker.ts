@@ -30,12 +30,19 @@ import {
 import { logger } from "../../logger";
 import {
    capForLongLivedAttaches,
+   buildAttachAdmits,
+   FEDERATED_BUILD_MIN_CAP,
+   grantAdmits,
    laneAdmits,
    laneLimits,
    longLivedAttachesAllowed,
    METADATA_STATEMENT_LIMIT,
 } from "./lanes";
-import { SESSIONS_CAP_TOO_SMALL, sessionCapMessage } from "./cap_messages";
+import {
+   buildSessionCapMessage,
+   SESSIONS_CAP_TOO_SMALL,
+   sessionCapMessage,
+} from "./cap_messages";
 import {
    type CloseReason,
    type DatabaseGaugeReading,
@@ -182,6 +189,8 @@ interface RefusedAttach {
    connection: string;
    /** The attaches the database's connections then declared, this one included. */
    attaches: number;
+   /** A federated build's attach, which needs FEDERATED_BUILD_MIN_CAP. */
+   build?: boolean;
 }
 
 /** The refusal map's key: environment and connection, never confused across environments. */
@@ -577,7 +586,11 @@ export class SessionBroker {
    private standingRefusals<S>(db: Database<S>): RefusedAttach[] {
       const cap = this.attachCap(db);
       return [...db.refusedAttaches.entries()]
-         .filter(([, r]) => r.attaches > longLivedAttachesAllowed(cap))
+         .filter(([, r]) =>
+            r.build
+               ? cap < FEDERATED_BUILD_MIN_CAP
+               : r.attaches > longLivedAttachesAllowed(cap),
+         )
          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
          .map(([, r]) => r);
    }
@@ -588,12 +601,14 @@ export class SessionBroker {
          ...(r.environment !== undefined ? { environment: r.environment } : {}),
          connection: r.connection,
          cap,
-         message: sessionCapMessage(
-            r.connection,
-            cap,
-            r.attaches,
-            capForLongLivedAttaches(r.attaches),
-         ),
+         message: r.build
+            ? buildSessionCapMessage(r.connection, cap, FEDERATED_BUILD_MIN_CAP)
+            : sessionCapMessage(
+                 r.connection,
+                 cap,
+                 r.attaches,
+                 capForLongLivedAttaches(r.attaches),
+              ),
       };
    }
 
@@ -751,6 +766,43 @@ export class SessionBroker {
          if (signal?.aborted) {
             reject(abortError(signal));
             return;
+         }
+         if (reservation && lane === "build") {
+            // A federated build needs its attach and its own statement
+            // beside the floors: below that cap it is refused, never waited.
+            const cap = this.attachCap(db);
+            if (cap < FEDERATED_BUILD_MIN_CAP) {
+               db.refusedAttaches.set(
+                  refusalKey(member.spec.environment, member.connectionName),
+                  {
+                     ...(member.spec.environment !== undefined
+                        ? { environment: member.spec.environment }
+                        : {}),
+                     connection: member.connectionName,
+                     attaches: 1,
+                     build: true,
+                  },
+               );
+               logger.warn(
+                  "Database session cap too small for a federated build",
+                  {
+                     code: SESSIONS_CAP_TOO_SMALL,
+                     connection: member.connectionName,
+                     cap,
+                     needed: FEDERATED_BUILD_MIN_CAP,
+                  },
+               );
+               reject(
+                  new SessionsCapTooSmallError(
+                     buildSessionCapMessage(
+                        member.connectionName,
+                        cap,
+                        FEDERATED_BUILD_MIN_CAP,
+                     ),
+                  ),
+               );
+               return;
+            }
          }
          if (reservation && member.spec.longLivedAttach) {
             // Only the query sessions above the floor: never waited for.
@@ -983,23 +1035,22 @@ export class SessionBroker {
          // whatever its lane's ceiling; a real session, so still under the
          // cap.
          if (waiter.grant.active >= waiter.grant.k) return "lane";
-         // Never the slot held for catalog reads' floor: a catalog read
-         // always finds one.
-         const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
-         const metadataHeld = Math.max(
-            0,
-            laneLimits(cap).floor.metadata - db.inUse.metadata,
-         );
-         if (used + k + metadataHeld > cap) return "lane";
+         // Never the slots held for catalog reads' floor and for direct
+         // queries: both always find theirs beside a build's statements.
+         if (!grantAdmits(k, cap, db.inUse, db.longLived)) return "lane";
       } else if (
-         !laneAdmits(
-            lane,
-            k,
-            cap,
-            db.inUse,
-            db.longLived,
-            waiter.reservation && waiter.member.spec.longLivedAttach === true,
-         )
+         waiter.reservation && lane === "build"
+            ? // A federated build's attach: only with room for its statement.
+              !buildAttachAdmits(k, cap, db.inUse, db.longLived)
+            : !laneAdmits(
+                 lane,
+                 k,
+                 cap,
+                 db.inUse,
+                 db.longLived,
+                 waiter.reservation &&
+                    waiter.member.spec.longLivedAttach === true,
+              )
       ) {
          if (
             !waiter.reservation &&

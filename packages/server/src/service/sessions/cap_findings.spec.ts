@@ -69,7 +69,7 @@ describe("sessions-cap-too-small", () => {
       });
       try {
          expect(sessionCapFindings([duck as never])).toEqual([
-            expect.objectContaining({ connection: "duck", cap: 1, needed: 4 }),
+            expect.objectContaining({ connection: "duck", cap: 1, needed: 5 }),
          ]);
       } finally {
          restore();

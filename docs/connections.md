@@ -758,10 +758,17 @@ for as long as the build holds it (DuckDB's pool for the attach is capped at 1, 
 a scan wants more), and the build's own statements on that database run under that reservation, so
 a build never waits behind its own attach. As many builds run at once on one database as the build
 lane's ceiling allows: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8; one still runs
-beside a long-lived attach, borrowing the top slot of the query floor. An attach whose connection lists several hosts
+beside a long-lived attach, borrowing the top slot of the query floor. A federated build holds two
+sessions (its attach and its own statement) and needs a cap of at least 4: below it, its attach is
+refused at once with `sessions-cap-too-small`, naming the connection and the cap of 4 it needs. A
+build's attach is admitted only when its own statement will fit beside it, and neither takes the
+slot held for catalog reads' floor or a direct query's last slot. Builds have no floor: under a
+steady query load at the query lane's ceiling, a build waits up to `sessions.waitMs`, then fails
+`connection_pool_exhausted` (retryable). An attach whose connection lists several hosts
 (`host=a,b`) reserves its session on every listed host's database, so no host's cap is exceeded
 whichever one libpq reaches. A build's statements under
-its reservation are not held to `sessions.statementsPerDatabase`. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
+its reservation are not held to `sessions.statementsPerDatabase`; every other statement is, an
+in-warehouse build's (one with no attach) included. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
 Postgres (DuckDB opens at most 2 sessions to it: at 1, a DuckLake transaction that
 reads its catalog again waits on itself; if DuckDB refuses that cap, the catalog keeps DuckDB's own
 pool and the log says so), the admin API's DuckLake table lock (one session per write on the admin
@@ -791,9 +798,11 @@ catalog's database), and each admin catalog read running at once (one session ea
   for itself and `metadata` one session, and at most 2 catalog statements run at once per database,
   so loads reading the catalog cannot take every session from queries. A DuckDB connection's
   attached Postgres database holds one `query` session for as long as it is attached, from those
-  above the query floor only, so direct queries keep their floor: at a cap of 4 or 5 one such
-  attach fits per database, at 6 or 7 two, and in general the cap less one less the query floor
-  (at caps 1 and 2, the cap less one). An attach past that room is refused at load, and the
+  above the query floor only, and leaving room for one federated build beside catalog reads' floor
+  and a direct query's slot, so direct queries keep their floor and builds never starve: at a cap
+  of 5 one such attach fits per database (at 4 none: the room is the build's), at 6 or 7 two, and
+  in general the lower of the cap less one less the query floor and the cap less four (at caps 1
+  and 2, the cap less one). An attach past that room is refused at load, and the
   environment's packages, `/status` and the log carry a `sessions-cap-too-small` warning naming the
   connection and the cap that would hold every attach (raise `sessions.perDatabase`, or the
   connections' `sessionLimit`). A package's warning comes from the refusal itself, for its own

@@ -94,12 +94,10 @@ export function laneAdmits(
    // session comes out of query's floor: a build asks for it, and while a
    // build holds it no other lane counts it as held for query. Direct
    // queries keep at least one slot of a floor of more than one.
-   const borrowed =
-      lane === "build" ? ceiling.build : Math.min(inUse.build, ceiling.build);
-   held.query = Math.max(
-      floor.query > 1 ? 1 : 0,
-      Math.min(floor.query, cap - floor.metadata - borrowed - attached),
-   );
+   // Every session builds hold counts, a build's own statements under its
+   // reservation included, not only up to the lane's ceiling.
+   const borrowed = lane === "build" ? inUse.build + k : inUse.build;
+   held.query = queryHeld(cap, borrowed, attached);
    const used = LANES.reduce((sum, l) => sum + inUse[l], 0);
    const direct: PerLane = { ...inUse, query: inUse.query - attached };
    const heldForOthers = LANES.filter((l) => l !== lane || asAttach).reduce(
@@ -107,6 +105,59 @@ export function laneAdmits(
       0,
    );
    return used + k + heldForOthers <= cap;
+}
+
+/**
+ * The query floor held for direct queries while builds hold `borrowed`
+ * sessions and long-lived attaches `attached`: what the floors and the
+ * attaches leave, never under one slot when the floor is more than one.
+ */
+function queryHeld(cap: number, borrowed: number, attached: number): number {
+   const { floor } = laneLimits(cap);
+   return Math.max(
+      floor.query > 1 ? 1 : 0,
+      Math.min(floor.query, cap - floor.metadata - borrowed - attached),
+   );
+}
+
+/**
+ * Whether a build's own statement under its reservation may take `k` more
+ * sessions: past the build lane's ceiling (its reservation admits it), but
+ * leaving the metadata floor and the query slots {@link laneAdmits} holds
+ * free, so a catalog read and a direct query still find theirs.
+ */
+export function grantAdmits(
+   k: number,
+   cap: number,
+   inUse: PerLane,
+   attached = 0,
+): boolean {
+   const { floor } = laneLimits(cap);
+   const used = LANES.reduce((sum, l) => sum + inUse[l], 0);
+   const held =
+      Math.max(0, floor.metadata - inUse.metadata) +
+      Math.max(
+         0,
+         queryHeld(cap, inUse.build + k, attached) - (inUse.query - attached),
+      );
+   return used + k + held <= cap;
+}
+
+/**
+ * Whether a federated build's attach may take `k` sessions: its lane admits
+ * it, and its own statement will fit beside it afterwards, so a build never
+ * holds an attach it cannot use.
+ */
+export function buildAttachAdmits(
+   k: number,
+   cap: number,
+   inUse: PerLane,
+   attached = 0,
+): boolean {
+   return (
+      laneAdmits("build", k, cap, inUse, attached) &&
+      grantAdmits(1, cap, { ...inUse, build: inUse.build + k }, attached)
+   );
 }
 
 /**
@@ -133,12 +184,29 @@ export function attachReservation(kind: "long-lived" | "build"): {
 export function longLivedAttachesAllowed(cap: number): number {
    if (cap < 3) return Math.max(0, cap - 1);
    const { floor, ceiling } = laneLimits(cap);
-   return Math.max(0, ceiling.query - floor.query);
+   // Above the query floor, and leaving room for one federated build (its
+   // attach and its own statement, {@link FEDERATED_BUILD_SESSIONS}) beside
+   // metadata's floor and a direct query's last slot, so a build never
+   // starves beside the attaches.
+   return Math.max(
+      0,
+      Math.min(
+         ceiling.query - floor.query,
+         cap - floor.metadata - 1 - FEDERATED_BUILD_SESSIONS,
+      ),
+   );
 }
+
+/** What one federated build holds at once: its attach, and its own statement under it. */
+export const FEDERATED_BUILD_SESSIONS = 2;
+
+/** The smallest cap a federated build runs at: its two sessions beside metadata's floor and a direct query's slot. */
+export const FEDERATED_BUILD_MIN_CAP = 4;
 
 /** The smallest cap at or above which `attaches` long-lived attaches fit. */
 export function capForLongLivedAttaches(attaches: number): number {
    if (attaches <= 0) return 1;
-   // Room grows with the cap from 4 on; below it, 2 holds one and 3 none.
-   return Math.max(4, 2 * attaches + 2);
+   // One fits from 5 (4 leaves room only for a federated build); then
+   // room grows by one every two.
+   return Math.max(5, 2 * attaches + 2);
 }
