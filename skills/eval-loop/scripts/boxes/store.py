@@ -20,6 +20,7 @@ import pathlib
 from typing import Any
 
 from boxes import values
+from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
 import search_rows  # noqa: E402
@@ -173,7 +174,8 @@ class Store:
             "workload_version": c.workload_version, "search_mode": c.search_mode, **count,
             "base_totals_json": j(c.base_totals), "candidate_totals_json": j(c.candidate_totals),
             "at": record.now()}])
-        self.put("comparison_item", c.id, [{"comparison_id": c.id, "target": self.target, "seq": n, **i}
+        self.put("comparison_item", c.id, [{"comparison_id": c.id, "target": self.target, "seq": n,
+                                            **{k: j(v) if isinstance(v, list) else v for k, v in i.items()}}
                                            for n, i in enumerate(c.items, 1)])
         return c.id
 
@@ -247,7 +249,10 @@ class Store:
         r = self.one("comparison", "comparison", comparison_id=cid)
         items = [{"qid": i["qid"], "base_status": i["base_status"] or None,
                   "candidate_status": i["candidate_status"] or None, "base_score": i["base_score"],
-                  "candidate_score": i["candidate_score"], "moved": i["moved"]}
+                  "candidate_score": i["candidate_score"], "moved": i["moved"],
+                  # A pooled comparison's fields (compare.POOLED_FIELDS); a pair has none.
+                  **({k: json.loads(i[k]) if k == "tags" else (i[k] if i[k] != "" else None)
+                      for k in POOLED_FIELDS} if i.get("base_tries") is not None else {})}
                  for i in self.rows("comparison_item", comparison_id=cid)]
         return values.Comparison(
             instrument=r["instrument"], workload_version=r["workload_version"], search_mode=r["search_mode"],

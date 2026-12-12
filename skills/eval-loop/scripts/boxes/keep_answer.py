@@ -339,3 +339,99 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
             "explain": triggers,
             "rules": rules, "decision": decision, "questions": questions, "ruleVersion": KEEP_RULE_VERSION,
             "accepted": decision == "kept"}
+
+
+# ------------------------------------------------------------ over a Comparison
+# Decide reads the rule from a pooled Comparison (compare.pool): each item's
+# split, tags, tries and passes on each side, and whether a side doubted its
+# key. Nothing else. accept.check reads the same facts from run folders.
+#
+# What a Comparison cannot carry, and so differs from accept.check:
+#   - no question is set aside: Compare refuses two workload versions, so a
+#     question or key never changes between the sides;
+#   - a doubt cleared by a candidate match names how many tries matched,
+#     not which runs;
+#   - an empty `aims` means the default targets (every question a base try
+#     did not pass), as accept.check's no --targets does.
+
+# The rules, in accept.check's order, then the two that are not in its
+# `rules`: a doubted key that decides the outcome, and the triggers that
+# need a written reason (accept's `explain`, which R decide enforces).
+RULE_NAMES = (("two_candidate_runs", "twice"), ("targets_tried", "targets tried"),
+              ("regressions_checked", "regressions"), ("score_rises", "score rises"),
+              ("holdout_held", "holdout held"), ("both_splits", "both splits"),
+              ("one_change", "one change"), ("doubt_does_not_decide", "doubt"),
+              ("reason_written", "explain"))
+
+
+def settings_moved(c: Any) -> list[str]:
+    """The settings that differ between the sides, or within one, as
+    accept.check counts them: a run setting (accept.RUN_SETTINGS) only when
+    both sides recorded it."""
+    import accept  # here, not at the top: accept imports this module
+    b, k = c.base_totals, c.candidate_totals
+    moved = set(b.get("settings_differ") or []) | set(k.get("settings_differ") or [])
+    bs, ks = b.get("settings") or {}, k.get("settings") or {}
+    for key in set(bs) | set(ks):
+        x, y = bs.get(key), ks.get(key)
+        if key in accept.RUN_SETTINGS and None in (x, y):
+            continue
+        if x != y:
+            moved.add(key)
+    return sorted(moved)
+
+
+def from_comparison(c: Any, aims: list[str] | None, final: bool = False,
+                    numbers: dict[str, int] | None = None) -> dict[str, Any]:
+    """`keep` over a pooled Comparison."""
+    if not c.items or "base_tries" not in c.items[0]:
+        raise ValueError(f"Refused: comparison {c.id} pairs one scorecard a side; the answer run's keep "
+                         "rule reads tries. Fix: compare with compare.pool (box.py compare pools the "
+                         "answer instrument).")
+    split = {i["qid"]: i.get("split") for i in c.items}
+    base = {i["qid"]: (i["base_tries"] - i["base_passes"], i["base_tries"]) for i in c.items}
+    cand = {i["qid"]: (i["candidate_tries"] - i["candidate_passes"], i["candidate_tries"]) for i in c.items}
+    doubted = [i["qid"] for i in c.items if i["candidate_doubted"]]
+    matched = {i["qid"]: ([f"{i['candidate_passes']} of {i['candidate_tries']} candidate tries"]
+                          if i["candidate_passes"] else []) for i in c.items if i["candidate_doubted"]}
+    return keep(split, base, cand, [i["qid"] for i in c.items if i["candidate_measured"]],
+                list(aims) if aims else None,
+                candidates=int(c.candidate_totals.get("measurements") or 0), doubted=doubted,
+                doubted_base=[i["qid"] for i in c.items if i["base_doubted"]], matched=matched,
+                critical=[i["qid"] for i in c.items if CRITICAL_TAG in (i.get("tags") or [])],
+                other_pins=settings_moved(c), final=final, numbers=numbers)
+
+
+def rerun_words(r: dict[str, Any]) -> str:
+    def times(t: dict[str, int]) -> str:
+        return ", ".join(f"{q} {k} more time{'s' if k != 1 else ''}" for q, k in t.items())
+    tb, tc = r["rerunTries"]["baseline"], r["rerunTries"]["candidate"]
+    parts = ([f"{times(tb)} on the base"] if tb else []) + ([f"{times(tc)} on the candidate"] if tc else [])
+    return ("; rerun " + " and ".join(parts)) if parts else ""
+
+
+def condition(cond: dict[str, Any], c: Any, aims: list[str]) -> tuple[bool | None, str]:
+    """One condition of the answer rule (decide.answer_rule): held, failed or
+    unread, and why. `cond["rule"]` names one of accept.check's rules, or
+    `doubt` or `explain`."""
+    p = cond.get("params") or {}
+    r = from_comparison(c, aims, final=bool(p.get("final")), numbers=p.get("numbers"))
+    name = cond["rule"]
+    if name == "doubt":
+        if r["doubtedGoldens"]:
+            return False, (f"the judge doubts the key on {', '.join(r['doubtedGoldens'])}, and the decision "
+                           f"hinges on it: {r['haltWhy']}")
+        held = r["heldForRepair"]
+        return True, "no doubted key decides it" + (f"; held for repair: {', '.join(held)}" if held else "")
+    if name == "explain":
+        fired = "; ".join(f"{k}: {', '.join(v)}" for k, v in r["explain"].items())
+        if not fired:
+            return True, "no trigger needs a written reason"
+        if p.get("explanation"):
+            return True, f"explained ({fired}): {p['explanation']}"
+        return None, f"needs a written reason before it is kept ({fired})"
+    rule = r["rules"][name]
+    detail = rule["detail"]
+    if rule["ok"] is None and name in ("targets tried", "regressions"):
+        detail += rerun_words(r)
+    return rule["ok"], detail

@@ -1,7 +1,7 @@
 """Decide: a Comparison and a keep rule in, a Decision out. Pure.
 
 A keep rule is data: a name and a list of conditions. Each condition names
-one of four checks, which read only the comparison:
+one of five checks, which read only the comparison:
 
   all_judged    no item is judged on one side only (moved `undecided`). The
                 totals of two sides are over the items each could judge, so
@@ -12,6 +12,10 @@ one of four checks, which read only the comparison:
   no_move       no item moved from a status in `from` to one in `to`.
   total         a total compared base to candidate: `rose` (higher) or
                 `held` (not lower).
+  answer_keep   one of accept.py's rules for the answer run, read from a
+                pooled Comparison by boxes/keep_answer.py (`rule` names it),
+                or `doubt` (a doubted key decides it) or `explain` (a
+                trigger needs a written reason). See answer_rule below.
 
 Each condition holds, fails, or cannot be read (a total is missing, or an
 aimed item is undecided or not in the comparison). A condition marked
@@ -23,7 +27,7 @@ aimed item is undecided or not in the comparison). A condition marked
              and every item that moved `lost`.
   kept       every condition held.
 
-RULES holds one rule per instrument. This slice has the search check's.
+RULES holds one rule per instrument: the search check's and the answer run's.
 """
 from __future__ import annotations
 
@@ -31,6 +35,7 @@ from typing import Any
 
 from boxes import values
 from boxes.compare import moves
+from boxes import keep_answer
 
 SEARCH_RULE: dict[str, Any] = {
     "name": "search_check_keep",
@@ -91,8 +96,10 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
         if hit:
             return False, f"{len(hit)} item(s) went from {frm} to {to}"
         return True, f"no item went from {frm} to {to}"
+    if check == "answer_keep":
+        return keep_answer.condition(cond, c, aims)
     raise ValueError(f"Invalid keep rule condition {cond.get('name')!r}: unknown check {check!r}. "
-                     f"Fix: use all_judged, aimed_gained, no_move or total.")
+                     f"Fix: use all_judged, aimed_gained, no_move, total or answer_keep.")
 
 
 def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = None,
@@ -123,3 +130,19 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
         reason = "kept: " + "; ".join(x["detail"] for x in conds)
     return values.Decision(comparison_id=c.id, candidate_id=candidate_id, result=result, rule=rule,
                            aims=aims, conditions=conds, lost=lost, reason=reason, at=at)
+
+
+def answer_rule(final: bool = False, explanation: str = "") -> dict[str, Any]:
+    """The answer run's keep rule: accept.py's, unchanged, one condition per
+    rule it checks (boxes/keep_answer.py), each read with the check
+    `answer_keep`. `final` is accept's --final (no more reruns: what is short
+    of tries is undecided for good). `explanation` is the written reason a
+    trigger asks for (accept's `explain`); without it, a candidate that
+    fired one is undecided, not kept."""
+    params = {"final": final, "explanation": explanation, "numbers": dict(keep_answer.NUMBERS)}
+    return {"name": "answer_run_keep", "instrument": "answer", "version": keep_answer.KEEP_RULE_VERSION,
+            "conditions": [{"name": n, "check": "answer_keep", "rule": r, "params": params}
+                           for n, r in keep_answer.RULE_NAMES]}
+
+
+RULES["answer"] = answer_rule()
