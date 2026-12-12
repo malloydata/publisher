@@ -86,6 +86,9 @@ from ledger import read_jsonl  # noqa: E402
 import golden_rows  # noqa: E402
 import attempts  # noqa: E402
 import golden_leak  # noqa: E402
+from boxes import propose_rules  # noqa: E402
+# Propose's rules, asked from their one home (boxes/propose_rules.py).
+from boxes.propose_rules import golden_keys, leak_said, sealed_leaks  # noqa: E402,F401
 
 SKILLS_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 EXPERIMENT_PY = SKILLS_ROOT / "eval-loop" / "scripts" / "experiment.py"
@@ -480,28 +483,6 @@ def unedited_failures(a: argparse.Namespace, cmd: list[str],
     return hard_failures(p.stdout) if p.returncode in (0, 1) else None
 
 
-def golden_keys(cases: dict[str, Any], set_dir: pathlib.Path | None
-                ) -> tuple[dict[str, Any], dict[str, list[str]], dict[str, str]]:
-    """Every case's key, its golden queries and the answers its rubric and
-    mustState accept, for the leak check. A key whose rows cannot be read is
-    left out: there is nothing to look for."""
-    keys: dict[str, Any] = {}
-    queries: dict[str, list[str]] = {}
-    accepted: dict[str, str] = {}
-    for qid, c in cases.items():
-        g = c.get("golden") or {}
-        try:
-            keys[qid] = golden_rows.key_value(g, set_dir, qid)
-        except golden_rows.GoldenRowsError:
-            pass
-        # `canonicalQuery` is the field the case format defines; there is no
-        # `golden.query`, so reading that left every primary query unchecked.
-        qs = [g.get("canonicalQuery"), (g.get("verification") or {}).get("verifyQuery")]
-        queries[qid] = [q for q in qs if isinstance(q, str)]
-        accepted[qid] = golden_leak.accepted_text(g)
-    return keys, queries, accepted
-
-
 # `served_by`, `skipped` and `shape` come from each query's path report: what
 # answered it, why existing tables did not (GRAIN_TOO_COARSE, MISSING_FIELD,
 # with the server's sentence), and the grouped-by, filtered-by and measures a
@@ -640,44 +621,6 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
            **(r.json or {})}
     out.write_text(json.dumps(res, indent=2))
     return res
-
-
-HELD_OUT_LEAK = {"qid": None, "heldOut": True, "kind": "value", "found": None, "line": None}
-
-
-def sealed_leaks(leak: list[dict[str, Any]], held_out: set[str]) -> list[dict[str, Any]]:
-    """The leaks as the conductor may see them. A hit on a holdout or test
-    case names neither the case nor anything from its record: not its key, not
-    its value, not its golden query. It quotes the EDIT's line, not which
-    figure in it matched: naming the figure would let one improve call test
-    several candidate numbers against the held-out keys at once. One entry per
-    line, `heldOut`, which --leak-ok cannot pass: the edit drops the line's
-    figures or rewrites it."""
-    out = [x for x in leak if x.get("qid") not in held_out]
-    seen = []
-    for x in leak:
-        if x.get("qid") not in held_out:
-            continue
-        # A pasted query's text is the held-out record's, so it is not quoted.
-        edit = ({"line": x.get("line")} if x.get("kind") == "value"
-                else {"kind": x.get("kind")})
-        entry = {**HELD_OUT_LEAK, **edit}
-        if entry not in seen:
-            seen.append(entry)
-    return out + seen
-
-
-def leak_said(x: dict[str, Any]) -> str:
-    """One leak in words, never a held-out case's qid or anything from its
-    record. A held-out hit quotes the edit's own line, not the figure."""
-    if x.get("heldOut"):
-        if x.get("line"):
-            return (f"an edit states a held-out answer in the line {x['line']!r}: take the figures "
-                    f"in that line out")
-        if x.get("kind") == "query":
-            return "an edit pastes a held-out case's golden query"
-        return "an edit states a held-out answer"
-    return f"the edit states {x['qid']}'s answer ({x['kind']}: {x['found']})"
 
 
 def split_ids(text: str) -> set[str]:
@@ -910,15 +853,8 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     a.prior = attempts.read(a.set_dir)
     a.keys, a.golden_queries, a.accepted = golden_keys(cases, a.set_dir)
 
-    status: dict[str, str] = {}
-    for e in events:
-        if e.get("kind") == "issue_status":
-            status[e["issue_id"]] = e["status"]
-    issues = [e for e in events if e.get("kind") == "issue"
-              and e.get("owner") in ("model", "package-skill")
-              # An issue with no status event is open: the speed findings of
-              # a query replay are written without one.
-              and status.get(e["issue_id"], "open") == "open"]
+    # The open findings an edit may act on: Propose's rule.
+    issues = propose_rules.open_findings(events)
     if a.only:
         want = {x.strip() for x in a.only.split(",")}
         issues = [i for i in issues if i["issue_id"] in want]

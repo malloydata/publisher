@@ -130,7 +130,7 @@ class ConductorConsole(unittest.TestCase):
             return AgentResult(text="", cost_usd=0.0, json={
                 "component": "get_context/model", "primary_code": "RULE_UNWRITTEN",
                 "owner": "model", "severity": "high", "confidence": "high",
-                "diagnosis": f"It used {SENTINEL}", "probes": [], "reasoning": SENTINEL})
+                "diagnosis": f"It used {SENTINEL}", "sufficiency": "unknown", "probes": [], "reasoning": SENTINEL})
 
         with mock.patch.object(diagnose, "spawn_agent", agent):
             out = self.console(diagnose.main, ["--run", str(self.run), "--set", str(self.set_dir),

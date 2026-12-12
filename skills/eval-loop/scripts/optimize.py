@@ -409,9 +409,11 @@ PROMPTS = {
         "You conduct an improve-quality run of the eval loop ({skill}/workflows/improve-quality.md, step 2, "
         "and the eval-improve skill). The request below holds `R show`: each check's scores per group, each "
         "working question's verdicts, the failure clusters, and every candidate so far with its notes. "
-        "Choose the working questions to target from a cluster owned by model or package-skill, and make "
-        "the smallest edit to the model's files in {repo} that fixes them. Check every claim about the data "
-        "with a query before you write it. Never write an answer into the model. {rules} Reply with one "
+        "Choose the working questions to target from a cluster owned by " + " or ".join(
+            record.propose_rules.ACTIONABLE_OWNERS) + " (`R candidate` leaves out a target in no such "
+        "cluster), and make the smallest edit to the model's files in {repo} that fixes them. Check every "
+        "claim about the data with a query before you write it. Never write an answer into the model. "
+        "{rules} Reply with one "
         'JSON object, last: {{"action": "edit", "targets": [...], "title": "...", "what": "..."}}, or '
         '{{"action": "stop", "why": "..."}} when nothing is worth trying.'),
     ("conductor", "explain"): (

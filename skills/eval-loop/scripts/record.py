@@ -188,6 +188,7 @@ csv.field_size_limit(sys.maxsize)
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
+from boxes import diagnose_rules, propose_rules  # noqa: E402
 EVAL_PY = HERE / "eval.py"
 
 PREFIX = "opt_"
@@ -292,9 +293,9 @@ REASON_LABEL = {"twice": "fewer than two runs of the candidate",
                 "serving_rule": "it stores a table where the [performance] serving setting does not allow",
                 "constraint": "it broke a constraint",
                 "trade": "the conductor judged that it only traded which questions pass", "other": "another reason (see the pull request or notes)"}
-FLIP_CLASSES = ("model_ambiguous", "question_or_rubric", "key_wrong", "run_failed", "answerer_slip")
-FLIP_OWNER = {"model_ambiguous": "model", "question_or_rubric": "set", "key_wrong": "set",
-              "run_failed": "harness", "answerer_slip": "skills"}
+# Why a flip happened, and who owns each class: Diagnose's (boxes/diagnose_rules.py).
+FLIP_CLASSES = diagnose_rules.FLIP_CLASSES
+FLIP_OWNER = diagnose_rules.FLIP_OWNER
 FLIP_LABEL = {"model_ambiguous": "the model allows two readings", "question_or_rubric": "the question or rubric is open",
               "key_wrong": "the key is wrong", "run_failed": "a run failed",
               "answerer_slip": "the answerer ignored what the model says"}
@@ -318,13 +319,18 @@ MAX_TRIES = 3
 # The gates the conductor may go past with a written reason (`--why`), which
 # is stored on the row: R candidate's, on the candidate row; R repair's, in
 # the repair note of the key it writes. Each is advice, not an honesty guard.
-CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target", "mixed_target")
+CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target", "mixed_target",
+                   # Propose's checks a reason may go past (boxes/propose_rules.check_candidate).
+                   "not_actionable", "leaked_key", "repeated_edit")
 REPAIR_GATES = ("max_repairs", "repeat_repair")
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": "more than 10% of answers got mixed verdicts in the judge check",
               "max_tries": f"more than {MAX_TRIES} candidates in one workflow run",
               "doubted_target": "a target whose key the judge doubted in the baseline check",
               "mixed_target": "a target the judge check gave mixed verdicts",
+              "not_actionable": "a target in no open finding owned by the model or a package skill",
+              "leaked_key": "an edit that states a working question's answer",
+              "repeated_edit": "an edit that repeats one already rejected",
               "max_repairs": "more than 2 repairs in one workflow run",
               "repeat_repair": "a second repair of the same question in one workflow run"}
 # Reruns (concepts.md, "The keep rule"): each round reruns the asked
@@ -413,17 +419,10 @@ DECISION_MOVES = ("gained", "lost", "same", "")
 # The triggers that make R decide ask the conductor for an explanation
 # before it keeps an edit: accept.py's, and the flip R decide finds.
 EXPLAIN_TRIGGERS = ("movement", "easy_lost", "critical_lost", "flip")
-# The kinds of gap a diagnosis names: eval-diagnose's primary codes, as its
-# SKILL.md tables list them. A code not in the list is stored as OTHER.
-# PERSIST-NOT-BUILT and PERSIST-REFUSED are the old names of TABLE-NOT-BUILT
-# and TABLE-REFUSED: kept so a run recorded before the rename keeps its code.
-ISSUE_CODES = ("AMBIGUOUS-REFERENCE", "AMBIGUOUS", "ASSUMED", "BAD-QUESTION", "BAD-REFERENCE",
-               "CORRECT-SUPERSET", "FILTER-LITERAL", "GATE-BLOCKED", "GRAIN", "GUIDANCE-DECLINED",
-               "GUIDANCE-NOT-RETRIEVED", "HOT-SOURCE", "LIVE-FALLBACK", "LOW-RANK", "MISLED", "MISSING",
-               "NEVER-ASKED", "NOT-RETURNED", "PERSIST-NOT-BUILT", "PERSIST-REFUSED", "QUESTION-VOCAB",
-               "RETRIEVAL", "SCOPE", "SLOW-QUERY", "STUMBLED", "SYNTAX", "TABLE-NOT-BUILT",
-               "TABLE-REFUSED", "UNDEFINED-TERM", "UNDERSPECIFIED",
-               "VAGUE", "WRONG-PICK", "WRONG-TYPE-OR-SCOPE", "OTHER")
+# The kinds of gap a diagnosis names: eval-diagnose's codes, read once from
+# its SKILL.md tables by Diagnose's rules, with the renamed old codes a run
+# recorded before the rename still holds, and OTHER for a code no list knows.
+ISSUE_CODES = diagnose_rules.STORED_CODES
 
 
 def answer_outcome(verdict: str | None) -> str:
@@ -683,7 +682,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("parts", "integer", V), ("role", "varchar", V), ("kind", "varchar", message_rows.KINDS),
         ("tool", "varchar", V), ("tool_use_id", "varchar", V), ("is_error", "boolean", V), ("text", "varchar", V)]),
     # `issue_id` is the diagnosis's own id, new each run. `issue_key` names
-    # the same gap from run to run: a hash of its target, code and component.
+    # the same gap from run to run (diagnose_rules.finding_key: target, cause, subject).
     "issue": (("run_id", "issue_id", "qid"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("issue_id", "varchar", V), ("qid", "varchar", V), ("code", "varchar", ISSUE_CODES),
@@ -2709,12 +2708,8 @@ FRESH_SESSION = ("start the run again from a fresh agent session that has never 
                  "scripts' own and the repair agent away from keys")
 
 
-class AuditUnavailable(Exception):
-    """The conductor's transcript could not be found among those searched."""
-
-    def __init__(self, msg: str, fix: str):
-        super().__init__(msg)
-        self.fix = fix
+# Propose's: the key-read check cannot run (boxes/propose_rules.py).
+AuditUnavailable = propose_rules.AuditUnavailable
 
 
 def audit_transcripts(a) -> list[str]:
@@ -2777,25 +2772,14 @@ def key_audit_gate(a, st: State) -> list[dict]:
     import key_audit
     since = key_audit.parse_time(st.get("started_at") or run_started(st.wf))
     marks = [m["mark"] for m in st.get("audit_marks") or [] if m.get("mark")]
-    try:
-        # Under `eval.py optimize` the conductor is called once per judgement,
-        # and each call's transcript is its own file: those are audited whole.
-        own = (agents if agents is not None
-               else key_audit.conductor_files(key_audit.transcript_files(paths), marks))
-        print("# key audit reads the conductor's own transcript: "
-              + (", ".join(f.name for f in own if "tool-results" not in f.parts) or "none yet"), file=sys.stderr)
-        # Only reads made before a decision count: a read after the run was
-        # decided (copying a recording, say) informed nothing it decided.
-        # An agent session's transcript is cut at its last decision; an
-        # optimize call's is read whole, since optimize decides, never the call.
-        hits = key_audit.audit(a.set_dir, own, since, scoped=True, before_decision=agents is None)
-    except key_audit.NotFound as exc:
-        raise AuditUnavailable(
-            f"{exc}.", "run R begin --mark in the agent that conducts this run, with its output shown "
-            "(no 2>/dev/null), so its own transcript holds a mark, then run the command again; never "
-            "from another agent") from exc
-    except (OSError, ValueError) as exc:
-        raise AuditUnavailable(f"{exc}.", "fix what it names and run the command again") from exc
+    # Under `eval.py optimize` the conductor is called once per judgement,
+    # and each call's transcript is its own file: those are audited whole.
+    # Propose's check: who read a sealed key (propose_rules.key_reads).
+    hits = propose_rules.key_reads(
+        a.set_dir, since=since, transcripts=paths, agent_files=agents, marks=marks,
+        on_files=lambda own: print("# key audit reads the conductor's own transcript: "
+                                   + (", ".join(f.name for f in own if "tool-results" not in f.parts)
+                                      or "none yet"), file=sys.stderr))
     d = a.out / "audit"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{st.wf}.json").write_text(json.dumps(hits, indent=1))
@@ -3303,15 +3287,17 @@ def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
     events = read_jsonl(run / "events.jsonl")
     write(a.out, "issue", batch, [{
         **base_row(st), "run_id": run.name, "issue_id": e.get("issue_id"), "qid": q,
-        "code": e.get("primary_code") if e.get("primary_code") in ISSUE_CODES else "OTHER",
+        "code": diagnose_rules.stored_code(e.get("primary_code")),
         "owner": e.get("owner"), "component": e.get("component"),
-        "issue_key": issue_key(st["target"], e.get("primary_code"), e.get("component"))}
+        "issue_key": issue_key(st["target"], e)}
         for e in events if e.get("kind") == "issue" for q in (e.get("qids") or [])])
 
 
-def issue_key(target: str, code: str | None, component: str | None) -> str:
-    """The same gap's name from run to run: its target, kind and place."""
-    return hashlib.sha256(f"{target}|{code or ''}|{component or ''}".encode()).hexdigest()[:16]
+def issue_key(target: str, issue: dict) -> str:
+    """The same finding's name from run to run: its target, its cause and
+    what it is about (diagnose_rules.finding_key)."""
+    return diagnose_rules.finding_key(target, issue.get("primary_code"), issue.get("component"),
+                                      diagnose_rules.subject_of(issue))
 
 
 def served(v) -> str:
@@ -4797,39 +4783,36 @@ def rerecord(a, st: State, label: str, role: str, cand, cid: str, n: int, side: 
                               params=params)
 
 
-# The readings a model can leave open (flip_triage.DIMENSIONS): a flip on one
-# of these is the model's to settle, even when triage called it a slip.
-READING_DIMENSIONS = ("period", "population", "measure", "grain")
-
-
 def route_unstable(flips: list[dict], judge_mixed: set[str]) -> list[str]:
     """Sort each question whose verdict changed between the two runs of a
-    check into the case that owns it (reference/measurement.md, "A question that changes result between tries"): a
-    wrong key goes to repair, a rubric the judge grades inconsistently is
-    fixed with evidence, and a model that leaves two readings open is a
-    diagnose-and-improve target, never noise. A holdout or test question is
-    never diagnosed; it is named, with no class."""
+    check into the step that takes it next (reference/measurement.md, "A
+    question that changes result between tries"): a wrong key goes to
+    repair, a rubric the judge grades inconsistently is fixed with evidence,
+    a failed run is answered again, and every other flip is diagnosed. The
+    flip's class only says where to look first; the owner of the finding is
+    the one diagnose decides (diagnose_rules), never re-routed here. A
+    holdout or test question is never diagnosed; it is named, with no
+    class."""
     out = []
     for f in sorted(flips, key=lambda r: r.get("qid") or ""):
         q, cls, dim = f.get("qid"), f.get("class") or "", f.get("dimension") or ""
+        owner = diagnose_rules.flip_owner(cls)
         if f.get("split") in ("holdout", "test"):
             out.append(f"# unstable {q}: held out, never diagnosed; R check named the working questions "
                        f"on its patterns")
         elif cls == "key_wrong":
-            out.append(f"# unstable {q}: the key is wrong ({dim or 'no dimension'}). Start the repair agent "
-                       f"(reference/repair-agent.md)")
+            out.append(f"# unstable {q}: the key is wrong ({dim or 'no dimension'}), owner {owner}. Start the "
+                       f"repair agent (reference/repair-agent.md)")
         elif q in judge_mixed:
             out.append(f"# unstable {q}: the judge check split on it, so the rubric is graded inconsistently. "
                        f"Fix the rubric with evidence: R repair --golden (reference/repair-agent.md)")
         elif cls == "run_failed":
             out.append(f"# unstable {q}: a run failed (timeout, error, turn limit). It says nothing about the "
                        f"model: R check --recover answers it again")
-        elif cls in ("model_ambiguous", "question_or_rubric") or dim in READING_DIMENSIONS:
-            out.append(f"# unstable {q}: the model leaves its {dim or 'reading'} open. A quality problem: "
-                       f"diagnose it and make it a target")
-        elif cls == "answerer_slip":
-            out.append(f"# unstable {q}: one answer slipped on the same reading. Diagnose both runs "
-                       f"(diagnose --both-arms) before calling it noise")
+        elif cls:
+            out.append(f"# unstable {q}: {FLIP_LABEL[cls]}" + (f" ({dim})" if dim else "")
+                       + f", owner {owner}. Diagnose both runs (diagnose --both-arms); the owner diagnose "
+                         f"finds decides whether it is a target")
         else:
             out.append(f"# unstable {q}: not classified. Read both answers, then sort it by hand")
     return out
@@ -5086,6 +5069,16 @@ def cmd_candidate(a) -> int:
         if not st.get("baseline_replay"):
             raise Refused("there is no baseline replay.", "R measure on the published model, or "
                           "--baseline-replay <label> for one of the same model from an earlier workflow run")
+        # The option must be one the stored simulation scored (Propose's check
+        # on a latency candidate: it writes an option that exists).
+        known = sorted({o.get("option") for o in stored_rows(a, "option")
+                        if o.get("workflow_run_id") == st.wf and o.get("option")
+                        and o.get("simulation_id") == st.get("simulation_id")})
+        if a.option not in known:
+            raise Refused(f"--option {a.option} is not an option of this workflow run's stored simulation"
+                          + (f" ({st.get('simulation_id')}: {', '.join(known[:12])})" if known else
+                             ": none is stored yet") + ".",
+                          "R options --simulation <its folder>, then name one of its options in --option")
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is still open.", "R decide, R predict or R reject it first")
@@ -5112,6 +5105,8 @@ def cmd_candidate(a) -> int:
             raise Refused("every target was left out (see above), so the candidate targets nothing.",
                           "name other dev questions in --targets; or keep a flagged one with --target-ok "
                           '<qid> --why "<the reason>"')
+        targets, checked = candidate_checks(a, st, targets, st.get("base_labels") or ck0["a"] + ck0["b"])
+        gates += checked
     if kind == "quality" and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
         cf = st.get("confirm") or st.get("pending") or {}
         print(f"# the confirm check of the kept edits (check {cf.get('check') or cf.get('n')}) has started. A new "
@@ -5341,18 +5336,101 @@ def earlier_baseline(a, st: State, label: str) -> str:
 
 
 def non_dev_targets(set_dir: pathlib.Path, targets: list[str]) -> list[str]:
-    """Targets on another split, or not in the set. Reads each case's split
-    only, never its golden."""
-    split = {}
-    f = set_dir / "cases.jsonl"
-    if f.is_file():
-        for line in f.read_text().splitlines():
-            if line.strip():
-                c = json.loads(line)
-                split[c.get("qid")] = c.get("split")
-    if not split:
-        return []
-    return [t for t in targets if t not in split or split[t] not in ("dev", None, "")]
+    """Targets on another split, or not in the set (propose_rules.not_working).
+    Reads each case's split only, never its golden."""
+    return propose_rules.not_working(targets, case_splits(set_dir))
+
+
+def base_findings(a, labels: list[str]) -> list[dict] | None:
+    """The open quality findings of the base's runs that an edit may act on
+    (propose_rules.open_findings): from each run's events when its folder is
+    here, else from the stored issue rows. None when none of the runs was
+    diagnosed."""
+    found, diagnosed = [], False
+    stored = None
+    for label in labels:
+        rd = run_dir(a, label)
+        if (rd / "events.jsonl").is_file():
+            from ledger import read_jsonl
+            events = read_jsonl(rd / "events.jsonl")
+            diagnosed = diagnosed or (rd / "clusters.jsonl").is_file() or any(
+                e.get("kind") == "issue" for e in events)
+            found += propose_rules.open_findings(events, kind="quality")
+            continue
+        stored = stored if stored is not None else stored_rows(a, "issue")
+        by_id: dict[str, dict] = {}
+        for r in stored:
+            if r.get("run_id") == label:
+                diagnosed = True
+                by_id.setdefault(r.get("issue_id"), {"kind": "issue", "issue_id": r.get("issue_id"),
+                                                     "owner": r.get("owner"), "component": r.get("component"),
+                                                     "primary_code": r.get("code"), "qids": []})["qids"].append(r.get("qid"))
+        found += propose_rules.open_findings(list(by_id.values()), kind="quality")
+    return found if diagnosed else None
+
+
+def rejected_edits(a) -> list[dict]:
+    """Every edit already tried and rejected: the set's attempts (accept.py
+    writes them) and each candidate R rejected, with its stored change."""
+    import attempts
+    # A candidate is rejected when its latest event says so (a reopened one is open again).
+    last: dict[str, str] = {}
+    for e in sorted(stored_rows(a, "candidate_event"), key=lambda e: str(e.get("at") or "")):
+        last[e.get("candidate_id")] = e.get("event")
+    rejected = {c for c, ev in last.items() if ev == "rejected"}
+    rows = [{"at": r.get("at"), "what": r.get("candidate_id"), "outcome": "rejected",
+             "patchSha": attempts.patch_sha(r.get("diff"))}
+            for r in stored_rows(a, "model_edit") if r.get("candidate_id") in rejected]
+    return attempts.read(a.set_dir) + rows
+
+
+def candidate_checks(a, st: State, targets: list[str], base_runs: list[str]) -> tuple[list[str], list[str]]:
+    """Propose's checks on a quality candidate (propose_rules.check_candidate),
+    whichever path made it: (the targets kept, the gates gone past). A target
+    in no open finding owned by the model or a package skill is left out, as
+    a doubted one is, unless --target-ok keeps it with --why. A leak of a
+    working key or a repeat of a rejected edit needs --why; a leak of a
+    held-out key, or a read of one by the candidate's author, cannot be
+    passed. The edit is the diff of the model's files from the base as it
+    stands: under `eval.py optimize` the edit is made before this runs; in
+    an agent session the procedure opens the candidate first, so this sees
+    the edit made so far."""
+    findings = base_findings(a, base_runs)
+    if findings is None:
+        print("# the base's runs were never diagnosed, so whether the model or a package skill owns what "
+              "the targets need is not checked. Diagnose them first (improve-quality.md, step 1).",
+              file=sys.stderr)
+    repo = model_repo(a)
+    diff = None
+    if repo:
+        base = getattr(a, "base_tree", None) or repo_point(repo)["commit"]
+        diff = model_diff(a, repo, base, None) if base else None
+
+    def read() -> list[dict]:
+        try:
+            return key_audit_gate(a, st)
+        except AuditUnavailable as exc:
+            raise Refused(f"the key audit could not run, so no candidate is opened: {exc}", exc.fix) from exc
+    got = propose_rules.check_candidate(
+        targets=targets, splits=case_splits(a.set_dir), findings=findings, diff=diff,
+        leaks_of=lambda d: propose_rules.leaks(d, a.set_dir), rejected=rejected_edits(a), key_read=read)
+    ok = {q.strip() for q in (getattr(a, "target_ok", "") or "").split(",") if q.strip()}
+    kept, gates = list(targets), []
+    for r in got:
+        if not r["passable"]:
+            raise Refused(r["said"], r["fix"] if r["check"] != "key_read" else f"{r['fix']}; {FRESH_SESSION}")
+        if r["check"] == "not_actionable" and r["qid"] not in ok:
+            print(f"# {r['qid']} is left out of the targets: {r['said']} Keep it with --target-ok {r['qid']} "
+                  f"--why \"<how the model misled the agent>\".", file=sys.stderr)
+            kept.remove(r["qid"])
+            continue
+        past_gate(a, r["check"], r["said"], r["fix"])
+        gates.append(r["check"])
+    if not kept:
+        raise Refused("every target was left out (see above), so the candidate targets nothing.",
+                      "name questions of a model or package-skill finding in --targets; or keep one with "
+                      '--target-ok <qid> --why "<the reason>"')
+    return kept, sorted(set(gates))
 
 
 def accept_reasons(out: str) -> list[str]:

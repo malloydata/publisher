@@ -302,6 +302,14 @@ class Base(unittest.TestCase):
     def tables(self):
         return sorted(f.stem for f in self.out.glob("opt_*.csv"))
 
+    def options(self, *names):
+        """A simulation that scored these options, stored by R options, so a
+        latency candidate may name one (R candidate --option)."""
+        sim = self.tmp / f"sim-{len(list(self.tmp.glob('sim-*')))}"
+        sim.mkdir()
+        (sim / "options.csv").write_text("option,kind\n" + "".join(f"{n},materialize\n" for n in names))
+        self.R("options", "--simulation", str(sim))
+
     def baseline(self, task="improve-quality"):
         self.R("begin", "--task", task, "--target", TARGET)
         self.R("measure")
@@ -649,8 +657,8 @@ class ImproveQualityTest(Base):
         self.assertIn("nothing to measure", self.refused("measure"))
 
 
-class ModelChangeTest(Base):
-    """A candidate's change to the model's files, stored when its run decides it."""
+class ModelRepoBase(Base):
+    """A model in a git repository, as eval.toml's [model] repo names it."""
 
     def git(self, *args):
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
@@ -674,6 +682,10 @@ class ModelChangeTest(Base):
         guard = mock.patch.object(record, "model_repo", lambda a: self.where)
         guard.start()
         self.addCleanup(guard.stop)
+
+
+class ModelChangeTest(ModelRepoBase):
+    """A candidate's change to the model's files, stored when its run decides it."""
 
     def test_the_repo_is_eval_tomls_model_repo(self):
         mock.patch.stopall()
@@ -762,6 +774,64 @@ class ModelChangeTest(Base):
         self.assertEqual(rows["w1_planted"]["at"], "2026-12-09T19:12:55+00:00")  # stored in UTC
         self.assertEqual((rows["w1_c2"]["workflow_run_id"], rows["w1_c2"]["undoes"], rows["w1_c2"]["diff"]),
                          ("w1", "w1_planted", ""))
+
+
+class CandidateChecksTest(ModelRepoBase):
+    """Propose's checks run on every candidate R opens, on its diff from the
+    base (propose_rules.check_candidate): a target owned elsewhere, a key in
+    the edit, an edit already rejected."""
+
+    def keyed(self, **splits):
+        cases = [{"qid": q, "split": splits.get(q, "dev"),
+                  "golden": {"kind": "value", "value": {"q1": 48213, "q9": 77391}.get(q, 5)}}
+                 for q in QIDS]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+
+    def edit(self, text):
+        (self.repo / "model" / "m.malloy").write_text(f"source: s is t\n// {text}\n")
+
+    def test_a_working_key_in_the_edit_needs_a_reason(self):
+        self.keyed()
+        self.baseline()
+        self.edit("the answer is 48213")
+        msg = self.refused("candidate", "--targets", "q1", "--title", "t")
+        self.assertIn("the edit states q1's answer", msg)
+        self.R("candidate", "--targets", "q1", "--title", "t", "--why", "48213 is a fixed business constant")
+        self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "leaked_key")
+
+    def test_a_held_out_key_in_the_edit_cannot_be_passed_and_is_not_named(self):
+        self.keyed(q9="holdout")
+        self.baseline()
+        self.edit("the answer is 77391")
+        msg = self.refused("candidate", "--targets", "q1", "--title", "t", "--why", "any")
+        self.assertIn("an edit states a held-out answer in the line", msg)
+        self.assertNotIn("q9", msg)
+
+    def test_a_target_another_owner_holds_is_left_out(self):
+        self.baseline()
+        st = self.state()
+        run = self.work / "runs" / st["checks"][str(st["baseline_check"])]["a"][0]
+        with (run / "events.jsonl").open("a") as f:
+            for e in ({"kind": "issue", "issue_id": "x:skill", "qids": ["q1"], "owner": "agent-skill",
+                       "component": "construction", "primary_code": "SYNTAX", "diagnosis": "d"},
+                      {"kind": "issue", "issue_id": "x:model", "qids": ["q2"], "owner": "model",
+                       "component": "get_context/model", "primary_code": "MISSING", "diagnosis": "d"}):
+                f.write(json.dumps(e) + "\n")
+        self.R("candidate", "--targets", "q1,q2", "--title", "t")
+        self.assertIn("q1 is left out of the targets: q1 is in no open finding owned by model or "
+                      "package-skill", self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["targets"], ["q2"])
+
+    def test_an_edit_already_rejected_needs_a_reason(self):
+        import attempts
+        self.baseline()
+        self.edit("a doc line")
+        diff = record.model_diff(mock.Mock(set_dir=self.set), self.where, self.base, None)
+        attempts.append(self.set, attempts.row(what="the same doc line", outcome="rejected", baseline="b",
+                                               candidates=["c"], targets=["q1"], failed={}, effect={}, diff=diff))
+        msg = self.refused("candidate", "--targets", "q1", "--title", "t")
+        self.assertIn("the same edit was rejected on", msg)
+        self.assertIn("(the same doc line)", msg)
 
 
 class KeyAuditTest(Base):
@@ -1378,13 +1448,22 @@ class RouteUnstableTest(unittest.TestCase):
                  {"qid": "m", "split": "dev", "class": "answerer_slip", "dimension": "population"},
                  {"qid": "s", "split": "dev", "class": "answerer_slip", "dimension": "rounding"},
                  {"qid": "h", "split": "holdout", "class": "key_wrong", "dimension": "grain"},
-                 {"qid": "r", "split": "dev", "class": "run_failed", "dimension": ""}]
+                 {"qid": "r", "split": "dev", "class": "run_failed", "dimension": ""},
+                 {"qid": "o", "split": "dev", "class": "question_or_rubric", "dimension": "period"}]
         got = {line.split()[2].rstrip(":"): line for line in record.route_unstable(flips, {"j"})}
         self.assertIn("Start the repair agent", got["k"])
         self.assertIn("graded inconsistently", got["j"])
-        self.assertIn("leaves its population open", got["m"])
-        self.assertIn("before calling it noise", got["s"])
+        # A reading dimension no longer re-routes a slip to the model: the
+        # class names where to look, and diagnose's owner decides.
+        self.assertEqual(got["m"], "# unstable m: the answerer ignored what the model says (population), "
+                                   "owner agent-skill. Diagnose both runs (diagnose --both-arms); the owner "
+                                   "diagnose finds decides whether it is a target")
+        self.assertIn("owner agent-skill", got["s"])
+        self.assertIn("owner dataset", got["k"])
         self.assertIn("R check --recover answers it again", got["r"])
+        # An open question is the set's, never re-routed to the model.
+        self.assertIn("owner dataset", got["o"])
+        self.assertNotIn("model leaves", got["o"])
         self.assertEqual(got["h"], "# unstable h: held out, never diagnosed; R check named the working "
                                    "questions on its patterns")
 
@@ -1988,6 +2067,9 @@ class LatencyTest(Base):
         self.assertEqual((not_covered["covered"], not_covered["why_not"], not_covered["bytes"]),
                          ("false", "another source", "52000"))
         self.assertIn("names the simulated option", self.refused("candidate", "--title", "t"))
+        # An option the stored simulation never scored is refused, naming the ones it did.
+        self.assertIn("--option o9 is not an option of this workflow run's stored simulation (sim1: o1)",
+                      self.refused("candidate", "--option", "o9", "--title", "t"))
         self.R("candidate", "--option", "o1", "--title", "t")
         self.assertIn("measured only over its built tables", self.refused("measure"))
         self.assertIn("kept (quality) or predicted", self.refused("pr", "--url", "u"))
@@ -2007,6 +2089,7 @@ class LatencyTest(Base):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
+        self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
         self.R("pr", "--url", "https://x/pull/9")
@@ -2041,6 +2124,7 @@ class LatencyTest(Base):
     def test_a_dry_run_that_could_not_check_is_recorded_with_the_prediction(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")
+        self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.assertEqual(self.R("predict", "--metric", "p95_ms", "--before", "1200", "--after", "700",
                                 "--basis", "predicted", "--dry-run", "not_checkable")[0], 0)
@@ -2063,6 +2147,7 @@ class LatencyTest(Base):
                                   lambda b, e, p: {"id": "1.0.0", "contentHash": "h1"}):
             self.R("begin", "--task", "improve-latency", "--target", TARGET)
             self.assertIn("there is no baseline replay", self.refused("candidate", "--option", "o1", "--title", "t"))
+            self.options("o1")
             self.assertEqual(self.R("candidate", "--option", "o1", "--title", "t",
                                     "--baseline-replay", "l-old-1")[0], 0)
         self.assertIn("2 day(s) old, the same model content", self.err)
@@ -2130,6 +2215,7 @@ class LatencyTest(Base):
         a, b, c = served("s1")
         with a, b, c:
             self.R("begin", "--task", "improve-latency", "--target", TARGET)
+            self.options("o1")
             self.assertEqual(self.R("candidate", "--option", "o1", "--title", "t",
                                     "--baseline-replay", "l-old-1")[0], 0)
         self.assertIn("2 day(s) old, the same model content", self.err)
@@ -2143,6 +2229,7 @@ class LatencyTest(Base):
         (old / "run.json").write_text(json.dumps(meta))
         a, b, c = served("s1")
         with a, b, c:
+            self.options("o3")
             self.assertEqual(self.R("candidate", "--option", "o3", "--title", "t",
                                     "--baseline-replay", "l-old-1")[0], 0)
         self.assertIn("l-old-1 recorded no hash of the model it replayed", self.err)
@@ -2155,6 +2242,7 @@ class LatencyTest(Base):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
+        self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
@@ -2187,6 +2275,7 @@ class LatencyTest(Base):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
+        self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
@@ -2219,6 +2308,7 @@ class LatencyTest(Base):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
+        self.options("fastest")
         self.R("candidate", "--option", "fastest", "--title", "store the source")
         self.R("predict", "--metric", "p95_ms", "--before", "2600", "--after", "300", "--basis", "predicted")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2", "--target", TARGET)
@@ -6049,6 +6139,7 @@ class MeasurementRecordTest(Base):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
+        self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
         self.R("end")

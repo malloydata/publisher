@@ -7,19 +7,24 @@ A query replay (eval-loop's query_replay.py) has no verdicts to explain, only
 timings, and every finding about them is a fact read off the replay. So nothing
 here spawns an agent. Each source whose queries need attention gets one `issue`
 event, component `performance`, owner `model` (a materialization lives in the
-model's annotations), with the codes skill:eval-diagnose defines:
+model's annotations) or `publisher`, and an `issue_status` event, `open`, as
+a quality finding has. The codes are skill:eval-diagnose's, its speed codes
+(diagnose_rules.CODES, kind `performance`):
 
   TABLE-REFUSED      a query reads a source whose stored table the build plan refuses
   TABLE-NOT-BUILT    a query reads a source with a declared table, and none is built
-  SLOW-QUERY         a query's median is over `budget_ms`, and neither of the above
+  SLOW-QUERY         a query's median is over the replay's budget (`budget_ms`), and neither of the above
   LIVE-FALLBACK      `servedFrom: live_fallback`: the stored table failed and the query ran live
   GATE-BLOCKED       the path report passed over a table for a string comparison it cannot prove
                      on the stored table (ROW_LEVEL_GATE, a collation): owned by Publisher, not
                      the model, and no other table on that source serves under that filter
-  HOT-SOURCE         the source the replay spent most of its time on, when it
-                     has no stored table and none of the above names it. Over
-                     no budget, so nothing is wrong: it is where a table would
-                     pay most, if one pays at all
+  HOT-SOURCE         the source the replay spent most of its time (at least
+                     HOT_SHARE) on, when it has no stored table and none of the
+                     above names it. No query is over the budget: it says
+                     where the time goes
+
+A finding names the cause. Which table to put forward, if any, is the improve
+step's (eval-loop's simulate.py and workflows/improve-latency.md).
 
 The issues are appended to the replay's events.jsonl, replacing any this script
 wrote before, so it can be re-run.
@@ -67,12 +72,10 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
                                           "refusal's message says what to change.")
         elif src in persisted and not bound:
             code, why = "TABLE-NOT-BUILT", (f"`{src}` declares a stored table, but none was built "
-                                            "when the replay ran. Build, then replay again before "
-                                            "changing the model.")
+                                            "when the replay ran, so the replay timed the source live, "
+                                            "not its table.")
         else:
-            code, why = "SLOW-QUERY", (f"queries on `{src}` take over {budget} ms. Candidate: "
-                                       "a stored table, picked by the rule in eval-loop's "
-                                       "`reference/latency-concepts.md`, after reading its build cost.")
+            code, why = "SLOW-QUERY", f"queries on `{src}` take over the budget of {budget} ms."
         worst = max(r["median_ms"] for r in rs)
         out.append(ledger.event(
             "issue", issue_id=f"perf-{src}", qids=sorted(r["qid"] for r in rs),
@@ -114,11 +117,9 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
             primary_code="HOT-SOURCE", component="performance", owner="model",
             diagnosis=(f"`{src}` takes {share:.0%} of the replay's time ({ms:g} ms across "
                        f"{len(qids)} quer{'y' if len(qids) == 1 else 'ies'} answered live, each "
-                       f"counted as often as it ran). No query is over a budget. Candidate: a "
-                       f"`#(rollup)` at the grain these queries group and filter by, or "
-                       f"`#(materialize)` on the source, if the time saved is worth a build on "
-                       f"every refresh. The evidence's skip reasons say why existing tables did "
-                       f"not answer."),
+                       f"counted as often as it ran), the largest share of any source with no "
+                       f"stored table. No query is over the budget. The evidence's skip reasons "
+                       f"say why existing tables did not answer."),
             severity="low", confidence="medium", diagnosedBy=BY,
             evidence={"source": src, "weightedMs": ms, "share": round(share, 3),
                       "skipReasons": skip_reasons(rows, set(qids)),
@@ -127,6 +128,8 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
     return out
 
 
+# The share of a replay's time one source must take to be named: chosen by
+# judgement, not measured (eval-diagnose's SKILL.md says 30%).
 HOT_SHARE = 0.3
 
 
@@ -181,17 +184,25 @@ def hot_source(rows: list[dict[str, Any]], persisted: set[str], named: set[Any]
 
 def write(run: pathlib.Path) -> list[dict[str, Any]]:
     issues = findings(run)
+    mine = {i["issue_id"] for i in issues}
+    old = {e.get("issue_id") for e in ledger.read_jsonl(run / "events.jsonl")
+           if e.get("kind") == "issue" and e.get("diagnosedBy") == BY} if (run / "events.jsonl").is_file() else set()
+    # Each finding opens with a status, as a quality finding does, so "open"
+    # means one thing to every reader (propose_rules.open_findings).
+    status = [ledger.event("issue_status", issue_id=i, status="open", at=ledger.now()) for i in sorted(mine)]
     ledger.replace_events(run / "events.jsonl",
-                          lambda e: not (e.get("kind") == "issue" and e.get("diagnosedBy") == BY),
-                          issues)
+                          lambda e: not ((e.get("kind") == "issue" and e.get("diagnosedBy") == BY)
+                                         or (e.get("kind") == "issue_status" and e.get("issue_id") in mine | old)),
+                          issues + status)
     return issues
 
 
 def report(run: pathlib.Path, issues: list[dict[str, Any]]) -> None:
     meta = json.loads((run / "run.json").read_text())
     if not meta.get("budgetMs"):
-        print("no budget_ms in [performance] or --budget-ms on the replay, so no query is slow; "
-              "only live fallbacks are reported.")
+        print("no budget_ms in [performance] or --budget-ms on the replay, so no query is over a budget "
+              "and no SLOW-QUERY is reported; the other speed findings (TABLE-REFUSED, TABLE-NOT-BUILT, "
+              "LIVE-FALLBACK, GATE-BLOCKED, HOT-SOURCE) still are.")
     for i in issues:
         print(f"  {i['primary_code']:18s} {i['issue_id']:32s} {', '.join(i['qids'])[:60]}")
     print(f"{len(issues)} speed issue(s) written to {run / 'events.jsonl'}")

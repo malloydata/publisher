@@ -194,7 +194,8 @@ Run-level metrics fall out by counting:
 | `qids` | list | Affected cases. |
 | `primary_code` / `contributing_codes` | string / list | From `skill:eval-diagnose`, verbatim. An event written before the codes were renamed may carry a retired one: `COVERAGE` is now `MISSING`, `NO-DISAMBIG` is `AMBIGUOUS`, and `CONVENTION` is `RULE_UNWRITTEN`. Read those as the new name; nothing rewrites old events. |
 | `component` | string | `dataset` / `agent-call` / `get_context/model` / `get_context/retrieval` / `construction` / `model-definition`. |
-| `owner` | string | `model` / `retrieval` / `agent-skill` / `dataset`. Environment failures stop the run; they are never diagnosed, so there is no environment owner. |
+| `owner` | string | One of eval-diagnose's owners (`OWNERS` in `eval-loop/scripts/boxes/diagnose_rules.py`, the one list). Environment failures stop the run; they are never diagnosed, so there is no environment owner. |
+| `subject` | string or absent | What the cause is about: a field, a term or a source. With the code and component it names the same finding in every run (`issue_key`). |
 | `severity` / `confidence` | string | |
 | `sufficiency` | string | `sufficient` / `insufficient` / `unknown`. |
 | `traceIds` | list | |

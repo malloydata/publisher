@@ -188,7 +188,7 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "owner", "diagnosis"},
         "optional": {"contributing_codes", "severity", "confidence",
                      "sufficiency", "traceIds", "evidence", "diagnosedBy",
-                     "clusteredBy", "at"},
+                     "clusteredBy", "subject", "at"},
     },
     "issue_status": {
         "required": {"issue_id", "status"},

@@ -1,0 +1,266 @@
+"""Propose's rules, each in one place. Stdlib only.
+
+Propose makes one change to the model from the Findings. These are its rules:
+which findings may be acted on, and the checks every Candidate must pass,
+whichever path made it (improve.py's agents, `eval.py optimize`'s conductor,
+or a conductor in an agent session running `R candidate`):
+
+  not_working     every target is a working question
+  not_actionable  every target is in an open finding owned by the model or a
+                  package skill
+  leaked_key      the edit states no question's key
+  repeated_edit   the edit is not one already rejected
+  key_read        the candidate's author read no sealed key
+
+`check_candidate` runs them and returns each refusal. The key-read check is
+also asked again just before a decision (`R decide`, through record.py's
+key_audit_gate), because a key can be read after a candidate is recorded: one
+function, `key_reads`, asked from both places.
+"""
+from __future__ import annotations
+
+import pathlib
+import sys
+from typing import Any, Callable, Iterable
+
+# The leak check lives with eval-improve, beside the improve script that used
+# it first; boxes/__init__ puts eval-loop and eval-answer on the path, not it.
+_IMPROVE = pathlib.Path(__file__).resolve().parents[3] / "eval-improve" / "scripts"
+if str(_IMPROVE) not in sys.path:
+    sys.path.append(str(_IMPROVE))
+
+import attempts  # noqa: E402
+import golden_leak  # noqa: E402
+import golden_rows  # noqa: E402
+import ledger  # noqa: E402
+
+# The owners an edit in the model's repository can act on: the model's own
+# files, and the guides the package ships in its default skill set. Every
+# other owner (retrieval, agent-skill, dataset, publisher) is fixed elsewhere.
+ACTIONABLE_OWNERS = ("model", "package-skill")
+# Speed codes no edit closes: a table to build (TABLE-NOT-BUILT, and its old
+# name), or a stored read that failed at query time (LIVE-FALLBACK), which is
+# the server's log to read first.
+NO_EDIT_CODES = ("TABLE-NOT-BUILT", "PERSIST-NOT-BUILT", "LIVE-FALLBACK")
+WORKING_SPLITS = ("dev", None, "")
+CHECKS = ("not_working", "not_actionable", "leaked_key", "repeated_edit", "key_read")
+
+
+# ------------------------------------------------------------------ which findings
+
+def statuses(events: Iterable[dict[str, Any]]) -> dict[str, str]:
+    """Each issue's latest status, from its issue_status events."""
+    out: dict[str, str] = {}
+    for e in events:
+        if e.get("kind") == "issue_status" and e.get("issue_id"):
+            out[e["issue_id"]] = e.get("status") or ""
+    return out
+
+
+def is_open(issue: dict[str, Any], status: dict[str, str]) -> bool:
+    """An issue with no status event is open: speed findings written before
+    they carried one have none. Otherwise its latest status says."""
+    return status.get(issue.get("issue_id") or "", "open") == "open"
+
+
+def open_findings(events: list[dict[str, Any]], *, kind: str | None = None,
+                  owners: tuple[str, ...] = ACTIONABLE_OWNERS) -> list[dict[str, Any]]:
+    """The open findings an edit may act on, in event order: owned by one of
+    `owners`, of `kind` (`quality`, or `performance` for a speed finding;
+    None for both), and, for a speed finding, of a code an edit can close."""
+    status = statuses(events)
+    out = []
+    for e in events:
+        if e.get("kind") != "issue" or e.get("owner") not in owners or not is_open(e, status):
+            continue
+        perf = e.get("component") == "performance"
+        if kind == "quality" and perf or kind == "performance" and not perf:
+            continue
+        if perf and e.get("primary_code") in NO_EDIT_CODES:
+            continue
+        out.append(e)
+    return out
+
+
+# ------------------------------------------------------------------ keys in an edit
+
+def golden_keys(cases: dict[str, Any], set_dir: pathlib.Path | None
+                ) -> tuple[dict[str, Any], dict[str, list[str]], dict[str, str]]:
+    """Every case's key, its golden queries and the answers its rubric and
+    mustState accept, for the leak check. A key whose rows cannot be read is
+    left out: there is nothing to look for."""
+    keys: dict[str, Any] = {}
+    queries: dict[str, list[str]] = {}
+    accepted: dict[str, str] = {}
+    for qid, c in cases.items():
+        g = c.get("golden") or {}
+        try:
+            keys[qid] = golden_rows.key_value(g, set_dir, qid)
+        except golden_rows.GoldenRowsError:
+            pass
+        # `canonicalQuery` is the field the case format defines; there is no
+        # `golden.query`, so reading that left every primary query unchecked.
+        qs = [g.get("canonicalQuery"), (g.get("verification") or {}).get("verifyQuery")]
+        queries[qid] = [q for q in qs if isinstance(q, str)]
+        accepted[qid] = golden_leak.accepted_text(g)
+    return keys, queries, accepted
+
+
+HELD_OUT_LEAK = {"qid": None, "heldOut": True, "kind": "value", "found": None, "line": None}
+
+
+def sealed_leaks(leak: list[dict[str, Any]], held_out: set[str]) -> list[dict[str, Any]]:
+    """The leaks as the conductor may see them. A hit on a holdout or test
+    case names neither the case nor anything from its record: not its key, not
+    its value, not its golden query. It quotes the EDIT's line, not which
+    figure in it matched: naming the figure would let one call test several
+    candidate numbers against the held-out keys at once. One entry per line,
+    `heldOut`, which no reason can pass: the edit drops the line's figures or
+    rewrites it."""
+    out = [x for x in leak if x.get("qid") not in held_out]
+    seen = []
+    for x in leak:
+        if x.get("qid") not in held_out:
+            continue
+        # A pasted query's text is the held-out record's, so it is not quoted.
+        edit = ({"line": x.get("line")} if x.get("kind") == "value"
+                else {"kind": x.get("kind")})
+        entry = {**HELD_OUT_LEAK, **edit}
+        if entry not in seen:
+            seen.append(entry)
+    return out + seen
+
+
+def leak_said(x: dict[str, Any]) -> str:
+    """One leak in words, never a held-out case's qid or anything from its
+    record. A held-out hit quotes the edit's own line, not the figure."""
+    if x.get("heldOut"):
+        if x.get("line"):
+            return (f"an edit states a held-out answer in the line {x['line']!r}: take the figures "
+                    f"in that line out")
+        if x.get("kind") == "query":
+            return "an edit pastes a held-out case's golden query"
+        return "an edit states a held-out answer"
+    return f"the edit states {x['qid']}'s answer ({x['kind']}: {x['found']})"
+
+
+def leaks(diff: str, set_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """The leaks in `diff` of every key the set holds, sealed ones included,
+    as the conductor may see them (sealed_leaks)."""
+    if not (diff or "").strip():
+        return []
+    cases = {c["qid"]: c for c in ledger.read_cases(set_dir)}
+    keys, queries, accepted = golden_keys(cases, set_dir)
+    return sealed_leaks(golden_leak.check(diff, keys, queries, accepted),
+                        {q for q, c in cases.items() if ledger.is_held_out(c)})
+
+
+# ------------------------------------------------------------------ the key-read check
+
+class AuditUnavailable(Exception):
+    """The conductor's transcript could not be found among those searched."""
+
+    def __init__(self, msg: str, fix: str):
+        super().__init__(msg)
+        self.fix = fix
+
+
+def key_reads(set_dir: pathlib.Path, *, since: Any, transcripts: list[str] | None = None,
+              agent_files: list[pathlib.Path] | None = None, marks: list[str] = (),
+              on_files: Callable[[list[pathlib.Path]], None] | None = None) -> list[dict[str, Any]]:
+    """Every read of a sealed key by the candidate's author since `since`
+    (key_audit.audit's hits; a strong hit is a read). The author's
+    transcripts are `agent_files` when `eval.py optimize` conducts (one file
+    per call, read whole), else the ones among `transcripts` that carry one
+    of the run's `marks`, cut at the last decision (a read after a run was
+    decided informed nothing it decided). `on_files` is told which files are
+    read. Raises AuditUnavailable when the author's transcript cannot be
+    found or read."""
+    import key_audit
+    try:
+        own = (agent_files if agent_files is not None
+               else key_audit.conductor_files(key_audit.transcript_files(transcripts or []), list(marks)))
+        if on_files:
+            on_files(own)
+        return key_audit.audit(set_dir, own, since, scoped=True, before_decision=agent_files is None)
+    except key_audit.NotFound as exc:
+        raise AuditUnavailable(
+            f"{exc}.", "run R begin --mark in the agent that conducts this run, with its output shown "
+            "(no 2>/dev/null), so its own transcript holds a mark, then run the command again; never "
+            "from another agent") from exc
+    except (OSError, ValueError) as exc:
+        raise AuditUnavailable(f"{exc}.", "fix what it names and run the command again") from exc
+
+
+def strong(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [h for h in hits if h.get("strength") == "strong"]
+
+
+# ------------------------------------------------------------------ the checks
+
+def not_working(targets: list[str], splits: dict[str, Any]) -> list[str]:
+    """The targets that are not working questions, or not in the set. With
+    no split known at all (a set with no cases file), none."""
+    if not splits:
+        return []
+    return [t for t in targets if t not in splits or splits[t] not in WORKING_SPLITS]
+
+
+def refusal(check: str, said: str, fix: str, *, passable: bool, qid: str | None = None) -> dict[str, Any]:
+    """One check a candidate failed. `passable`: a stated reason (`--why`)
+    may go past it; otherwise nothing may."""
+    return {"check": check, "said": said, "fix": fix, "passable": passable, "qid": qid}
+
+
+def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: list[dict[str, Any]] | None,
+                    diff: str | None, leaks_of: Callable[[str], list[dict[str, Any]]] | None = None,
+                    rejected: list[dict[str, Any]] = (), key_read: Callable[[], list[dict[str, Any]]] | None = None
+                    ) -> list[dict[str, Any]]:
+    """Every check a quality candidate fails, in CHECKS order. Empty when it
+    passes them all.
+
+    `targets` are the questions it aims at; `splits` each question's split
+    (a question not in it is not in the set). `findings` are the open
+    findings of its base runs (`open_findings` over them); None when the
+    base was never diagnosed, when the owner check cannot run and the caller
+    says so. `diff` is its edit
+    from the base, as it stands; `leaks_of(diff)` the leaks in it
+    (`leaks`). `rejected` are earlier attempts (attempts.read's rows, and any
+    other rejected edit with its `patchSha`). `key_read()` returns the strong
+    reads of a sealed key by the candidate's author."""
+    out = []
+    outside = not_working(targets, splits)
+    for t in outside:
+        out.append(refusal("not_working", f"{t} is not a working question, so it is never a target.",
+                           "name only working (dev) questions in --targets", passable=False, qid=t))
+    if findings is not None:
+        owned = {q for f in findings if f.get("owner") in ACTIONABLE_OWNERS for q in f.get("qids") or []}
+        for t in targets:
+            if t not in outside and t not in owned:
+                out.append(refusal("not_actionable", f"{t} is in no open finding owned by "
+                                   f"{' or '.join(ACTIONABLE_OWNERS)}, so an edit to the model is not "
+                                   f"what diagnose says fixes it.",
+                                   f"target a question of a model or package-skill finding; or, when you "
+                                   f"can say how the model misled the agent, keep it", passable=True, qid=t))
+    if (diff or "").strip():
+        for x in (leaks_of(diff) if leaks_of else []):
+            out.append(refusal("leaked_key", leak_said(x) + ".",
+                               "take the figure or the query out of the edit" + (
+                                   "" if x.get("heldOut") else
+                                   "; or, when it is a constant of the business and not the answer, say so"),
+                               passable=not x.get("heldOut"), qid=x.get("qid")))
+        again = attempts.same_edit(list(rejected), diff)
+        if again:
+            out.append(refusal("repeated_edit", f"the same edit was rejected on {again.get('at')} "
+                               f"({again.get('what') or 'no title'}).",
+                               "read why it was rejected before paying to reject it again; or say what "
+                               "differs this time", passable=True))
+    if key_read is not None:
+        hits = key_read()
+        if hits:
+            h = hits[0]
+            out.append(refusal("key_read", f"the candidate's author read a sealed key "
+                               f"({h.get('agent')}, {pathlib.Path(str(h.get('file'))).name} line {h.get('line')}), "
+                               f"so the candidate is void.", "start again from a fresh agent session that has "
+                               "never read a held-out key", passable=False))
+    return out

@@ -293,7 +293,7 @@ export const hitUnmatched = (h) => (h?.matched === null || h?.matched === undefi
   ? Number(h?.target_index) === 0 : !isTrue(h.matched))
 
 // The gates R candidate went past (record.py's CANDIDATE_GATES), in words.
-export const GATE_WORDS = { no_judge_check: 'no judge check of this set version', judge_mixed: 'more than 10% of answers got mixed verdicts in the judge check', max_tries: 'more than 3 candidates in one run', doubted_target: 'a target whose key the judge doubted', mixed_target: 'a target the judge check gave mixed verdicts' }
+export const GATE_WORDS = { no_judge_check: 'no judge check of this set version', judge_mixed: 'more than 10% of answers got mixed verdicts in the judge check', max_tries: 'more than 3 candidates in one run', doubted_target: 'a target whose key the judge doubted', mixed_target: 'a target the judge check gave mixed verdicts', not_actionable: 'a target in no finding owned by the model or a package guide', leaked_key: 'an edit that states a working question’s answer', repeated_edit: 'an edit that repeats one already rejected' }
 export const gateWords = (gates) => cap1(String(gates || '').split(',').filter(Boolean).map((g) => GATE_WORDS[g] || g).join('; ') || 'a gate')
 /**
  * What a measurement answered, in words: "Focus: the targets of a candidate, … (17 questions)", "Every question in
@@ -880,6 +880,15 @@ export function measuredOnLatency({ queries = 0, runs = 0, sources = 0 } = {}) {
 /** The "Why not all of them" block's title: "Why not 40 of 40". */
 export const whyNotTitle = () => 'Why not all right'
 /**
+ * Who fixes a finding, in words, by the owner Diagnose stored: its one list of owners (eval-diagnose,
+ * boxes/diagnose_rules.py OWNERS), and the flip owners rows stored before that list was used (set, harness, skills).
+ */
+export const OWNER = {
+  model: 'The model', 'package-skill': 'The package’s guide, in the model’s repository', retrieval: 'The search tool',
+  'agent-skill': 'The agent’s guidance (a skill)', dataset: 'A person: the question, its key or its rubric', publisher: 'Publisher itself',
+  set: 'A person, in the set', harness: 'The harness', skills: 'Nobody: noise', agent: 'The agent'
+}
+/**
  * One question a measurement did not get right, in words: what went wrong (the judge's first sentence), who owns the
  * fix, and whether the loop can act on it. `a` is an answers -> misses row; `issues` the diagnosis's rows for its qid
  * in the same measurement.
@@ -888,6 +897,7 @@ export function missWords(a, issues = []) {
   const owners = new Set((issues || []).map((i) => i.owner))
   const owner = isTrue(a.doubted) || owners.has('dataset') ? 'The right answer (suspect)'
     : owners.has('model') ? 'The model’s docs'
+    : owners.has('package-skill') ? 'The package’s guide'
     : owners.has('retrieval') ? 'Search'
     : 'The agent’s judgement'
   // The judge's first sentence that says what differs (it often starts with what matched), its "golden" said as "key".
@@ -899,6 +909,7 @@ export function missWords(a, issues = []) {
     : a.split === 'test' ? 'No: test questions are never targeted, by design.'
     : owner === 'The right answer (suspect)' ? 'Not until a person checks its right answer.'
     : owner === 'The model’s docs' ? 'Yes: a change to the model can aim at it.'
+    : owner === 'The package’s guide' ? 'Yes: a change to the guide the package ships, in the model’s repository, can aim at it.'
     : owner === 'Search' ? 'Not by a change to the model alone: search ranked what it needed too low.'
     : 'Not by a change to the model: the agent chose wrong.'
   return { split: a.split, what, owner, act }

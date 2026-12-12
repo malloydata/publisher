@@ -396,6 +396,9 @@ test('a missed question says what went wrong, who owns the fix, and whether the 
   const docs = missWords({ split: 'dev', judge_reason: '' , outcome: 'wrong' }, [{ owner: 'model' }])
   assert.deepEqual([docs.owner, docs.act, docs.what], ['The model’s docs', 'Yes: a change to the model can aim at it.', 'The judge marked it wrong and gave no reason.'])
   assert.equal(missWords({ split: 'test', judge_reason: 'x.' }).act, 'No: test questions are never targeted, by design.')
+  // A package-skill finding is fixed in the model's repository, as Diagnose says: never "not by a change to the model".
+  const guide = missWords({ split: 'dev', judge_reason: 'x.' }, [{ owner: 'package-skill' }])
+  assert.deepEqual([guide.owner, guide.act], ['The package’s guide', 'Yes: a change to the guide the package ships, in the model’s repository, can aim at it.'])
 })
 // The source of app.js or words.js, less the RETIRED_WORDS list itself: that list names every retired word, and is the
 // only place one may appear. Taking out its text, not every string equal to an entry, leaves a retired word used

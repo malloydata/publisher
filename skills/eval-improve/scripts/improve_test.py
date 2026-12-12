@@ -494,7 +494,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
                             "golden": {"kind": "scalar", "status": "verified", "value": {"n": 731942}}}
         r = self.improve("  #(doc) Orders were about 732K last year")
         line = "#(doc) Orders were about 732K last year"
-        self.assertEqual(r["goldenLeak"], [{**improve.HELD_OUT_LEAK, "line": line}])
+        self.assertEqual(r["goldenLeak"], [{**improve.propose_rules.HELD_OUT_LEAK, "line": line}])
         stored = (self.root / "run" / "artifacts" / "clusters" / "r:c1" / "result.json").read_text()
         # Nothing from the held-out record: not its qid, not its key's value.
         for secret in ("h1", "731942", "731,942"):
