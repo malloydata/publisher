@@ -39,6 +39,7 @@ import * as path from "path";
 import { unrecordedAudit } from "../../src/service/access_record";
 import { Environment } from "../../src/service/environment";
 import { parsePackageName } from "../../src/service/identity";
+import { splitManifestEntries } from "../../src/service/materialization/run/manifest_loader";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/model_query_request";
 import type {
@@ -684,6 +685,49 @@ source: order_rows is orders -> {
       await expectEqualsLive();
       expect(await warned()).toEqual([]);
       expect(notUniqueOf(delta)).toBeUndefined();
+   });
+
+   it("warns of a repeated key on a replica that did not build it and after a restart, until a rebuild's check passes", async () => {
+      await insert([
+         [3, 60, 30],
+         [3, 30, 31],
+      ]);
+      const repeated = await build();
+      expect(notUniqueOf(repeated)).toEqual({ mergeKeys: ["id"] });
+      const [built] = await warned();
+      expect(built.subject).toBe("events");
+
+      // Another replica, or this one after a restart: a server that ran no
+      // build, with none of this one's memory, binding each run's manifest
+      // as a restart or a host's manifest binds it.
+      const replica = await Environment.create(ENV, envPath, []);
+      try {
+         const other = await replica.getPackage(parsePackageName(PKG), false);
+         const bindRun = (m: Materialization) =>
+            other.reloadAllModels(
+               splitManifestEntries(
+                  (m.manifest as { entries: Record<string, never> }).entries,
+                  "the run's manifest",
+               ).tableNameManifest,
+            );
+         const seen = async () =>
+            ((await other.getPackageMetadata()).warnings ?? []).filter(
+               (w) => w.code === WARNING && w.subject === "events",
+            );
+         // It warns of the same key, in the same words.
+         await bindRun(repeated);
+         expect(await seen()).toEqual([built]);
+
+         // The rebuild that finds the key held clears it, there and here.
+         await sql(`DELETE FROM ev WHERE (id, amt) IN ((3, 30))`);
+         const unique = await build();
+         expect(notUniqueOf(unique)).toBeUndefined();
+         expect(await warned()).toEqual([]);
+         await bindRun(unique);
+         expect(await seen()).toEqual([]);
+      } finally {
+         await replica.closeAllConnections().catch(() => undefined);
+      }
    });
 
    it("rebuilds a first seed that repeats a key on every run, equal to live", async () => {

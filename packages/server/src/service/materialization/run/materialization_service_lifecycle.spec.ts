@@ -1379,6 +1379,7 @@ describe("runBuild (branch behavior)", () => {
    // builds each was reached over.
    async function contextFor(ledger?: unknown[]): Promise<{
       priorLateRows?: unknown;
+      priorMergeKeysNotUnique?: unknown;
       boundEntries?: unknown;
       boundParentReads?: unknown;
    }> {
@@ -1405,8 +1406,9 @@ describe("runBuild (branch behavior)", () => {
       return context;
    }
 
-   it("hands the run the bound tables' late rows, entries and parent reads", async () => {
+   it("hands the run the bound tables' late rows, repeated merge keys, entries and parent reads", async () => {
       const lateRows = new Map([["build-orders", { rows: 1 }]]);
+      const notUnique = new Map([["build-orders", { mergeKeys: ["id"] }]]);
       const entries = new Map([["build-orders", { builtAt: "2026-11-01" }]]);
       const parentReads = new Map([
          ["build-orders", [{ sourceEntityId: "build-parent", builtAt: "p1" }]],
@@ -1414,12 +1416,14 @@ describe("runBuild (branch behavior)", () => {
       setPackage(ctx.environmentStore, {
          boundTables: () => ({
             boundLateRows: () => lateRows,
+            boundMergeKeysNotUnique: () => notUnique,
             boundIncrementalEntries: () => entries,
             boundParentReads: () => parentReads,
          }),
       });
       const standalone = await contextFor();
       expect(standalone.priorLateRows).toBe(lateRows);
+      expect(standalone.priorMergeKeysNotUnique).toBe(notUnique);
       // The run merges each with what its own store holds (none here), so
       // they arrive as copies.
       expect(standalone.boundEntries).toEqual(entries);

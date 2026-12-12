@@ -1410,6 +1410,8 @@ export class MaterializationService {
          if (incremental) {
             const bound = pkg.boundTables?.();
             incremental.priorLateRows = bound?.boundLateRows();
+            incremental.priorMergeKeysNotUnique =
+               bound?.boundMergeKeysNotUnique();
             incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
                pkg.noteIncrementalCheck?.(sourceEntityId, finding);
             incremental.boundEntries = bound?.boundIncrementalEntries();

@@ -42,6 +42,7 @@ import type {
    LedgerEntry,
    MalformedLedgerEntry,
    ManifestEntry,
+   MergeKeyNotUnique,
 } from "../domain/types";
 import {
    collectIncrementalDeclarations,
@@ -175,6 +176,20 @@ export interface IncrementalRunContext {
     * ({@link mergeKeyNotUniqueFields}).
     */
    repeatedMergeKeys?: Set<string>;
+   /**
+    * The sources whose merge key this run checked, whatever it found, by
+    * content address: an entry of any other carries
+    * {@link priorMergeKeysNotUnique} forward.
+    */
+   checkedMergeKeys?: Set<string>;
+   /**
+    * The `mergeKeyNotUnique` the package's bound manifest reports, by
+    * content address: a repeated key an earlier run found. A delta or skip
+    * that does not check the key again carries it onto its entry, so the
+    * warning, built from the bound manifest on every replica, stays until a
+    * check passes. Read from the BOUND manifest, as {@link priorLateRows} is.
+    */
+   priorMergeKeysNotUnique?: ReadonlyMap<string, MergeKeyNotUnique>;
    /**
     * Each incremental source's step in this run, by content address, filled
     * as it is planned: what an extension over it reads to follow it
@@ -842,6 +857,7 @@ function judgeMergeKey(
       });
       // Unknown now, as the package warning says: no repeat to report.
       context.repeatedMergeKeys?.delete(lineage.sourceEntityId);
+      noteMergeKeyChecked(context, lineage);
       return false;
    }
    if (found.repeated) {
@@ -858,6 +874,7 @@ function judgeMergeKey(
          outcome: "not_unique",
       });
       (context.repeatedMergeKeys ??= new Set()).add(lineage.sourceEntityId);
+      noteMergeKeyChecked(context, lineage);
       return false;
    }
    if (phase === "rebuild") notePassedMergeKey(context, lineage);
@@ -874,21 +891,38 @@ function notePassedMergeKey(
       outcome: "passed",
    });
    context.repeatedMergeKeys?.delete(lineage.sourceEntityId);
+   noteMergeKeyChecked(context, lineage);
+}
+
+/** Note on the run that it checked a source's merge key, whatever it found. */
+function noteMergeKeyChecked(
+   context: IncrementalRunContext,
+   lineage: IncrementalLineage,
+): void {
+   (context.checkedMergeKeys ??= new Set()).add(lineage.sourceEntityId);
 }
 
 /**
  * The manifest entry's `mergeKeyNotUnique` field: present when this run's
  * newest check of the source's `merge_key=` found a key repeated in its
  * rows (its delta rolled back, or its rebuilt table holding a key twice),
- * the finding the `incremental-merge-key-not-unique` warning names.
+ * the finding the `incremental-merge-key-not-unique` warning names. A run
+ * that did not check the key (a skip) carries the bound entry's forward, so
+ * the warning stays until a check passes; one whose check could not run
+ * reports none, as the warning it raises instead says.
  */
 export function mergeKeyNotUniqueFields(
    context: IncrementalRunContext | undefined,
    lineage: IncrementalLineage | undefined,
-): { mergeKeyNotUnique: { mergeKeys: string[] } } | Record<never, never> {
-   return lineage && context?.repeatedMergeKeys?.has(lineage.sourceEntityId)
-      ? { mergeKeyNotUnique: { mergeKeys: [...lineage.mergeKeys] } }
-      : {};
+): { mergeKeyNotUnique: MergeKeyNotUnique } | Record<never, never> {
+   if (!lineage || !context || lineage.strategy !== "merge") return {};
+   const id = lineage.sourceEntityId;
+   if (context.repeatedMergeKeys?.has(id)) {
+      return { mergeKeyNotUnique: { mergeKeys: [...lineage.mergeKeys] } };
+   }
+   if (context.checkedMergeKeys?.has(id)) return {};
+   const carried = context.priorMergeKeysNotUnique?.get(id);
+   return carried ? { mergeKeyNotUnique: carried } : {};
 }
 
 /**

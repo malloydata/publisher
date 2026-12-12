@@ -533,3 +533,28 @@ describe("splitManifestEntries: an incremental entry's ledger", () => {
       expect(split.tableNameManifest.ev?.ledger).toEqual(ledger as never);
    });
 });
+
+describe("splitManifestEntries: an incremental entry's repeated merge key", () => {
+   it("binds mergeKeyNotUnique, which every replica warns of, and binds none for an entry without it", () => {
+      const split = splitManifestEntries(
+         {
+            ev: {
+               sourceEntityId: "ev",
+               physicalTableName: "ev_t",
+               connectionName: "wh",
+               mergeKeyNotUnique: { mergeKeys: ["id"] },
+            } as unknown as ManifestEntry,
+            older: {
+               sourceEntityId: "older",
+               physicalTableName: "older_t",
+               connectionName: "wh",
+            } as unknown as ManifestEntry,
+         },
+         "test",
+      );
+      expect(split.tableNameManifest.ev?.mergeKeyNotUnique).toEqual({
+         mergeKeys: ["id"],
+      });
+      expect("mergeKeyNotUnique" in split.tableNameManifest.older!).toBe(false);
+   });
+});

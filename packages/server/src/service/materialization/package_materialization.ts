@@ -179,10 +179,13 @@ export class PackageMaterialization {
     */
    private keptTables: readonly KeptTable[] = [];
    /**
-    * What the newest refreshes found of each incremental source's checks,
-    * by content address, while one is unpassed (see noteIncrementalCheck).
-    * In memory: after a restart, the next run that finds it again restores
-    * it.
+    * What this server's newest refreshes found of each incremental source's
+    * checks, by content address, while one is unpassed (see
+    * noteIncrementalCheck). In memory, so only a check that could not run is
+    * warned of from here (after a restart, the next run that finds it again
+    * restores it): a repeated merge key is warned of from the bound
+    * manifest's entries, which every replica binds
+    * ({@link incrementalCheckWarnings}).
     */
    private incrementalChecks = new Map<string, IncrementalCheckState>();
    /** See {@link setUnprovenGenerations}. */
@@ -1160,7 +1163,10 @@ export class PackageMaterialization {
    private incrementalCheckWarnings(): ApiPackageWarning[] {
       return warnings.incrementalCheckWarnings(
          this.plan.buildPlan,
-         this.incrementalChecks,
+         warnings.incrementalCheckStates(
+            this.incrementalChecks,
+            this.binding.boundMergeKeysNotUnique(),
+         ),
       );
    }
 

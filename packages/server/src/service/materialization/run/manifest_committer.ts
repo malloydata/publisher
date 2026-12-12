@@ -321,6 +321,11 @@ export class ManifestCommitter {
                // An incremental delta's late-row check, which the package
                // warning names (`incremental-late-rows`).
                ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
+               // A repeated merge_key=, which the package warning names
+               // (`incremental-merge-key-not-unique`) on every replica.
+               ...(entry.mergeKeyNotUnique
+                  ? { mergeKeyNotUnique: entry.mergeKeyNotUnique }
+                  : {}),
                ...(entry.contract !== undefined
                   ? { contract: entry.contract }
                   : {}),
