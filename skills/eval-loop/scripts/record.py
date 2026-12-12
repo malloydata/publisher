@@ -2576,7 +2576,7 @@ def resume(a) -> int:
         if ck.get("mark") == "confirm" and int(n) > last_cand:
             ids = [c["id"] for _, c in kept_quality(st)]
             st["confirm"] = {"check": int(n), "verdict": ck["verdict"], "cids": ids, "a": ck["a"], "b": ck["b"],
-                             "decided": None if ids or ck["verdict"] != "VALID" else "regressed"}
+                             "decided": None if ids or ck["verdict"] != "VALID" else "dropped"}
     # What this run repaired (a hold or a retirement is not a repair) and
     # what it holds for a person: each question's newest key row of the run.
     newest: dict[str, dict] = {}
@@ -5019,10 +5019,14 @@ def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers
         st.cands()[str(cand)]["selection"] = p.get("selection") or "all"
         if p.get("selection") == "focus":
             st["focus_used"] = True
-    if role == "confirm" and p.get("cid"):
-        event(a, st, p["cid"], "confirmed", target=st.get("target"))
-        if str(cand) in st.cands() and p["cid"].startswith(st.wf):
-            st.cands()[str(cand)]["last"] = "confirmed"
+    if role == "confirm" and p.get("cid") and verdict == "VALID":
+        # A quality confirm that measured the candidate validly keeps it:
+        # Decide's word is kept (decide_rules.OUTCOMES); `confirmed` is the
+        # latency replay's stored event. An invalid check decides nothing.
+        event(a, st, p["cid"], "kept", target=st.get("target"))
+        c = st.cands().get(str(cand)) if p["cid"].startswith(st.wf) else None
+        if c is not None and c.get("last") not in ("pr_opened", "merged", "published"):
+            c["last"] = "kept"
     st["pending"] = None
 
 

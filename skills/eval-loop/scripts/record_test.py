@@ -1806,7 +1806,11 @@ class RoleTest(Base):
         self.R("check")
         roles = {r["check_n"]: r["role"] for r in self.rows("opt_check__")}
         self.assertEqual(roles, {"1": "baseline", "2": "candidate", "3": "confirm"})
-        self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
+        # A valid quality confirm keeps the candidate (Decide's word), and leaves
+        # a published one published.
+        events = [r["event"] for r in self.rows("opt_candidate_event__")]
+        self.assertNotIn("confirmed", events)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "published")
         # A second workflow run in the same second gets an id of its own.
         self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
         self.assertNotEqual(self.state()["workflow"], wf)
