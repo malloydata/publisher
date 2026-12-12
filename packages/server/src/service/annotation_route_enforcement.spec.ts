@@ -432,3 +432,35 @@ ${RAW} extend {
       ).toEqual([]);
    });
 });
+
+describe("text that only looks like #(dbt) or #(ingest)", () => {
+   it.each([
+      [
+         "a string literal",
+         `${RAW} extend {\n  dimension: c is '#(dbt) x #(ingest) y'\n}\n`,
+      ],
+      ["a line comment", `// #(dbt) x\n-- #(ingest) y\n${RAW}\n`],
+      ["a block comment", `/* #(dbt) x\n#(ingest) y */\n${RAW}\n`],
+      ["a #@ line opening with dbt", `#@ dbt foo\n${RAW}\n`],
+      [
+         "a bare tag whose word only starts with dbt",
+         `# dbt_model\n# ingested\n${RAW}\n`,
+      ],
+   ])("has no finding in %s", async (_, text) => {
+      expect(await findings(text)).toEqual([]);
+   });
+});
+
+describe("a #|( block note on a retired route", () => {
+   it.each(["dbt", "ingest"])(
+      "fails #|(%s) … |# as %s-retired",
+      async (route) => {
+         const out = await findings(
+            `#|(${route})\n  unique_id="model.shop.orders"\n|#\n${RAW}\n`,
+         );
+         expect(out.map((f) => [f.code, f.severity])).toEqual([
+            [`${route}-retired`, "error"],
+         ]);
+      },
+   );
+});
