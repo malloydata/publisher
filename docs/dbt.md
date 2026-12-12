@@ -82,8 +82,9 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   --exclude "resource_type:snapshot"` (decided). An `fqn:` criterion also matches every node whose
   fqn it prefixes (`fqn:shop.orders` matches `shop.orders.daily`), so before writing anything the
   wrapper checks each criterion, the build's and a snapshot step's, against the committed manifest
-  and refuses the run when one would select a node it did not plan (code name pending: Kyle;
-  relayed, to confirm with Kyle). Refinement, relayed, to confirm with Kyle: the
+  and refuses the run when a criterion's `fqn:` part, before the `+`, matches any node other than
+  the one it was written for (code name pending: Kyle; relayed, to confirm with Kyle). The parents
+  the `+` adds are intended, unplanned parents included, and are never a reason to refuse. Refinement, relayed, to confirm with Kyle: the
   wrapper adds `--indirect-selection eager` on the command line, which overrides a
   `flags.indirect_selection` in the project, because the test gate ([§5](#5-tests)) needs every
   test of a selected node to run. It writes no
@@ -139,8 +140,13 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   committed manifest before it builds anything; a mismatch fails the run with `dbt-manifest-stale`
   (name pending: Kyle). The comparison covers the node set and, per node, its `checksum`,
   `depends_on` and `config`. It excludes what the target decides (`database`, `schema`,
-  `relation_name`) and what every invocation changes (`generated_at`, `invocation_id`), since the
-  generated profile's target need not match the one the committed manifest was parsed with.
+  `relation_name`, and the naming keys `database`, `schema` and `alias` inside `config`, which a
+  project may derive from `target`, as `alias=target.name ~ '_orders'` does) and what every
+  invocation changes (`generated_at`, `invocation_id`), since the generated profile's target need
+  not match the one the committed manifest was parsed with. The names those keys produce are
+  checked separately, against the checked set ([§10](#10-ownership)). Other `config` a project
+  derives from `target` makes the comparison fail; such a project commits a manifest parsed under
+  the generated target.
   [§4](#4-plan-run-and-manifest)'s cloned-node relations rest on this parse, so they are relayed
   with it. [§10](#10-ownership)'s parse-only child, and the build child's failing before it writes
   when its resolved names differ from the checked set, are decided.
