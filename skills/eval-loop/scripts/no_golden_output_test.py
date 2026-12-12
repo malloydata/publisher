@@ -95,7 +95,9 @@ class NoGoldenIsPrinted(unittest.TestCase):
                      "why": f"the rubric says {RUBRIC_FIGURE}"}]
         with mock.patch.object(verify_goldens, "check_value", self.check_value), \
                 mock.patch.object(verify_goldens, "verify_figures", return_value=receipts):
-            return captured(lambda: verify_goldens.verify(self.tmp, "http://truth", "env", promote=True,
+            # Port 9, which nothing answers: the checks are stubbed, and a name like
+            # http://truth was looked up on the network for the calls that are not.
+            return captured(lambda: verify_goldens.verify(self.tmp, "http://127.0.0.1:9", "env", promote=True,
                                                           verify_figures_flag=True, verbose=True, **kw))
 
     def test_verify_goldens_prints_statuses_and_ids_only(self):

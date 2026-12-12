@@ -544,7 +544,9 @@ class PiecesTest(record_test.Base):
         (repo / "caf\u00e9.malloy").write_text("base\n")  # a name git quotes unless asked not to
         g("add", "-A")
         g("commit", "-qm", "base")
-        (self.set / "eval.toml").write_text(f'[model]\nrepo = "{repo}"\n')
+        # Port 9, which nothing answers: serve_model asks the model server to reload,
+        # and the default port (4811) may be a person's own server.
+        (self.set / "eval.toml").write_text(f'[model]\nrepo = "{repo}"\nport = 9\nmcp_port = 9\n')
         a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
                                         "--workdir", str(self.work)])
         base = record.snapshot_tree(a)
@@ -573,7 +575,9 @@ class PiecesTest(record_test.Base):
         (model / "m.malloy").write_text("base\n")
         g("add", "-A")
         g("commit", "-qm", "base")
-        (self.set / "eval.toml").write_text(f'[model]\nrepo = "{model}"\n')
+        # Port 9, which nothing answers: serve_model asks the model server to reload,
+        # and the default port (4811) may be a person's own server.
+        (self.set / "eval.toml").write_text(f'[model]\nrepo = "{model}"\nport = 9\nmcp_port = 9\n')
         a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
                                         "--workdir", str(self.work)])
         base = record.snapshot_tree(a)

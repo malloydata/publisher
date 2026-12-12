@@ -2303,6 +2303,9 @@ class NarrowedRebuildKeepsTheLedger(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["events.jsonl"])  # no temp file left
 
 
+CLOSED = "http://127.0.0.1:9"  # the discard port: nothing answers a unit test
+
+
 class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
     """A narrowed rebuild in place rewrote run.json from the named cases: a run
     with one truncated case of three read as a complete one-case run, at the
@@ -2344,9 +2347,12 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
         (self.out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
 
     def main(self, *flags):
+        # A port nothing listens on: a rebuild asks the server what it serves, and
+        # the set's default port (config.py, 4811) may be a person's own server.
         with contextlib.redirect_stdout(io.StringIO()):
             return rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage",
-                            "--environment", "e", "--package", "p", *flags])
+                            "--environment", "e", "--package", "p", "--publisher", CLOSED,
+                            "--mcp-url", f"{CLOSED}/mcp", *flags])
 
     def state(self):
         ev = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]

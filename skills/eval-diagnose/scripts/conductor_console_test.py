@@ -80,9 +80,10 @@ class ConductorConsole(unittest.TestCase):
         (self.set_dir / "set.json").write_text(json.dumps({
             "name": "s", "datasetVersion": 1, "targetPackage": "storefront",
             "targetModelPath": "storefront.malloy"}))
+        # Port 9, which nothing answers: the rebuild asks the server what it serves.
         (self.set_dir / "eval.toml").write_text(
-            '[model]\nenvironment = "examples"\npackage = "storefront"\nport = 4999\n'
-            f'mcp_port = 4998\n\n[paths]\nworkdir = "{work}"\n')
+            '[model]\nenvironment = "examples"\npackage = "storefront"\nport = 9\n'
+            f'mcp_port = 9\n\n[paths]\nworkdir = "{work}"\n')
         self.run = work / "runs" / "fx"
         verdicts = {"c-pass": "match", "c-fail": "no_match", "c-doubt": "no_match",
                     "c-fail2": "no_match"}
