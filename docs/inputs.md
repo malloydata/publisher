@@ -573,7 +573,12 @@ ingest or a run of its [dbt child](dbt.md#4-plan-run-and-manifest), or a run els
 the route. Only the relations in `changed[]` rebuild what reads them; a relation in `failed[]` is
 re-checked, and the stored tables over it keep serving. A failed input wins over a changed one: a
 stored table that reads any relation in `failed[]` keeps serving its last good table, even when
-another of its inputs is in `changed[]`, so a partial write never reaches a rebuild. In the dbt child's generations mode the
+another of its inputs is in `changed[]`, so a partial write never reaches a rebuild. Two
+refinements, relayed, to confirm with Kyle: the hold outlasts the batch, and stays on until the
+failed relation succeeds in a later run (a schema re-check alone does not lift it, since it cannot
+show the data is complete); and while a run of the [dbt child](dbt.md) is in progress, a stored
+table that reads any relation the run selected is not rebuilt by any event, another producer's
+included, until that run's batch arrives ([S7](dbt-roadmap.md#the-open-source-primitives)). In the dbt child's generations mode the
 batch follows the binding: a run whose generation does not bind names everything it selected in
 `failed[]`, except a planned snapshot, which writes outside the generation and stays in
 `changed[]` when its own outcome passed ([dbt §4](dbt.md#4-plan-run-and-manifest)). Each producer emits one event, **new data

@@ -106,7 +106,9 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   - **Tests the exclusion would drop** (refinement, relayed, to confirm with Kyle). dbt drops a
     test whenever any of its parents is excluded, in every indirect-selection mode, so a test over
     a selected model or seed and an excluded snapshot would never run. The wrapper finds those tests in
-    the committed manifest, together with the tests of any planned snapshot, and runs them by name,
+    the committed manifest, together with the tests of any planned snapshot, and runs them by name
+    (each `fqn:` checked against the committed manifest first, as the build's are, so a prefix
+    never selects an unplanned test),
     `dbt test --select "fqn:<test fqn>"`, after the
     build and before anything binds; their outcomes count as the build's own, and a failure there
     fails the tested node's built descendants too ([§5](#5-tests)). An alternative to probe:
@@ -212,6 +214,11 @@ alias views, which the swap repoints (names pending: Kyle).
     each generation's dbt artifacts with it.
 - **Publisher owns `state:` and `--defer`** in this mode. A run either clones from the previous
   generation or defers to it, never both.
+- **The first generation** (relayed, to confirm with Kyle). The first run in generations mode has
+  no previous generation to clone from or defer to, so it builds every node its selection reaches,
+  with no clone and no defer, and binds when that whole build is complete. Unselected nodes it
+  does not reach are absent from the first generation until a later run selects them; a source
+  over one answers as before a provider's first build.
 - **A dependent reads only a bound generation.** What it answers past its bound is open
   ([freshness](freshness.md#5-open-decisions), Decision 13).
 
@@ -437,7 +444,11 @@ stale a dependent's answer may be.
   loader is open ([§11](#11-open-decisions), Decision 5). Until it has run, the
   package's `#(dbt)` handles answer as before a provider's first build.
 - **Ownership moves** only when the owner is unpublished, or retargeted so its relations no longer
-  overlap (or switched to `external`); the second package's runs then start.
+  overlap (or switched to `external`); the second package's runs then start. They start only once
+  no run of the old owner is in flight (relayed, to confirm with Kyle): Publisher, or the host for
+  a runner, waits until the old owner's admitted child has exited, or been cancelled and exited,
+  and a late result from that child is recorded under the ownership it started with. Changing the
+  ownership record is not proof that the old writer has stopped.
 
 ## 11. Open decisions
 

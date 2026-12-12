@@ -395,8 +395,9 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
   collides with its meaning above, so one of the two meanings needs another name. A dbt source's
   cadence is set on `#(dbt)` with the key freshness Decision 3 picks for `#(ingest)`
   ([dbt §8](dbt.md#8-freshness-and-scheduling)), and there is no `dbt.schedule`.
-- **In the model:** `#(dbt)` carries one key, `unique_id="…"`, which names a binding's dbt node as a
-  logical reference. It always sits on the source that reads the node, the injection point in
+- **In the model:** `#(dbt)` carries `unique_id="…"`, which names a binding's dbt node as a
+  logical reference, and, proposed with S13, the cadence key above and the `freshness.*` keys
+  ([dbt §8](dbt.md#8-freshness-and-scheduling)); no other key. It always sits on the source that reads the node, the injection point in
   [inputs](inputs.md): a plain `conn.table()` source in P2, a `conn.table()::T` source in P4, and
   a `conn.virtual('<unique_id>')::T` source in the virtual form. The handle follows
   [inputs §2](inputs.md#2-contracts)'s one rule: in the `conn.table()` forms it is the table path,
