@@ -631,6 +631,35 @@ source: same_key is p extend { dimension: big is amount > 1 }
    );
 
    it(
+      "reseeds when a column the join's condition reads is remapped",
+      async () => {
+         const { c } =
+            await packages.plan(`source: base is duckdb.sql("select 1 as id, 'a' as k, 'b' as other_k, 2.0 as amount")
+source: dim is duckdb.sql("select 'a' as k, timestamp '2026-01-02' as ts") extend { primary_key: k }
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: p is base extend {
+  primary_key: id
+  join_one: j is dim on j.k = k
+  dimension: loaded_at is j.ts
+}
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: remapped is p extend {
+  rename: old_k is k
+  rename: k is other_k
+}
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: same_column is p extend { dimension: big is amount > 1 }
+`);
+         const modes = modeOf(c);
+         expect([modes.get("remapped"), modes.get("same_column")]).toEqual([
+            RESEED,
+            DELTA,
+         ]);
+      },
+      { timeout: 60000 },
+   );
+
+   it(
       "keeps the generic warning when the extension does not store the watermark",
       async () => {
          // Without inline=, the extension's `loaded_at` reads a reference

@@ -3203,9 +3203,10 @@ export function sameComputedDefinition(
 /**
  * A join's whole definition as text, less where the source text wrote it,
  * or one marked unknown when `name` is no join of the source; with the
- * source's computed fields (`reads`) and other joins (`joins`) it names
- * anywhere in it, such as a condition's `j.k = key_dim`, which the caller
- * compares by their own definitions. A name the joined source's own fields
+ * source's fields (`reads`), computed or plain, and other joins (`joins`)
+ * it names anywhere in it, such as a condition's `j.k = key_dim`, which the
+ * caller compares by their own definitions (a plain one by the column it
+ * reads, so a rename that points the name at another column differs). A name the joined source's own fields
  * happen to share is compared too: at worst a reseed, never a wrong delta.
  */
 function joinDefinition(
@@ -3229,7 +3230,9 @@ function joinDefinition(
       const head = path[0];
       if (typeof head === "string" && head !== name) {
          const target = fields.get(head);
-         if (path.length === 1 && target?.e !== undefined) reads.push(head);
+         // Plain or computed: either is the extension's own field, which
+         // a rename can point at another column under the same name.
+         if (path.length === 1 && target !== undefined) reads.push(head);
          if (path.length > 1 && target?.join !== undefined) joins.push(head);
       }
       Object.values(n).forEach(walk);
