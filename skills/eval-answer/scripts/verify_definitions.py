@@ -90,7 +90,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from mcp_payload import entity_id                                  # noqa: E402
 from publisher_rest import try_query                               # noqa: E402
-from verify_goldens import has_second_derivation, parse_definitions  # noqa: E402
+from verify_goldens import has_second_derivation, key_rules, parse_definitions  # noqa: E402
 
 CANNOT_RUN = 3
 
@@ -407,13 +407,9 @@ def within_model_query(rec: dict[str, Any]) -> str:
 
 def close_enough(a: Any, b: Any) -> bool:
     """Floats from two aggregation orders differ in the last places; that is
-    association, not disagreement. `verify_goldens` tolerates the same."""
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        if a == b:
-            return True
-        scale = max(abs(a), abs(b), 1.0)
-        return abs(a - b) / scale < 1e-9
-    return a == b
+    association, not disagreement. Both sides are query results, so this is
+    key_rules.close_enough with `written=False`: the one number comparison."""
+    return key_rules.close_enough(a, b, written=False)
 
 
 def run_authored(rec: dict[str, Any], a: argparse.Namespace) -> tuple[str, str]:
@@ -607,9 +603,10 @@ def case_basis(case: dict[str, Any], ledger: dict[str, dict[str, Any]],
     Anything else is `unchecked` -- a statement about the EVIDENCE, not about
     the answer, and never to be read as a failing case.
 
-    Independence is read from `golden.verification` (or `gold/<qid>.json`) via
-    `verify_goldens.has_second_derivation`, which is the structured record of
-    "two differently shaped derivations agree". NOT from `verifiedBy`: that is
+    Independence is read from `gold/<qid>.json` via
+    `verify_goldens.has_second_derivation`, the stored rows of two differently
+    shaped derivations; a `golden.verification` note alone names a second
+    route nobody ran, and is not read as one. NOT from `verifiedBy`: that is
     free text, and a first pass matched it by prefix and classified 34 goldens
     of the ecommerce set as unchecked when every one of them says "authored and
     re-derived against ecommerce-truth". A well-founded set reading as
