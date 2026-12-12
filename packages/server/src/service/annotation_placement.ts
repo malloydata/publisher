@@ -137,6 +137,11 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
  */
 export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
    "@": { covers: true, reports: "`persist-unparseable`" },
+   test: {
+      covers: true,
+      reports:
+         "`test-unparseable`, whose message says a `cases=` list needs commas between its elements",
+   },
    materialize: { covers: true, reports: "`materialize-unparseable`" },
    rollup: { covers: true, reports: "`rollup-unparseable`" },
    extract: { covers: true, reports: "`extract-unparseable`" },

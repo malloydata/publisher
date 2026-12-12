@@ -2601,6 +2601,49 @@
       ]
     }
   },
+  "BuildTestsFailedError": {
+    "class": "BuildTestsFailedError",
+    "http": {
+      "status": 500,
+      "json": {
+        "code": 500,
+        "message": "Internal server error."
+      },
+      "logged": true,
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "ContractCaptureFailedError": {
     "class": "ContractCaptureFailedError",
     "http": {
@@ -3671,6 +3714,74 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: No materialization m1",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "TestRunNotFoundError": {
+    "class": "TestRunNotFoundError",
+    "http": {
+      "status": 404,
+      "json": {
+        "code": 404,
+        "message": "No test run r1"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "No test run r1",
+      "suggestions": [
+        "The run is gone: this server keeps its last 100 test runs in memory and none across a restart. Start a new run with run_tests and no runId.",
+        "The latest result of each test is kept: GET …/test-results reads it."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: No test run r1",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "TestRunActiveError": {
+    "class": "TestRunActiveError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "A test run of p is in progress",
+        "reason": "TEST_RUN_ACTIVE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "A test run of p is in progress",
+      "suggestions": [
+        "Another test run of this package version is in progress, and one runs at a time. Wait for it to end, then call run_tests again.",
+        "A run you started yourself answers with its id: call run_tests with that runId to read it."
+      ],
+      "reason": "TEST_RUN_ACTIVE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: A test run of p is in progress",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

@@ -215,6 +215,8 @@ export type ErrorReason =
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
    | "MATERIALIZATION_CONFLICT"
+   // 409: a test run of the package version is in progress; one at a time.
+   | "TEST_RUN_ACTIVE"
    // 409: the package's build plan could not be derived at load; a reload
    // derives it again, a retry does not.
    | "BUILD_PLAN_UNAVAILABLE"
@@ -1998,6 +2000,54 @@ export class ContractCaptureFailedError extends Error {
 }
 
 /**
+ * A build wrote its table, and one of the source's `error`-severity data
+ * tests failed on it (the build gate, D8 in docs/testing-design.md). The
+ * source fails with SourceFailure code `tests_failed`, and its previous
+ * table or generation keeps serving: the gate runs before the swap or the
+ * commit. Not retryable: the same rows fail the same way, so the data or the
+ * test must change first. The message carries test names and counts, never
+ * a row value.
+ */
+export class BuildTestsFailedError extends Error {
+   get kind(): "tests_failed" {
+      return "tests_failed";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "tests_failed";
+
+   constructor(
+      sourceName: string,
+      readonly failed: ReadonlyArray<{
+         name: string;
+         message: string;
+         failures: number;
+         maxFailures: number;
+      }>,
+   ) {
+      super(
+         `The build of ${sourceName} failed ${failed.length === 1 ? "its test" : `${failed.length} of its tests`} ` +
+            `(${failed.map((f) => `${f.name}: ${f.message}`).join("; ")}), so the new table does not serve: ` +
+            `the previous table, if any, keeps serving. Fix the data or the test, then build again.`,
+      );
+      this.name = "BuildTestsFailedError";
+   }
+
+   /** `SourceFailure.failedTests`: each failing test's name and counts. */
+   get failedTests(): {
+      name: string;
+      failures: number;
+      maxFailures: number;
+   }[] {
+      return this.failed.map(({ name, failures, maxFailures }) => ({
+         name,
+         failures,
+         maxFailures,
+      }));
+   }
+}
+
+/**
  * A build's upstream table is not what the plan it was planned from recorded
  * for it (its stored columns read otherwise than the plan's proof assumed):
  * the plan is stale, or the upstream incompatible. The source fails with
@@ -2351,6 +2401,37 @@ export class OffSurfaceError extends NotQueryableError {
    constructor(message: string) {
       super(message);
       this.name = "OffSurfaceError";
+   }
+}
+
+/** A test run (`GET …/test-runs/{runId}`) this server does not hold. */
+export class TestRunNotFoundError extends Error {
+   get kind(): "test_run_not_found" {
+      return "test_run_not_found";
+   }
+
+   constructor(message: string) {
+      super(message);
+      this.name = "TestRunNotFoundError";
+   }
+}
+
+/**
+ * A test run refused because another run of the same package version is in
+ * progress: one at a time per version (409 `TEST_RUN_ACTIVE`).
+ */
+export class TestRunActiveError extends Error {
+   get kind(): "test_run_active" {
+      return "test_run_active";
+   }
+
+   constructor(
+      message: string,
+      /** The run in progress, for the caller that started it. */
+      readonly activeRunId?: string,
+   ) {
+      super(message);
+      this.name = "TestRunActiveError";
    }
 }
 
@@ -3312,6 +3393,7 @@ interface ErrorByKind {
    chained_upstream_missing: ChainedUpstreamMissingError;
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
+   tests_failed: BuildTestsFailedError;
    schema_incompatible: SchemaIncompatibleError;
    definition_changed: DefinitionChangedError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
@@ -3325,6 +3407,8 @@ interface ErrorByKind {
    not_queryable: NotQueryableError;
    off_surface: OffSurfaceError;
    materialization_not_found: MaterializationNotFoundError;
+   test_run_not_found: TestRunNotFoundError;
+   test_run_active: TestRunActiveError;
    materialization_conflict: MaterializationConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
    extract_unavailable: ExtractUnavailableError;
@@ -3436,6 +3520,7 @@ const ERROR_CLASSES: {
    chained_upstream_missing: ChainedUpstreamMissingError,
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
+   tests_failed: BuildTestsFailedError,
    schema_incompatible: SchemaIncompatibleError,
    definition_changed: DefinitionChangedError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
@@ -3449,6 +3534,8 @@ const ERROR_CLASSES: {
    not_queryable: NotQueryableError,
    off_surface: OffSurfaceError,
    materialization_not_found: MaterializationNotFoundError,
+   test_run_not_found: TestRunNotFoundError,
+   test_run_active: TestRunActiveError,
    materialization_conflict: MaterializationConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
    extract_unavailable: ExtractUnavailableError,
@@ -4148,6 +4235,27 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    materialization_not_found: { status: 404, mcp: { advice: "internal" } },
+   test_run_not_found: {
+      status: 404,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The run is gone: this server keeps its last 100 test runs in memory and none across a restart. Start a new run with run_tests and no runId.",
+            "The latest result of each test is kept: GET …/test-results reads it.",
+         ],
+      },
+   },
+   test_run_active: {
+      status: 409,
+      reason: "TEST_RUN_ACTIVE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Another test run of this package version is in progress, and one runs at a time. Wait for it to end, then call run_tests again.",
+            "A run you started yourself answers with its id: call run_tests with that runId to read it.",
+         ],
+      },
+   },
    materialization_conflict: {
       status: 409,
       reason: "MATERIALIZATION_CONFLICT",
@@ -4354,6 +4462,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_upstream_missing: UNHANDLED,
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
+   tests_failed: UNHANDLED,
    schema_incompatible: UNHANDLED,
    definition_changed: UNHANDLED,
    upstream_connection_unproven: UNHANDLED,

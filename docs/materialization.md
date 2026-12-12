@@ -967,6 +967,7 @@ words and, where a client may branch on it, a `code`:
 | `code` | Means | Retryable |
 |---|---|---|
 | `contract_capture_failed` | The build wrote its table but could not read back its column contract. | yes |
+| `tests_failed` | The build wrote its table, and one of the source's `error`-severity data tests failed on it ([the build gate](testing.md#the-build-gate)); the previous table keeps serving. An incremental stored table's delta is gated on its row checks only. | no, until the data or the test changes |
 | `schema_incompatible` | An upstream's stored table is not what the build was planned over. | yes |
 | `definition_changed` | The instruction's source no longer compiles to the address it was dispatched for. | no, until the plan is read again |
 | `instruction_unresolved` | No source in the run's plan resolves to the instruction. | no, until the plan is read again |

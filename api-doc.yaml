@@ -94,6 +94,8 @@ tags:
     description: Real-time file watching for development workflows
   - name: materializations
     description: Package-level materializations for persisting Malloy sources
+  - name: tests
+    description: Data runs of a package's `#(test)` notes, and the latest result of each test
   - name: versions
     description:
       Published, immutable versions of a package, the package's `latest`
@@ -4567,6 +4569,198 @@ paths:
         "410":
           $ref: "#/components/responses/Gone"
 
+  /environments/{environmentName}/packages/{packageName}/test-runs:
+    post:
+      tags:
+        - tests
+      operationId: create-test-run
+      summary: Start a data run of a package's tests
+      description: >-
+        Starts a run of the package version's data tests: every `#(test)` note
+        with `on="data"` or `on="both"` (docs/testing.md), against its real
+        connections, through the query path every caller takes. Answers 201
+        with the run `running`, like a materialization; read it with
+        `get-test-run`. The version is named in the body (`versionId`);
+        omitted, `latest`. A body key the run does not read is refused (400).
+
+
+        A test that runs as the system (`run_as="system"`, the default for a
+        field, source or `use=` test) skips `#(authorize)` only when the
+        request presents the data-management bypass header
+        (`x-publisher-bypass-authorize`), as any query does; without it, a
+        system test on a gated source, and a test that sets a `#(secure)`
+        given itself, are `not_run` with `reason` `no_bypass`. The body's
+        `givens` reach the tests that run as the caller only, never a system
+        test. So this route, its `givens` and MCP `run_tests` are requests a
+        gateway restricts, as it restricts a query's givens (docs/testing.md,
+        "Security").
+
+
+        A run with the bypass header and no `givens` of its own records its
+        results as the version's latest (`get-test-results`, and `recorded`
+        on the run); a failed or unrun test is then reported in the
+        package's `warnings` until a later such run passes it. A selection
+        that picks no test is a `test-selection-empty` problem, and the run
+        does not pass. One run at a time per version: 409 `TEST_RUN_ACTIVE`
+        while another is in progress. Runs live in this server's memory: one
+        replica for now.
+
+
+        A `?versionId=` in the URL is read too, as for a materialization, and
+        is not declared here, so the generated client's body stays its one
+        optional argument.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTestRunRequest"
+      responses:
+        "201":
+          description: The run, started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestRun"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: >-
+            `reason: TEST_RUN_ACTIVE`: a run of this package version is in
+            progress. Clears on its own when that run ends.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          $ref: "#/components/responses/Gone"
+    get:
+      tags:
+        - tests
+      operationId: list-test-runs
+      summary: List a package's test runs
+      description: >-
+        The test runs this server holds for the package, newest first, each
+        as `get-test-run` answers it but without `results`. The server keeps
+        its last 100 runs in memory and none across a restart.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+          description: Maximum number of runs to return
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          description: Number of runs to skip
+        - $ref: "#/components/parameters/versionId"
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [running, completed, failed]
+          description: Only runs in this lifecycle status.
+      responses:
+        "200":
+          description: The runs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TestRun"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+
+  /environments/{environmentName}/packages/{packageName}/test-runs/{runId}:
+    get:
+      tags:
+        - tests
+      operationId: get-test-run
+      summary: Read a test run
+      description: >-
+        The run: its status, verdict, counts and each test's result. A
+        reader holding what the run held (the bypass header, for a run that
+        used it, and the same caller header) reads everything, including each
+        result's `detail` and a failed run's `error`. Any other reader reads
+        the shared records, with `errorWithheld` in place of the error and,
+        without the bypass header, a gated source's counts withheld
+        (`withheld` on the result). The server keeps its last 100 runs in
+        memory; the latest result of each test survives a restart at
+        `get-test-results`.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The run's id, as `create-test-run` answered it.
+      responses:
+        "200":
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestRun"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /environments/{environmentName}/packages/{packageName}/test-results:
+    get:
+      tags:
+        - tests
+      operationId: get-test-results
+      summary: The latest result of each test
+      description: >-
+        The latest result of every test of the package version that a
+        recorded data run has run, one record per test. A test on an object
+        outside the published set is not listed, as discovery hides the
+        object. Results are per package version and are kept against the
+        content they ran on: a version starts with none, and a watched
+        package saved since a run reads none until the next run. A record
+        carries counts and codes, never a row value, and a source gated by
+        `#(authorize)` or `#(access_filter)` shows its counts only to a
+        request with the bypass header (`withheld` otherwise). Results are
+        kept in one file per version under the server's root: one replica
+        for now.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionId"
+      responses:
+        "200":
+          description: The latest results.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestResults"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+
   /environments/{environmentName}/packages/{packageName}/connections/{connectionName}/materializedTables/{tableName}:
     delete:
       tags:
@@ -7800,8 +7994,17 @@ components:
             out of `GET …/entities` (`model` its file; `warn`). The per-file
             report findings (`report-…`, docs/reports.md) and the report
             curation findings (`report-on-surface`,
-            `index-is-not-a-report`). The message wording may change; the
-            code does not.
+            `index-is-not-a-report`).
+            `test-failed` and `test-not-run`: a test of the package's latest
+            recorded data run (`get-test-results`) that failed or did not
+            run, one per test until a later recorded run passes it, `model`
+            its file, `subject` what it tests, and the test's own `severity`
+            (docs/testing.md). Counts and codes only, never a row value, and
+            no count of a source gated by `#(authorize)` or
+            `#(access_filter)`, which a warning would show every reader. A
+            test written wrong fails the load instead (`test-invalid`,
+            `test-unknown-key`, `test-unparseable`). The message wording
+            may change; the code does not.
         reason:
           type: string
           description: >-
@@ -12393,7 +12596,8 @@ components:
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
             VERSION_REGISTRY_UNBOUND,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
-            SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE.
+            SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
+            TEST_RUN_ACTIVE.
         problems:
           type: array
           description: |
@@ -12881,6 +13085,17 @@ components:
             provided — the caller derived these instructions from
             `GET …/packages/{packageName}/build-plan` up front. Omit for auto-run (the publisher
             self-assigns names and builds all persist sources).
+        skipTestGate:
+          type: boolean
+          default: false
+          description: >-
+            Build without the build gate for this run: no source's
+            `error`-severity data tests run on its new table before it serves
+            (docs/testing.md, "The build gate"). The way past a blocking test
+            without a new package version. It is an operator's switch, as
+            this route is: a gateway that restricts this route restricts it
+            too. The run records it in `metadata.testGateSkipped` (`true`),
+            and the server logs a warning naming the package and version.
         forceRefresh:
           type: boolean
           default: false
@@ -12977,6 +13192,301 @@ components:
         - FAILED
         - CANCELLED
 
+    CreateTestRunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        versionId:
+          type: string
+          description: >-
+            The published version of the package to test. `latest`, omitted
+            or empty, the package's `latest`. An unknown version answers 404
+            (`reason` VERSION_NOT_FOUND) and an archived one 410 (`reason`
+            VERSION_ARCHIVED). A `?versionId=` in the URL is read too, and
+            must agree with this one when both name a version.
+        select:
+          type: array
+          items:
+            type: string
+          description: >-
+            Which tests: a test name or glob (`orders.*`), `tag:<tag>`,
+            `path:<glob>` or `source:<name>` (a source's own tests, its
+            fields' and its named queries'). Omitted: every data test. A
+            selection that picks none fails the run (`test-selection-empty`).
+        givens:
+          $ref: "#/components/schemas/GivenValues"
+          description: >-
+            Givens for the tests that run as the caller, over the package's
+            `publisher.json` `tests.givens`, each checked against its declared
+            type as a query's are. A test that runs as the system never reads
+            them. A run with givens of its own is not recorded.
+        seed:
+          type: integer
+          minimum: 1
+          description: The order's seed, to replay a run's order; omitted, a fresh one.
+    TestRunProblem:
+      type: object
+      description: >-
+        A problem outside any one test, at the check format's severities: a
+        test file a server run does not run (`test-file-not-run`), an
+        override that names no test (`test-override-unmatched`), a selection
+        that picks nothing (`test-selection-empty`).
+      required: [severity, code, message]
+      properties:
+        severity:
+          type: string
+          enum: [error, warn]
+          description: "`error` fails the run; `warn` does not."
+        code:
+          type: string
+          description: A stable code; an open set.
+        message:
+          type: string
+        environmentName:
+          type: string
+        packageName:
+          type: string
+        model:
+          type: string
+          description: The package-relative file the problem is about, when it is about one.
+        line:
+          type: integer
+        column:
+          type: integer
+    TestResultRecord:
+      type: object
+      description: >-
+        One test's result, as every reader of the package sees it: counts and
+        codes, never a row value. A field with nothing to say is absent,
+        never null.
+      required:
+        [
+          name,
+          subject,
+          kind,
+          status,
+          severity,
+          maxFailures,
+          audience,
+          runAs,
+          message,
+          settings,
+          affects,
+          runId,
+          ranAt,
+          durationMs,
+        ]
+      properties:
+        name:
+          type: string
+          description: The test's stable name, `<subject>.<kind>` or its `name=`.
+        subject:
+          type: string
+          description: A source, `source.field` or named query.
+        kind:
+          type: string
+          description: >-
+            `query`, or the check: `unique`, `not_null`, `accepted_values`,
+            `relationships`, `range`, `rows`, `recency`, `use`, or
+            `join_fanout` for a generated join test. An open set: a client
+            shows a kind it does not know.
+        status:
+          type: string
+          enum:
+            [
+              passed,
+              failed,
+              not_run,
+              skipped,
+              xfailed,
+              xpassed,
+              not_applicable,
+              invalid,
+            ]
+        code:
+          type: string
+          description: The status's code (`test-failed`, `test-not-run`, …); absent on a pass.
+        severity:
+          type: string
+          enum: [error, warn]
+        failures:
+          type: integer
+          description: >-
+            Rows or values that failed, or 1 for a row count or age outside
+            its bound. Absent when `withheld`.
+        maxFailures:
+          type: integer
+        description:
+          type: string
+          description: What a failure means, in the author's words.
+        audience:
+          type: string
+          enum: [readers, maintainers]
+          description: Who the result is for; `get_context` carries only `readers` results.
+        runAs:
+          type: string
+          enum: [system, caller]
+        model:
+          type: string
+        line:
+          type: integer
+        caseName:
+          type: string
+          description: The case of a `cases=` test this result is for.
+        message:
+          type: string
+          description: What happened, built from the counts and codes above. Never parse it.
+        reason:
+          type: string
+          description: >-
+            Why a `not_run` test did not run, in lower_snake: `no_bypass` (it
+            needs the data-management bypass the run did not carry),
+            `clock` (it reads a clock no `now=` pins), `error` (the run
+            failed), or a refused query's access outcome (`denied_lock`,
+            `denied_filter`, `refused_surface`, …). An open set.
+        reasonCode:
+          type: string
+          description: A refused query's Publisher `reason` (`EXTRACT_NOT_BUILT`), when it has one.
+        settings:
+          type: array
+          description: The test's settings that its name does not already say, in reading order, e.g. `Columns order_id` on a source-level `unique`, `Allowed amer, emea, apac` or `Field loaded_at`. Empty when the name says it all.
+          items:
+            type: object
+            required: [label, value]
+            properties:
+              label:
+                type: string
+              value:
+                type: string
+        expected:
+          type: string
+          description: The value the test allows, e.g. `0`, `≤ 5`, `≥ 1` or `≤ 24h`.
+        actual:
+          type: string
+          description: The value the run found, a count or an age, e.g. `1` or `284.4d`. Never a row value. Absent when `withheld`.
+        measure:
+          type: string
+          enum: [failures, value, outcome]
+          description: >-
+            What `expected` and `actual` hold. `failures`: the failing rows
+            or values, which `max_failures=` bounds. `value`: the row count or
+            the newest row's age itself (a `rows` or `recency` test with no
+            `max_failures=`; with it, they hold the failure, 0 or 1).
+            `outcome`: a refusal an access test expects.
+        withheld:
+          type: boolean
+          description: >-
+            True when the source the test reads is gated by `#(authorize)` or
+            `#(access_filter)` and this reader does not pass the gate:
+            `failures`, `actual` and the counts in `message` are left out. The
+            status stands.
+        affects:
+          type: array
+          items:
+            type: string
+          description: The fields, views and named queries a failure affects, from Malloy's field usage.
+        runId:
+          type: string
+        ranAt:
+          type: string
+          format: date-time
+        durationMs:
+          type: integer
+        detail:
+          type: string
+          description: >-
+            On a run's own record, to its starter only: what the runner said,
+            which may quote the data. Never in `get-test-results` or a warning.
+    TestRun:
+      type: object
+      description: A data run of a package's tests. A field with nothing to say is absent, never null.
+      required:
+        [
+          id,
+          environmentName,
+          packageName,
+          status,
+          surface,
+          select,
+          seed,
+          startedAt,
+        ]
+      properties:
+        id:
+          type: string
+        environmentName:
+          type: string
+        packageName:
+          type: string
+        versionId:
+          type: string
+        status:
+          type: string
+          enum: [running, completed, failed]
+          description: >-
+            The run's lifecycle. `completed`: every selected test was judged,
+            and `passed` is the verdict. `failed`: the run itself could not
+            finish (`error` says why), so it has no verdict.
+        passed:
+          type: boolean
+          description: >-
+            On a `completed` run: no `error`-severity test failed or went
+            unrun, no strict `xfail` passed, and no problem is an `error`.
+        surface:
+          type: string
+          enum: [rest, mcp]
+        select:
+          type: array
+          items:
+            type: string
+        seed:
+          type: integer
+        startedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+        durationMs:
+          type: integer
+        counts:
+          type: object
+          additionalProperties:
+            type: integer
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/TestResultRecord"
+        problems:
+          type: array
+          items:
+            $ref: "#/components/schemas/TestRunProblem"
+        error:
+          type: string
+          description: Why the run itself failed, to a reader holding what the run held.
+        errorWithheld:
+          type: boolean
+          description: True when the run failed and its `error` is withheld from this reader.
+        recorded:
+          type: boolean
+          description: >-
+            Whether its results became the version's latest: only a run with
+            the bypass header and the package's own givens, on the content
+            still served.
+    TestResults:
+      type: object
+      required: [environmentName, packageName, results]
+      properties:
+        environmentName:
+          type: string
+        packageName:
+          type: string
+        versionId:
+          type: string
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/TestResultRecord"
     Materialization:
       type: object
       description: A record of one materialization run for a package.
@@ -13026,6 +13536,8 @@ components:
             client does not need to know them. Promoting any such field to a
             top-level `Materialization` property is a breaking schema change
             that orchestrated clients must adopt first; do not do it casually.
+            `testGateSkipped` (`true`) is set on a run created with
+            `skipTestGate`, which built without the build gate.
             `errorRetryable` (boolean) is set on a FAILED run that built
             nothing, the whole run's answer beside each source's own in
             `manifest.failures`: `false` when every source failed
@@ -14529,8 +15041,7 @@ components:
             `string`).
         markRule:
           type: string
-          enum:
-            [zoned_clock, zoneless_clock_minus_12h, newest_value, unknown]
+          enum: [zoned_clock, zoneless_clock_minus_12h, newest_value, unknown]
           description: >-
             Which rule placed `coveredThrough`, so an operator can tell why it
             sits where it does: `zoneless_clock_minus_12h`, a date or
@@ -14986,8 +15497,33 @@ components:
             held a NULL merge key, which no merge can match to a stored row,
             so nothing was written and the table is left as it was;
             not `retryable`, and never rebuilt in full: filter NULL keys out
-            of the source, or merge on a key that is never null). An open
-            set; absent for a failure that has none.
+            of the source, or merge on a key that is never null).
+            `tests_failed` (the build wrote its table and one of the source's
+            `error`-severity data tests failed on it, the build gate in
+            docs/testing.md; `failedTests` names each failing test with its
+            counts, and the previous table or generation keeps serving, since
+            the gate runs before the swap or the commit; not `retryable`: the
+            same rows fail the same way until the data or the test changes).
+            It stays snake_case like the codes before it. An open set; absent
+            for a failure that has none.
+        failedTests:
+          type: array
+          description: >-
+            With `code` `tests_failed`: each test that failed the build gate,
+            by name and counts, never a row value. Absent otherwise.
+          items:
+            type: object
+            required: [name, failures, maxFailures]
+            properties:
+              name:
+                type: string
+                description: The test's stable name, as `get-test-results` names it.
+              failures:
+                type: integer
+                description: The failing rows or values, or 1 for a row count or age outside its bound.
+              maxFailures:
+                type: integer
+                description: The failures the test allows (`max_failures=`).
         refused:
           type: boolean
           description: >-

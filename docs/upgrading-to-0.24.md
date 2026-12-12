@@ -20,11 +20,19 @@ Each row cites the pull request that made the change. The release notes on the
 ## What 0.24.0 includes
 
 Every change below has merged to `main` and ships in 0.24.0. Each row cites the pull request that
-made it: #2423.
+made it: #2423 and #2447.
 
 ## 1. Package authors (models)
 
-Nothing that loads on 0.23.x fails the load on 0.24.0.
+A package that writes `#(test)` notes, `*.test.malloy` files or a root `tests/` directory may load
+differently on 0.24.0 (#2447). Nothing else that loads on 0.23.x fails the load on 0.24.0.
+
+### Malloy tests
+
+| Written | 0.23.x | 0.24.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| A `*.test.malloy` file anywhere in the package, or any file under its root `tests/` directory | Loaded as a model (a `.malloy` file under `tests/` too), its sources and queries in discovery; a data file there was listed as a database path | Skipped by every load, never in discovery or `search_database_schema`. A test run loads test files; a server data run names each one that holds a `#(test)` note as `test-file-not-run` | Move a model you serve out of `tests/` and rename a served `*.test.malloy` file. Keep only tests, fixtures and golden files there | #2447 |
+| A `#(test)` note | Reserved: read by nothing, any shape loaded | A route checked at load: one that does not parse, writes a key the route does not read, or sits where a test cannot attach (a view, a join, the model, a given) fails the load as `test-unparseable`, `test-unknown-key` or `test-invalid`; so does a near miss such as `#(tests)` | Fix or remove each note the load names ([testing.md](testing.md#codes)) | #2447 |
 
 ### Reported differently
 
@@ -58,6 +66,12 @@ Nothing that loads on 0.23.x fails the load on 0.24.0.
 | A model's `sourceInfos` (`GET …/models/{path}`, a notebook's cells) | One entry per source, plus one per named query, with the query's output columns as its fields | One entry per source the model can resolve, the same set as `sources`; named queries are listed in `queries` only | Read a named query from `queries`, or run it and read the result's schema | #2423 |
 | A field's `kind` (`GET …/packages/{packageName}/entities`, `sourceSchemas`; `get_context` cards are unchanged) | `column` or `dimension` decided by reading the model's text for `<name> is` | Decided by the compiled model: a `rename:` and a query's output field are `column`s ([section 1](#reported-differently)) | Treat `column` and `dimension` alike when choosing fields to group or filter by | #2423 |
 
+### Materialization runs
+
+| Value | 0.23.x | 0.24.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `SourceFailure.code` | No `tests_failed` | `tests_failed`, with `failedTests` (each failing test's `name`, `failures` and `maxFailures`), when the build gate refuses a source: one of its `error`-severity data tests failed on the new table, which then does not serve. Not `retryable` | Treat `code` as an open set; on `tests_failed`, fix the data or the test, or build once past the gate with `skipTestGate` | #2447 |
+
 ## 3. Operators
 
 ### Configuration that fails at load
@@ -73,8 +87,18 @@ Nothing that loads on 0.23.x fails the load on 0.24.0.
 | An incremental (`refresh="incremental"`) table whose plain name has lower-case letters on Snowflake (`analytics.orders`), or upper-case letters on Postgres (`Analytics.Orders`) | Built case-exact (`"analytics"."orders"`), but probed folded (`ANALYTICS.ORDERS`), so not found: every run reseeded the whole table (`table_unreadable`) | Probed by the name the build wrote: the run applies its delta | Nothing. Expect the next run to apply a delta rather than rebuild | #2423 |
 | Any other read of a table Publisher built | Already case-exact | Unchanged, now by the same rule: a plain dotted name is case-exact, a name written as SQL folds its unquoted parts, a table an author or caller names folds as the warehouse does | Quote such a table's name (`"analytics"."orders"`) in your own SQL on Snowflake | #2423 |
 
+### Builds the gate can refuse
+
+| Build | 0.23.x | 0.24.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| A stored table (`#(materialize)`, `#@ persist`) or an extract whose source has `error`-severity `#(test)` data tests | Built and served whatever its rows held | Its tests run on the new table before it serves; a failure refuses that source's build, and its previous table or generation keeps serving ([the build gate](testing.md#the-build-gate)). A run that built before can now fail | Before the first build on 0.24.0, run `publisher --check --check-tests --check-tests-on data` with 0.24.0 to see which tests fail on today's data. To build past a blocking test once, create the run with `"skipTestGate": true`, which its metadata records | #2447 |
+
 ## 4. Check before you upgrade
 
 1. **Find `managed: true` on a connection that is not DuckLake** in `publisher.config.json` and in
    what your control plane sends: `jq '.environments[].connections[]? | select(.managed == true and .type != "ducklake") | .name' publisher.config.json`.
 2. **Update clients** for the values in [section 2](#2-api-clients-and-hosts).
+3. **Find test files a load will skip, and `#(test)` notes it will check**:
+   `find . -name '*.test.malloy' -o -path '*/tests/*.malloy'` and `grep -rn '#(test' --include='*.malloy' .`
+   in each package. Then run `publisher --check --check-tests` with 0.24.0, which fails on a note
+   the load refuses.

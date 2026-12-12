@@ -1,0 +1,55 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Unit and access tests: named queries with an expectation. A load skips
+// this file; `publisher --check --check-tests` runs it on the small_shop
+// fixture set (publisher.json `tests.fixtures`).
+##! experimental.givens
+
+import "models/orders.malloy"
+
+// A literal expectation.
+#(test) expect.rows=[{ revenue=490.75 order_count=6 }] description="Gross revenue counts every order"
+query: gross_revenue is orders -> { aggregate: revenue, order_count }
+
+// A golden file: written by --check-tests-update as a .new file, reviewed, renamed.
+#(test) expect.file="tests/expected/revenue_by_region.csv"
+query: revenue_by_region is orders -> by_region + { order_by: region_code }
+
+// A singular data test: must return nothing, on fixtures and on the warehouse.
+#(test) expect.empty on="both" description="Every order names its customer"
+query: orders_without_customer is orders -> {
+  where: customer_id = null
+  select: order_id
+}
+
+// Access tests across roles: one query, one case per caller.
+#|(test) run_as="caller"
+  cases=[
+    { id="emea_analyst" givens.ROLE="analyst" givens.REGIONS=["emea"] expect.rows=[{ region_code="emea" }] },
+    { id="two_regions" givens.ROLE="analyst" givens.REGIONS=["emea", "amer"] expect.rows=[{ region_code="amer" }, { region_code="emea" }] },
+    { id="no_role" givens.REGIONS=["emea"] expect.refused="denied_lock" }
+  ]
+|#
+query: regions_by_role is governed_orders -> { group_by: region_code }
+
+// A frozen clock: "the last 7 days" means the same days on every run.
+#(test) now="2026-03-01T09:00:00Z" timezone="Europe/Berlin" expect.rows=[{ orders_last_week=5 }]
+query: recent_orders is orders -> {
+  where: ordered_at ? now - 7 days to now
+  aggregate: orders_last_week is count()
+}
+
+// Inline rows replace the set's orders table for this test alone; every
+// column it leaves out takes the set's default (fixture-set.json).
+#|(test) fixture_rows=[{ table="shop.orders" rows=[{ order_id=99 order_total=-5 status="refund" }] }]
+  expect.rows=[{ revenue=-5 }]
+|#
+query: a_negative_row_reduces_revenue is orders -> { aggregate: revenue }
+
+// A known bug, kept in the suite with its reason. When it is fixed the test
+// passes, the run fails as xpassed, and the marker comes out.
+#|(test) expect.rows=[{ revenue=455.75 }] tolerance.abs=0.005
+  xfail="refunds are not netted out of revenue yet"
+|#
+query: revenue_nets_refunds is orders -> { aggregate: revenue }

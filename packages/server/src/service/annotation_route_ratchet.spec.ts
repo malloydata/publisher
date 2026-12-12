@@ -120,6 +120,20 @@ const KEPT: Record<string, number> = {
    // The retired-preaggregate scan: a glued, spaced or cased spelling
    // fails the load, so it reads wider than the registry.
    "service/retired_preaggregate.ts": 3,
+   // Mutation testing deletes `#(authorize)` and `#(access_filter)` lines
+   // from a copy of a model, as text, to see whether a test notices: it
+   // edits the text and decides no note's route.
+   "service/testing/mutation.ts": 2,
+   // A `#(test)` note above `primary_key:`, which Malloy drops: only the
+   // text shows it (a line note, and a block note's opening), and the
+   // registry still decides its route.
+   "service/testing/runner.ts": 2,
+   // Fixture coverage reads each statement's `conn.table()` handles before
+   // anything compiles (interim, while fixtures swap connections): a note
+   // line, a block note's opening and a `#(test)` note mark where a
+   // statement starts and whether it is tested. It blanks text and decides
+   // no note's route.
+   "service/testing/fixture_coverage.ts": 3,
    // The registry itself.
    "service/annotation_reader.ts": 12,
    // The annotation size bound's fallback without Malloy's lexer: any block
@@ -255,6 +269,7 @@ const KEPT_PARSES: Record<string, number> = {
    "service/dbmeta_note.ts": 1,
    "service/index_note.ts": 1,
    "service/rollup_note.ts": 1,
+   "service/testing/test_note.ts": 1,
    "retrieval/model/package_entities.ts": 1,
    // Statements as written (a quoted value, a deletion), which the parsed
    // tag loses.

@@ -1,0 +1,251 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The latest result of every test, per package version (docs/testing.md,
+ * "Results"; open question 6, option b): what `GET …/test-results`, the
+ * package's warnings and `get_context` read. A standalone server keeps it in
+ * memory and in one JSON file per package version under its root, so a
+ * restart keeps the last results. A hosted deployment with several replicas
+ * needs a location every replica reads, which the host provides; that
+ * contract is not built yet.
+ *
+ * Results are never mixed across packages or versions, and are kept against
+ * the content they ran on: a result recorded for other content (a watched
+ * package saved since) is not served. Records are {@link StoredTestResult}s:
+ * counts and codes, never a row value, each with the gate of the source it
+ * read, so a read withholds a gated source's counts from a reader its gate
+ * refuses (D6). One replica for now: runs live in this process's memory.
+ */
+
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import { logger } from "../../logger";
+import type { StoredTestResult } from "./results";
+
+/** The latest results of one package version. */
+export interface PackageTestResults {
+   environment: string;
+   package: string;
+   /** Absent: an unversioned (watched) package. */
+   versionId?: string;
+   /** The package content the results ran on. */
+   contentSha: string;
+   /**
+    * Where the package's `publisher.json` is, and its `tests` block as the
+    * run read it: givens and overrides change a verdict, so a result is not
+    * served once they change.
+    */
+   testsConfig?: { packageDir: string; sha: string };
+   /** The latest result of each test, by name. */
+   results: Record<string, StoredTestResult>;
+}
+
+const UNVERSIONED = "_unversioned";
+
+const configShas = new Map<
+   string,
+   { mtimeMs: number; size: number; sha: string }
+>();
+
+/**
+ * A hash of a package's `publisher.json` `tests` block (givens, overrides,
+ * fixtures, joins): what a run reads besides the models. Read again only
+ * when the file changes.
+ */
+export function testsConfigSha(packageDir: string): string {
+   const file = path.join(packageDir, "publisher.json");
+   let stat: fs.Stats | undefined;
+   try {
+      stat = fs.statSync(file);
+   } catch {
+      stat = undefined;
+   }
+   const cached = configShas.get(file);
+   if (
+      stat &&
+      cached &&
+      cached.mtimeMs === stat.mtimeMs &&
+      cached.size === stat.size
+   ) {
+      return cached.sha;
+   }
+   let tests: unknown = null;
+   try {
+      tests =
+         (JSON.parse(fs.readFileSync(file, "utf8")) as { tests?: unknown })
+            ?.tests ?? null;
+   } catch {
+      tests = null;
+   }
+   const sha = crypto
+      .createHash("sha256")
+      .update(JSON.stringify(tests))
+      .digest("hex");
+   if (stat) {
+      configShas.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, sha });
+   } else configShas.delete(file);
+   return sha;
+}
+
+function keyOf(env: string, pkg: string, versionId?: string): string {
+   return JSON.stringify([env, pkg, versionId ?? UNVERSIONED]);
+}
+
+/** A name as one safe path segment. */
+function segment(name: string): string {
+   return encodeURIComponent(name).replace(/\./g, "%2E");
+}
+
+export class TestResultsStore {
+   private readonly byKey = new Map<string, PackageTestResults>();
+   private root?: string;
+
+   /** Keep results on disk under `root` too, and read what is there. */
+   configure(root: string | undefined): void {
+      this.root = root;
+      this.byKey.clear();
+      if (!root || !fs.existsSync(root)) return;
+      for (const file of walk(root)) {
+         if (!file.endsWith(".json")) continue;
+         try {
+            const record = JSON.parse(
+               fs.readFileSync(file, "utf8"),
+            ) as PackageTestResults;
+            if (
+               typeof record.environment === "string" &&
+               typeof record.package === "string" &&
+               typeof record.results === "object"
+            ) {
+               this.byKey.set(
+                  keyOf(record.environment, record.package, record.versionId),
+                  record,
+               );
+            }
+         } catch (error) {
+            logger.warn("A test results file did not read; it is ignored", {
+               file,
+               error: error instanceof Error ? error.message : String(error),
+            });
+         }
+      }
+   }
+
+   /**
+    * Record a run's results as the latest of each test it ran. A run on
+    * other content than the stored results replaces them.
+    */
+   record(
+      where: { environment: string; package: string; versionId?: string },
+      contentSha: string,
+      results: readonly StoredTestResult[],
+      testsConfig?: { packageDir: string; sha: string },
+   ): void {
+      const key = keyOf(where.environment, where.package, where.versionId);
+      const prior = this.byKey.get(key);
+      const kept =
+         prior &&
+         prior.contentSha === contentSha &&
+         prior.testsConfig?.sha === testsConfig?.sha
+            ? prior.results
+            : {};
+      const next: PackageTestResults = {
+         environment: where.environment,
+         package: where.package,
+         ...(where.versionId !== undefined
+            ? { versionId: where.versionId }
+            : {}),
+         contentSha,
+         ...(testsConfig ? { testsConfig } : {}),
+         // A dictionary with no prototype: a test named `__proto__` is an
+         // entry like any other, not the object's prototype.
+         results: Object.assign(
+            Object.create(null) as Record<string, StoredTestResult>,
+            kept,
+         ),
+      };
+      for (const r of results) next.results[r.name] = r;
+      this.byKey.set(key, next);
+      this.persist(next);
+   }
+
+   /**
+    * The latest results, when they ran on `contentSha` and on the
+    * `publisher.json` `tests` block the package has now.
+    */
+   latest(
+      environment: string,
+      pkg: string,
+      versionId: string | undefined,
+      contentSha: string,
+   ): readonly StoredTestResult[] {
+      const record = this.byKey.get(keyOf(environment, pkg, versionId));
+      if (!record || record.contentSha !== contentSha) return [];
+      if (
+         record.testsConfig &&
+         testsConfigSha(record.testsConfig.packageDir) !==
+            record.testsConfig.sha
+      ) {
+         return [];
+      }
+      return Object.values(record.results).sort((a, b) =>
+         a.name.localeCompare(b.name),
+      );
+   }
+
+   /** Forget a package's results (it was deleted), every version or one. */
+   forget(environment: string, pkg: string, versionId?: string): void {
+      for (const [key, record] of [...this.byKey]) {
+         if (
+            record.environment === environment &&
+            record.package === pkg &&
+            (versionId === undefined || record.versionId === versionId)
+         ) {
+            this.byKey.delete(key);
+            const file = this.fileOf(record);
+            if (file) fs.rmSync(file, { force: true });
+         }
+      }
+   }
+
+   private fileOf(record: PackageTestResults): string | undefined {
+      if (!this.root) return undefined;
+      return path.join(
+         this.root,
+         segment(record.environment),
+         segment(record.package),
+         `${segment(record.versionId ?? UNVERSIONED)}.json`,
+      );
+   }
+
+   private persist(record: PackageTestResults): void {
+      const file = this.fileOf(record);
+      if (!file) return;
+      try {
+         fs.mkdirSync(path.dirname(file), { recursive: true });
+         const tmp = `${file}.${process.pid}.tmp`;
+         fs.writeFileSync(tmp, JSON.stringify(record, null, 2));
+         fs.renameSync(tmp, file);
+      } catch (error) {
+         // Results stay in memory; only a restart would lose them.
+         logger.warn("Test results could not be written to disk", {
+            file,
+            error: error instanceof Error ? error.message : String(error),
+         });
+      }
+   }
+}
+
+function walk(dir: string): string[] {
+   const out: string[] = [];
+   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walk(full));
+      else out.push(full);
+   }
+   return out;
+}
+
+/** The process's one store: the routes, the MCP tools and the packages read it. */
+export const testResults = new TestResultsStore();

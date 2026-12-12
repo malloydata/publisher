@@ -13,6 +13,8 @@
  * so such a row is read again by each delta until the cap passes it.
  */
 
+import { enforceBuildGate } from "../../testing/build_gate";
+import type { GatedOrder } from "./extract_catalog";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
@@ -233,7 +235,7 @@ async function refuseReshapedDelta(
  * committed is confirmed by {@link confirmDelta}, once the session is done.
  */
 export async function commitDelta(
-   order: ExtractBuildOrder,
+   order: ExtractBuildOrder & GatedOrder,
    site: Site,
    session: IsolatedSessionConnection,
    sql: string,
@@ -335,6 +337,19 @@ export async function commitDelta(
          }
       } finally {
          await session.runSQL(`DROP TABLE IF EXISTS ${staged}`).catch(() => {});
+      }
+      // The build gate (D8), on the table as the delta leaves it, inside the
+      // transaction: a failure rolls the delta back, and the generation it
+      // extends keeps serving.
+      if (order.testGate && order.testGate.length > 0) {
+         await enforceBuildGate(planned.queryName, order.testGate, {
+            table: target,
+            dialect: STORAGE_DIALECT,
+            columns: (await rowsOf(session, `DESCRIBE ${target}`)).map((r) =>
+               String(r.column_name),
+            ),
+            read: async (sql) => ({ rows: await rowsOf(session, sql) }),
+         });
       }
       // The commit always changes the generation's table, though its delta
       // be empty: its snapshot is then one that changed that table, which

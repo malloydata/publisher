@@ -14,6 +14,7 @@
  * store's unique index; every table write goes through its collaborators.
  */
 
+import { gateTestsFor } from "../../testing/build_gate";
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
 import {
@@ -62,6 +63,7 @@ import { recordDeprecatedUsage } from "../../../deprecated_usage_metrics";
 import {
    BuildInstruction,
    BuildPlan,
+   isLegacyFailedEntry,
    LedgerEntry,
    MalformedLedgerEntry,
    ManifestEntry,
@@ -157,6 +159,12 @@ export interface RunBuildOptions {
    runContext?: components["schemas"]["RunContext"];
    /** The version createMaterialization resolved; null when unversioned. */
    version: string | null;
+   /**
+    * Build without the build gate: no source's tests run on its new table
+    * (`skipTestGate`, recorded as `metadata.testGateSkipped`). Absent: the
+    * gate runs.
+    */
+   skipTestGate?: boolean;
 }
 
 /**
@@ -206,6 +214,12 @@ export type RunCollaboratorOverrides =
 /** What a create may ask of a run (see MaterializationService.createMaterialization). */
 interface CreateMaterializationOptions {
    forceRefresh?: boolean;
+   /**
+    * Skip the build gate for this run: the way past a blocking test without
+    * a new package version. The route is an operator's, and so is this; the
+    * run records it in its metadata and the server logs it.
+    */
+   skipTestGate?: boolean;
    /**
     * Rebuild the in-scope incremental sources from scratch, ignoring their
     * recorded boundaries. Distinct from `forceRefresh`, which only defeats
@@ -927,6 +941,8 @@ export class MaterializationService {
          sourceNames: options.sourceNames ?? null,
          mode: orchestrated ? "orchestrated" : "auto",
          trigger,
+         // The build gate was skipped for this run, on its request.
+         ...(options.skipTestGate ? { testGateSkipped: true } : {}),
          // The wire Materialization has no version field, so the version a
          // run built rides its metadata, beside the scope that decided whose
          // tables it builds.
@@ -944,6 +960,16 @@ export class MaterializationService {
               }
             : {}),
       };
+
+      if (options.skipTestGate) {
+         // An operator's call to build past a blocking test: on the record.
+         logger.warn("Materialization run skips the build gate", {
+            environmentName,
+            packageName,
+            ...(version !== null ? { versionId: version } : {}),
+            mode: metadata.mode,
+         });
+      }
 
       const start = (): Promise<Materialization> =>
          this.startRun({
@@ -1300,6 +1326,7 @@ export class MaterializationService {
                         forceRefresh,
                         reseed,
                         buildInstructions,
+                        ...(options.skipTestGate ? { skipTestGate: true } : {}),
                         // Orchestrated-only: an auto-run depends on the
                         // local store, which a supplied ledger would replace.
                         ledger: orchestrated ? options.ledger : undefined,
@@ -1385,41 +1412,11 @@ export class MaterializationService {
 
          const target = await this.loadRunPackage(run, state);
          state.target = target;
-         const { environmentId, pkg, compiled } = target;
+         const { pkg, compiled } = target;
 
          // Assembled BEFORE the instructions because skip-if-unchanged consults
          // it: an incremental source is exempt from the carry-forward below.
-         const incremental = this.collaborators.incrementalRunContext(
-            compiled,
-            {
-               environmentId,
-               packageName,
-               materializationId: id,
-               // `reseed`, never `forceRefresh`: every scheduled fire sets
-               // forceRefresh, which would make a schedule all full rebuilds.
-               forceRefresh: opts.reseed ?? false,
-               now: new Date(startedAt),
-               ledger: opts.ledger,
-               ...(opts.malformedLedger
-                  ? { malformedLedger: opts.malformedLedger }
-                  : {}),
-            },
-         );
-         // What earlier deltas found missing, from the manifest bound now;
-         // a delta or skip carries it until a rebuild.
-         if (incremental) {
-            const bound = pkg.boundTables?.();
-            incremental.priorLateRows = bound?.boundLateRows();
-            incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
-               pkg.noteIncrementalCheck?.(sourceEntityId, finding);
-            incremental.boundEntries = bound?.boundIncrementalEntries();
-            // Standalone only: which build of its parent's table each
-            // incremental extension last read, when the local ledger store
-            // cannot say. A caller's ledger carries it (incremental_build.ts).
-            if (opts.ledger === undefined) {
-               incremental.boundParentReads = bound?.boundParentReads();
-            }
-         }
+         const incremental = this.incrementalContextOf(run, target);
 
          const derived = await this.withUntouchedCarried(
             run,
@@ -1465,16 +1462,20 @@ export class MaterializationService {
             instructions.map((instruction) => instruction.sourceEntityId),
          );
 
-         const built = await this.withExtractBuilds(
+         const built = await this.withGateRefusalsCarried(
             run,
             target,
-            derived,
-            await this.runInstructedBuild(
+            await this.withExtractBuilds(
                run,
                target,
                derived,
-               incremental,
-               state,
+               await this.runInstructedBuild(
+                  run,
+                  target,
+                  derived,
+                  incremental,
+                  state,
+               ),
             ),
          );
          await this.replanWhereDefinitionChanged(run, target, built.failures);
@@ -1542,6 +1543,44 @@ export class MaterializationService {
       } finally {
          this.buildsInFlight.delete(id);
       }
+   }
+
+   /**
+    * The incremental context a run's instructions and builds read: the
+    * ledger, and what the manifest bound now says about earlier deltas.
+    */
+   private incrementalContextOf(run: RunScope, target: RunTarget) {
+      const { id, packageName, opts, startedAt } = run;
+      const { environmentId, pkg, compiled } = target;
+      const incremental = this.collaborators.incrementalRunContext(compiled, {
+         environmentId,
+         packageName,
+         materializationId: id,
+         // `reseed`, never `forceRefresh`: every scheduled fire sets
+         // forceRefresh, which would make a schedule all full rebuilds.
+         forceRefresh: opts.reseed ?? false,
+         now: new Date(startedAt),
+         ledger: opts.ledger,
+         ...(opts.malformedLedger
+            ? { malformedLedger: opts.malformedLedger }
+            : {}),
+      });
+      // What earlier deltas found missing, from the manifest bound now;
+      // a delta or skip carries it until a rebuild.
+      if (incremental) {
+         const bound = pkg.boundTables?.();
+         incremental.priorLateRows = bound?.boundLateRows();
+         incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
+            pkg.noteIncrementalCheck?.(sourceEntityId, finding);
+         incremental.boundEntries = bound?.boundIncrementalEntries();
+         // Standalone only: which build of its parent's table each
+         // incremental extension last read, when the local ledger store
+         // cannot say. A caller's ledger carries it (incremental_build.ts).
+         if (opts.ledger === undefined) {
+            incremental.boundParentReads = bound?.boundParentReads();
+         }
+      }
+      return incremental;
    }
 
    /** Record that `run` started writing `table` (see buildsInFlight). */
@@ -2097,7 +2136,16 @@ export class MaterializationService {
       }
       if (derived.extracts.length === 0) return built;
       const { environment } = target;
-      const extracts = await buildExtracts(derived.extracts, {
+      const gates = run.opts.skipTestGate
+         ? undefined
+         : target.pkg.buildTestGates?.();
+      const orders = gates
+         ? derived.extracts.map((order) => {
+              const testGate = gateTestsFor(gates, order.planned.sourceID);
+              return testGate ? { ...order, testGate } : order;
+           })
+         : derived.extracts;
+      const extracts = await buildExtracts(orders, {
          environment,
          managedSchemas: async (connection) =>
             new Set(
@@ -2150,6 +2198,50 @@ export class MaterializationService {
       return { ...built, entries, failures };
    }
 
+   /**
+    * A source the build gate refused (`tests_failed`) keeps serving its
+    * previous table: its most recent entry at the same address is carried
+    * into this run's manifest in place of the failure's mirror. An ordinary
+    * run carries an unchanged source without building it; this is for the
+    * runs that rebuild one anyway (`forceRefresh`, a table stored as of its
+    * build), so the gate is never a new route to a live answer (D8: a test
+    * never takes a serving table away). The gate runs before the swap or
+    * the commit, so that table is still there. A host's run is its own: it
+    * keeps its manifest.
+    */
+   private async withGateRefusalsCarried(
+      run: RunScope,
+      target: RunTarget,
+      built: InstructedBuildResult,
+   ): Promise<InstructedBuildResult> {
+      if (run.orchestrated) return built;
+      const refused = Object.values(built.failures ?? {}).filter(
+         (f) => f.code === "tests_failed",
+      );
+      if (refused.length === 0) return built;
+      const prior = await this.committer.mostRecentEntries(
+         target.environmentId,
+         run.packageName,
+         run.id,
+         target.reader,
+      );
+      const entries = { ...built.entries };
+      const kept: string[] = [];
+      for (const failure of refused) {
+         const previous = prior[failure.sourceEntityId];
+         if (!previous || isLegacyFailedEntry(previous)) continue;
+         entries[failure.sourceEntityId] = previous;
+         kept.push(failure.sourceName ?? failure.sourceEntityId);
+      }
+      if (kept.length === 0) return built;
+      logger.info("Build gate refused a rebuild: the previous table serves", {
+         materializationId: run.id,
+         packageName: run.packageName,
+         sources: kept,
+      });
+      return { ...built, entries };
+   }
+
    /** The instructed build of the run's sources, with its uniqueness ledger. */
    private async runInstructedBuild(
       run: RunScope,
@@ -2175,9 +2267,13 @@ export class MaterializationService {
          pkg.getBuildPlan()?.sources ?? {},
          target.planRefusals,
       );
+      const testGates = run.opts.skipTestGate
+         ? undefined
+         : pkg.buildTestGates?.();
       return await this.collaborators.executeInstructedBuild({
          refusedAtPlan,
          compiled,
+         ...(testGates && testGates.size > 0 ? { testGates } : {}),
          environment: withPackageScope(environment, pkg),
          instructions,
          seedEntries: carried,
@@ -2379,6 +2475,8 @@ export class MaterializationService {
             sourceNames: opts.sourceNames ?? null,
             mode,
             trigger: opts.trigger,
+            // The build gate was skipped for this run, on its request.
+            ...(opts.skipTestGate ? { testGateSkipped: true } : {}),
             sourcesBuilt,
             sourcesReused,
             ...(sourcesRefused > 0 ? { sourcesRefused } : {}),

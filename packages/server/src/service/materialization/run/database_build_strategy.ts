@@ -9,6 +9,7 @@
  * text, which differs by dialect, is warehouse_sql.ts's.
  */
 
+import { enforceBuildGate } from "../../testing/build_gate";
 import type { ColumnContract } from "../domain/column_contract";
 import { captureDatabaseContract } from "./column_contract_capture";
 import { persistSourceDeclaredColumns } from "../stored_column_types";
@@ -41,6 +42,7 @@ import {
    resetLedger,
 } from "./incremental_build";
 import { backupNameOf, stagingNameOf } from "./build_table_names";
+import { dropStagingAfterFailure } from "./staging_table";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { ContainerNotFoundError } from "../../../errors";
@@ -76,6 +78,49 @@ async function assertContainerExists(args: {
          `Source '${args.sourceName}' cannot be built: ` +
             `${missingContainerReason(target, args.connection.dialectName, reading)}.`,
       );
+   }
+}
+
+/**
+ * The build gate (D8): the source's error-severity data tests, on the staging
+ * table, before the swap. A failure drops it and leaves the previous table
+ * serving, as a failed contract capture does.
+ */
+async function gateStaging(
+   request: DatabaseBuildRequest,
+   stagingTableName: string,
+   contract: ColumnContract,
+): Promise<void> {
+   const { persistSource, connection, runOptions, testGate, signal } = request;
+   if (!testGate || testGate.length === 0) return;
+   const dialect = persistSource.dialectName;
+   try {
+      await enforceBuildGate(persistSource.name, testGate, {
+         table: TablePath.renderManifest(stagingTableName, dialect),
+         dialect,
+         columns: contract.columns.map((c) => c.name),
+         read: async (sql) => {
+            const result = await connection.runSQL(sql, {
+               ...runOptions,
+               ...(signal ? { abortSignal: signal } : {}),
+               rowLimit: 1,
+            });
+            return { rows: result.rows as Record<string, unknown>[] };
+         },
+         ...(signal ? { signal } : {}),
+      });
+      // Cancelled while a check read (a driver that ignores the signal):
+      // the staging table is dropped, never swapped into place.
+      if (signal?.aborted) throw new BuildCancelledError();
+   } catch (err) {
+      await dropStagingAfterFailure({
+         connection,
+         runOptions,
+         dialect,
+         stagingTableName,
+         connectionName: persistSource.connectionName,
+      });
+      throw err;
    }
 }
 
@@ -253,6 +298,7 @@ export class DatabaseTier {
          });
          throw err;
       }
+      await gateStaging(request, stagingTableName, contract);
       await swapIntoPlace({
          connection,
          runOptions,
@@ -397,41 +443,6 @@ export async function capturedDatabaseSchema(args: {
          },
       );
       return undefined;
-   }
-}
-
-/**
- * Drop the staging table of a build that failed. Never throws: the build's own
- * failure is what the caller reports, so a failed drop is only logged, as the
- * table it leaves behind in the warehouse.
- */
-async function dropStagingAfterFailure({
-   connection,
-   runOptions,
-   dialect,
-   stagingTableName,
-   connectionName,
-}: {
-   connection: Pick<MalloyConnection, "runSQL">;
-   runOptions: DatabaseBuildRequest["runOptions"];
-   dialect: string;
-   stagingTableName: string;
-   connectionName: string;
-}): Promise<void> {
-   try {
-      await connection.runSQL(
-         `DROP TABLE IF EXISTS ${TablePath.renderManifest(stagingTableName, dialect)}`,
-         runOptions,
-      );
-   } catch (cleanupErr) {
-      logger.error(
-         "Failed to clean up staging table after a failed build; physical leak",
-         {
-            stagingTableName,
-            connectionName,
-            cleanupCode: errorCodeOf(cleanupErr),
-         },
-      );
    }
 }
 

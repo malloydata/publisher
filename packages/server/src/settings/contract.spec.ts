@@ -711,6 +711,92 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(true),
       },
    ],
+   checkTests: [
+      { name: "unset", expect: value(false) },
+      { name: "--check-tests", argv: ["--check-tests"], expect: value(true) },
+      {
+         name: "PUBLISHER_CHECK_TESTS",
+         env: { PUBLISHER_CHECK_TESTS: "true" },
+         expect: value(true),
+      },
+   ],
+   checkTestsOn: [
+      { name: "unset", expect: value("fixtures") },
+      {
+         name: "--check-tests-on data",
+         argv: ["--check-tests-on", "data"],
+         expect: value("data"),
+      },
+   ],
+   checkTestsSelect: [
+      { name: "unset", expect: value([]) },
+      {
+         name: "--check-tests-select tag:nightly",
+         argv: ["--check-tests-select", "tag:nightly"],
+         expect: value(["tag:nightly"]),
+      },
+   ],
+   checkTestsSeed: [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "--check-tests-seed 7",
+         argv: ["--check-tests-seed", "7"],
+         expect: value(7),
+      },
+      {
+         name: "--check-tests-seed 0, which the REST run refuses too",
+         argv: ["--check-tests-seed", "0"],
+         expect: fails('expected an integer of at least 1, got "0"'),
+      },
+   ],
+   checkTestsUpdate: [
+      { name: "unset", expect: value(false) },
+      {
+         name: "--check-tests-update",
+         argv: ["--check-tests-update"],
+         expect: value(true),
+      },
+   ],
+   checkTestsJunit: [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "--check-tests-junit out.xml",
+         argv: ["--check-tests-junit", "out.xml"],
+         expect: value("out.xml"),
+      },
+   ],
+   checkTestsJson: [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "--check-tests-json out.json",
+         argv: ["--check-tests-json", "out.json"],
+         expect: value("out.json"),
+      },
+   ],
+   checkTestsShard: [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "--check-tests-shard 2/4",
+         argv: ["--check-tests-shard", "2/4"],
+         expect: value("2/4"),
+      },
+   ],
+   checkTestsMutate: [
+      { name: "unset", expect: value(0) },
+      {
+         name: "--check-tests-mutate 20",
+         argv: ["--check-tests-mutate", "20"],
+         expect: value(20),
+      },
+   ],
+   checkTestsState: [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "--check-tests-state state.json",
+         argv: ["--check-tests-state", "state.json"],
+         expect: value("state.json"),
+      },
+   ],
 
    // ── mcp ───────────────────────────────────────────────────────────────
    "mcp.port": [

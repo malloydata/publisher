@@ -78,6 +78,7 @@ export function registerApiRoutes(
    registerPackageRoutes(app, apiPrefix, env, pkg, c);
    registerQueryRoutes(app, pkg, c);
    registerMaterializationRoutes(app, pkg, c);
+   registerTestRoutes(app, pkg, c);
    // Deprecated: the admin API's catalog resources replace them.
    registerStorageDestinationRoutes(
       app,
@@ -976,6 +977,77 @@ function registerQueryRoutes(
             req.body.scope ?? "append",
             versionRefOf(req),
             req.body.files,
+         ),
+      ),
+   );
+}
+
+/**
+ * Data runs of a package version's `#(test)` notes (docs/testing.md,
+ * "Running tests on a server"): start one as a job (201, like a
+ * materialization), list and read them, and read the latest result of each
+ * test. A run runs in the background; its record answers `running` until it
+ * ends. The body's `versionId` names the version, or the query's does.
+ */
+function registerTestRoutes(
+   app: express.Express,
+   pkg: string,
+   { testRunService }: AppServices,
+): void {
+   const reader = (req: express.Request) => ({
+      caller: accessIdentityOf(req.headers).caller,
+      bypass: readBypassAuthorize(req) === true,
+   });
+   app.post(
+      `${pkg}/test-runs`,
+      apiRoute(
+         (req) =>
+            testRunService.start(
+               req.params.environmentName,
+               req.params.packageName,
+               createBodyWithVersionId(req),
+               "rest",
+               accessIdentityOf(req.headers).caller,
+               readBypassAuthorize(req) === true,
+            ),
+         { status: 201 },
+      ),
+   );
+   app.get(
+      `${pkg}/test-runs`,
+      apiRoute((req) =>
+         testRunService.list(
+            req.params.environmentName,
+            req.params.packageName,
+            {
+               limit: limitParam(req),
+               offset: offsetParam(req),
+               versionId: versionRefOf(req),
+               status: req.query.status,
+            },
+            reader(req),
+         ),
+      ),
+   );
+   app.get(
+      `${pkg}/test-runs/:runId`,
+      apiRoute(async (req) =>
+         testRunService.get(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.runId,
+            reader(req),
+         ),
+      ),
+   );
+   app.get(
+      `${pkg}/test-results`,
+      apiRoute((req) =>
+         testRunService.latest(
+            req.params.environmentName,
+            req.params.packageName,
+            versionRefOf(req),
+            reader(req),
          ),
       ),
    );

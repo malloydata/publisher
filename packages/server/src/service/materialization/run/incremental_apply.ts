@@ -1416,6 +1416,8 @@ export type IncrementalStep =
         statements: string[];
         /** A merge's NULL-key read, run before its statements ({@link mergeKeyNullProbeSql}). */
         nullKeyProbe?: string;
+        /** The delta's rows, for a check run before its statements (the build gate). */
+        deltaSQL?: string;
      };
 
 /**
@@ -1558,6 +1560,20 @@ export interface DeltaTarget {
    /** The rows-yielding SELECT for one bounded range, executable on the TARGET. */
    deltaRows(start: WatermarkBound, end: WatermarkBound): Promise<string>;
    /**
+    * Write a delta's rows (`deltaSQL`) once to a table of their own, so every
+    * later read of them reads the same rows: the build gate's checks and the
+    * statements that apply them. Answers the SELECT over that table, and
+    * the drop that removes it, run whether the apply succeeds or not. Absent:
+    * the delta is applied straight from its source query.
+    */
+   stageDelta?(deltaSQL: string): Promise<StagedDelta>;
+   /**
+    * Run before a delta's statements, over its rows (the staged rows when
+    * {@link stageDelta} staged them): a throw leaves the table as it was.
+    * The build gate's row checks.
+    */
+   beforeApply?(deltaSQL: string): Promise<void>;
+   /**
     * The SOURCE's rows from `start` through `end`, only `columns` of them (stored
     * names), as a SELECT executable on the TARGET: what the late-row check
     * ({@link countLateRows}) compares the stored table with. Its read is not
@@ -1586,6 +1602,28 @@ export interface DeltaTarget {
    }>;
    /** The SOURCE's watermark frontier, the new mark. */
    probeSourceFrontier(): Promise<{ bound?: WatermarkBound; error?: string }>;
+}
+
+/** A delta's rows written once to a table of their own ({@link DeltaTarget.stageDelta}). */
+export interface StagedDelta {
+   /** The SELECT over the staged rows, in place of the delta's source query. */
+   rowsSQL: string;
+   /** Remove the staged table. Never throws, and never takes the run's cancel. */
+   drop(): Promise<void>;
+}
+
+/**
+ * `sql` (a statement or probe built over `deltaSQL`) reading `rowsSQL`
+ * instead: the delta's statements are written around its source query
+ * verbatim ({@link deltaStatements}, {@link mergeKeyNullProbeSql}), so the
+ * staged rows take its place wherever it appears.
+ */
+export function overStagedRows(
+   sql: string,
+   deltaSQL: string,
+   rowsSQL: string,
+): string {
+   return sql.split(deltaSQL).join(rowsSQL);
 }
 
 /**
@@ -1880,6 +1918,7 @@ export async function planIncrementalStep(inputs: {
       ).bound!,
       statements,
       ...(nullKeyProbe ? { nullKeyProbe } : {}),
+      deltaSQL,
    };
 }
 

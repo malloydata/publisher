@@ -512,6 +512,7 @@ describe("generated project serves against a real server", () => {
          "list_reports",
          "reload_package",
          "report_api",
+         "run_tests",
          "search_database_schema",
          "search_malloy_docs",
          "show_report",
