@@ -839,6 +839,37 @@ class CandidateChecksTest(ModelRepoBase):
         self.assertIn("(the same doc line)", msg)
 
 
+    def test_r_decide_checks_the_edit_again_as_it_was_finished(self):
+        # In an agent session the candidate is opened before the edit is done:
+        # R candidate saw a clean edit, R decide sees the finished one.
+        self.keyed(q9="holdout")
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.edit("the answer is 48213")
+        self.R("measure"), self.R("measure"), self.R("check")
+        msg = self.refused("decide")
+        self.assertIn("At decision time, the edit as it stands: the edit states q1's answer", msg)
+        self.assertEqual(self.rows("opt_decision__"), [])
+        self.R("decide", "--why", "48213 is a fixed business constant")
+        self.assertIn("going past a gate (an edit that states a working question's answer)", self.err)
+        self.assertIn("48213 is a fixed business constant",
+                      (self.out / "notes" / f"{self.state()['workflow']}_c1.md").read_text())
+        # A held-out key in the finished edit cannot be passed, with or without a reason.
+        self.R("candidate", "--targets", "q1", "--title", "t2", "--why", "48213 is a fixed business constant")
+        self.edit("77391")
+        self.R("measure"), self.R("measure"), self.R("check")
+        msg = self.refused("decide", "--why", "any")
+        self.assertIn("an edit states a held-out answer in the line", msg)
+
+    def test_a_gate_passed_at_r_candidate_is_not_asked_again(self):
+        self.keyed()
+        self.baseline()
+        self.edit("the answer is 48213")
+        self.R("candidate", "--targets", "q1", "--title", "t", "--why", "48213 is a fixed business constant")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.assertEqual(self.R("decide")[0], 0)
+
+
 class KeyAuditTest(Base):
     """R end and R decide read the run's transcript for reads of a key."""
 

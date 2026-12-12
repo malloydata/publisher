@@ -5483,6 +5483,34 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str]) -> 
     return kept, sorted(set(gates))
 
 
+def decision_checks(a, c: dict) -> None:
+    """Propose's checks on the edit as it stands when R decide runs
+    (propose_rules.check_candidate), because in an agent session R candidate
+    ran before the edit was finished. A held-out key in it refuses; a
+    working key or a repeat of a dropped edit needs --why, unless R candidate
+    already went past that gate with a reason for this candidate. The
+    targets and their owners were checked when it was opened, and the key
+    audit ran just before this."""
+    repo = model_repo(a)
+    if not repo or not c.get("base_commit"):
+        return
+    diff, _ = candidate_diff(a, repo, c, repo_point(repo))
+    got = propose_rules.check_candidate(
+        targets=c.get("targets") or [], splits=case_splits(a.set_dir), findings=None, diff=diff,
+        leaks_of=lambda d: propose_rules.leaks(d, a.set_dir), rejected=rejected_edits(a))
+    passed = {g for r in stored_rows(a, "candidate") if r.get("candidate_id") == c["id"]
+              for g in str(r.get("gates") or "").split(",") if g}
+    for r in got:
+        said = f"At decision time, the edit as it stands: {r['said']}"
+        if not r["passable"]:
+            raise Refused(said, r["fix"])
+        if r["check"] in passed:
+            continue
+        past_gate(a, r["check"], said, r["fix"])
+        notes(a, c["id"], f"Went past a gate at R decide ({GATE_WORDS[r['check']]}): {r['said']} "
+                          f"Reason: {why_given(a)}")
+
+
 def cmd_decide(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -5519,6 +5547,7 @@ def cmd_decide(a) -> int:
     targets = a.targets or ",".join(c.get("targets") or [])
     if not targets:
         raise Refused("the candidate's targets are not known here (state was rebuilt).", "R decide --targets q1,q2")
+    decision_checks(a, c)
     reruns = c.get("reruns") or {}
     if not c.get("base_labels") and base_is_origin(st, n):  # state was rebuilt
         c["base_labels"] = st["origin"]["a"] + st["origin"]["b"]
@@ -6279,6 +6308,22 @@ def change_row(*, edit_id: str, workflow_run_id: str, target: str, diff: str, ki
             "truncated": truncated}
 
 
+def candidate_diff(a, repo: pathlib.Path, c: dict, head: dict) -> tuple[str | None, bool]:
+    """(a candidate's edit as it stands, whether it is committed): the diff of
+    the model's files from the commit `R candidate` opened it on, to the tree
+    R recorded when it served the candidate itself, else to the commit `head`
+    when the model's files are clean, else to the working tree. None when git
+    cannot diff."""
+    paths = model_paths(a, repo)
+    if c.get("cand_tree"):
+        diff = git(repo, "diff", "--no-color", "--no-ext-diff", c["base_commit"], c["cand_tree"], "--", *paths)
+        clean = bool(head["commit"]) and git(repo, "diff", "--quiet", head["commit"], c["cand_tree"],
+                                             "--", *paths) == ""
+        return diff, clean
+    clean = git(repo, "status", "--porcelain", "--", *paths) == ""
+    return model_diff(a, repo, c["base_commit"], head["commit"] if clean else None), clean
+
+
 def record_change(a, st: State, c: dict) -> None:
     """Store a candidate's edit as its run decided it: the diff of the
     model's files from the commit `R candidate` opened it on. When the edit
@@ -6291,14 +6336,7 @@ def record_change(a, st: State, c: dict) -> None:
     if not repo or not c.get("base_commit"):
         return
     head = repo_point(repo)
-    if c.get("cand_tree"):
-        paths = model_paths(a, repo)
-        diff = git(repo, "diff", "--no-color", "--no-ext-diff", c["base_commit"], c["cand_tree"], "--", *paths)
-        clean = bool(head["commit"]) and git(repo, "diff", "--quiet", head["commit"], c["cand_tree"],
-                                             "--", *paths) == ""
-    else:
-        clean = git(repo, "status", "--porcelain", "--", *model_paths(a, repo)) == ""
-        diff = model_diff(a, repo, c["base_commit"], head["commit"] if clean else None)
+    diff, clean = candidate_diff(a, repo, c, head)
     if diff is None:
         print(f"# {c['id']}: git could not diff {repo}; its change is not stored", file=sys.stderr)
         return
@@ -8260,6 +8298,9 @@ def parser() -> argparse.ArgumentParser:
     d.add_argument("--no-auto", action="store_true",
                    help="only say which reruns and repairs are needed; never run them")
     d.add_argument("--targets", default="", help="only when state was rebuilt and lost them")
+    d.add_argument("--why", default="",
+                   help="one line: why to go past a gate Propose's checks raise on the finished edit (a "
+                        "working question's answer in it, or a repeat of a dropped edit); kept in its notes")
     d.add_argument("--explain", default="",
                    help="one written explanation of the trade, needed to keep an edit when the keep rule "
                         "asks for judgement (a lot of movement, a lost stable pass or critical question, or "

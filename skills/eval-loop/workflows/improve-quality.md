@@ -132,8 +132,8 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       `model` or `package-skill` is left out unless `--target-ok <qid> --why
       "..."` keeps it; an edit that states a key, or repeats a rejected edit,
       needs `--why` (a held-out key never passes); a read of a sealed key
-      voids it. It checks the edit as it stands, so the leak and repeat
-      checks see only what you have edited so far.
+      voids it. It checks the edit as it stands, so `R decide` runs the leak
+      and repeat checks again on the finished edit.
    3. **Edit,** in an editable copy of the target, starting from the base:
       the published model plus every edit kept in this workflow run. Undo an
       edit that was not kept before the next one. Make the smallest edit that
@@ -156,7 +156,9 @@ of the candidates and what became of each: usually up to 3 (`R candidate
    5. **Decide:** `R decide` (`../reference/keep-rule.md`). When it refuses to keep the
       edit until you explain it, read a sample of the lost questions'
       answers, then `R decide --explain "<what changed in behaviour, and why
-      the gains outweigh the losses>"`, or `R reject --reason trade`. When
+      the gains outweigh the losses>"`, or `R reject --reason trade`. A key
+      or a dropped edit that only the finished edit holds needs `R decide
+      --why "..."`, as at step 2. When
       candidates tried the same targets, prefer the best net, all else
       equal. It answers kept, dropped or undecided, with a reason:
       - **kept**: the next candidate builds on it. Back to 1.
