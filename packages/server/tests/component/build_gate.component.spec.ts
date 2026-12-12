@@ -336,11 +336,7 @@ describe("the build gate on an incremental #(materialize) source (component)", (
       ).toBeUndefined();
       const pkg = await env.getPackage(parsePackageName(PKG), false);
       const warnings = pkg.getPackageMetadata().warnings ?? [];
-      expect(
-         (warnings as { code?: string; subject?: string }[]).filter(
-            (w) => w.code === "test-gate-skipped",
-         ),
-      ).toEqual([
+      expect(warnings.filter((w) => w.code === "test-gate-skipped")).toEqual([
          expect.objectContaining({
             code: "test-gate-skipped",
             subject: "events",
