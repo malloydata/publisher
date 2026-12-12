@@ -3638,10 +3638,7 @@ export class Environment {
                // A version published again under this id starts unmarked,
                // with no binding record applied.
                this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
-               this.appliedGenerations.delete(
-                  versionInputsKey(packageName, versionId),
-               );
-               this.compiledCopies.delete(versionInputsKey(packageName, versionId));
+               this.forgetBindingRecord(packageName, versionId);
                this.versionDeletedHook?.(packageName, versionId);
             },
             reclaimOwedBy: async (packageName, versionId) => {
@@ -3689,6 +3686,8 @@ export class Environment {
                   "placement",
                   loaded,
                ),
+            discardBindingRecord: (packageName, versionId) =>
+               this.forgetBindingRecord(packageName, versionId),
             recordContractLocation: (packageName, version, location) =>
                this.recordVersionContractLocation(
                   packageName,
@@ -3996,6 +3995,19 @@ export class Environment {
             (v) => v.verdict === "refused",
          ).length,
       });
+   }
+
+   /**
+    * Forget what this server holds of a version's binding record: its
+    * applied generation, the verdicts a later load keeps, and its compiled
+    * copy. For a version whose row is gone, or a publish refused before its
+    * row was written, so a retry of that publish applies its record again.
+    */
+   private forgetBindingRecord(packageName: string, versionId: string): void {
+      const key = versionInputsKey(packageName, versionId);
+      this.appliedGenerations.delete(key);
+      this.lastVerdicts.delete(key);
+      this.compiledCopies.delete(key);
    }
 
    /** `/status` `degraded` for this environment's loaded versions (docs/inputs.md, §6). */

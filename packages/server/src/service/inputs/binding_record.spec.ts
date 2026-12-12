@@ -473,6 +473,34 @@ describe("a binding record on a placement and a manifest bind (I16)", () => {
       expect(env.appliedGenerationOf(PKG, "1.2.0")).toBeNull();
    });
 
+   it("applies again on a retry of a publish refused before its row was written", async () => {
+      const { connectionName, handle } = await served();
+      const env = await newEnvironment();
+      const location = csvSource("1.3.0");
+      const refused = record(1, connectionName, handle, "refused");
+      await expect(
+         env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, {
+                  recursive: true,
+               });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               bindingRecord: refused,
+               validate: () => "refused by the publish checks",
+            },
+         ),
+      ).rejects.toThrow(/refused by the publish checks/);
+      expect(env.appliedGenerationOf(PKG, "1.3.0")).toBeNull();
+      // The retry, with the same record, applies it.
+      const placed = await place(env, location, refused);
+      expect(placed.refusedInputCount()).toBe(1);
+      expect(env.appliedGenerationOf(PKG, "1.3.0")).toBe(1);
+   });
+
    it("applies on a manifest bind, beside a null manifestLocation", async () => {
       const { env, loaded, connectionName, handle } = await served();
       await controllerFor(env).setManifest(ENV_NAME, PKG, "1.0.0", {

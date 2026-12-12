@@ -198,6 +198,11 @@ export interface VersionHost<P> {
       record: BindingRecord,
    ): void;
    /**
+    * Forget the binding record a publish refused before its row was written
+    * applied (its generation and verdicts), so a retry applies it again.
+    */
+   discardBindingRecord?(packageName: string, versionId: string): void;
+   /**
     * Record where a host keeps a version's contract, named on a placement of
     * a version already published or on a manifest bind; read first, so a
     * location holding no contract is refused and records nothing. Returns
@@ -858,6 +863,8 @@ export class VersionService<P = unknown> {
             }
             // What its load recorded of its contract goes with it.
             await host.discardVersionContract?.(packageName, versionId);
+            // And the binding record its placement applied.
+            host.discardBindingRecord?.(packageName, versionId);
             await store.remove(packageName, dirName);
             if (held) {
                await store
