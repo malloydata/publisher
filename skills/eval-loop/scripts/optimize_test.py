@@ -175,6 +175,74 @@ class OptimizeBase(record_test.Base):
         return rc
 
 
+class SearchFirstOptimizeTest(OptimizeBase):
+    """Unattended, search first: the base's search check after diagnose; an
+    edit dropped by search is undone with no answer run; one kept goes on to
+    the answer check of the kept edits once search improved by the bar."""
+    TOTAL, REGION = "measure:s:total", "dimension:s:region"
+
+    def setUp(self):
+        super().setUp()
+        from boxes import fixtures, pin, values
+        import run_baseline
+        (self.set / "cases.jsonl").write_text("".join(json.dumps({
+            "qid": q, "question": f"question {q}?", "split": "dev", "golden": GOLD,
+            "expectedEntities": {"required": [self.REGION if q in ("q1", "q2") else self.TOTAL]}}) + "\n"
+            for q in QIDS))
+        self.fake.edit_verdicts = {}
+        self.saved = [(record, "served_guards", record.served_guards), (record, "wait_for_index", record.wait_for_index),
+                      (pin, "server_of", pin.server_of), (pin, "subject", pin.subject), (pin, "fields", pin.fields),
+                      (run_baseline, "mcp_call", run_baseline.mcp_call)]
+        record.served_guards = lambda a, st, role: None
+        record.wait_for_index = lambda a, st: None
+        pin.server_of = lambda d: record_test.argparse.Namespace(
+            mcp_url="http://m/mcp", publisher="http://p", environment="e", package=TARGET, model_path="", model_repo=None)
+        pin.subject = lambda server: values.Subject(
+            content_hash=f"hash-{self.fake.serving}", environment="e", package=TARGET, model_path="",
+            mcp_url="http://m/mcp", publisher="http://p", search_mode="lexical", gate="")
+        pin.fields = lambda server: (None, None)
+        found = {"baseline": [self.TOTAL], "bad": []}
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None: fixtures.response(
+            *found.get(self.fake.serving, [self.TOTAL, self.REGION]),
+            text=args["search_targets"][0]["search_text"])
+        self.edits = [("bad", ["q1"]), ("good", ["q1", "q2"])]
+        self.answer_runs_at: list[int] = []
+
+    def tearDown(self):
+        for mod, name, fn in self.saved:
+            setattr(mod, name, fn)
+        super().tearDown()
+
+    def agent(self, words):
+        req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
+        if req.get("task") != "candidate":
+            return super().agent(words)
+        self.agent_calls.append(req)
+        self.answer_runs_at.append(sum(1 for c in self.fake.calls if c[:2] == ["EVAL", "run"]))
+        if self.edits:
+            self.fake.serving, targets = self.edits.pop(0)
+            resp = {"action": "edit", "targets": targets, "title": self.fake.serving, "what": "w", "cost_usd": 0.1}
+        else:
+            resp = {"action": "stop", "why": "nothing else", "cost_usd": 0.1}
+        pathlib.Path(words[words.index("--transcript") + 1]).write_text("")
+        pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(resp))
+        return 0
+
+    def test_an_edit_dropped_by_search_costs_nothing_and_the_bar_starts_the_answer_check(self):
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        st = self.state()
+        wf = st["workflow"]
+        c1, c2 = st["candidates"]["1"], st["candidates"]["2"]
+        self.assertEqual((c1["last"], c1["search"]["result"]), ("dropped", "dropped"))
+        self.assertEqual(c2["search"]["result"], "kept")
+        # No answer run between the first edit and the second: it was dropped for free.
+        self.assertEqual(self.answer_runs_at[0], self.answer_runs_at[1])
+        self.assertIn("the answer check of the kept edits", self.err)
+        self.assertEqual((st["confirm"]["decided"], st["confirmed"]), ("kept", [f"{wf}_c2"]))
+        # The searches were taken again from the answer check's runs.
+        self.assertTrue(st["search"]["runs"][0].startswith(f"q-{wf}-2a"))
+
+
 class OptimizeTest(OptimizeBase):
     def test_the_whole_flow_reaches_a_decision_unattended(self):
         # A second conductor holds the lock: refused, and told who.
