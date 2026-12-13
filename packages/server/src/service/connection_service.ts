@@ -146,18 +146,22 @@ export class ConnectionService {
             [...existingConnections, connection],
             environment.metadata.location || "",
             false,
-            { destinations: environment.listStorageDestinations() },
+            {
+               destinations: environment.listStorageDestinations(),
+               environmentName: parseEnvironmentName(environmentName),
+            },
          );
-         refuseListedDestinationSchema(
-            nextMalloyConfig.apiConnections,
-            environment.listStorageDestinations(),
-         );
-
-         await this.environmentStore.addConnection(
-            connection,
-            dbEnvironment.id,
-            repository,
-         );
+         await releasedOnFailure(nextMalloyConfig, async () => {
+            refuseListedDestinationSchema(
+               nextMalloyConfig.apiConnections,
+               environment.listStorageDestinations(),
+            );
+            await this.environmentStore.addConnection(
+               connection,
+               dbEnvironment.id,
+               repository,
+            );
+         });
 
          updateEnvironmentConnections(environment, nextMalloyConfig);
       });
@@ -217,18 +221,22 @@ export class ConnectionService {
             updatedConnections,
             environment.metadata.location || "",
             true,
-            { destinations: environment.listStorageDestinations() },
+            {
+               destinations: environment.listStorageDestinations(),
+               environmentName: parseEnvironmentName(environmentName),
+            },
          );
-         refuseListedDestinationSchema(
-            nextMalloyConfig.apiConnections,
-            environment.listStorageDestinations(),
-         );
-
-         await this.environmentStore.updateConnection(
-            updatedConnection,
-            dbEnvironment.id,
-            repository,
-         );
+         await releasedOnFailure(nextMalloyConfig, async () => {
+            refuseListedDestinationSchema(
+               nextMalloyConfig.apiConnections,
+               environment.listStorageDestinations(),
+            );
+            await this.environmentStore.updateConnection(
+               updatedConnection,
+               dbEnvironment.id,
+               repository,
+            );
+         });
 
          updateEnvironmentConnections(environment, nextMalloyConfig);
       });
@@ -287,7 +295,10 @@ export class ConnectionService {
             updatedConnections,
             environment.metadata.location || "",
             false,
-            { destinations: environment.listStorageDestinations() },
+            {
+               destinations: environment.listStorageDestinations(),
+               environmentName: parseEnvironmentName(environmentName),
+            },
          );
          const deleteConnectionFilesAfterRelease =
             buildDeletedConnectionCleanup(
@@ -296,7 +307,9 @@ export class ConnectionService {
                connectionName,
             );
 
-         await repository.deleteConnection(dbConnection.id);
+         await releasedOnFailure(nextMalloyConfig, () =>
+            repository.deleteConnection(dbConnection.id),
+         );
 
          updateEnvironmentConnections(
             environment,
@@ -308,5 +321,22 @@ export class ConnectionService {
       logger.info(
          `Successfully deleted connection "${connectionName}" from environment "${environmentName}"`,
       );
+   }
+}
+
+/**
+ * Run the steps that adopt `config` (validation, persistence); when one
+ * fails the candidate is released, so its connections (registered with the
+ * session broker at build, a sessionLimit among them) leave with it.
+ */
+async function releasedOnFailure<T>(
+   config: { releaseConnections: () => Promise<void> },
+   steps: () => Promise<T>,
+): Promise<T> {
+   try {
+      return await steps();
+   } catch (error) {
+      await config.releaseConnections().catch(() => undefined);
+      throw error;
    }
 }

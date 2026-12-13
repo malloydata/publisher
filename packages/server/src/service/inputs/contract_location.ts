@@ -62,10 +62,65 @@ function bucketOf(location: string): string | undefined {
    return m ? `${m[1]}://${m[2]}` : undefined;
 }
 
-/** A local location as an absolute path, or undefined for an object store. */
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f\u2028\u2029]/;
+
+/**
+ * Whether a file:// URL names a `.` or `..` segment, plain or
+ * percent-encoded, which its parse would resolve away. A URL treats `\` as
+ * `/`.
+ */
+export function hasDotSegment(url: string): boolean {
+   return url
+      .slice("file://".length)
+      .split(/[?#]/)[0]
+      .split(/[/\\]/)
+      .some((s) => /^(\.|%2e){1,2}$/i.test(s));
+}
+
+/**
+ * A local location as a path, or undefined for an object store. Throws for a
+ * file:// URL that names no path on this platform (an encoded separator).
+ */
 function localPath(location: string): string | undefined {
    if (location.startsWith("file://")) return fileURLToPath(location);
    return location.includes("://") ? undefined : location;
+}
+
+/**
+ * Why a local location, as a path on the platform `p` describes, is refused,
+ * or undefined when it is not: it must be absolute, with no `..` or `.`
+ * segment. Windows separates segments with `\` and `/` alike. Containment
+ * under a root is checked after this, at the path's resolved form.
+ */
+export function localPathRefusal(
+   local: string,
+   p: path.PlatformPath = path,
+): string | undefined {
+   // A file:// URL's percent-encoding is decoded by now.
+   if (CONTROL.test(local)) {
+      return "contains a control or line-terminator character";
+   }
+   if (!p.isAbsolute(local)) return "is not an absolute path";
+   const windows = p.sep === "\\";
+   const segments = local.split(windows ? /[\\/]/ : "/");
+   if (segments.some((s) => s === ".." || s === ".")) {
+      return "may not contain . or .. segments";
+   }
+   // Windows drops a name's trailing dots and spaces, so `x.` opens `x` and
+   // `.. ` or `...` can read as a parent.
+   if (windows && segments.some((s) => /[. ]$/.test(s))) {
+      return "may not hold a segment that ends in a dot or a space";
+   }
+   return undefined;
+}
+
+/** The configured roots that are local paths on the platform `p` describes. */
+export function localRootsOf(
+   roots: readonly string[],
+   p: path.PlatformPath = path,
+): string[] {
+   return roots.filter((root) => !root.includes("://") && p.isAbsolute(root));
 }
 
 /** `p` with every symlink resolved, through its nearest existing ancestor. */
@@ -80,8 +135,29 @@ async function realPath(p: string): Promise<string> {
    }
 }
 
-/** Whether `child` is `root` or inside it. */
-function within(root: string, child: string): boolean {
+/**
+ * Whether `child` is `root` or inside it. On Windows by whole segments and
+ * matching case (the drive letter aside): path.win32.relative ignores case,
+ * which would put `C:\Contracts\x` inside `C:\contracts` on a directory that
+ * tells them apart. Both are realpath'd, so each holds its case on disk.
+ */
+export function within(
+   root: string,
+   child: string,
+   p: path.PlatformPath = path,
+): boolean {
+   if (p.sep === "\\") {
+      // Normalized, the drive letter upper-case, no trailing separator but
+      // a drive root's own (`C:\`).
+      const norm = (x: string) =>
+         p
+            .normalize(x)
+            .replace(/^[a-z]:/, (d) => d.toUpperCase())
+            .replace(/(?<!^[A-Z]:)\\+$/, "");
+      const r = norm(root);
+      const c = norm(child);
+      return c === r || c.startsWith(r.endsWith("\\") ? r : `${r}\\`);
+   }
    const rel = path.relative(root, child);
    // A parent segment, not any name that begins with two dots
    // (`..report.json` is inside `root`).
@@ -118,8 +194,10 @@ function inObjectRoot(location: string, root: string): boolean {
  * configured with: its environment's package storage, and the
  * `contractLocationRoots` setting (gs://, s3:// prefixes and absolute
  * paths). A location a request names (a build manifest's included) is never
- * a root. A `..` or `.` segment, percent-encoding and a backslash are
- * refused outright, as is a symlink that leads out of a local root. Returns
+ * a root. A `..` or `.` segment is refused outright, as are percent-encoding
+ * and a backslash in an object-store location, and a symlink that leads out
+ * of a local root. A local path is the platform's own: on Windows
+ * `C:\data\c.json` is absolute and a backslash separates segments. Returns
  * the location to read: a local one at its resolved path, so what was
  * checked is what is read.
  */
@@ -132,17 +210,16 @@ export async function assertContractLocationAllowed(
          `\`contractLocation\` ${why}: it must be under this server's package storage or a configured contractLocationRoots root.`,
       );
    };
-   // eslint-disable-next-line no-control-regex
-   if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(location)) {
+   if (CONTROL.test(location)) {
       refuse("contains a control or line-terminator character");
-   }
-   if (/[%\\]/.test(location)) refuse("may not hold % or \\");
-   const segments = location.split("/");
-   if (segments.some((s) => s === ".." || s === ".")) {
-      refuse("may not contain . or .. segments");
    }
    const roots = allowed.roots ?? [];
    if (bucketOf(location) !== undefined) {
+      if (/[%\\]/.test(location)) refuse("may not hold % or \\");
+      const segments = location.split("/");
+      if (segments.some((s) => s === ".." || s === ".")) {
+         refuse("may not contain . or .. segments");
+      }
       // The key after the bucket's `/`, as the read takes it: an empty
       // segment (`//`, a leading or trailing `/`) is refused.
       const key = objectParts(location)?.key;
@@ -154,14 +231,21 @@ export async function assertContractLocationAllowed(
       }
       return location;
    }
-   const local = localPath(location);
+   // A file:// URL's dot segments, before its parse removes them.
+   if (location.startsWith("file://") && hasDotSegment(location)) {
+      refuse("may not contain . or .. segments");
+   }
+   let local: string | undefined;
+   try {
+      local = localPath(location);
+   } catch {
+      refuse("is not a path on this server");
+   }
    if (local === undefined) refuse("is not a location this server reads");
+   const why = localPathRefusal(local!);
+   if (why !== undefined) refuse(why);
    const target = await realPath(local!);
-   const localRoots = [
-      allowed.storageRoot,
-      ...roots.filter((root) => root.startsWith("/")),
-   ];
-   for (const root of localRoots) {
+   for (const root of [allowed.storageRoot, ...localRootsOf(roots)]) {
       if (within(await realPath(root), target)) return target;
    }
    return refuse("is outside where this server keeps versions' files");

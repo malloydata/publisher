@@ -51,6 +51,12 @@
             "type": "object",
             "additionalProperties": {},
             "description": "Per-query given values that override model defaults. Keys are given names declared in the model's given: block."
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 2147483647,
+            "description": "This query's timeout in milliseconds, in place of the server's default, up to the server's query.maxTimeoutMs; more is refused. Only for a query known to scan a lot; omit it otherwise."
           }
         },
         "required": [

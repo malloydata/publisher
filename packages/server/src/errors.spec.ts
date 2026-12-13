@@ -42,6 +42,62 @@ import {
 import { snowflakeServerError } from "./test_helpers/fake_snowflake";
 
 describe("internalErrorToHttpError", () => {
+   // The control plane that routes to this server matches a
+   // CONNECTION_POOL_EXHAUSTED message on "has no free database session"
+   // (after the connection's name). Changing the wording breaks it: every
+   // cause keeps the prefix.
+   it("words every session-broker refusal from the prefix a control plane matches on", () => {
+      for (const cause of [
+         "queue_full",
+         "cap",
+         "breaker",
+         "lane",
+         "statements",
+         "login_rate",
+         "total",
+      ] as const) {
+         for (const waitedMs of [0, 10_000]) {
+            const message = noFreeDatabaseSessionMessage({
+               connection: "pg",
+               lane: "query",
+               cap: 5,
+               inUse: 5,
+               waiting: 1,
+               waitedMs,
+               cause,
+            });
+            expect(
+               message.startsWith(
+                  "Connection 'pg' has no free database session",
+               ),
+            ).toBe(true);
+         }
+      }
+   });
+
+   it("answers the session broker's refusal 503 with Retry-After and its account of the wait", () => {
+      const pool = {
+         connection: "pg",
+         lane: "metadata" as const,
+         cap: 5,
+         inUse: 5,
+         waiting: 3,
+         waitedMs: 10_000,
+         cause: "cap" as const,
+      };
+      const answer = internalErrorToHttpError(
+         ConnectionPoolExhaustedError.forSessions(pool),
+         { log: false },
+      );
+      expect(answer.status).toBe(503);
+      expect(answer.headers?.["Retry-After"]).toBeDefined();
+      expect(answer.json.reason).toBe("CONNECTION_POOL_EXHAUSTED");
+      expect(answer.json.pool).toEqual(pool);
+      expect(answer.json.message).toContain(
+         "Connection 'pg' has no free database session for its metadata lane",
+      );
+   });
+
    it("maps ConnectionAuthError to 424 with a fixed message and no driver text", () => {
       const { status, json } = internalErrorToHttpError(
          new ConnectionAuthError(
@@ -1167,7 +1223,7 @@ describe("databaseBusyMarker", () => {
          // (the GRANT … WITH MAX_USER_CONNECTIONS form).
          "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
          // This server's session cap, built by the code the connection uses.
-         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage("pg", 10, 30)}`,
+         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage({ connection: "pg", lane: "metadata", cap: 10, inUse: 10, waiting: 1, waitedMs: 10000, cause: "cap" })}`,
          // An error's string form, as a driver that keeps only the text gives it.
          "Error: Too many connections",
          "Error fetching schema for etl.persons: Error: out of shared memory",
@@ -1211,7 +1267,15 @@ describe("databaseRefusedRead", () => {
 
    it("does not read again what already waited, what would fail the same way, or what the package must fix", () => {
       for (const message of [
-         noFreeDatabaseSessionMessage("pg", 10, 30),
+         noFreeDatabaseSessionMessage({
+            connection: "pg",
+            lane: "metadata",
+            cap: 10,
+            inUse: 10,
+            waiting: 1,
+            waitedMs: 10000,
+            cause: "cap",
+         }),
          "canceling statement due to statement timeout",
          "(ECHECKOUTTIMEOUT) checkout timeout",
          // The same read takes the same locks again.

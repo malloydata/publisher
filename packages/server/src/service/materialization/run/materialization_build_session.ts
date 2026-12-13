@@ -1363,13 +1363,21 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
    bigqueryConnection?: components["schemas"]["BigqueryConnection"];
    snowflakeConnection?: components["schemas"]["SnowflakeConnection"];
    postgresConnection?: components["schemas"]["PostgresConnection"];
+   mysqlConnection?: components["schemas"]["MysqlConnection"];
    proxy?: components["schemas"]["ConnectionProxy"];
+   sessionLimit?: number;
 } {
    return {
       name: sourceConnection.name ?? "src",
+      // The source's own limit holds for its build's attach too, whether or
+      // not the connection itself has opened a session yet.
+      ...(typeof sourceConnection.sessionLimit === "number"
+         ? { sessionLimit: sourceConnection.sessionLimit }
+         : {}),
       bigqueryConnection: sourceConnection.bigqueryConnection,
       snowflakeConnection: sourceConnection.snowflakeConnection,
       postgresConnection: sourceConnection.postgresConnection,
+      mysqlConnection: sourceConnection.mysqlConnection,
       // federatePostgres opens the tunnel; buildGeneration closes it.
       proxy: sourceConnection.proxy,
    };
