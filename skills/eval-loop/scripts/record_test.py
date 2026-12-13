@@ -2115,6 +2115,11 @@ class SearchFirstTest(Base):
         self.assertEqual(stored, [f"{wf}_c2"])
         self.assertIn("found 6 of 10 working items (60.0%) before, 9 of 10", self.err)
         self.assertIn("gain reached", self.err)
+        # Every decision ends with a reason, a kept search edit too.
+        kept = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
+        self.assertEqual([(r["rule"], r["reason"]) for r in kept], [("search_check_keep", "search_rule_held")])
+        self.assertEqual([r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "kept"],
+                         ["search_rule_held"])
         # The bar does not end the search phase: the city's finding is open, as c1, aimed at it, was dropped.
         self.assertIn("phase: search. Next: a search edit for an open search finding", self.err)
         self.assertEqual(self.phase()["phase"], "search")
@@ -2556,7 +2561,8 @@ class SearchFirstTest(Base):
         self.assertEqual(sorted(st["confirmed"]), [f"{wf}_c1", f"{wf}_c2"])
         self.assertEqual({r["candidate_id"]: r["reason"] for r in self.rows("opt_candidate_event__")
                           if r["event"] == "kept" and r["reason"]},
-                         {f"{wf}_c1": "search_gain_held", f"{wf}_c2": "search_gain_held"})
+                         {f"{wf}_c1": "search_gain_held", f"{wf}_c2": "search_gain_held",
+                          f"{wf}_c3": "keep_rule_held"})
         self.assertIn(f"the edits kept at search ({wf}_c1, {wf}_c2) lost no question on {wf}_c3's answer check", self.err)
         self.assertIsNone(st["search"])
         self.assertEqual(record.confirm_due(record.State.load(self.out)), [])
@@ -5307,7 +5313,8 @@ class ReopenTest(Base):
         self.assertNotIn("--final", acc)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
         rounds = sorted((r["round"], r["result"], r["reason"]) for r in self.rows("opt_decision__"))
-        self.assertEqual(rounds, [("0", "dropped", "other"), ("1", "undecided", "more_runs"), ("2", "kept", "")])
+        self.assertEqual(rounds, [("0", "dropped", "other"), ("1", "undecided", "more_runs"),
+                                  ("2", "kept", "keep_rule_held")])
         # Kept now: nothing to reopen.
         self.assertIn("kept", self.refused("candidate", "--reopen", "c1", "--why", self.WHY))
 
@@ -6553,7 +6560,14 @@ class DecisionTest(Base):
         self.fake.accept_rules = {"twice": {"ok": True}, "score rises": {"ok": True}}
         self.R("decide")
         ds = sorted(self.rows("opt_decision__"), key=lambda r: r["round"])
-        self.assertEqual([(d["round"], d["result"], d["reason"]) for d in ds], [("0", "undecided", "more_runs"), ("1", "kept", "")])
+        # Every decision ends with a reason, in the script's words: a kept answer edit too (paid run 6, item
+        # 14: its stored reason was blank). The kept event and the candidate's note say the same.
+        self.assertEqual([(d["round"], d["result"], d["reason"]) for d in ds],
+                         [("0", "undecided", "more_runs"), ("1", "kept", "keep_rule_held")])
+        kept = [r for r in self.rows("opt_candidate_event__") if r["event"] == "kept"]
+        self.assertEqual([r["reason"] for r in kept], ["keep_rule_held"])
+        self.assertIn("Kept by the keep rule: its targets passed and the working questions passed more often with "
+                      "it and no rule failed.", (self.out / "notes" / f"{kept[0]['candidate_id']}.md").read_text())
         self.assertEqual((ds[1]["statistic"], ds[1]["rule"], ds[1]["failed_rules"]),
                          ("0.25", "dev_pass_rate_rises", ""))
         self.assertEqual((ds[1]["gained"], ds[1]["lost"], ds[1]["net"], ds[1]["regressions"]), ("1", "1", "0", "q3"))

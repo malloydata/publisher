@@ -206,7 +206,12 @@ class DecideQuality(unittest.TestCase):
         held = {**rules, "no held-out question broke": {"ok": False, "detail": "h1"}}
         self.assertEqual(dr.confirm_quality(held, flat, search_kept=True)["reason"], "no_held_out_question_broke")
         self.assertEqual(dr.confirm_quality({"score rises": {"ok": True}}, {"net": 2}, search_kept=False),
-                         {"result": "kept", "reason": None, "detail": "the score rises and no held-out question broke"})
+                         {"result": "kept", "reason": "confirm_held",
+                          "detail": "the score rises and no held-out question broke"})
+        # Every decision ends with a reason, a kept one too, and each kept code is a kept reason with words.
+        for code in dr.KEPT_REASON.values():
+            self.assertEqual(dr.REASONS[code][0], "kept", code)
+        self.assertEqual(dr.decide_quality(self.KEPT)["reason"], "keep_rule_held")
         self.assertIn("lost no question", dr.words("kept", "search_gain_held"))
 
 

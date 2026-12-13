@@ -708,7 +708,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("round", "integer", V), ("at", "timestamp", V), ("rule", "varchar", V),
         # `reason`: a code of decide_rules.REASONS for R decide; for a boxes
         # Decision, the name of its first condition that failed or could not
-        # be read (boxes/store.decision_reason). Empty when kept.
+        # be read (boxes/store.decision_reason). A kept decision has one too
+        # (decide_rules.KEPT_REASON): every decision ends with a reason.
         ("result", "varchar", DECISION_RESULTS), ("reason", "varchar", V),
         ("statistic", "double", V), ("failed_rules", "varchar", V),
         ("base_failed", "integer", V), ("base_attempts", "integer", V),
@@ -5222,7 +5223,7 @@ def measure_search(a, st: State) -> int:
         notes(a, cid, f"Dropped at the search check, for free ({moved}): {d.reason}")
         record_change(a, st, cand)
     elif d.result == "kept":
-        event(a, st, cid, "kept")
+        event(a, st, cid, "kept", reason=box_store.decision_reason(d))
         cand.update(last="kept", selection="search")
         notes(a, cid, f"Kept at the search check ({moved}): {d.reason}. The answer check confirms it.")
         record_change(a, st, cand)
@@ -7885,9 +7886,9 @@ def cmd_decide(a) -> int:
     if d["reason"] != "more_runs":
         record_change(a, st, c)
     if d["result"] == "kept":
-        event(a, st, c["id"], "kept")
+        event(a, st, c["id"], "kept", reason=d["reason"])
         c["last"] = "kept"
-        notes(a, c["id"], "Kept by the keep rule." + (
+        notes(a, c["id"], f"Kept by the keep rule: {decide_rules.REASON_WORDS[d['reason']]}." + (
             f" Asked for judgement ({', '.join(explain)}); the conductor's explanation: {a.explain.strip()}"
             if explain else ""))
         # Edits stack only when kept: this candidate is the next one's base.
@@ -8655,7 +8656,8 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     else:
         cf["decided"] = "kept"
         for c in kept:
-            if d["reason"]:
+            # An edit kept at search gets its answer-check reason here; one an answer check kept has its own.
+            if d["reason"] == "search_gain_held":
                 event(a, st, c["id"], "kept", reason=d["reason"])
                 notes(a, c["id"], f"Kept at the confirm check (check {cf['check']}): {why}.")
         report = ("Report its test split as the improve result." if "test" in case_splits(a.set_dir).values()

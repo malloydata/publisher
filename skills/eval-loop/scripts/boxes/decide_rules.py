@@ -248,6 +248,13 @@ REASONS: dict[str, tuple[str, str]] = {
     "one_change": ("dropped", "something besides the model changed between the runs"),
     "rows_held": ("dropped", "the replay returned different rows"),
     "trade": ("dropped", "the agent running the loop judged that it only traded which questions pass"),
+    # quality, kept: every decision ends with a reason, a kept one too (KEPT_REASON)
+    "keep_rule_held": ("kept", "its targets passed and the working questions passed more often with it and no "
+                               "rule failed"),
+    "search_rule_held": ("kept", "kept at the search check: search got better for the questions it was aimed at "
+                                 "and lost nothing it had found"),
+    "confirm_held": ("kept", "with every kept edit the score rose on every question and no held-out question "
+                             "broke"),
     # the confirm check of edits kept at search (confirm_quality)
     "lost_at_confirm": ("dropped", "kept at search but its answer check lost a question that passed before"),
     "search_gain_held": ("kept", "kept at search for what search gained and its answer check lost no question"),
@@ -298,6 +305,11 @@ REASONS: dict[str, tuple[str, str]] = {
     "other": ("dropped", "another reason (see the pull request or notes)"),
 }
 REASON_WORDS = {k: w for k, (_, w) in REASONS.items()}
+# The reason code a kept decision stores, by what kept it: the keep rule at an
+# answer check, the search rule at the free search check, the confirm check of
+# every kept edit. (An edit kept at search and then covered by an answer check
+# is `search_gain_held`; a latency edit is `latency_rule_held`.)
+KEPT_REASON = {"answer": "keep_rule_held", "search": "search_rule_held", "confirm": "confirm_held"}
 
 # The triggers that ask for a written reason before a quality candidate is
 # kept (record.py EXPLAIN_TRIGGERS stores their codes), in words.
@@ -390,7 +402,7 @@ def decide_quality(r: dict[str, Any], *, checks: Iterable[tuple[str, str | None]
     if missing:
         fired = "; ".join(f"{k}: {', '.join(v)}" for k, v in explain.items())
         return out("undecided", "needs_reason", f"needs {missing} before it is kept ({fired})")
-    return out("kept", None, "; ".join(["every rule holds", *(r.get("notes") or [])]) + (
+    return out("kept", KEPT_REASON["answer"], "; ".join(["every rule holds", *(r.get("notes") or [])]) + (
         f"; explained: {explanation.strip()}" if explain and explanation else ""))
 
 
@@ -426,7 +438,8 @@ def confirm_quality(rules: dict[str, dict[str, Any]], score: dict[str, Any], *,
     if (rules.get("score rises") or {}).get("ok") is False:
         return {"result": "dropped", "reason": "score_rises",
                 "detail": f"score rises: {rules['score rises'].get('detail', '')}"}
-    return {"result": "kept", "reason": None, "detail": "the score rises and no held-out question broke"}
+    return {"result": "kept", "reason": KEPT_REASON["confirm"],
+            "detail": "the score rises and no held-out question broke"}
 
 
 def rule_code(name: str) -> str:

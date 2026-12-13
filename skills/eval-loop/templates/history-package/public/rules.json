@@ -316,6 +316,10 @@
    "result": "undecided",
    "words": "there was no comparison with its baseline replay to read"
   },
+  "confirm_held": {
+   "result": "kept",
+   "words": "with every kept edit the score rose on every question and no held-out question broke"
+  },
   "constraint": {
    "result": "dropped",
    "words": "it broke a constraint"
@@ -339,6 +343,10 @@
   "golden_read": {
    "result": "undecided",
    "words": "not measured: an agent of the run read a held-out golden"
+  },
+  "keep_rule_held": {
+   "result": "kept",
+   "words": "its targets passed and the working questions passed more often with it and no rule failed"
   },
   "latency_rule_held": {
    "result": "kept",
@@ -415,6 +423,10 @@
   "search_gain_held": {
    "result": "kept",
    "words": "kept at search for what search gained and its answer check lost no question"
+  },
+  "search_rule_held": {
+   "result": "kept",
+   "words": "kept at the search check: search got better for the questions it was aimed at and lost nothing it had found"
   },
   "search_undecided": {
    "result": "undecided",

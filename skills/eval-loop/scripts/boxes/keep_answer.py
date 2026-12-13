@@ -490,7 +490,9 @@ def result_of(rules: dict[str, dict[str, Any]], halted: bool, final: bool) -> tu
     first rule that failed drops it; a doubted golden it hinges on (`halted`)
     leaves it undecided until a person repairs the golden; a rule short of
     tries leaves it undecided (`more_runs`, or with `final` that rule's code;
-    a rule more runs would not read gives its own `code`); else kept."""
+    a rule more runs would not read gives its own `code`); else kept, with
+    the keep rule's own code (dr.KEPT_REASON): every decision ends with a
+    reason."""
     failed = [k for k, r in rules.items() if r["ok"] is False]
     unread = [k for k, r in rules.items() if r["ok"] is None]
     if failed:
@@ -502,7 +504,7 @@ def result_of(rules: dict[str, dict[str, Any]], halted: bool, final: bool) -> tu
         # more runs would not read it.
         coded = next((rules[k]["code"] for k in unread if rules[k].get("code")), None)
         return "undecided", coded or (dr.rule_code(unread[0]) if final else "more_runs")
-    return "kept", None
+    return "kept", dr.KEPT_REASON["answer"]
 
 
 # ------------------------------------------------------------ over a Comparison
@@ -589,7 +591,7 @@ def reason_code(conditions: list[dict[str, Any]], final: bool) -> str | None:
     """The reason code R decide records (decide_rules.REASONS) for a Decision
     of the answer rule, read from its conditions: result_of over accept's
     rules, then a trigger with no written reason (`needs_reason`, as
-    decide_rules.decide_quality says it). None when kept."""
+    decide_rules.decide_quality says it). Kept: the keep rule's own code."""
     held = {x["name"]: x["held"] for x in conditions}
     codes = {x["name"]: x.get("code") for x in conditions}
     rules = {rule: {"ok": held[name], "code": codes[name]} for name, rule in RULE_NAMES
