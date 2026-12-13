@@ -56,10 +56,9 @@ A question unstable across tries is a failure, and its finding names the half
 that is flaky (eval-diagnose, "A question unstable across tries"):
 
 - `UNSTABLE-ANSWER`: the tries gave different answers. Make one answer the
-  model's: a doc that names the default, a dimension or measure that settles
-  the term, or a doc saying which of two fields answers. With several valid
-  readings and no default, a doc that says what each counts, so a right answer
-  gives each, labelled.
+  model's: state the default, say which source answers, or say the term is
+  not defined (the malloy-model skill's
+  `reference/same-answer-every-time.md`).
 - `UNSTABLE-JUDGE`: the same answer got different verdicts. No model edit: the
   conductor repairs the golden so its rubric says what counts.
 - `UNSTABLE-UNSORTED`: diagnose both runs first; then one of the two above.
@@ -143,15 +142,18 @@ entity's `#(doc)`, put it there instead.
    "there is no default, ask" note sat on the source. Put the caveat beside the
    claim, and say what the claim does **not** settle.
 2. **Two docs disagreeing about a default.** Whichever the agent reads first
-   wins. After adding a "no default" note, search the package for the old claim,
-   in what `get_context` returns, not only the file.
+   wins (habit 8 of the malloy-model skill's
+   `reference/same-answer-every-time.md`). Search for the old
+   claim in what `get_context` returns, not only the file.
 3. **An expression copied into its own documentation.** It goes stale silently.
    State the invariants instead, and name the view to reuse.
 4. **A first-of-its-kind construct for a handful of cases** (a parameterized view
    in a package where no source takes a parameter). Generalize what exists.
 
-Make the correct thing the default: a caveat ("pair with X") is retrieved, read
-and declined; a parameter or measure that is already the safe scope is not. Doc
+What a good model does is in the malloy-model skill's
+`reference/same-answer-every-time.md`; this step adds only what the loop measured.
+A caveat ("pair with X") is retrieved, read and declined; a measure or a
+`where:` that is already the safe scope is not. Doc
 length trades against the entity's own rank. Keep a description edit to a few
 words: a longer one can push other questions' fields down, and the search check
 drops it. A declared join is invisible to

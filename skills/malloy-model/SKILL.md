@@ -335,6 +335,7 @@ Load the relevant reference file when you encounter these scenarios:
 | Normalized/ER-style schema (4+ tables, no clear fact table) | `reference/normalized-schemas.md` |
 | Formalizing analysis into a model                           | `reference/analysis-to-model.md`  |
 | Many-to-many / bridge tables / composite keys               | `reference/bridge-tables.md`      |
+| One question gets different answers from people or agents  | `reference/same-answer-every-time.md` |
 | A source is slow, or should be stored as a table            | `skill:malloy-materialization`: estimate first, tune with annotations, never reshape the model to speed it up |
 
 ## Done
