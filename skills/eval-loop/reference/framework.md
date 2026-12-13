@@ -91,7 +91,7 @@ stored route on the new version:
 | What happens | When |
 |---|---|
 | `carry` | A route still gives the value: the routes carry over to the new version. |
-| `rewrite` | No route runs on the new version (a field was renamed or removed): the golden agent writes the routes again and a script checks them. Nobody waits. |
+| `rewrite` | No route runs on the new version (a field was renamed or removed), or the edit changed the model's fields and aims at the question: the golden agent writes the routes again and a script checks them. Nobody waits. |
 | `flag_edit` | The data is the authority and the model now gives another value: the edit is flagged, and the golden stays. |
 | `rederive_and_report` | A person changed the model's definition: the golden is derived again on the new version, and the change is reported. |
 | `needs_source` | The loop changed the model's definition: the golden follows it only with an attested source for the new definition. |

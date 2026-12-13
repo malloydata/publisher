@@ -1857,6 +1857,8 @@ def show_report(a, st: State) -> dict:
     for c, k in zip(rep["candidates"], sorted(st.cands(), key=int)):
         c["search"] = (st.cands()[k].get("search") or {}).get("result") or (
             "skipped" if st.cands()[k].get("skip_search") else None)
+        # The routes the golden agent wrote again on the edit, and those it did not (routes_on_edit).
+        c["routes"] = st.cands()[k].get("routes")
     rep["flagged"] = flagged_edits(st)
     rep["search"] = search_show(a, st, splits)
     ph = loop_phase(a, st)
@@ -1900,6 +1902,19 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
 def waiting_for(st: State, steps: list[str], phase: str = "") -> list[str]:
     """What R show's "waiting for" lines say: next_steps, or that nothing is."""
     return steps or (["nothing: open a candidate, or R end"] if st.get("step") else ["nothing: the step is ended"])
+
+
+def routes_words(a, r: dict | None) -> str:
+    """What R show says of the routes the golden agent wrote again on an edit (routes_on_edit): how many,
+    and the questions whose routes it did not write, whose route check reads "not checked" until it does."""
+    if not r:
+        return ""
+    out = f"; the golden agent wrote the routes of {len(r.get('written') or {})} aimed question(s) again"
+    if r.get("not_written"):
+        out += (f", and NOT those of {', '.join(r['not_written'])} (route check \"not checked\"; the next "
+                f"R measure of the edit asks again, or R exec -- SCRIPT golden_routes.py rewrite --set "
+                f"{shlex.quote(str(a.set_dir))} " + " ".join(f"--qid {q}" for q in r["not_written"]) + ")")
+    return out
 
 
 def cmd_show(a) -> int:
@@ -1961,6 +1976,7 @@ def cmd_show(a) -> int:
                    + (f"; gained {len(c['gained'] or [])}, lost {len(c['lost'] or [])}, net {c['net']:+d}"
                       if c["net"] is not None else "")
                    + (f"; search check {c['search']}" if c.get("search") else "")
+                   + routes_words(a, c.get("routes"))
                    + (f"; failed {', '.join(c['failed_rules'])}" if c["failed_rules"] else "")
                    + "".join(f"; held for repair {q}: {repair_words(st, q)}" for q in c["held_for_repair"])
                    + (f"; can be decided again ({'; '.join(c['reopen'])}): R candidate --reopen {c['id']}"
@@ -4423,6 +4439,10 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         len((json.loads(a.set_dir.joinpath("slices.json").read_text()).get(a.slice) or {}).get("qids") or [])
         if a.slice and (a.set_dir / "slices.json").is_file() else count_lines(a.set_dir / "cases.jsonl"))
     budget_refusal(a, st, size * answer_cost(a), f"run {side} of check {p['n']}")
+    if role == "candidate" and not (run / "run.json").is_file():
+        # The golden's routes on the edit, written again where it changed the model's fields (GO7),
+        # before its answers are paid for and scored.
+        routes_before_answers(a, st, cand)
     words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
                          "--no-coverage", "--parallel", "5", "--recover",
                          *(["--slice", a.slice] if a.slice else []),
@@ -5116,7 +5136,7 @@ def measure_search(a, st: State) -> int:
     fields, _ = pin.fields(server)
     if oc:
         # Score reads the edit's routes (SC2), so they are run on the edit before it is scored (GO7).
-        golden_routes_after_edit(a, store, store.subject(sr["subject"]), s, fields, oc[1].get("targets") or [])
+        golden_routes_after_edit(a, st, store, store.subject(sr["subject"]), s, fields, oc[1])
     timeout = measure_rules.SEARCH_TIMEOUT_S
     m, sc, found = chain.search_check(
         store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout), label,
@@ -5205,23 +5225,66 @@ def awaiting_signoff(a, st: State) -> dict[str, str]:
     return compare_rules.changed_since_first_pin(st["first_pin"], now)
 
 
+def routes_before_answers(a, st: State, cand: int | None) -> None:
+    """Before a candidate's answer run starts, its served model version has the golden's routes
+    (routes_on_edit): the stored ones run on it, and those of the questions an edit that changed the
+    model's fields aims at are written again by the golden agent. It is done here, before the answers
+    are paid for, so the agent's cost is inside the budget and every try of the edit is scored against
+    the same routes. Only the set's routes files are written here; the record keeps them once the run
+    names its Subject (routes_on_answer_path). Best effort: a check that cannot run says so."""
+    from boxes import golden_rules, pin, store as box_store
+    oc = st.cands().get(str(cand)) if cand is not None else None
+    if not oc:
+        return
+    try:
+        server = pin.server_of(a.set_dir)
+        content = pin.served_hash(server)
+        if not content:
+            raise ValueError("the model server names no content hash")
+        lines = golden_routes_routes_for(a.set_dir, content)
+        if lines and not any(x.get("action") == golden_rules.AWAITING_REWRITE for x in lines.values()):
+            return
+        base = pin.subject_of_run(json.loads((run_dir(a, base_check(st)[1][0]) / "run.json").read_text()))
+        fields, _ = pin.fields(server)
+    except (Refused, SystemExit, OSError, ValueError, IndexError, KeyError, pin.PinRefused) as exc:
+        print(f"# the golden routes were not checked on the edit before its answer run: "
+              f"{str(exc).splitlines()[0]}", file=sys.stderr)
+        return
+    store = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
+    routes_on_edit(a, st, store, base, content, server.publisher, fields, oc)
+
+
 def routes_on_answer_path(a, st: State, store, meta: dict, cand: int | None) -> None:
-    """A candidate measured with no search check first (R candidate --skip-search) has no routes on its
-    model version yet: run the golden routes on it (golden_routes_after_edit) before its answers are scored,
-    so Score's route check and search status read them. Best effort: a check that cannot run says so."""
-    from boxes import pin
+    """Before a candidate's answers are scored, the record holds the golden's routes for the model
+    version its run measured (GO7), so Score's route check and search status read them. They were run,
+    and written again where the edit asked for it, before the run started (routes_before_answers); a
+    version that has none yet, or a question still waiting for the golden agent, is done here. Best
+    effort: a check that cannot run says so."""
+    from boxes import golden_rules, pin
     s = pin.subject_of_run(meta)
-    if store.routes_of(None, s.id) is not None or golden_routes_routes_for(a.set_dir, s.content_hash):
+    oc = (st.get("candidates") or {}).get(str(cand)) if cand is not None else None
+    lines = golden_routes_routes_for(a.set_dir, s.content_hash)
+    waiting = [q for q, x in lines.items() if x.get("action") == golden_rules.AWAITING_REWRITE]
+    if store.routes_of(None, s.id) is not None and not lines:
         return
     try:
         base_run = run_dir(a, base_check(st)[1][0])
         base = pin.subject_of_run(json.loads((base_run / "run.json").read_text()))
-        fields, _ = pin.fields(pin.server_of(a.set_dir))
     except (Refused, SystemExit, OSError, ValueError, IndexError) as exc:
         print(f"# the golden routes were not checked on the edit: {str(exc).splitlines()[0]}", file=sys.stderr)
         return
-    oc = (st.get("candidates") or {}).get(str(cand)) or {} if cand is not None else {}
-    golden_routes_after_edit(a, store, base, s, fields, oc.get("targets") or [])
+    try:
+        fields, _ = pin.fields(pin.server_of(a.set_dir))
+    except (Refused, SystemExit, OSError, ValueError, IndexError, pin.PinRefused) as exc:
+        if not lines or waiting:
+            print(f"# the golden routes were not checked on the edit: {str(exc).splitlines()[0]}",
+                  file=sys.stderr)
+            return
+        fields = None
+    if lines and not waiting:
+        keep_edit_routes(a, st, store, base, s, fields, oc)
+        return
+    golden_routes_after_edit(a, st, store, base, s, fields, oc)
 
 
 def golden_routes_routes_for(set_dir: pathlib.Path, content_hash: str) -> dict:
@@ -5230,33 +5293,130 @@ def golden_routes_routes_for(set_dir: pathlib.Path, content_hash: str) -> dict:
     return golden_routes.routes_for(set_dir, content_hash)
 
 
-def golden_routes_after_edit(a, store, base, s, fields: list | None, aims: list[str]) -> dict | None:
-    """After an edit is served, run every stored route on it (golden_routes.py
-    rerun, GO7) and keep the Routes value of the edited model. The golden
-    agent is asked again, for the questions the edit aims at, only when the
-    edit changed the model's fields; a route that no longer runs, or a value
-    that moved, is a contradiction and is listed whatever the edit. It changes
-    no golden and no score: Score reads the routes from round F3 on. A route
-    check that cannot run says so and stops nothing."""
+def keep_routes(a, store, s):
+    """The Routes value of one model version, built from the set's routes files (pin.routes) and stored
+    when the record does not hold that very value yet: the files are where routes are written, so a
+    question the golden agent wrote again since is read from there."""
     from boxes import pin
+    r = pin.routes(a.set_dir, pin.workload(a.set_dir), s)
+    have = store.routes_of(None, s.id)
+    if r.items and (have is None or have.id != r.id):
+        store.write_routes(r)
+    return r
+
+
+# The kinds of edit that change the model's fields by what they are (propose_rules.KINDS_OF_EDIT): read
+# only when the fields of the model an edit stands on were never stored, so the two cannot be compared.
+FIELD_CHANGING_KINDS = ("structure", "define", "curate")
+
+
+def edit_stands_on(st: State, base, cand: dict | None) -> list[dict]:
+    """The model versions an edit stands on, nearest first: each quality edit this run kept whose model
+    version was measured (newest first), then the base. Each is {"model": its content hash, "subject":
+    its Subject's id}. The edit's routes start from the nearest that holds routes for a question."""
+    kept = [c for _, c in sorted(kept_quality(st), key=lambda x: -x[0])
+            if c is not cand and c.get("model") and c.get("subject")]
+    return [*({"model": c["model"], "subject": c["subject"]} for c in kept),
+            {"model": base.content_hash, "subject": base.id}]
+
+
+def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str, fields: list | None,
+                   cand: dict | None) -> dict | None:
+    """After an edit is served, and before anything is scored on it, the golden's routes for its model
+    version, in the set's routes files (GO7). A script runs every stored route on it
+    (golden_routes.rerun): one that still gives the value carries over; one that no longer runs, or a
+    value that moved, is listed. When the edit changed the model's fields, the routes of the questions it
+    aims at are written again by the golden agent and checked by the script (golden_routes.rewrite, one
+    paid agent call inside the run's budget): the model may now define a term the old routes said it
+    lacked, and a carried route would still say "nothing to find" and call the model's new field "another
+    route". A question whose new routes do not give the golden's value keeps none, so its route check
+    reads "not checked". No golden changes: routes are not part of its fixed part, so no question is set
+    aside. A check that cannot run says so and stops nothing; the budget does stop it."""
+    from boxes import golden_rules
     import golden_routes
     key = lambda fs: {(f.get("source"), f.get("name"), f.get("kind")) for f in fs or []}  # noqa: E731
-    changed = key(store.subject_fields(base.id)) != key(fields)
+    cand = cand or {}
+    on = edit_stands_on(st, base, cand)
+    before = store.subject_fields(on[0]["subject"])
+    changed = (key(before) != key(fields) if before is not None and fields is not None
+               else (cand.get("edit_kind") or "") in FIELD_CHANGING_KINDS)
+    aims = list(cand.get("targets") or [])
     try:
-        res = golden_routes.rerun(a.set_dir, golden_routes.Server(a.set_dir, s.publisher),
-                                  aims=aims if changed else None, changed_by="loop", from_model=base.content_hash)
-        r = pin.routes(a.set_dir, pin.workload(a.set_dir), s)
+        server = golden_routes.Server(a.set_dir, publisher)
+        res = golden_routes.rerun(a.set_dir, server, aims=aims if changed else None, changed_by="loop",
+                                  from_model=[x["model"] for x in on])
     except (SystemExit, OSError, ValueError) as exc:
         print(f"# the golden routes were not checked on the edit: {str(exc).splitlines()[0]}", file=sys.stderr)
         return None
-    if r.items:
-        store.write_routes(r)
+    res.update(changed=changed, stands_on=on[0]["subject"])
+    got = None
+    if res["ask"]:
+        budget_refusal(a, st, golden_rules.ROUTES_REWRITE_USD,
+                       f"the golden agent's rewrite of the routes of {len(res['ask'])} question(s) on the edit")
+        work = a.out / "golden-agent" / f"{cand.get('id') or 'edit'}_{content_hash[:12]}"
+        try:
+            got = golden_routes.rewrite(a.set_dir, server, res["ask"], work,
+                                        by=f"golden agent, after {cand.get('id') or 'an edit'}")
+        except (SystemExit, OSError, ValueError) as exc:
+            got = {"asked": res["ask"], "written": {}, "not_written": res["ask"], "flagged": [],
+                   "cost_usd": None, "transcript": "", "error": str(exc).splitlines()[0]}
+        if got.get("cost_usd"):
+            # No run holds this spend, so the run's total adds it from here (spent_usd).
+            st["extra_usd"] = round(float(st.get("extra_usd") or 0) + float(got["cost_usd"]), 4)
+        res["rewrite"] = got
+        if cand:
+            earlier = (cand.get("routes") or {}).get("cost_usd") or 0
+            cand["routes"] = {"asked": got["asked"], "written": got["written"],
+                              "not_written": got["not_written"], "work": str(work),
+                              "cost_usd": round(float(earlier) + float(got.get("cost_usd") or 0), 4)}
+        st.save()
     print(f"# golden routes on the edit: {len(res['carried'])} carried over"
-          + (f"; the edit changed the model's fields" if changed else "")
-          + (f"; ask the golden agent again for {', '.join(res['ask'])} "
-             f"(golden_routes.py ask --set <set> --qid <qid>)" if res["ask"] else ""), file=sys.stderr)
+          + (f", {len(res['settled'])} already settled on this model version" if res["settled"] else "")
+          + ("; the edit changed the model's fields" if changed else ""), file=sys.stderr)
+    if got:
+        cost = "" if got.get("cost_usd") is None else f" (${float(got['cost_usd']):.2f})"
+        print(f"#   the golden agent wrote the routes of {len(got['written'])} of {len(got['asked'])} aimed "
+              f"question(s) again{cost}, each checked to give its golden's value: "
+              + (", ".join(f"{q} ({state.replace('_', ' ')})" for q, state in got["written"].items()) or "none"),
+              file=sys.stderr)
+        if got["not_written"]:
+            print(f"#   NOT written again: {', '.join(got['not_written'])}"
+                  + (f" ({got['error']})" if got.get("error") else "")
+                  + ". Their route check reads \"not checked\" on this edit. The next R measure asks again; "
+                    f"or R exec -- SCRIPT golden_routes.py rewrite --set {shlex.quote(str(a.set_dir))} "
+                    + " ".join(f"--qid {q}" for q in got["not_written"]), file=sys.stderr)
+        for f in got["flagged"]:
+            print(f"#   {f}", file=sys.stderr)
     for f in res["flagged"]:
         print(f"#   {f}", file=sys.stderr)
+    return res
+
+
+def keep_edit_routes(a, st: State, store, base, s, fields: list | None, cand: dict | None) -> None:
+    """The record's copy of an edit's routes: its Subject, the fields it serves, and the Routes value
+    built from the set's routes files (keep_routes). The candidate notes where it was measured and what
+    it stands on: the next edit's routes start from here, and the overfit note reads which fields the
+    edit added."""
+    from boxes import pin
+    try:
+        if not store.rows("subject", subject_id=s.id):
+            store.write_subject(s)
+        if fields and store.subject_fields(s.id) is None:
+            store.write_subject_fields(s.id, fields)
+        keep_routes(a, store, s)
+    except (pin.PinRefused, OSError, ValueError) as exc:
+        print(f"# the edit's routes were not kept in the record: {str(exc).splitlines()[0]}", file=sys.stderr)
+    if cand:
+        cand.update(model=s.content_hash, subject=s.id, stands_on=edit_stands_on(st, base, cand)[0]["subject"])
+        st.save()
+
+
+def golden_routes_after_edit(a, st: State, store, base, s, fields: list | None, cand: dict | None) -> dict | None:
+    """The golden's routes for an edit's model version, run and written again where the edit asks for it
+    (routes_on_edit), then kept in the record for Score (keep_edit_routes)."""
+    res = routes_on_edit(a, st, store, base, s.content_hash, s.publisher, fields, cand)
+    if res is not None:
+        keep_edit_routes(a, st, store, base, s, fields, cand)
     return res
 
 

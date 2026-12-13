@@ -76,9 +76,13 @@ def routes(set_dir: pathlib.Path, w: values.Workload, s: values.Subject) -> valu
     """The routes and needs Golden keeps for this model version: each
     workload item's line in the set's routes files for the Subject's content
     hash (golden_routes.py). An item with none has no entry; Pin changes
-    nothing, so a model version nobody checked has an empty Routes."""
+    nothing, so a model version nobody checked has an empty Routes. A line
+    that waits for the golden agent to write the routes again
+    (golden_rules.AWAITING_REWRITE) is no entry either: until it does, nothing
+    says how the question is answered on this version."""
     import golden_routes  # noqa: E402
-    lines = golden_routes.routes_for(set_dir, s.content_hash)
+    lines = {q: x for q, x in golden_routes.routes_for(set_dir, s.content_hash).items()
+             if x.get("action") != golden_rules.AWAITING_REWRITE}
     shas = {x["qid"]: x.get("golden_sha") or "" for x in w.shas}
     items = [{"qid": q, "golden_sha": shas.get(q, ""), "state": lines[q].get("state") or "",
               "routes": [{k: r.get(k) for k in ROUTE_KEYS} for r in lines[q].get("routes") or []],

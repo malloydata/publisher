@@ -126,7 +126,9 @@ class Check(Base):
         self.assertEqual(g["authority"], "model_definition")
 
 
-class Rerun(Base):
+class Checked(Base):
+    """Two questions whose routes were checked on the first model version; the server now serves the second."""
+
     def setUp(self):
         super().setUp()
         self.q_count = "run: order_items -> { where: status = 'Complete'; aggregate: n is count(customers.customer_id) }"
@@ -136,6 +138,9 @@ class Rerun(Base):
         gr.check(self.set, self.reply(count=[self.q_count], rev=[self.q_rev]), self.server)
         self.hash = "hash-2"
 
+
+
+class Rerun(Checked):
     def test_routes_that_still_give_their_value_carry_over(self):
         res = gr.rerun(self.set, self.server)
         self.assertEqual((sorted(res["carried"]), res["ask"], res["flagged"]), (["count", "rev"], [], []))
@@ -158,41 +163,202 @@ class Rerun(Base):
         res = gr.rerun(self.set, self.server, aims=["held"])
         self.assertEqual(res["ask"], ["held"])
 
+    def test_an_aimed_question_is_asked_again_though_its_old_routes_still_give_the_value(self):
+        # Paid run 6: the old routes of the two fixed questions still reproduced on the edit, so they were
+        # "carried over" and went on saying the model lacks the term the edit had just defined.
+        res = gr.rerun(self.set, self.server, aims=["count"])
+        self.assertEqual((res["carried"], res["ask"], res["actions"]["count"]), (["rev"], ["count"], "rewrite"))
+        # Until the agent writes them, the question has no routes on the new version: nothing stale is read.
+        w = pin.workload(self.set)
+        edit = values.Subject(content_hash="hash-2", environment="e", package="p", model_path="m.malloy",
+                              mcp_url="", publisher="", search_mode="lexical")
+        self.assertEqual([i["qid"] for i in pin.routes(self.set, w, edit).items], ["rev"])
+        # Run again, nothing settled is run twice, and the waiting question is asked again.
+        res = gr.rerun(self.set, self.server, aims=["count"], from_model="hash-1")
+        self.assertEqual((res["carried"], res["settled"], res["ask"]), ([], ["rev"], ["count"]))
 
-class AfterAnEditInTheLoop(Rerun):
-    """R measure --search on a candidate runs the stored routes on the edit
-    and keeps the edit's Routes value (record.golden_routes_after_edit)."""
+    def test_routes_start_from_the_nearest_version_that_holds_them(self):
+        # An edit kept earlier in the run had `rev` written again; the next edit stands on it, not on the base.
+        newer = "run: order_items -> { aggregate: revenue is net_sales }"
+        self.answers[newer] = answer([{"revenue": 10.0}], measures=["net_sales"])
+        gr.check(self.set, self.reply(rev=[newer]), self.server)  # on hash-2
+        self.hash = "hash-3"
+        res = gr.rerun(self.set, self.server, from_model=["hash-2", "hash-1"])
+        self.assertEqual(sorted(res["carried"]), ["count", "rev"])
+        lines = gr.routes_for(self.set, "hash-3")
+        self.assertEqual((lines["rev"]["routes"][0]["query"], lines["rev"]["by"]), (newer, "rerun from hash-2"))
+        self.assertEqual(lines["count"]["by"], "rerun from hash-1")
 
-    def run_after(self, base_fields, fields, aims):
+
+class Rewrite(Checked):
+    """After an edit that changed the model's fields, the golden agent writes the routes of the questions
+    it aims at again, and the script keeps them only when they give the golden's value (GO7). The agent
+    is faked: its reply is written by hand."""
+    NEW = "run: order_items -> { aggregate: n is delivered_customer_count }"
+
+    def setUp(self):
+        super().setUp()
+        gr.rerun(self.set, self.server, aims=["count"])
+        self.asked = []
+
+        def agent(text, **kw):
+            self.asked.append((text, kw))
+            kw["save_transcript"].write_text("{}\n")
+            return mock.Mock(text=json.dumps(self.said), cost_usd=0.83, error=None)
+        p = mock.patch.object(gr, "SPAWN", agent)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def edit_routes(self):
+        w = pin.workload(self.set)
+        edit = values.Subject(content_hash="hash-2", environment="e", package="p", model_path="m.malloy",
+                              mcp_url="", publisher="", search_mode="lexical")
+        return {i["qid"]: i for i in pin.routes(self.set, w, edit).items}
+
+    def test_a_rewritten_route_is_kept_because_it_gives_the_goldens_value(self):
+        self.said = self.reply(count=[self.NEW])
+        self.answers[self.NEW] = answer([{"n": 943}], measures=["delivered_customer_count"])
+        got = gr.rewrite(self.set, self.server, ["count"], self.root / "work", by="golden agent, after c2")
+        self.assertEqual((got["written"], got["not_written"], got["cost_usd"]), ({"count": "reproduces"}, [], 0.83))
+        self.assertTrue(pathlib.Path(got["transcript"]).is_file())
+        self.assertEqual(json.loads((self.root / "work" / "reply.json").read_text()), self.said)
+        line = gr.routes_for(self.set, "hash-2")["count"]
+        self.assertEqual((line["by"], line.get("action"), line["missing"]), ("golden agent, after c2", None, []))
+        self.assertEqual(self.edit_routes()["count"]["routes"][0]["fields"], ["delivered_customer_count"])
+        # Only the aimed question was sent to the agent.
+        self.assertEqual([q["qid"] for q in json.loads((self.root / "work" / "questions.json").read_text())
+                          ["questions"]], ["count"])
+
+    def test_a_rewritten_route_that_gives_another_value_is_not_kept_and_no_golden_changes(self):
+        self.said = self.reply(count=[self.NEW])
+        self.answers[self.NEW] = answer([{"n": 974}], measures=["delivered_customer_count"])
+        before = (self.set / "cases.jsonl").read_text()
+        got = gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual((got["written"], got["not_written"]), ({}, ["count"]))
+        self.assertTrue(any("no route gives the golden's value" in f for f in got["flagged"]))
+        self.assertTrue(any('its route check reads "not checked"' in f for f in got["flagged"]))
+        # The question still waits: no routes on the edit, and the golden is as it was (not sent to review).
+        self.assertNotIn("count", self.edit_routes())
+        self.assertEqual(gr.routes_for(self.set, "hash-2")["count"]["action"], "rewrite")
+        self.assertEqual((self.set / "cases.jsonl").read_text(), before)
+
+    def test_an_agent_that_says_the_model_still_lacks_the_term_is_kept_as_nothing_to_find(self):
+        self.said = self.reply(count={"missing": [{"term": "customer", "why": "still no delivered count"}]})
+        got = gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual(got["written"], {"count": "nothing_to_find"})
+
+    def test_a_question_the_agent_left_out_is_not_written(self):
+        self.said = {"questions": []}
+        got = gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual((got["written"], got["not_written"]), ({}, ["count"]))
+
+
+class AfterAnEditInTheLoop(Checked):
+    """R measure on a candidate runs the stored routes on the edit, has the golden agent write again the
+    routes of the questions an edit that changed the model's fields aims at, and keeps the edit's Routes
+    value (record.golden_routes_after_edit)."""
+    NEW = "run: order_items -> { aggregate: n is delivered_customer_count }"
+    F = {"model_path": "m.malloy", "source": "order_items", "name": "total_sales", "kind": "measure",
+         "described": True, "indexed": False}
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+
+        def agent(text, **kw):
+            self.calls.append(kw)
+            return mock.Mock(text=json.dumps(self.reply(count=[self.NEW])), cost_usd=0.83, error=None)
+        p = mock.patch.object(gr, "SPAWN", agent)
+        p.start()
+        self.addCleanup(p.stop)
+        self.answers[self.NEW] = answer([{"n": 943}], measures=["delivered_customer_count"])
+
+    def run_after(self, base_fields, fields, aims, budget=None, kind="define"):
         import argparse
         import contextlib
         import io
         import record
-        st = store.Store(self.root / "record", "p")
+        out = self.root / "record"
+        st = store.Store(out, "p")
         mk = lambda h: values.Subject(content_hash=h, environment="e", package="p", model_path="m.malloy",  # noqa: E731
                                       mcp_url="", publisher="http://model", search_mode="lexical")
         base, edit = mk("hash-1"), mk("hash-2")
         st.write_subject(base)
         st.write_subject_fields(base.id, base_fields)
+        state = record.State.load(out)
+        state.update(workflow="w1", target="p", budget_usd=budget,
+                     candidates={"1": {"id": "c1", "kind": "quality", "last": "open", "targets": aims,
+                                       "edit_kind": kind}})
+        self.state, self.edit = state, edit
+        a = argparse.Namespace(set_dir=self.set, out=out, workdir=self.root / "work")
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            res = record.golden_routes_after_edit(argparse.Namespace(set_dir=self.set), st, base, edit, fields, aims)
+            res = record.golden_routes_after_edit(a, state, st, base, edit, fields, state["candidates"]["1"])
         return res, st, edit, err.getvalue()
 
-    F = {"model_path": "m.malloy", "source": "order_items", "name": "total_sales", "kind": "measure",
-         "described": True, "indexed": False}
-
     def test_an_edit_that_changes_no_field_asks_nobody_and_keeps_the_routes(self):
-        res, st, edit, err = self.run_after([self.F], [self.F], ["held"])
-        self.assertEqual((sorted(res["carried"]), res["ask"]), (["count", "rev"], []))
+        res, st, edit, err = self.run_after([self.F], [self.F], ["count"])
+        self.assertEqual((sorted(res["carried"]), res["ask"], self.calls), (["count", "rev"], [], []))
         rid = st.rows("route", subject_id=edit.id)[0]["routes_id"]
         self.assertEqual([i["qid"] for i in st.routes(rid).items], ["count", "rev"])
         self.assertIn("golden routes on the edit: 2 carried over", err)
+        self.assertNotIn("routes", self.state["candidates"]["1"])
 
-    def test_an_edit_that_changes_fields_asks_for_the_questions_it_aims_at(self):
-        res, _, _, err = self.run_after([self.F], [{**self.F, "name": "revenue"}], ["held"])
-        self.assertEqual(res["ask"], ["held"])
-        self.assertIn("the edit changed the model's fields; ask the golden agent again for held", err)
+    def test_an_edit_that_changes_fields_has_the_aimed_routes_written_again_before_it_is_scored(self):
+        new = {**self.F, "name": "delivered_customer_count"}
+        res, st, edit, err = self.run_after([self.F], [self.F, new], ["count"])
+        self.assertEqual((res["carried"], res["ask"], len(self.calls)), (["rev"], ["count"], 1))
+        self.assertIn("1 carried over; the edit changed the model's fields", err)
+        self.assertIn("the golden agent wrote the routes of 1 of 1 aimed question(s) again ($0.83), each "
+                      "checked to give its golden's value: count (reproduces)", err)
+        # The record's Routes for the edit read the new route, and the agent's cost is in the run's spend.
+        routes = {i["qid"]: i for i in st.routes_of(None, edit.id).items}
+        self.assertEqual(routes["count"]["routes"][0]["fields"], ["delivered_customer_count"])
+        self.assertEqual(self.state["extra_usd"], 0.83)
+        c = self.state["candidates"]["1"]
+        self.assertEqual((c["routes"]["written"], c["routes"]["not_written"], c["model"], c["subject"]),
+                         ({"count": "reproduces"}, [], "hash-2", edit.id))
+        self.assertEqual(st.subject_fields(edit.id)[1]["name"], "delivered_customer_count")
+        # The same model version again (the second answer run, a rerun): nobody is asked twice.
+        import argparse
+        import contextlib
+        import io
+        import record
+        a = argparse.Namespace(set_dir=self.set, out=self.root / "record", workdir=self.root / "work")
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.golden_routes_after_edit(a, self.state, st, st.subject(st.rows("subject")[0]["subject_id"])
+                                            if False else values.Subject(
+                                                content_hash="hash-1", environment="e", package="p",
+                                                model_path="m.malloy", mcp_url="", publisher="http://model",
+                                                search_mode="lexical"), edit, [self.F, new], c)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_route_the_agent_gets_wrong_leaves_the_question_unchecked_and_says_so(self):
+        self.answers[self.NEW] = answer([{"n": 974}], measures=["delivered_customer_count"])
+        res, st, edit, err = self.run_after([self.F], [self.F, {**self.F, "name": "delivered_customer_count"}],
+                                            ["count"])
+        self.assertIn("NOT written again: count", err)
+        self.assertIn("golden_routes.py rewrite --set", err)
+        self.assertEqual([i["qid"] for i in st.routes_of(None, edit.id).items], ["rev"])
+        self.assertEqual(self.state["candidates"]["1"]["routes"]["not_written"], ["count"])
+        import argparse
+        import record
+        said = record.routes_words(argparse.Namespace(set_dir=self.set), self.state["candidates"]["1"]["routes"])
+        self.assertIn("wrote the routes of 0 aimed question(s) again, and NOT those of count (route check "
+                      "\"not checked\"", said)
+
+    def test_the_agent_call_is_inside_the_budget(self):
+        import record
+        with self.assertRaises(record.Refused) as e:
+            self.run_after([self.F], [self.F, {**self.F, "name": "delivered_customer_count"}], ["count"],
+                           budget=0.5)
+        self.assertIn("the golden agent's rewrite of the routes of 1 question(s) on the edit would cost about "
+                      "$1.00", str(e.exception))
+        self.assertEqual(self.calls, [])
+
+    def test_with_no_stored_fields_of_the_base_the_kind_of_edit_says_whether_fields_changed(self):
+        res, _, _, _ = self.run_after([], [self.F], ["count"], kind="describe")
+        self.assertEqual((res["changed"], res["ask"]), (False, []))
 
 
 class Resolve(Base):

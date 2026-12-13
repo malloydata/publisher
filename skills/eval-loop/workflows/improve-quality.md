@@ -182,6 +182,16 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       `all` (no `--select`) when you want every working answer now, for
       example an edit to a default most questions read. Note any fallback
       reason for your reply.
+      Before an edit is scored, `R measure` runs each golden's routes on it.
+      When the edit changed the model's fields, it also has the golden agent
+      write again the routes of the questions the edit aims at, and keeps a
+      route only when it gives the golden's value: one agent call, about $1
+      (an estimate, inside the budget), which `R measure` prints. A question
+      whose routes were not written reads "not checked", and `R show` gives
+      the command that asks again. No golden changes, so no question is set
+      aside. The routes are lines appended to the set's `routes.jsonl`
+      (one per question and model version): commit them with the edit they
+      were written for.
    5. (person-run) **Decide:** `R decide` (`../reference/keep-rule.md`).
       - When it asks for an explanation: read what diagnose wrote about the
         lost questions and their verdicts in `R show` (never a run's answer

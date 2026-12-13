@@ -33,6 +33,7 @@ import accept as accept_py  # noqa: E402
 import history_model  # noqa: E402
 import history_server  # noqa: E402
 import record  # noqa: E402
+import golden_routes  # noqa: E402
 import history_model_test  # noqa: E402
 from history_model_test import write_answers, write_checks, write_timings  # noqa: E402
 
@@ -1946,6 +1947,15 @@ def write_routes(set_dir, needs: dict, models: list) -> None:
     (set_dir / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
 
 
+def _no_golden_agent(*args, **kwargs):
+    raise AssertionError("a test started the golden agent: replace golden_routes.SPAWN with a fake")
+
+
+# R measure has the golden agent write routes again after an edit that changed the model's fields
+# (record.routes_on_edit). No test may start a real one.
+golden_routes.SPAWN = _no_golden_agent
+
+
 class SearchFirstTest(Base):
     """The free search check first (R measure --search): the base's searches
     come from its check's runs; an edit dropped by search gets no answer run;
@@ -2004,6 +2014,35 @@ class SearchFirstTest(Base):
 
     def answer_runs(self):
         return [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
+
+    def test_an_edits_routes_are_settled_before_its_answer_run_is_paid_for(self):
+        """Rule GO7, paid run 6 item 5: the routes of an edit's model version are run, and written again
+        where the edit changed the model's fields, before its answers are paid for and scored."""
+        from boxes import pin
+        self.baseline()
+        self.R("measure", "--search")
+        wf = self.state()["workflow"]
+        self.R("candidate", "--skip-search", "an answer run tests a definition", "--targets", "q3",
+               "--title", "define the city", "--edit-kind", "define", "--attested-by", "the finance handbook, s3",
+               "--target-ok", "q3", "--why", "the city is asked for and not defined")
+        self.served = "new"  # a model version nobody wrote routes for
+        seen = []
+
+        def routes(a, st, store, base, content, publisher, fields, cand):
+            seen.append((content, cand["id"], cand["targets"], cand["edit_kind"], len(self.answer_runs())))
+        paid = len(self.answer_runs())
+        with mock.patch.object(pin, "served_hash", lambda server: "hash-new"), \
+                mock.patch.object(record, "routes_on_edit", routes):
+            self.R("measure")
+        self.assertEqual(len(self.answer_runs()), paid + 1)
+        self.assertEqual(seen[0], ("hash-new", f"{wf}_c1", ["q3"], "define", paid))
+        # A version whose routes are settled is asked about once: the second answer run asks nothing.
+        write_routes(self.set, {q: [self.TOTAL] for q in QIDS}, ["c0ffee", "hash-new"])
+        del seen[:]
+        with mock.patch.object(pin, "served_hash", lambda server: "hash-new"), \
+                mock.patch.object(record, "routes_on_edit", routes):
+            self.R("measure")
+        self.assertEqual([x for x in seen if x[4] == paid + 1], [])
 
     def phase(self):
         return json.loads(self.R("show", "--json")[1])["phase"]

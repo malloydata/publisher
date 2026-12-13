@@ -775,8 +775,9 @@ def route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None)
 # loop proposed) or `person`.
 CHANGE_ACTIONS = {
     "carry": "A route still gives the value: the routes carry over to the new version.",
-    "rewrite": "No route runs on the new version (a field was renamed or removed): the golden agent writes "
-               "the routes again and a script checks them. Nobody waits.",
+    "rewrite": "No route runs on the new version (a field was renamed or removed), or the edit changed the "
+               "model's fields and aims at the question: the golden agent writes the routes again and a "
+               "script checks them. Nobody waits.",
     "flag_edit": "The data is the authority and the model now gives another value: the edit is flagged, "
                  "and the golden stays.",
     "rederive_and_report": "A person changed the model's definition: the golden is derived again on the new "
@@ -787,12 +788,28 @@ CHANGE_ACTIONS = {
 }
 
 
-def after_change(authority: str | None, states: list[str], changed_by: str = "loop") -> str:
+# A routes line whose question waits for the golden agent to write its routes
+# again (its `action`). Until it does, the line is not read as the question's
+# routes on that model version: the route check says "not checked", never a
+# stale "right by another route" or "nothing to find".
+AWAITING_REWRITE = "rewrite"
+# What one call of the golden agent to write routes again is expected to cost,
+# for the run's budget. An estimate (it reads the whole model, as the model
+# reader does); no paid run has measured it yet.
+ROUTES_REWRITE_USD = 1.0
+
+
+def after_change(authority: str | None, states: list[str], changed_by: str = "loop",
+                 aimed: bool = False) -> str:
     """The CHANGE_ACTIONS name for a question whose stored routes gave `states`
-    on the new model version. No route, or none that runs, is `rewrite`."""
+    on the new model version. No route, or none that runs, is `rewrite`. So
+    is a question the edit aims at (`aimed`: the edit changed the model's
+    fields) whose old routes still give the value: the model may now publish
+    the answer at a higher level, or define a term the old routes said it
+    lacked, and only the golden agent can say (FQ5)."""
     best = best_route_state(states)
     if best == "reproduces":
-        return "carry"
+        return AWAITING_REWRITE if aimed else "carry"
     if best in (None, "fails"):
         return "rewrite"
     if authority == "data":
