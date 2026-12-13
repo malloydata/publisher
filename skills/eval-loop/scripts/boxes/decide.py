@@ -297,6 +297,11 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
                              "ratio": round(ratio, 3) if ratio is not None else None})
     out.update(total_before_ms=round(tot_a, 1), total_after_ms=round(tot_b, 1),
                total_ratio=round(tot_b / tot_a, 3) if tot_a else None)
+    # A query a stored table answered whose answer was never compared (its
+    # text changed with no declared rewrite, or the base query failed): the
+    # table's answer is unchecked. A set-aside one has its own rule.
+    out["table_unchecked"] = sorted(q for q, k in (t.get("answered") or {}).items()
+                                    if k == "table" and kinds.get(q) not in COMPARED and q not in aside)
     out["blocked"] = bool(out["rows_changed"] or out["broke"] or out["missing"] or out["rows_unverifiable"]
                           or not out["compared"])
     return out
@@ -327,7 +332,8 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
     slow = [f"{s['qid']} {fmt(s['before_ms'])} -> {fmt(s['after_ms'])} ms" for s in (cmp_ or {}).get("slower") or []]
     result, reason = decide_rules.latency_keep(cmp_, answered=c.candidate_totals.get("answered"), aimed=aims)
     named = {"rows_changed": cmp_ and cmp_["rows_changed"], "query_failed": cmp_ and cmp_["broke"],
-             "slower": slow, "answers_unchecked": cmp_ and cmp_["missing"] + cmp_["rows_unverifiable"],
+             "slower": slow, "answers_unchecked": cmp_ and cmp_["missing"] + cmp_["rows_unverifiable"]
+             + cmp_["table_unchecked"],
              "data_moved": [q for q in aside if q in aims],
              "none_from_storage": [q for q, k in (c.candidate_totals.get("answered") or {}).items()
                                    if k == "live" and (not aims or q in aims)],

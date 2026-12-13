@@ -154,7 +154,7 @@ REASONS: dict[str, tuple[str, str]] = {
     "serving_rule": ("dropped", "it stores a table where the [performance] serving setting does not allow"),
     "constraint": ("dropped", "it broke a constraint"),
     # latency, undecided
-    "answers_unchecked": ("undecided", "an answer could not be checked: a call was missing or cut off or hashed at another precision"),
+    "answers_unchecked": ("undecided", "an answer could not be checked: a call was missing or cut off or hashed at another precision or answered by a stored table and never compared"),
     "nothing_compared": ("undecided", "no call ran in both replays with the same text"),
     "data_moved": ("undecided", "the data under a call it was aimed at moved since the baseline"),
     "aborted": ("undecided", "most calls of its After replay failed"),
@@ -280,7 +280,9 @@ def rule_code(name: str) -> str:
 
 
 # ------------------------------------------------------------------ latency
-UNCHECKED = ("missing", "rows_unverifiable")
+# An answer that could not be checked: missing, hashed at another precision,
+# or answered by a stored table and never compared (decide.replay_lists).
+UNCHECKED = ("missing", "rows_unverifiable", "table_unchecked")
 
 
 def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None] | None = None,
@@ -305,7 +307,8 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
                  (`none_from_storage`), no comparison (`compare_unreadable`)
       dropped    a query got slower by more than the band (`slower`)
       undecided  an answer could not be checked: missing, cut off by the row
-                 limit, or hashed at another precision (`answers_unchecked`);
+                 limit, hashed at another precision, or answered by a stored
+                 table and never compared (`answers_unchecked`);
                  an aimed query was set aside because its data moved
                  (`data_moved`); nothing was left to compare
                  (`nothing_compared`); the server did not say what answered

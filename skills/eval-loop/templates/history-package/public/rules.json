@@ -91,7 +91,7 @@
   },
   "answers_unchecked": {
    "result": "undecided",
-   "words": "an answer could not be checked: a call was missing or cut off or hashed at another precision"
+   "words": "an answer could not be checked: a call was missing or cut off or hashed at another precision or answered by a stored table and never compared"
   },
   "both_splits": {
    "result": "dropped",

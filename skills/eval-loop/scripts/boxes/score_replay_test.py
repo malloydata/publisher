@@ -107,8 +107,9 @@ class Referee(unittest.TestCase):
             "the server did not say what answered": ("undecided", "answerer_unknown"),
             "undecided: the comparison could not be read": ("undecided", "compare_unreadable"),
             "a declared rewrite": ("kept", None),
-            # Not compared, and not blocking: its text changed (query_changed).
-            "an undeclared rewrite": ("kept", None),
+            # Its text changed (query_changed), so it was never compared, and a
+            # stored table answered it: the owner's ruling L3, undecided.
+            "an undeclared rewrite": ("undecided", "answers_unchecked"),
             "a narrowed replay": ("kept", None),
             "aimed at a query that ran live": ("undecided", "none_from_storage"),
             "aimed at a query a table answered": ("kept", None)}
@@ -142,7 +143,7 @@ class Referee(unittest.TestCase):
                          "dropped: a call returned other rows with its tables: a; items lost (2): a, b")
         self.assertEqual(reasons["a query went missing"],
                          "undecided: an answer could not be checked: a call was missing or cut off or hashed at "
-                         "another precision: c")
+                         "another precision or answered by a stored table and never compared: c")
         self.assertEqual(boxes_outcome(BASE, [row("a", 50, by=T), *BASE[1:]], readable=False)[1].reason,
                          "undecided: there was no comparison with its baseline replay to read")
 

@@ -58,6 +58,7 @@ class LatencyKeep(unittest.TestCase):
             (k({**self.OK, "slower": [{"qid": "b"}], "missing": ["c"]}, answered=self.TABLE), ("dropped", "slower")),
             (k({**self.OK, "missing": ["c"]}, answered=self.TABLE), ("undecided", "answers_unchecked")),
             (k({**self.OK, "rows_capped": ["c"]}, answered=self.TABLE), ("undecided", "answers_unchecked")),
+            (k({**self.OK, "table_unchecked": ["a"]}, answered=self.TABLE), ("undecided", "answers_unchecked")),
             (k({**self.OK, "set_aside": ["a"]}, answered=self.TABLE, aimed=["a"]), ("undecided", "data_moved")),
             (k({**self.OK, "set_aside": ["b"]}, answered=self.TABLE, aimed=["a"]), ("kept", None)),
             (k({**self.OK, "compared": 0}, answered=self.TABLE), ("undecided", "nothing_compared")),

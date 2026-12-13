@@ -191,7 +191,8 @@ and change its callers:
 4. `R measure --confirm <candidate> --workload <rewritten file> --rewritten
    <qid,qid>`. Each named qid must return the baseline's rows for its old
    text; differing rows usually mean the named query's `order_by` or `limit`
-   differs.
+   differs. Name every rewritten qid: one left out is never compared, and when
+   a stored table answers it the candidate stays undecided.
 
 **Offer in the reply:** publish the candidate as a test package on a
 non-production host (`<target>_test`), let the host build, then confirm with
