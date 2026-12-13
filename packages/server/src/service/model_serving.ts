@@ -2290,9 +2290,9 @@ async function roundStoredAnswerAsLive(
  * exist (a dropped column or table). Read only to start a re-check, never
  * to refuse: the check decides.
  */
-function isMissingRelationError(error: unknown): boolean {
+export function isMissingRelationError(error: unknown): boolean {
    const message = error instanceof Error ? error.message : String(error);
-   return /\b(does not exist|doesn't exist|no such (table|column)|unrecognized name|invalid identifier|unknown column|binder error)\b/i.test(
+   return /\b(does not exist|doesn't exist|no such (table|column)|unrecognized name|not found: table|invalid identifier|unknown column|binder error)\b/i.test(
       message,
    );
 }
