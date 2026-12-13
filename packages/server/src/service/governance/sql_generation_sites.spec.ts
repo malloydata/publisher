@@ -41,7 +41,9 @@ import {
 const CALLER_MODULE = "service/query_execution.ts";
 const BUILD_MODULE = "service/build_statement.ts";
 const FACTS_MODULE = "service/compile_facts.ts";
-const SQL_MODULES = [CALLER_MODULE, BUILD_MODULE, FACTS_MODULE];
+/** A package data file's row count: a raw read with no model, pinned to the listing. */
+const RAW_MODULE = "service/raw_table_facts.ts";
+const SQL_MODULES = [CALLER_MODULE, BUILD_MODULE, FACTS_MODULE, RAW_MODULE];
 
 /**
  * Every `@malloydata/malloy` member that generates, runs or hands out a
@@ -68,6 +70,7 @@ const MALLOY_SQL_MEMBERS: Record<string, readonly string[]> = {
    PreparedResult: ["sql", "toStableResult"],
    PersistSource: ["getSQL", "_compileSQL"],
    Runtime: ["getBuildTargets"],
+   ModelMaterializer: ["search", "searchValueMap"],
    BuildTarget: ["sql", "buildSQL"],
 };
 /** Each name above: a structural or `any` receiver is matched by name. */
@@ -237,6 +240,157 @@ function sqlSites(): Site[] {
    return sites;
 }
 
+/** Where `node` sits: its enclosing class, function, method or named arrow, dotted. */
+function enclosingOf(node: ts.Node): string {
+   const names: string[] = [];
+   for (let p: ts.Node | undefined = node.parent; p; p = p.parent) {
+      let name: string | undefined;
+      if (
+         (ts.isFunctionDeclaration(p) ||
+            ts.isMethodDeclaration(p) ||
+            ts.isClassDeclaration(p) ||
+            ts.isGetAccessorDeclaration(p)) &&
+         p.name
+      ) {
+         name = p.name.getText();
+      } else if (
+         (ts.isArrowFunction(p) || ts.isFunctionExpression(p)) &&
+         (ts.isVariableDeclaration(p.parent) ||
+            ts.isPropertyAssignment(p.parent) ||
+            ts.isPropertyDeclaration(p.parent))
+      ) {
+         name = p.parent.name.getText();
+      }
+      if (name) names.unshift(name);
+   }
+   return names.join(".") || "<module>";
+}
+
+const isOpaque = (type: ts.Type) =>
+   (type.flags &
+      (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) !==
+   0;
+
+/** Whether `type` holds a SQL member or a compile's method (never `any`). */
+function sqlShaped(type: ts.Type): boolean {
+   return !isAny(type) && (sqlBearing(type) || compilesOrAny(type));
+}
+
+/** Modules a cast or a hand-off is never counted in: the SQL modules and the brands'. */
+const CAST_FREE = new Set([
+   ...SQL_MODULES,
+   "service/governance/governed_runnable.ts",
+]);
+
+/** Count `key` in `counts`. */
+const tally = (counts: Record<string, number>, key: string) => {
+   counts[key] = (counts[key] ?? 0) + 1;
+};
+
+/**
+ * Every type assertion (`as T`, `<T>x`, `as never`) that hides a SQL member
+ * from the checks above: the value cast holds one, or the value is opaque
+ * (`unknown`, `any`, `never`) and the type it is cast to holds one. By file
+ * and enclosing symbol, with a count.
+ */
+function castSites(): Record<string, number> {
+   const counts: Record<string, number> = {};
+   for (const sf of files) {
+      const file = rel(sf.fileName);
+      if (CAST_FREE.has(file)) continue;
+      const visit = (node: ts.Node): void => {
+         if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
+            const from = checker.getTypeAtLocation(node.expression);
+            const to = checker.getTypeAtLocation(node.type);
+            if (sqlBearing(from) || (isOpaque(from) && sqlShaped(to))) {
+               tally(counts, `${file}#${enclosingOf(node)}`);
+            }
+         }
+         ts.forEachChild(node, visit);
+      };
+      visit(sf);
+   }
+   return counts;
+}
+
+/** Whether a parameter's declared type erases what is passed: opaque, `object`, `{}` or a bare type parameter. */
+function erasing(typeNode: ts.TypeNode | undefined): boolean {
+   if (!typeNode) return false;
+   if (
+      typeNode.kind === ts.SyntaxKind.UnknownKeyword ||
+      typeNode.kind === ts.SyntaxKind.AnyKeyword ||
+      typeNode.kind === ts.SyntaxKind.ObjectKeyword
+   ) {
+      return true;
+   }
+   if (ts.isTypeLiteralNode(typeNode) && typeNode.members.length === 0) {
+      return true;
+   }
+   const type = checker.getTypeFromTypeNode(typeNode);
+   if ((type.flags & ts.TypeFlags.TypeParameter) === 0) return false;
+   // A container's own parameter (`Map<K, V>.set`) keeps what it stores
+   // typed; a function's (`<T>(x: T, k: keyof T)`) can index it blind.
+   const owner = type.symbol?.declarations?.[0]?.parent;
+   return !(
+      owner &&
+      (ts.isClassDeclaration(owner) || ts.isInterfaceDeclaration(owner))
+   );
+}
+
+/**
+ * Every SQL-bearing argument handed to a parameter that erases it (see
+ * {@link erasing}): `Reflect.get`, a generic indexed helper. By file and
+ * enclosing symbol, with a count.
+ */
+function erasedArgumentSites(): Record<string, number> {
+   const counts: Record<string, number> = {};
+   for (const sf of files) {
+      const file = rel(sf.fileName);
+      if (CAST_FREE.has(file)) continue;
+      const visit = (node: ts.Node): void => {
+         if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+            const declaration = checker
+               .getResolvedSignature(node)
+               ?.getDeclaration();
+            // A call into the brands or the SQL modules is the pinned path.
+            if (
+               declaration &&
+               CAST_FREE.has(rel(declaration.getSourceFile().fileName))
+            ) {
+               ts.forEachChild(node, visit);
+               return;
+            }
+            const params =
+               declaration && "parameters" in declaration
+                  ? declaration.parameters
+                  : undefined;
+            (node.arguments ?? []).forEach((arg, i) => {
+               if (!params?.length) return;
+               const param =
+                  params[Math.min(i, params.length - 1)] ?? undefined;
+               let typeNode = param?.type;
+               if (
+                  param?.dotDotDotToken &&
+                  typeNode &&
+                  ts.isArrayTypeNode(typeNode)
+               ) {
+                  typeNode = typeNode.elementType;
+               }
+               if (
+                  erasing(typeNode) &&
+                  sqlBearing(checker.getTypeAtLocation(arg))
+               ) {
+                  tally(counts, `${file}#${enclosingOf(node)}`);
+               }
+            });
+         }
+         ts.forEachChild(node, visit);
+      };
+      visit(sf);
+   }
+   return counts;
+}
+
 /** The type text of each exported function's first parameter, by name. */
 function firstParameterTypes(file: string): Map<string, string> {
    const sf = files.find((f) => rel(f.fileName) === file)!;
@@ -381,7 +535,9 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
             .sort();
       // Each hands SQL to its reader; the reader returns facts only.
       expect(users("readMetadata")).toEqual([...METADATA_READERS].sort());
-      expect(users("rawTableFacts")).toEqual(["service/package.ts"]);
+      expect([...importersOf(RAW_MODULE).keys()]).toEqual([
+         "service/package.ts",
+      ]);
    });
 });
 
@@ -392,8 +548,8 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
 const PROBE = path.join(SRC, "service", "zz_k1_probe.ts");
 const PROBE_TEXT = `
 import type {
-   BuildTarget, Model, PersistSource, PreparedQuery, PreparedResult,
-   QueryMaterializer, Runtime,
+   BuildTarget, Model, ModelMaterializer, PersistSource, PreparedQuery,
+   PreparedResult, QueryMaterializer, Runtime,
 } from "@malloydata/malloy";
 export { buildSQL } from "./build_statement.js";
 export function pick(q: Pick<QueryMaterializer, "getSQL">) { return q.getSQL(); }
@@ -408,6 +564,12 @@ export function structural(q: { getSQL(): Promise<string> }) { return q.getSQL()
 export function persist(p: PersistSource) { return p.getSQL(); }
 export function prepared(p: PreparedQuery) { return p.preparedResult; }
 export const dynamic = () => import("./build_statement");
+export function search(m: ModelMaterializer) { return m.search("s", "t"); }
+export function hide(q: QueryMaterializer) { return q as unknown as { x: 1 }; }
+export function wear(v: unknown) { return v as QueryMaterializer; }
+export function reflect(q: QueryMaterializer) { return Reflect.get(q, "run"); }
+function indexed<T>(x: T, k: keyof T) { return x[k]; }
+export function generic(q: QueryMaterializer) { return indexed(q, "getSQL"); }
 `;
 
 describe("K-1: the scan catches every bypass form", () => {
@@ -434,7 +596,18 @@ describe("K-1: the scan catches every bypass form", () => {
             "15:getSQL",
             "16:PersistSource.getSQL",
             "17:PreparedQuery.preparedResult",
+            "19:ModelMaterializer.search",
          ]);
+         const at = "service/zz_k1_probe.ts";
+         expect(castSites()).toEqual({
+            [`${at}#anyCast`]: 1,
+            [`${at}#hide`]: 1,
+            [`${at}#wear`]: 1,
+         });
+         expect(erasedArgumentSites()).toEqual({
+            [`${at}#reflect`]: 1,
+            [`${at}#generic`]: 1,
+         });
          // A re-export with a .js specifier and a dynamic import both count.
          const probeImports = importsOf(files[0])
             .filter((i) => i.file === path.join(SRC, BUILD_MODULE))
@@ -443,5 +616,124 @@ describe("K-1: the scan catches every bypass form", () => {
       } finally {
          ({ checker, files } = saved);
       }
+   });
+});
+
+/**
+ * Every type assertion that hides a SQL member today (see {@link castSites}),
+ * by file and enclosing symbol: the compiled-IR readers' view casts. A ratchet:
+ * a new one, or one more in a symbol, fails; one gone is removed here.
+ */
+const CAST_PINS: Record<string, number> = {
+   "service/compile_source.ts#assertExtractReads": 1,
+   "service/extracts/extract_result_metadata.ts#restoreTargetOutputMetadata": 1,
+   "service/governance/query_governor.ts#QueryGovernor.assertAuthorizedForAllSources": 2,
+   "service/governance/query_governor.ts#QueryGovernor.assertAuthorizedFromCompiledRunnable": 1,
+   "service/governance/query_governor.ts#QueryGovernor.assertDocumentJoinsQueryable": 1,
+   "service/governance/query_governor.ts#QueryGovernor.assertGateLanded": 1,
+   "service/governance/query_governor.ts#QueryGovernor.assertGraftedGatesBind": 1,
+   "service/materialization/plan/addressing.ts#presentAs": 1,
+   "service/materialization/plan/materialize_compile.ts#withCrossFileColumnsKept.shape": 1,
+   "service/materialization/plan/materialize_compile.ts#withCrossFileColumnsKept.storedShape": 1,
+   "service/materialization/plan/materialize_compile.ts#withStoredColumns": 1,
+   "service/materialization/plan/table_reads.ts#reachedBy": 2,
+   "service/materialization/serve/admission_lookup.ts#entryOf": 1,
+   "service/materialization/serve/declaring_file_variant.ts#compileDeclaringFileVariant": 2,
+   "service/materialization/serve/declaring_file_variant.ts#namesDeclaredIn": 1,
+   "service/materialization/serve/read_admission.ts#ReadAdmission.scopeFacts": 1,
+   "service/materialization/serve/rollup_variants.ts#RollupVariantServe.compile": 2,
+   "service/materialization/serve/served_copy_serve.ts#ServedCopyServe.passLoader": 2,
+   "service/model.ts#Model.create": 1,
+   "service/model.ts#Model.preparedCellQueries": 1,
+   "service/model.ts#Model.recordScopeFactsOver": 1,
+   "service/model.ts#Model.stringCapabilityRuntime": 1,
+   "service/model_runtime.ts#hydrateNotebookCells": 1,
+   "service/model_runtime.ts#makeHydrationRuntime": 1,
+   "service/model_serving.ts#ModelServing.assertExtractReads": 1,
+   "service/model_serving.ts#roundStoredAnswerAsLive": 2,
+   "service/probe_compiler.ts#compileProbe": 1,
+};
+
+/**
+ * Every SQL-bearing value handed to a parameter that erases it today (see
+ * {@link erasedArgumentSites}), by file and enclosing symbol: the IR readers
+ * that take `unknown`. A ratchet, as {@link CAST_PINS}.
+ */
+const ERASED_ARGUMENT_PINS: Record<string, number> = {
+   "service/compile_document.ts#compileDocument": 2,
+   "service/entities/plan.ts#readDigests": 1,
+   "service/extracts/extract_binding.ts#ExtractBinder.describeAtOrigin": 1,
+   "service/extracts/extract_binding.ts#ExtractBinder.gateColumnsOf": 1,
+   "service/extracts/extract_binding.ts#ExtractBinder.readShapes": 2,
+   "service/extracts/extract_binding.ts#ExtractBinder.storageRewriteContext.sourceRoots": 1,
+   "service/extracts/extract_binding.ts#ExtractBinder.viewReadsOf": 1,
+   "service/gate_classification.ts#liftGateCondition": 1,
+   "service/given.ts#givensInReadOrder": 1,
+   "service/governance/query_governor.ts#QueryGovernor.assertGateLanded": 1,
+   "service/governance/query_governor.ts#QueryGovernor.decideBuild": 1,
+   "service/materialization/plan/build_plan.ts#addAccessReads": 1,
+   "service/materialization/plan/build_plan.ts#addModelFreshnessFindings": 1,
+   "service/materialization/plan/build_plan.ts#collectGeneratedMaterialize": 1,
+   "service/materialization/plan/build_plan.ts#collectGeneratedPersistedViews": 1,
+   "service/materialization/plan/build_plan.ts#collectGeneratedRollups": 1,
+   "service/materialization/plan/build_plan.ts#collectGeneratedTables": 2,
+   "service/materialization/plan/build_plan.ts#collectPersistLines": 1,
+   "service/materialization/plan/build_plan.ts#collectPersistQueryFindings": 1,
+   "service/materialization/plan/build_plan.ts#dotDirectoryFindings": 2,
+   "service/materialization/plan/build_plan.ts#gateEntryPointOf.def": 1,
+   "service/materialization/plan/build_plan.ts#plannedFacts": 1,
+   "service/materialization/plan/build_plan.ts#servedThroughMaterializeFreshness": 1,
+   "service/materialization/plan/build_plan.ts#withOtherFileBases": 1,
+   "service/materialization/plan/incremental_declaration.ts#queryDefinitionFieldKinds": 1,
+   "service/materialization/plan/materialization_eligibility.ts#assertManagedBuildRunsMalloySql": 1,
+   "service/materialization/plan/materialization_eligibility.ts#assertNoUnboundParameter": 1,
+   "service/materialization/plan/materialization_eligibility.ts#referencesAuthorize": 1,
+   "service/materialization/plan/materialization_eligibility.ts#unkeyableRefusal": 1,
+   "service/materialization/plan/materialize_compile.ts#chainOver": 1,
+   "service/materialization/plan/materialize_compile.ts#companionCompiler.compileCopy": 1,
+   "service/materialization/plan/materialize_compile.ts#compileCompanion": 1,
+   "service/materialization/plan/materialize_compile.ts#compileCrossFileCompanion": 2,
+   "service/materialization/plan/persist_dynamic_terms.ts#admitGivenPositions": 1,
+   "service/materialization/plan/persist_dynamic_terms.ts#buildReadsCurrentTime": 1,
+   "service/materialization/plan/persist_dynamic_terms.ts#buildSubstitutesAGiven": 1,
+   "service/materialization/plan/persist_dynamic_terms.ts#currentTimeReadsOf": 1,
+   "service/materialization/plan/persist_dynamic_terms.ts#inheritedGivenWhereRefusal": 1,
+   "service/materialization/plan/persist_dynamic_terms.ts#readTimeDynamicTerms": 1,
+   "service/materialization/plan/persist_dynamic_terms.ts#storedAsOfBuild": 1,
+   "service/materialization/plan/persist_source_fields.ts#deriveColumns": 1,
+   "service/materialization/plan/persisted_view_compile.ts#compileOverStoredGroup": 1,
+   "service/materialization/plan/persisted_view_compile.ts#persistedQueryRefusalReason": 1,
+   "service/materialization/plan/persisted_view_compile.ts#persistedViewRefusalReason": 1,
+   "service/materialization/plan/rollup_compile.ts#compileOverStoredBases.compileOverStored": 1,
+   "service/materialization/serve/read_admission.ts#queryReadsAccess": 2,
+   "service/materialization/serve/served_copy_pairs.ts#pairGatesRead.reads": 1,
+   "service/materialization/simulated_build.ts#declaredFields": 1,
+   "service/probe_compiler.ts#compileProbe": 1,
+};
+
+/** `actual` against its pinned counts, both ways. */
+function expectPinned(
+   actual: Record<string, number>,
+   pinned: Record<string, number>,
+): void {
+   const grown = Object.entries(actual)
+      .filter(([key, n]) => n > (pinned[key] ?? 0))
+      .map(([key, n]) => `${key}: ${n} (pinned ${pinned[key] ?? 0})`);
+   // A new or grown site: do not hide a SQL member; read it in a SQL module.
+   expect(grown).toEqual([]);
+   const shrunk = Object.entries(pinned)
+      .filter(([key, n]) => (actual[key] ?? 0) < n)
+      .map(([key, n]) => `${key}: ${actual[key] ?? 0} (pinned ${n})`);
+   // Gone or fewer: lower its pin here, so it cannot grow back.
+   expect(shrunk).toEqual([]);
+}
+
+describe("K-1: casts and hand-offs that hide a SQL member are pinned", () => {
+   it("no new type assertion hides a SQL member", () => {
+      expectPinned(castSites(), CAST_PINS);
+   });
+
+   it("no new SQL-bearing value is handed to a parameter that erases it", () => {
+      expectPinned(erasedArgumentSites(), ERASED_ARGUMENT_PINS);
    });
 });

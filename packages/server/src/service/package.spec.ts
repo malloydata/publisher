@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { ModelPolicy } from "./model_policy";
 import { runInternalSQL } from "./duckdb_lockdown";
 import { unrecordedAudit } from "./access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -139,6 +140,40 @@ describe("service/package", () => {
          },
          { timeout: 30000 },
       );
+
+      it("is withheld beside a model that did not compile, whose gates cannot be read", () => {
+         const counted = {
+            path: "database.csv",
+            type: "embedded" as const,
+            info: { name: "database.csv", columns: [], rowCount: 3 },
+         };
+         const placeholder = Model.fromCompilationError(
+            "testPackage",
+            "m.malloy",
+            "model",
+            new Error("does not compile"),
+            { policy: ModelPolicy.standalone() },
+         );
+         const pkg = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [counted],
+            new Map([["m.malloy", placeholder]]),
+         );
+         expect(pkg.listDatabases()[0].info).not.toHaveProperty("rowCount");
+         // The control: a package of no model lists its count.
+         const empty = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [counted],
+            new Map(),
+         );
+         expect(empty.listDatabases()[0].info?.rowCount).toBe(3);
+      });
 
       it(
          "is listed when no source carries one",

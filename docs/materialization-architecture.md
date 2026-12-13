@@ -128,21 +128,42 @@ A data choice can change *which relation* a source reads, never *which rows* of 
 That holds because every runnable that reaches SQL went through step 3.
 
 The code enforces the order by type, not by convention. A compiled query becomes SQL in exactly
-three modules, one per kind (`packages/server/src/service/`):
+three modules, one per kind, plus a fourth for a raw file's row count (`packages/server/src/service/`):
 
 | Kind | Made only by | Becomes SQL only in | What comes out |
 |---|---|---|---|
 | `CallerRunnable` | `QueryGovernor.govern()` | `query_execution.ts` | a caller's rows (`prepareAndRun`); that run's SQL (`preparedSQL`); `/compile`'s `sql` (`compiledSQL`) |
 | `BuildRunnable` | `declaredBuild()` (an author's declaration, or a model's `BuildTarget`) and `QueryGovernor.governBuild()` (an extract's query routed over stored tables) | `build_statement.ts` | the SQL a build runs to fill a table and the checks it runs before writing (`buildSQL`, `buildPrepared`), a build target's key SQL and build SQL (`targetKeySQL`, `targetBuildSQL`), and a model's build targets (`buildTargetsOf`) |
-| inspection (`CompileFacts`) | `compileFacts()` | `compile_facts.ts` | facts only, never SQL text: the result's shape, which tables the SQL reads, its digest, the build IDs it looks up, and a persistent struct's build ID (`persistBuildIdOf`). Through `readMetadata` (imported only by the extract binder and the collation reads), a describe's column types or a column's collation, typed so no row value can leave. A package data file's row count (`rawTableFacts`, imported only by the package), withheld from the listing when any model of the package carries a gate |
+| inspection (`CompileFacts`) | `compileFacts()` | `compile_facts.ts`, pure: it compiles and runs nothing | facts only, never SQL text: the result's shape, which tables the SQL reads, its digest, the build IDs it looks up, and a persistent struct's build ID (`persistBuildIdOf`). Through `readMetadata` (imported only by the extract binder and the collation reads), a describe's column types or a column's collation, typed so no row value can leave |
+| a raw data file's row count | `rawTableFacts()`, over the file with no model | `raw_table_facts.ts`, imported only by `package.ts` | the count for the package's data-file listing, withheld when any model of the package carries a gate or did not compile |
 
 - **Neither brand can generate SQL by itself.** Neither is assignable to a Malloy
   `QueryMaterializer`.
 - **The specs that pin the rule:**
-  - `governance/sql_generation_sites.spec.ts` finds every read of a Malloy SQL method (`run`,
-    `getPreparedResult`, `getSQL` and the rest) with the type checker, and fails on any outside
-    the three modules. There is no list of allowed sites.
-  - `governance/governed_runnable_audit.spec.ts` pins who mints and unwraps each brand.
+  - `governance/sql_generation_sites.spec.ts` uses the type checker to find every read of a
+    Malloy SQL member: `QueryMaterializer`'s `run`, `getPreparedResult`, `getSQL` and the rest,
+    `PreparedQuery.preparedResult`, `PreparedResult.sql`, `PersistSource.getSQL`,
+    `Runtime.getBuildTargets`, `BuildTarget.sql` and `buildSQL`, and `ModelMaterializer.search`
+    and `searchValueMap`. It matches each by its declaring symbol, so a `Pick<>` or an alias is
+    caught. It also catches a structural stand-in, a literal, constant or computed element
+    access, a destructuring, and an `as any` cast of a SQL-bearing value. It fails on any of them
+    outside the four modules above; there is no list of allowed sites. It also pins who may
+    import `build_statement.ts`, `readMetadata` and `raw_table_facts.ts`.
+  - Two ratchets in the same spec cover what hides a SQL member from those checks. Both are
+    keyed by file and enclosing symbol, so a new site, or one more in a symbol, fails:
+    - every type assertion (`as T`, `<T>x`, `as never`) whose value holds a SQL member, or whose
+      value is opaque (`unknown`, `any`, `never`) and whose target type holds one;
+    - every SQL-bearing value passed to a parameter typed `unknown`, `any`, `object` or `{}`, or a
+      function's bare type parameter (`Reflect.get`, a generic indexed helper).
+
+    The pinned sites are the compiled-IR readers' views.
+  - A probe module in the spec proves each form is caught, the ratchets' included.
+  - `governance/governed_runnable_audit.spec.ts` uses the type checker, so it sees through
+    aliases. It pins who mints and unwraps each brand, flags any cast to a brand, and pins the
+    callers of `declaredBuild()`. It has a probe of its own.
+- **What "an author's declaration" means is enforced by who may call `declaredBuild()`.** The
+  audit spec pins its callers to `materialization/plan/`, `materialization/run/` and `extracts/`.
+  No request path reaches those modules with a caller's text.
 - **`governBuild()` fails closed.** A build has no caller and no givens. It refuses a query that
   carries any gate, reads any given, or whose gate walk cannot decide. The refusal is
   `extract-caller-dependent`, the finding the extract scan raises for the same query at load. It is

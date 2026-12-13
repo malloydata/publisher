@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { rawTableFacts } from "./compile_facts";
+import { rawTableFacts } from "./raw_table_facts";
 import { settings } from "../settings";
 import {
    finishFinding,
@@ -4143,10 +4143,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       });
    }
 
-   /** Whether any model carries a gate; true when one cannot say (fail closed). */
+   /**
+    * Whether any model carries a gate; true when one cannot say (fail
+    * closed), a model that did not compile among them: its gates are unread.
+    */
    private anyModelMayGate(): boolean {
       for (const model of this.models.values()) {
          try {
+            if (model.getCompilationError() !== undefined) return true;
             if (model.governance().declaresAnyGate()) return true;
          } catch {
             return true;

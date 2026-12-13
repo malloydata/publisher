@@ -16,6 +16,11 @@
  * - Only `query_execution.ts` and the governor unwrap a CallerRunnable;
  *   only `build_statement.ts` unwraps a BuildRunnable.
  * - `governBuild` is called only by `ModelServing.compileStoredRoute`.
+ * - `declaredBuild` (an author's declaration, for its build) is called only
+ *   from the build and declaration modules: `materialization/plan/`,
+ *   `materialization/run/` and `extracts/`. That list IS the boundary of
+ *   "an author's declaration": no request path reaches those modules with a
+ *   caller's text.
  * - No production file casts to either brand, and none passes a minter or
  *   an unwrapper around as a value.
  *
@@ -148,6 +153,39 @@ function scan(): { uses: Use[]; casts: string[] } {
    return { uses, casts };
 }
 
+/** Where `declaredBuild` may be called: the build and declaration modules. */
+const DECLARATION_MODULES = [
+   /^service\/materialization\/plan\//,
+   /^service\/materialization\/run\//,
+   /^service\/extracts\//,
+];
+
+/** Every reference to `declaredBuild` (through aliases), outside build_statement.ts. */
+function declaredBuildUses(): string[] {
+   const out: string[] = [];
+   for (const sf of files) {
+      const file = srcRel(sf.fileName);
+      if (file === BUILD) continue;
+      const visit = (node: ts.Node): void => {
+         if (
+            ts.isIdentifier(node) &&
+            !ts.isImportSpecifier(node.parent) &&
+            !ts.isExportSpecifier(node.parent) &&
+            declaredIn(
+               checker.getSymbolAtLocation(node),
+               BUILD,
+               new Set(["declaredBuild"]),
+            )
+         ) {
+            out.push(`${file} ${enclosing(node)}`);
+         }
+         ts.forEachChild(node, visit);
+      };
+      visit(sf);
+   }
+   return out.sort();
+}
+
 /** `${file} ${enclosing}` of each call of a method named `method`. */
 function callsOfMethod(method: string): string[] {
    const out: string[] = [];
@@ -219,6 +257,17 @@ describe("CallerRunnable and BuildRunnable minting and unwrapping", () => {
       ]);
    });
 
+   it("declaredBuild is called only from the build and declaration modules", () => {
+      const uses = declaredBuildUses();
+      expect(uses.length).toBeGreaterThan(0);
+      expect(
+         uses.filter(
+            (use) =>
+               !DECLARATION_MODULES.some((m) => m.test(use.split(" ")[0])),
+         ),
+      ).toEqual([]);
+   });
+
    it("only decideBuild makes a governed build, and only compileStoredRoute asks for one", () => {
       expect(callsOfMethod("decideBuild")).toEqual([
          `${GOVERNOR} QueryGovernor.governBuild`,
@@ -244,6 +293,8 @@ describe("the audit catches every way around it", () => {
             `export const b = (q: unknown) => <BuildRunnable>q;`,
             `export function c(q: QueryMaterializer) { return mint(q); }`,
             `export const d = [mint];`,
+            `import { declaredBuild as declared } from "./build_statement";`,
+            `export function e(q: QueryMaterializer) { return declared(q); }`,
          ].join("\n"),
       );
       const saved = { checker, files };
@@ -254,6 +305,9 @@ describe("the audit catches every way around it", () => {
          expect(casts).toEqual([
             "service/zz_k1_audit_probe.ts:7 CallerRunnable",
             "service/zz_k1_audit_probe.ts:8 BuildRunnable",
+         ]);
+         expect(declaredBuildUses()).toEqual([
+            "service/zz_k1_audit_probe.ts e",
          ]);
          expect(uses.map((u) => `${u.name} ${u.at} ${u.call}`)).toEqual([
             "mintCallerRunnable service/zz_k1_audit_probe.ts c true",

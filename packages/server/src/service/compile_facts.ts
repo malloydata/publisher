@@ -21,6 +21,9 @@
  * one of the {@link MetadataFacts} types, the column types and collations a
  * describe or a collation probe reads, never a row value. The extract
  * describe at its origin and the bind-time collation reads use it.
+ *
+ * Pure: it compiles and reads facts, and runs nothing. A package data
+ * file's row count, which does run a statement, is `raw_table_facts.ts`.
  */
 
 import type {
@@ -28,7 +31,6 @@ import type {
    PreparedQuery,
    PreparedResult,
    QueryMaterializer,
-   Runtime,
 } from "@malloydata/malloy";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { computeSqlFingerprint } from "./entities/dim_index_entity_id";
@@ -225,34 +227,6 @@ export function sqlTableReads(sql: string, tablePath: string): number {
          new RegExp(`\\b(?:FROM|JOIN)\\s+${path}(?![\\w$".\x60])`, "gi"),
       ) ?? []
    ).length;
-}
-
-/**
- * A package data file's facts, for its listing (`Package.getDatabaseInfo`):
- * its columns and how many rows it holds. The file is read as a raw DuckDB
- * table, not through any model, so no gate applies (as a raw SQL route's
- * read); the text is built here, so nothing but a count of a raw table runs.
- * `tableString` is the table path, already a quoted Malloy string literal.
- */
-export async function rawTableFacts(
-   runtime: Pick<Runtime, "loadModel">,
-   tableString: string,
-): Promise<{ fields: readonly unknown[]; rowCount: number }> {
-   // malloy-text: a raw table read, with the path as a Malloy string literal
-   const model = runtime.loadModel(
-      `source: temp is duckdb.table(${tableString})`,
-   );
-   // MALLOY-GAP: a raw table's columns, read off the compiled model's IR, as
-   // the package listing always has; Model exposes no source's fields.
-   const modelDef = await model.getModel();
-   const fields = (
-      modelDef._modelDef.contents["temp"] as { fields: readonly unknown[] }
-   ).fields;
-   const result = await model
-      .loadQuery("run: temp->{aggregate: row_count is count()}")
-      .run();
-   const rowCount = result.data.value[0].row_count?.valueOf() as number;
-   return { fields, rowCount };
 }
 
 /**

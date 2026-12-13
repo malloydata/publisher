@@ -242,7 +242,8 @@ const TEXT_MAY_IMPORT = (m) =>
    m === "service/malloy_lexer_core" ||
    // The one sourceID reader, a leaf that imports nothing.
    m === "service/source_identity" ||
-   // Inspection compiles (rule K-1): facts, never SQL text; pure.
+   // Inspection compiles (rule K-1): pure, they compile and read facts and
+   // run nothing; never SQL text.
    m === "service/compile_facts";
 // What the read walkers lean on besides domain/ and governance/ir: the
 // authorize grammar's routes, the gate classifier, and the query-text and
