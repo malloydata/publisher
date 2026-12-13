@@ -40,6 +40,7 @@ function row(versionId: string): Version {
       gitRef: null,
       createdAt: at,
       updatedAt: at,
+      revision: 1,
    };
 }
 

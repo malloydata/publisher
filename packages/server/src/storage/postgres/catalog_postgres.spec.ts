@@ -14,6 +14,7 @@ import * as net from "net";
 import * as os from "os";
 import * as path from "path";
 import { Client } from "pg";
+import { RevisionConflictError } from "../revision";
 import { StorageManager } from "../StorageManager";
 import { readLedger } from "../migrations/runner";
 import { MIGRATIONS } from "../migrations/index";
@@ -201,6 +202,33 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       // Postgres's own words, which a message match on "UNIQUE" or
       // "Constraint" missed.
       expect(/UNIQUE|Constraint/.test((err as Error).message)).toBe(false);
+   });
+
+   it("moves a revision on each update, and refuses a write that names a stale one", async () => {
+      const m = manager();
+      await m.initialize();
+      const repo = m.getRepository();
+      const env = await repo.createEnvironment({
+         name: `rev_${Date.now()}`,
+         path: "/tmp/rev",
+      });
+      expect(env.revision).toBe(1);
+      const updated = await repo.updateEnvironment(
+         env.id,
+         { description: "first" },
+         { expectedRevision: 1 },
+      );
+      expect(updated.revision).toBe(2);
+      await expect(
+         repo.updateEnvironment(
+            env.id,
+            { description: "stale" },
+            { expectedRevision: 1 },
+         ),
+      ).rejects.toBeInstanceOf(RevisionConflictError);
+      expect((await repo.getEnvironmentById(env.id))?.description).toBe(
+         "first",
+      );
    });
 
    it("--initialize-storage resets the Postgres catalog", async () => {

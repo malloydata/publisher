@@ -13,6 +13,7 @@ import {
    VersionRestoreStatus,
 } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
+import { revisionOf } from "../revision";
 import { newId } from "./rows";
 
 type Row = Record<string, unknown>;
@@ -122,13 +123,15 @@ export class VersionRepository {
       const { environmentId, packageName, versionId } = version;
       return this.db.transaction(async (tx) => {
          const now = new Date().toISOString();
+         let packageInserted = false;
          if (options.createPackage) {
             // A package's first version: its row is written with it, never
             // before it, so no crash leaves a package with no version.
-            await tx.run(
+            const inserted = await tx.all<{ id: string }>(
                `INSERT INTO packages (id, environment_id, name, description, manifest_path, metadata, created_at, updated_at)
                 SELECT ?, ?, ?, NULL, '', '{}', ?, ?
-                WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)`,
+                WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)
+                RETURNING id`,
                [
                   newId(),
                   environmentId,
@@ -139,12 +142,7 @@ export class VersionRepository {
                   packageName,
                ],
             );
-         }
-         if (options.packageDescription !== undefined) {
-            await tx.run(
-               "UPDATE packages SET description = ?, updated_at = ? WHERE environment_id = ? AND name = ?",
-               [options.packageDescription, now, environmentId, packageName],
-            );
+            packageInserted = inserted.length > 0;
          }
          const current = await readLatest(tx, environmentId, packageName);
          const promoted = current !== versionId && promote(current);
@@ -189,20 +187,30 @@ export class VersionRepository {
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
+         // One write of the package's row, so its revision moves once per
+         // publish, and not at all for a row this publish inserted. The new
+         // version's promoted_at went in with its INSERT.
+         const assignments: string[] = [];
+         const params: unknown[] = [];
+         if (options.packageDescription !== undefined) {
+            assignments.push("description = ?");
+            params.push(options.packageDescription);
+         }
          if (promoted) {
-            await movePointer(
-               tx,
-               environmentId,
-               packageName,
-               current,
-               versionId,
-               now,
+            assignments.push("latest_version = ?");
+            params.push(versionId);
+         }
+         if (assignments.length > 0) {
+            if (!packageInserted) {
+               assignments.push("revision = coalesce(revision, 1) + 1");
+            }
+            await tx.run(
+               `UPDATE packages SET ${assignments.join(", ")}, updated_at = ? WHERE environment_id = ? AND name = ?`,
+               [...params, now, environmentId, packageName],
             );
-            row = await tx.get<Row>(`SELECT * FROM versions WHERE ${KEY}`, [
-               environmentId,
-               packageName,
-               versionId,
-            ]);
+         }
+         if (promoted && current !== null) {
+            await stampDemoted(tx, environmentId, packageName, current, now);
          }
          return { version: mapRow(row!), promoted };
       });
@@ -277,7 +285,7 @@ export class VersionRepository {
          }
          const now = new Date().toISOString();
          const row = await tx.get<Row>(
-            `UPDATE versions SET archive_status = ?, archived_at = ?, updated_at = ? WHERE ${KEY} RETURNING *`,
+            `UPDATE versions SET revision = coalesce(revision, 1) + 1, archive_status = ?, archived_at = ?, updated_at = ? WHERE ${KEY} RETURNING *`,
             [
                archived ? "archive" : "unarchive",
                archived ? now : null,
@@ -450,7 +458,7 @@ export class VersionRepository {
       // backfill never reached keeps what it read as: host-owned when it
       // named a manifest (the old value, which SET reads).
       const row = await this.db.get<Row>(
-         `UPDATE versions SET manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), updated_at = ? WHERE ${KEY} RETURNING *`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), updated_at = ? WHERE ${KEY} RETURNING *`,
          [
             manifestPath,
             new Date().toISOString(),
@@ -470,7 +478,7 @@ export class VersionRepository {
       status: VersionRestoreStatus | null,
    ): Promise<void> {
       await this.db.run(
-         `UPDATE versions SET restore_status = ?, updated_at = ? WHERE ${KEY} AND restore_status IS DISTINCT FROM ?`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, restore_status = ?, updated_at = ? WHERE ${KEY} AND restore_status IS DISTINCT FROM ?`,
          [
             status,
             new Date().toISOString(),
@@ -488,7 +496,7 @@ export class VersionRepository {
       versionId: string,
    ): Promise<void> {
       await this.db.run(
-         `UPDATE versions SET host_owned = TRUE, updated_at = ? WHERE ${KEY} AND host_owned IS NOT TRUE`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, host_owned = TRUE, updated_at = ? WHERE ${KEY} AND host_owned IS NOT TRUE`,
          [new Date().toISOString(), environmentId, packageName, versionId],
       );
    }
@@ -535,19 +543,29 @@ async function movePointer(
    now: string,
 ): Promise<void> {
    await tx.run(
-      "UPDATE packages SET latest_version = ?, updated_at = ? WHERE environment_id = ? AND name = ?",
+      "UPDATE packages SET revision = coalesce(revision, 1) + 1, latest_version = ?, updated_at = ? WHERE environment_id = ? AND name = ?",
       [next, now, environmentId, packageName],
    );
    await tx.run(
-      `UPDATE versions SET promoted_at = ?, updated_at = ? WHERE ${KEY}`,
+      `UPDATE versions SET revision = coalesce(revision, 1) + 1, promoted_at = ?, updated_at = ? WHERE ${KEY}`,
       [now, now, environmentId, packageName, next],
    );
    if (previous !== null) {
-      await tx.run(
-         `UPDATE versions SET demoted_at = ?, updated_at = ? WHERE ${KEY}`,
-         [now, now, environmentId, packageName, previous],
-      );
+      await stampDemoted(tx, environmentId, packageName, previous, now);
    }
+}
+
+async function stampDemoted(
+   tx: CatalogQueries,
+   environmentId: string,
+   packageName: string,
+   versionId: string,
+   now: string,
+): Promise<void> {
+   await tx.run(
+      `UPDATE versions SET revision = coalesce(revision, 1) + 1, demoted_at = ?, updated_at = ? WHERE ${KEY}`,
+      [now, now, environmentId, packageName, versionId],
+   );
 }
 
 function versionNotFound(packageName: string, versionId: string) {
@@ -586,6 +604,7 @@ function mapRow(row: Row): Version {
       gitRef: text(row.git_ref),
       createdAt: new Date(row.created_at as string),
       updatedAt: new Date(row.updated_at as string),
+      revision: revisionOf(row),
    };
 }
 

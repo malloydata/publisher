@@ -224,6 +224,7 @@ describe("EnvironmentRepository (through the repository)", () => {
          metadata: undefined,
          createdAt: b.createdAt,
          updatedAt: b.updatedAt,
+         revision: 1,
       });
       expect((await repo.listEnvironments()).map((e) => e.name)).toEqual([
          "a",

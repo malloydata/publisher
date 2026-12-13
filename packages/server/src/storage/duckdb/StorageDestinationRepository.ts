@@ -3,7 +3,7 @@
 
 import { StorageDestination } from "../DatabaseInterface";
 import type { CatalogDriver } from "../catalog_driver";
-import { newId, Row, rowTimestamps } from "./rows";
+import { newId, Row, rowRevision, rowTimestamps } from "./rows";
 
 /**
  * Persists an environment's storage destinations so they survive a restart, as
@@ -41,7 +41,10 @@ export class StorageDestinationRepository {
     * name; the id is an internal handle.
     */
    async upsert(
-      destination: Omit<StorageDestination, "id" | "createdAt" | "updatedAt">,
+      destination: Omit<
+         StorageDestination,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      >,
    ): Promise<StorageDestination> {
       const existing = await this.getByName(
          destination.environmentId,
@@ -53,11 +56,16 @@ export class StorageDestinationRepository {
       if (existing) {
          await this.db.run(
             `UPDATE storage_destinations
-                SET type = ?, config = ?, updated_at = ?
+                SET revision = coalesce(revision, 1) + 1, type = ?, config = ?, updated_at = ?
               WHERE id = ?`,
             [destination.type, configJson, now.toISOString(), existing.id],
          );
-         return { ...existing, ...destination, updatedAt: now };
+         return {
+            ...existing,
+            ...destination,
+            updatedAt: now,
+            revision: existing.revision + 1,
+         };
       }
 
       const id = newId();
@@ -75,7 +83,13 @@ export class StorageDestinationRepository {
             now.toISOString(),
          ],
       );
-      return { id, ...destination, createdAt: now, updatedAt: now };
+      return {
+         id,
+         ...destination,
+         createdAt: now,
+         updatedAt: now,
+         revision: 1,
+      };
    }
 
    async deleteById(id: string): Promise<void> {
@@ -108,5 +122,6 @@ function mapToDestination(row: Row): StorageDestination {
       type: row.type as string,
       config: JSON.parse(row.config as string),
       ...rowTimestamps(row),
+      ...rowRevision(row),
    };
 }

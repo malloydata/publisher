@@ -2,12 +2,23 @@
 // SPDX-License-Identifier: MIT
 
 import type { CatalogDriver } from "../catalog_driver";
+import {
+   REVISIONED_TABLES,
+   RevisionConflictError,
+   type RevisionedWrite,
+   revisionOf,
+} from "../revision";
 
 export type Row = Record<string, unknown>;
 
 /** A row id: creation millis plus up to nine random base-36 characters. */
 export function newId(): string {
    return `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+}
+
+/** The row's revision; NULL (a row the release before inserted) reads as 1. */
+export function rowRevision(row: Row): { revision: number } {
+   return { revision: revisionOf(row) };
 }
 
 export function rowTimestamps(row: Row): { createdAt: Date; updatedAt: Date } {
@@ -28,9 +39,32 @@ export async function updateRow(
    id: string,
    values: Record<string, unknown>,
    rawAssignments: string[] = [],
+   { expectedRevision }: RevisionedWrite = {},
 ): Promise<void> {
-   const { sql, params } = updateRowSql(table, id, values, rawAssignments);
-   await db.run(sql, params);
+   const revisioned = REVISIONED_TABLES.has(table);
+   const conditional = revisioned && expectedRevision !== undefined;
+   const { sql, params } = updateRowSql(
+      table,
+      id,
+      values,
+      revisioned
+         ? [...rawAssignments, "revision = coalesce(revision, 1) + 1"]
+         : rawAssignments,
+      conditional
+         ? {
+              condition: "coalesce(revision, 1) = ?",
+              params: [expectedRevision],
+           }
+         : undefined,
+   );
+   if (!conditional) {
+      await db.run(sql, params);
+      return;
+   }
+   const written = await db.all<{ id: string }>(`${sql} RETURNING id`, params);
+   if (written.length === 0) {
+      throw new RevisionConflictError(table, id, expectedRevision);
+   }
 }
 
 /**

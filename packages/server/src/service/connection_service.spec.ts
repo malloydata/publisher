@@ -61,6 +61,7 @@ describe("service/connection_service", () => {
             path: "/test/path",
             createdAt: new Date(),
             updatedAt: new Date(),
+            revision: 1,
          };
 
          const mockDbConnection = {
@@ -71,6 +72,7 @@ describe("service/connection_service", () => {
             config: {},
             createdAt: new Date(),
             updatedAt: new Date(),
+            revision: 1,
             postgresConnection: {
                host: "localhost",
                port: 5432,
@@ -114,6 +116,7 @@ describe("service/connection_service", () => {
             path: "/test/path",
             createdAt: new Date(),
             updatedAt: new Date(),
+            revision: 1,
          };
 
          (mockRepository.getEnvironmentByName as sinon.SinonStub).resolves(
@@ -135,6 +138,7 @@ describe("service/connection_service", () => {
             path: "/test/path",
             createdAt: new Date(),
             updatedAt: new Date(),
+            revision: 1,
          };
 
          const newConnection: ApiConnection = {
@@ -256,6 +260,7 @@ describe("service/connection_service", () => {
                path: envPath,
                createdAt: new Date(),
                updatedAt: new Date(),
+               revision: 1,
             });
             (mockRepository.getConnectionByName as sinon.SinonStub).resolves(
                null,
@@ -324,6 +329,7 @@ describe("service/connection_service", () => {
             path: "/test/path",
             createdAt: new Date(),
             updatedAt: new Date(),
+            revision: 1,
          };
 
          const existingConnection = {
@@ -359,6 +365,7 @@ describe("service/connection_service", () => {
             path: "/test/path",
             createdAt: new Date(),
             updatedAt: new Date(),
+            revision: 1,
          };
 
          const existingConnection: ApiConnection = {

@@ -8,6 +8,7 @@ import type {
 } from "../service/materialization/domain/types";
 import type { MarkRule } from "../service/materialization/domain/watermark";
 import type { CatalogQueries } from "./catalog_driver";
+import type { RevisionedWrite } from "./revision";
 
 // The materialization domain types moved to service/materialization/domain/types.ts;
 // re-exported here so the store and its repositories keep compiling unchanged.
@@ -83,11 +84,16 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    getEnvironmentById(id: string): Promise<EnvironmentRecord | null>;
    getEnvironmentByName(name: string): Promise<EnvironmentRecord | null>;
    createEnvironment(
-      environment: Omit<EnvironmentRecord, "id" | "createdAt" | "updatedAt">,
+      environment: Omit<
+         EnvironmentRecord,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      >,
    ): Promise<EnvironmentRecord>;
+   /** With `expectedRevision`, REVISION_CONFLICT unless the row is at it, writing nothing. */
    updateEnvironment(
       id: string,
       updates: Partial<EnvironmentRecord>,
+      options?: RevisionedWrite,
    ): Promise<EnvironmentRecord>;
    /**
     * Deletes the environment and everything keyed by it. `within` runs on the
@@ -108,11 +114,13 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       name: string,
    ): Promise<PackageRecord | null>;
    createPackage(
-      pkg: Omit<PackageRecord, "id" | "createdAt" | "updatedAt">,
+      pkg: Omit<PackageRecord, "id" | "createdAt" | "updatedAt" | "revision">,
    ): Promise<PackageRecord>;
+   /** With `expectedRevision`, REVISION_CONFLICT unless the row is at it, writing nothing. */
    updatePackage(
       id: string,
       updates: Partial<PackageRecord>,
+      options?: RevisionedWrite,
    ): Promise<PackageRecord>;
    /**
     * Deletes the package's row and everything keyed by it, versions included,
@@ -280,11 +288,16 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       name: string,
    ): Promise<ConnectionRecord | null>;
    createConnection(
-      connection: Omit<ConnectionRecord, "id" | "createdAt" | "updatedAt">,
+      connection: Omit<
+         ConnectionRecord,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      >,
    ): Promise<ConnectionRecord>;
+   /** With `expectedRevision`, REVISION_CONFLICT unless the row is at it, writing nothing. */
    updateConnection(
       id: string,
       updates: Partial<ConnectionRecord>,
+      options?: RevisionedWrite,
    ): Promise<ConnectionRecord>;
    deleteConnection(id: string): Promise<void>;
    /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
@@ -299,7 +312,10 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       name: string,
    ): Promise<StorageDestination | null>;
    upsertStorageDestination(
-      destination: Omit<StorageDestination, "id" | "createdAt" | "updatedAt">,
+      destination: Omit<
+         StorageDestination,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      >,
    ): Promise<StorageDestination>;
    deleteStorageDestination(id: string): Promise<void>;
    /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
@@ -404,6 +420,8 @@ export interface EnvironmentRecord {
    description?: string;
    createdAt: Date;
    updatedAt: Date;
+   /** Each update adds 1; v1's ETag, and the If-Match a write names. */
+   revision: number;
    metadata?: Record<string, unknown>;
 }
 
@@ -416,6 +434,8 @@ export interface PackageRecord {
    manifestPath: string;
    createdAt: Date;
    updatedAt: Date;
+   /** Each update adds 1; v1's ETag, and the If-Match a write names. */
+   revision: number;
    metadata?: Record<string, unknown>;
    /**
     * The package's `latest` version, or null when it has none. Moved only by
@@ -472,6 +492,8 @@ export interface Version {
    gitRef: string | null;
    createdAt: Date;
    updatedAt: Date;
+   /** Each update adds 1; v1's ETag, and the If-Match a write names. */
+   revision: number;
 }
 
 /** What a publish records; the rest of a Version is set by the registry. */
@@ -504,6 +526,8 @@ export interface ConnectionRecord {
    config: Record<string, unknown>;
    createdAt: Date;
    updatedAt: Date;
+   /** Each update adds 1; v1's ETag, and the If-Match a write names. */
+   revision: number;
 }
 
 /**
@@ -523,6 +547,8 @@ export interface StorageDestination {
    config: Record<string, unknown>;
    createdAt: Date;
    updatedAt: Date;
+   /** Each update adds 1; v1's ETag, and the If-Match a write names. */
+   revision: number;
 }
 
 export interface Materialization {

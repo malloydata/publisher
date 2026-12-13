@@ -560,7 +560,7 @@ describe("--init", () => {
       const db = await store();
       await initializeSchema(db);
       await db.run(
-         `INSERT INTO environments VALUES ('e', 'e', '/e', NULL, NULL, now(), now())`,
+         `INSERT INTO environments (id, name, path, description, metadata, created_at, updated_at) VALUES ('e', 'e', '/e', NULL, NULL, now(), now())`,
       );
       await db.run(
          `INSERT INTO catalog_edges VALUES ('e', 'p', 'k', 'a', 'b', '/')`,

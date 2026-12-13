@@ -4,7 +4,8 @@
 import { logger } from "../../logger";
 import { EnvironmentRecord } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
-import { newId, Row, rowTimestamps, updateRow } from "./rows";
+import type { RevisionedWrite } from "../revision";
+import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
 
 export class EnvironmentRepository {
    constructor(private db: CatalogDriver) {}
@@ -33,7 +34,10 @@ export class EnvironmentRepository {
    }
 
    async createEnvironment(
-      environment: Omit<EnvironmentRecord, "id" | "createdAt" | "updatedAt">,
+      environment: Omit<
+         EnvironmentRecord,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      >,
    ): Promise<EnvironmentRecord> {
       const id = newId();
       const now = new Date();
@@ -59,6 +63,7 @@ export class EnvironmentRepository {
             id,
             ...environment,
             createdAt: now,
+            revision: 1,
             updatedAt: now,
          };
       } catch (err: unknown) {
@@ -77,21 +82,29 @@ export class EnvironmentRepository {
    async updateEnvironment(
       id: string,
       updates: Partial<EnvironmentRecord>,
+      options: RevisionedWrite = {},
    ): Promise<EnvironmentRecord> {
       const existing = await this.getEnvironmentById(id);
       if (!existing) {
          throw new Error(`Environment with id ${id} not found`);
       }
 
-      await updateRow(this.db, "environments", id, {
-         name: updates.name !== existing.name ? updates.name : undefined,
-         path: updates.path !== existing.path ? updates.path : undefined,
-         description: updates.description,
-         metadata:
-            updates.metadata !== undefined
-               ? JSON.stringify(updates.metadata)
-               : undefined,
-      });
+      await updateRow(
+         this.db,
+         "environments",
+         id,
+         {
+            name: updates.name !== existing.name ? updates.name : undefined,
+            path: updates.path !== existing.path ? updates.path : undefined,
+            description: updates.description,
+            metadata:
+               updates.metadata !== undefined
+                  ? JSON.stringify(updates.metadata)
+                  : undefined,
+         },
+         [],
+         options,
+      );
 
       return this.getEnvironmentById(id) as Promise<EnvironmentRecord>;
    }
@@ -146,5 +159,6 @@ function mapToEnvironment(row: Row): EnvironmentRecord {
       description: row.description as string | undefined,
       metadata: row.metadata ? JSON.parse(row.metadata as string) : undefined,
       ...rowTimestamps(row),
+      ...rowRevision(row),
    };
 }
