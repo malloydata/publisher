@@ -1,0 +1,106 @@
+"""The history package served by a real Publisher, for the tests that check the
+history model through Malloy. Stdlib only. Not used outside the tests.
+
+The oracle for the model is Malloy as Publisher runs it: a test builds the
+package with history_model.py over a record the real writers wrote, starts
+the built server (packages/server/dist/server.mjs) on it, and reads rows over
+REST, as the app does.
+
+HISTORY_SERVER names the server to run (default: this repository's built
+one). HISTORY_SERVER_REQUIRED=1 makes a missing server a failure instead of
+a skip: CI sets it in the job that builds the server. HISTORY_PORTS is
+"<rest>,<mcp>" (default: two free ports).
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import time
+import unittest
+import urllib.error
+import urllib.request
+from typing import Any
+
+REPO = pathlib.Path(__file__).resolve().parents[3]
+SERVER = pathlib.Path(os.environ.get("HISTORY_SERVER") or REPO / "packages" / "server" / "dist" / "server.mjs")
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def need_server(case: type[unittest.TestCase] | unittest.TestCase) -> None:
+    """Skip when the server is not built, unless the run says it must be there."""
+    if SERVER.is_file():
+        return
+    if os.environ.get("HISTORY_SERVER_REQUIRED") == "1":
+        raise AssertionError(f"Publisher is not built at {SERVER}. Fix: bun run build, or set HISTORY_SERVER.")
+    raise unittest.SkipTest(f"Publisher is not built at {SERVER} (bun run build)")
+
+
+class Served:
+    """One Publisher serving `packages` ({name: folder}) in environment `default`, in watch mode, so it reads
+    each folder in place."""
+
+    def __init__(self, root: pathlib.Path, packages: dict[str, pathlib.Path]):
+        ports = os.environ.get("HISTORY_PORTS")
+        self.port, self.mcp = (int(p) for p in ports.split(",")) if ports else (free_port(), free_port())
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "publisher.config.json").write_text(json.dumps({"frozenConfig": False, "environments": [{
+            "name": "default", "connections": [],
+            "packages": [{"name": n, "location": str(p)} for n, p in packages.items()]}]}))
+        self.log = root / "server.log"
+        self._out = self.log.open("w")
+        env = {**os.environ, "EMBEDDING_API_KEY": ""}
+        self.proc = subprocess.Popen(
+            ["node", str(SERVER), "--port", str(self.port), "--mcp-port", str(self.mcp), "--host", "127.0.0.1",
+             "--root", str(root), "--config", str(root / "publisher.config.json"), "--watch-env", "default",
+             "--no-mcp-config-file-enabled"],
+            cwd=root, env=env, stdout=self._out, stderr=subprocess.STDOUT)
+        self.wait()
+
+    def wait(self, seconds: float = 120) -> None:
+        end = time.time() + seconds
+        while time.time() < end:
+            if self.proc.poll() is not None:
+                raise AssertionError(f"Publisher exited: {self.log.read_text()[-2000:]}")
+            try:
+                st = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/v0/status", timeout=5))
+                if st.get("operationalState") == "serving":
+                    if st.get("loadErrors"):
+                        raise AssertionError(f"A package did not load: {json.dumps(st['loadErrors'])[:3000]}")
+                    return
+            except (urllib.error.URLError, ConnectionError, TimeoutError):
+                pass
+            time.sleep(0.5)
+        raise AssertionError(f"Publisher did not reach serving in {seconds:g}s: {self.log.read_text()[-2000:]}")
+
+    def rows(self, package: str, query: str, model: str = "history.malloy") -> list[dict[str, Any]]:
+        body = json.dumps({"query": query, "compactJson": True}).encode()
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/v0/environments/default/packages/{package}/models/{model}/query",
+            data=body, headers={"content-type": "application/json"})
+        try:
+            return json.loads(json.load(urllib.request.urlopen(req, timeout=120))["result"])
+        except urllib.error.HTTPError as e:
+            raise AssertionError(f"{query}: HTTP {e.code}: {e.read().decode()[:2000]}") from None
+
+    def stop(self) -> None:
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        self._out.close()
+
+
+def check(config: pathlib.Path, root: pathlib.Path) -> tuple[int, str]:
+    """The server's check mode over a config: every package compiled, nothing served. (exit code, output)."""
+    r = subprocess.run(["node", str(SERVER), "--check", "--config", str(config)], cwd=root,
+                       capture_output=True, text=True, env={**os.environ, "EMBEDDING_API_KEY": ""}, timeout=300)
+    return r.returncode, r.stdout + r.stderr
