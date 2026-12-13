@@ -36,7 +36,7 @@ export function keptWords(kind) {
   return RULES.kept_words[kind]
 }
 const share = (x) => `${Math.round(Number(x) * 100)}%`
-const latencyKeepWords = () => `A latency change is kept only when a stored table answered the queries it was aimed at, every answer stayed the same and could be checked, and no query got slower by more than ${share(rule('latency_band'))} and ${rule('min_delta_ms')} ms; nothing requires a query to get faster.`
+const latencyKeepWords = () => `A latency change is kept only when a stored table answered the queries it was aimed at, every answer stayed the same and could be checked, and no query got slower by more than ${share(rule('latency_band'))} and ${rule('min_delta_ms')} ms and, for a query answered live, its own measured noise; nothing requires a query to get faster.`
 
 // GLOSSARY: the few words the app cannot avoid, each said in plain words. The workflows use the same words
 // (eval-loop/workflows/concepts.md, "The words"). A page explains any other word where it uses it.
@@ -1095,7 +1095,7 @@ export function latencyRules(o, domains = [], row = null) {
   return [
     `Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over ${slow}.`,
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
-    `Slower queries: a change is not kept when any one query gets slower by more than ${Math.round(band * 100)}% and ${minDelta} ms. Nothing requires a query to get faster.`,
+    `Slower queries: a change is not kept when any one query gets slower by more than ${Math.round(band * 100)}% and ${minDelta} ms and, for a query answered live, its own measured noise. Nothing requires a query to get faster.`,
     o?.max_build_ms_per_day != null ? `Build budget: at most ${hoursWords(o.max_build_ms_per_day)} of table builds a day.` : null,
     cadence ? `Freshness: tables refresh ${cadence}${fresh.length === 1 ? `, so data is at most ${fresh[0]} hours old` : ''}.` : null,
     tails.length === 1 ? `Each source’s target: its slowest 5% of runs under ${secs(tails[0]).replace(/^1\.00 s$/, '1 second')}.` : tails.length > 1 ? 'Each source has its own target for its slowest 5% of runs.' : null,
@@ -1318,13 +1318,18 @@ export function latencyPairs(cands, pairs = []) {
   return { list, waiting: lat.length - measured.length }
 }
 /**
- * The replays no pair holds, such as an overnight baseline: each ran in a server session of its own, so its times are
- * not compared with a pair's. `replays` are latency_trend rows; only usable ones count.
+ * The replays no pair holds, such as a replay of the unchanged model that measured the noise, or an overnight
+ * baseline: their times are compared with nothing here. A pair's confirm, its base (query_pairs' `base_run_id`) and a
+ * base replayed beside it are each in a pair. `replays` are latency_trend rows; only usable ones count.
  */
-export function unpairedReplays(replays, cands) {
-  const paired = new Set((cands || []).flatMap((c) => [c.confirm_run_id, c.side_baseline_run_id]).filter(Boolean))
+export function unpairedReplays(replays, cands, pairs = []) {
+  const paired = new Set([...(cands || []).flatMap((c) => [c.confirm_run_id, c.side_baseline_run_id]),
+    ...(pairs || []).flatMap((p) => [p.base_run_id, p.candidate_run_id])].filter(Boolean))
   return (replays || []).filter((m) => isTrue(m.usable_replay) && !paired.has(m.run_id))
 }
+/** What the replays no pair holds are, after their list. */
+export const unpairedLine = '. Each is compared with nothing here. A replay of the unchanged model counts in each query’s noise, which the keep rule allows a query answered live.'
+
 
 // ---- The two "How it works" pages ----
 /** The target question a kept quality candidate fixed most: the most failed tries it took away. Null when none gained. */
@@ -1448,18 +1453,23 @@ export function refusalCause(error) {
 }
 /**
  * One plain sentence for a latency candidate that was not kept: which query was refused or changed, and why. `pairs`
- * are its query_pairs rows; `later` the name of a later kept try of the same kind, if any; `row` the candidate (or its
- * latencyPairs entry), whose noise allowance decides which query was slower.
+ * are its query_pairs rows, whose `move` is the keep rule's; `later` the name of a later kept try of the same kind, if
+ * any.
  */
-export function notKeptSentence(pairs, later = null, why = null, row = null) {
+export function notKeptSentence(pairs, later = null, why = null) {
   // The reason the keep rule recorded (`why`, its code) comes first (audit N-17): a change dropped as slower is said
   // as slower, its worst query named, even when another query's rows also differed.
   if (why === 'slower') {
-    const slower = (pairs || []).filter((p) => !p.candidate_error && p.base_ms != null && p.candidate_ms != null && movedBy(Number(p.base_ms), Number(p.candidate_ms), row) === 'slower')
+    // The queries the keep rule counted: the stored `move` (its band, floor and each live query's noise), over the
+    // queries whose rows held. A query whose rows differ was not timed against the rule.
+    const slower = (pairs || []).filter((p) => !p.candidate_error && p.base_ms != null && p.candidate_ms != null && p.move === 'slower'
+      && p.same_rows !== false && p.same_rows !== 'false')
       .sort((x, y) => Number(y.candidate_ms) / Number(y.base_ms) - Number(x.candidate_ms) / Number(x.base_ms))
     if (slower.length) {
       const w = slower[0]
-      const s = `Not kept: with its tables ${slower.length === 1 ? 'one query was' : `${slower.length} queries were`} slower${slower.length > 1 ? ', the worst' : ':'} ‘${queryName(w.query_text) || w.query_id}’, ${secsChange(Number(w.base_ms), Number(w.candidate_ms))}.`
+      const calls = w.base_min_ms != null && w.candidate_min_ms != null
+        ? `; its timed calls took ${secsRange(Number(w.base_min_ms), Number(w.base_max_ms))} before and ${secsRange(Number(w.candidate_min_ms), Number(w.candidate_max_ms))} with the tables` : ''
+      const s = `Not kept: with its tables ${slower.length === 1 ? 'one query was' : `${slower.length} queries were`} slower beyond the band, the floor and its own measured noise${slower.length > 1 ? ', the worst' : ':'} ‘${queryName(w.query_text) || w.query_id}’, ${secsChange(Number(w.base_ms), Number(w.candidate_ms))}${calls}.`
       return later ? `${s} A later try, ${later}, was kept.` : s
     }
   }

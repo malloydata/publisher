@@ -43,7 +43,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
-  aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, entityName,
+  aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName,
   LOOPS_LINE, NO_SEARCH_CHECK, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState,
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
@@ -598,7 +598,7 @@ function qualityTrend(body, rows, cands, edits = []) {
 // overnight baseline, say) is a note under the pairs, with its times, and is compared with nothing.
 function pairChart(body, cands, pairRows, replays) {
   const { list, waiting } = latencyPairs(cands, pairRows)
-  const alone = unpairedReplays(replays, cands)
+  const alone = unpairedReplays(replays, cands, pairRows)
   if (!list.length) put(body, state(waiting ? `${plural(waiting, 'candidate')} tried, and no replay with its tables yet. A pair appears once a candidate’s tables are built and replayed beside the published model.` : NO_PAIR))
   else {
     // A small table per candidate: the same model before and after its tables, on one server. No bars: a bar
@@ -611,13 +611,13 @@ function pairChart(body, cands, pairRows, replays) {
     put(body, h('p', { class: 'trend-key', title: list.length > 1 ? BEFORE_LINE : null, text: 'Before is the model without a change’s tables, after is with them. A pair replayed in different server sessions says so. Typical query: half the queries finish within it. Slowest 5%: one query in twenty takes this long or longer.' }),
       h('ol', { class: 'lpairs' }, list.map((p) => h('li', { class: `lpair lpair--${p.kept ? 'kept' : 'not-kept'}` },
         h('p', { class: 'lpair__head' }, h('span', { class: 'lpair__at', text: when(p.at) }), link('candidate', p.id, p.title), ' ', tone(p.label, p.kept ? 'good' : 'bad')),
-        p.kept ? null : h('p', { class: 'lpair__why', text: notKeptSentence(arr(pairRows).filter((x) => x.candidate_id === p.id), laterKept(p), p.why, p) || cap(p.label) }),
+        p.kept ? null : h('p', { class: 'lpair__why', text: notKeptSentence(arr(pairRows).filter((x) => x.candidate_id === p.id), laterKept(p), p.why) || cap(p.label) }),
         p.sameServer ? null : h('p', { class: 'missing', text: baselineLine('earlier') }),
         table(p)))),
       waiting ? h('p', { class: 'missing', text: `${plural(waiting, 'more candidate')} ${waiting === 1 ? 'has' : 'have'} no replay with its tables yet.` }) : null)
   }
   if (alone.length) put(body, h('p', { class: 'missing' }, 'Measured on its own, not beside a change: ', alone.map((m, i) => [i ? '; ' : '', link('measurement', m.run_id, measurementName(m.run_id)), `, typical query ${secs(m.p50_ms)}, slowest 5% ${secs(m.p95_ms)}`]),
-    '. It ran in a server session of its own, so it is compared with nothing here: the same model can run faster or slower in another session.'))
+    unpairedLine))
 }
 
 // ---- Overview: answers right and query time, first to latest, then the runs and what needs a person ----
@@ -1711,7 +1711,7 @@ function runPage(s) {
         },
       }),
     ),
-    fold('More about this run: its timeline, each measurement, the questions whose two tries disagreed', blocks(
+    fold('More about this run: its timeline and each measurement', blocks(
       block({
         kicker: 'Timeline', period: false, allowEmpty: true, reserve: 320, headline: null, queries: () => [Q.timeline(id), Q.run(id)[0], Q.story],
         what: 'Everything the run did, oldest first, in plain words: each workflow as it started, each measurement and command, each pair of tries as it was compared, and each move of a candidate. A row with a link opens the measurement or candidate it is about. A try that was measured in parts is one row, with its parts inside it. A command that failed and passed when it was run again says so; it is not a stop. A step that stopped says why, when the run recorded a reason. Commands an older run did not name are under a toggle at the end. Times are UTC.',

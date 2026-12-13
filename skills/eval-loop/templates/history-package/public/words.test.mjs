@@ -520,7 +520,7 @@ test('the rules are read from the recorded run, and a value not recorded is left
   assert.deepEqual(rules, [
     'Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over 1 second.',
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
-    'Slower queries: a change is not kept when any one query gets slower by more than 20% and 30 ms. Nothing requires a query to get faster.',
+    'Slower queries: a change is not kept when any one query gets slower by more than 20% and 30 ms and, for a query answered live, its own measured noise. Nothing requires a query to get faster.',
     'Build budget: at most 1 hour of table builds a day.',
     'Freshness: tables refresh once a day, so data is at most 24 hours old.',
     'Each source’s target: its slowest 5% of runs under 1 second.',
@@ -1605,11 +1605,39 @@ test('where questions came from reads as a sentence', async () => {
 
 test('a latency change refused as slower is said as slower first, its worst query named', async () => {
   const { notKeptSentence } = await import('./words.js')
-  const pairs = [{ query_id: 'map', query_text: 'run: observations -> busiest_map_cells', base_ms: 19, candidate_ms: 5630, same_rows: true },
-    { query_id: 'sp', query_text: 'run: observations -> state_profile', base_ms: 16300, candidate_ms: 16200, same_rows: false },
-    { query_id: 'n', query_text: 'run: x -> y', base_ms: 25, candidate_ms: 30, same_rows: true }]
-  assert.equal(notKeptSentence(pairs, null, 'slower'), 'Not kept: with its tables one query was slower: ‘run: observations -> busiest_map_cells’, 19 ms → 5.63 s.')
+  const pairs = [{ query_id: 'map', query_text: 'run: observations -> busiest_map_cells', base_ms: 19, candidate_ms: 5630, same_rows: true, move: 'slower' },
+    { query_id: 'sp', query_text: 'run: observations -> state_profile', base_ms: 16300, candidate_ms: 16200, same_rows: false, move: 'within' },
+    { query_id: 'n', query_text: 'run: x -> y', base_ms: 25, candidate_ms: 30, same_rows: true, move: 'within' }]
+  assert.equal(notKeptSentence(pairs, null, 'slower'), 'Not kept: with its tables one query was slower beyond the band, the floor and its own measured noise: ‘run: observations -> busiest_map_cells’, 19 ms → 5.63 s.')
   assert.match(notKeptSentence(pairs, null, 'rows_changed'), /returned different rows/)
+})
+
+test('a latency change dropped as slower names the queries the keep rule counted, with their calls', async () => {
+  const { notKeptSentence } = await import('./words.js')
+  // FeederWatch run 2: the page said "4 queries were slower, the worst state_profile". The rule counted 2, and
+  // state_profile was not one: its rows differ from call to call. The stored `move` is the rule's, noise included.
+  const pairs = [{ query_id: 'sp', query_text: 'run: observations -> state_profile', base_ms: 7920, candidate_ms: 10816, same_rows: false, move: 'slower' },
+    { query_id: 'top3', query_text: 'run: observations -> top3', base_ms: 6374, candidate_ms: 8529, same_rows: true, move: 'within' },
+    { query_id: 'wide', query_text: 'run: observations -> widespread', base_ms: 2124, candidate_ms: 2747, same_rows: true, move: 'slower',
+      base_min_ms: 2065, base_max_ms: 2660, candidate_min_ms: 2670, candidate_max_ms: 2810 }]
+  assert.equal(notKeptSentence(pairs, null, 'slower'),
+    'Not kept: with its tables one query was slower beyond the band, the floor and its own measured noise: ‘run: observations -> widespread’, 2.12 s → 2.75 s; its timed calls took 2.06–2.66 s before and 2.67–2.81 s with the tables.')
+})
+
+test('a replay in a pair is not set apart, and one set apart claims nothing about its session', async () => {
+  const { unpairedReplays, unpairedLine } = await import('./words.js')
+  const replays = ['l-1', 'l-2', 'l-3', 'l-4'].map((run_id) => ({ run_id, usable_replay: true }))
+  // l-2 is c1's base, l-3 its confirm; l-1 measured the noise beside them.
+  const got = unpairedReplays(replays, [{ confirm_run_id: 'l-3' }], [{ candidate_id: 'c1', base_run_id: 'l-2', candidate_run_id: 'l-3' }])
+  assert.deepEqual(got.map((m) => m.run_id), ['l-1', 'l-4'])
+  assert.doesNotMatch(unpairedLine, /session/)
+  assert.match(unpairedLine, /noise/)
+})
+
+test('the latency keep rule says the measured noise', async () => {
+  const { latencyKeepRule, latencyRules } = await import('./words.js')
+  assert.match(latencyKeepRule(), /slower by more than 20% and 30 ms and, for a query answered live, its own measured noise/)
+  assert.match(latencyRules(null, [])[2], /20% and 30 ms and, for a query answered live, its own measured noise/)
 })
 
 test('mdBlocks always ends, whatever a code fence looks like', async () => {
