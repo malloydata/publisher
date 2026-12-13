@@ -152,21 +152,23 @@ describe("a local contractLocation, as POSIX and Windows read it", () => {
    });
 
    it("finds a file:// URL's dot segments, plain or encoded, before its parse", () => {
-      for (const url of [
-         "file:///data/../c.json",
-         "file:///data/%2e%2E/c.json",
-         "file:///data/./c.json",
-         "file:///C:/data/%2e/c.json",
-         "file:///C:/data\\..\\c.json",
+      // Only the text is read, so a drive-less URL is as good as any.
+      const url = (p: string) => `file://${p}`;
+      for (const p of [
+         "/data/../c.json",
+         "/data/%2e%2E/c.json",
+         "/data/./c.json",
+         "/C:/data/%2e/c.json",
+         "/C:/data\\..\\c.json",
       ]) {
-         expect(hasDotSegment(url)).toBe(true);
+         expect(hasDotSegment(url(p))).toBe(true);
       }
-      for (const url of [
-         "file:///data/..report.json",
-         "file:///data/a%20contract.json",
-         "file:///C:/data/c.json",
+      for (const p of [
+         "/data/..report.json",
+         "/data/a%20contract.json",
+         "/C:/data/c.json",
       ]) {
-         expect(hasDotSegment(url)).toBe(false);
+         expect(hasDotSegment(url(p))).toBe(false);
       }
    });
 
