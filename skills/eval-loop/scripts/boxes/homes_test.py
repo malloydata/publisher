@@ -61,7 +61,7 @@ HOMES = {
     "compare_rules": ["STABLE_BASE_TRIES", "REGRESSION_FAILS", "REGRESSION_TRIES", "stable_pass",
                       "passed_every_try", "regression", "went_neither", "set_aside", "SERIES_READINGS", "OVERFIT_WORDS",
                       "series_reading", "QUESTION_STANDINGS", "QUESTION_STANDING_WORDS", "question_standing",
-                      "standings_line"],
+                      "standings_line", "question_change"],
     "decide_rules": ["LATENCY_BAND", "MIN_DELTA_MS", "MIN_TRIES", "MIN_TRIES_ONE_TARGET", "CHURN_LOST_PER_NET",
                      "FLIP_FAILS", "RERUNS", "MAX_RERUN_ROUNDS", "EXPLANATION_MIN_CHARS", "QUALITY_NUMBERS",
                      "rerun_plan", "REASONS", "REASON_WORDS", "TRIGGER_WORDS", "OUTCOME_WORDS", "KEPT_REPLAYED_WORDS",
