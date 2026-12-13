@@ -988,7 +988,8 @@ class CandidateChecksTest(ModelRepoBase):
         self.assertIn("48213 is a fixed business constant",
                       (self.out / "notes" / f"{self.state()['workflow']}_c1.md").read_text())
         # A held-out golden in the finished edit cannot be passed, with or without a reason.
-        self.R("candidate", "--targets", "q1", "--title", "t2", "--why", "48213 is a fixed business constant")
+        self.R("candidate", "--targets", "q1", "--title", "t2", "--target-ok", "q1",
+               "--why", "48213 is a fixed business constant")
         self.edit("77391")
         self.R("measure"), self.R("measure"), self.R("check")
         msg = self.refused("decide", "--why", "any")
@@ -1270,6 +1271,28 @@ class RerunTest(Base):
         row = next(r for r in self.rows("opt_candidate__") if r["n"] == "2")
         self.assertEqual((row["gates"], row["why"]), ("doubted_target", why))
 
+    def test_a_kept_edits_target_is_aimed_at_again_only_while_it_is_still_wrong(self):
+        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "no_match", "q2": "no_match"}
+        self.baseline()
+        self.R("candidate", "--targets", "q1,q2", "--title", "t")
+        self.fake.default = {**{q: "match" for q in QIDS}, "q2": "no_match"}   # the edit fixes q1, not q2
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        wf = self.state()["workflow"]
+        # q2 is still wrong: it may be aimed at again, with no reason.
+        self.assertEqual(self.R("candidate", "--targets", "q1,q2", "--title", "t2")[0], 0, self.err)
+        self.assertEqual(self.state()["candidates"]["2"]["targets"], ["q2"])
+        # q1 is now right on every try of the base: left out, unless a reason keeps it.
+        self.assertIn(f"q1 is left out of the targets: {wf}_c1 aimed at it and was kept, and the base now gets it "
+                      "right on every try", self.err)
+        self.R("reject", "--reason", "other")
+        self.assertIn("every target was left out", self.refused("candidate", "--targets", "q1", "--title", "t3"))
+        why = "q1 passes, but its answer reads the wrong field by luck; this edit names the right one."
+        self.assertEqual(self.R("candidate", "--targets", "q1", "--title", "t3", "--target-ok", "q1",
+                                "--why", why)[0], 0, self.err)
+        row = next(r for r in self.rows("opt_candidate__") if r["n"] == "3")
+        self.assertEqual((row["gates"], row["why"]), ("right_target", why))
+
     def test_targets_are_dev_questions(self):
         (self.set / "cases.jsonl").write_text("".join(
             json.dumps({"qid": q, "split": "holdout" if q == "q9" else "dev"}) + "\n" for q in QIDS))
@@ -1539,7 +1562,9 @@ class SearchFirstTest(Base):
         self.assertIn(f"the answer phase: diagnose again (R exec -- EVAL diagnose --set <set> --run q-{wf}-2a-k", self.err)
         self.assertEqual(self.phase()["phase"], "answer")
         self.assertIn("one search phase is run", self.refused("measure", "--search"))
-        self.R("candidate", "--targets", "q3", "--title", "a definition")
+        # q3 was a search edit's target and the base now gets it right: aimed at again only with a reason.
+        self.R("candidate", "--targets", "q3", "--title", "a definition", "--target-ok", "q3",
+               "--why", "search found it, but the answer still reads the wrong total")
         self.assertEqual(self.R("measure")[0], 0)
 
     def test_an_edit_a_confirm_check_of_several_dropped_is_confirmed_again_on_its_own(self):

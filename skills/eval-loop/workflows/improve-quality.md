@@ -109,8 +109,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         report it with diagnose's evidence.
       - Then stable failures, largest cluster first. Never repeat a dropped
         candidate unless you can say what differs (with `improve.py`,
-        `--repeat-ok <issue> --why "<what differs>"`). Do not target a
-        question an earlier kept candidate targeted.
+        `--repeat-ok <issue> --why "<what differs>"`). A question a kept
+        edit targeted may be targeted again while it is still wrong; `R
+        candidate` leaves out one the base now gets right, unless
+        `--target-ok <qid> --why "..."`.
       - Name the working questions it targets. `R candidate` leaves out a
         question the judge doubted, unless `--target-ok <qid> --why "..."`.
         Tries needed per target: `../reference/keep-rule.md`; a check gives

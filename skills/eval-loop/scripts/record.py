@@ -307,12 +307,15 @@ CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target
                    "search_first",
                    # R measure's answer check of the kept edits while search findings are open: stored
                    # on the row of the candidate it confirms.
-                   "search_open")
+                   "search_open",
+                   # A target an earlier kept edit aimed at, which the base now passes every try.
+                   "right_target")
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
               "max_tries": f"more than {MAX_TRIES} candidates that cost an answer check in one workflow run",
               "doubted_target": "a target whose golden the judge doubted in the baseline check",
               "mixed_target": "a target the judge check gave mixed verdicts",
+              "right_target": "a target an earlier kept edit aimed at, which the base now gets right on every try",
               "not_actionable": "a target in no open finding owned by the model or a package skill",
               "leaked_golden": "an edit that states a working question's answer",
               "repeated_edit": "an edit that repeats one already dropped",
@@ -5436,6 +5439,22 @@ def doubted_in(a, labels: list[str]) -> set[str]:
     return out
 
 
+def right_again(a, st: State, targets: list[str]) -> dict[str, str]:
+    """The targets an earlier kept candidate aimed at that the base now gets
+    right on every try (base_check's runs), each with that candidate's id. A
+    kept edit's target may be aimed at again while it is still wrong."""
+    from boxes import score_rules
+    aimed = {q: c["id"] for _, c in kept_quality(st) for q in c.get("targets") or [] if q in targets}
+    if not aimed:
+        return {}
+    try:
+        runs = [side_verdicts(a, [label], None) for label in base_check(st)[1]]
+    except Refused:  # a base run no longer here: nothing to read, so nothing is flagged
+        return {}
+    return {q: cid for q, cid in aimed.items()
+            if runs and all(score_rules.outcome(r.get(q)) == "pass" for r in runs)}
+
+
 def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tuple[list[str], list[str]]:
     """(the targets kept, the gates gone past) for a quality candidate. A
     target whose golden the judge doubted in the baseline check (held for repair:
@@ -5444,12 +5463,15 @@ def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tupl
     warning, unless --target-ok names it and --why says why."""
     ok = {q.strip() for q in (getattr(a, "target_ok", "") or "").split(",") if q.strip()}
     mixed = set(judge_mixed_qids(a, st))
+    right = right_again(a, st, targets)
     kept, gates = [], []
     for q in targets:
         why = ("doubted_target", "the judge doubted its golden in the baseline check, so the keep rule holds it "
                "for repair unless a candidate run matches that golden") if q in doubted else (
               ("mixed_target", "the judge check gave it mixed verdicts, so a failure there is usually the "
-               "rubric's") if q in mixed else None)
+               "rubric's") if q in mixed else (
+              ("right_target", f"{right[q]} aimed at it and was kept, and the base now gets it right on every "
+               "try, so there is nothing left to fix") if q in right else None))
         if why is None:
             kept.append(q)
         elif q in ok:
@@ -5457,9 +5479,11 @@ def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tupl
             kept.append(q)
             gates.append(why[0])
         else:
-            print(f"# {q} is left out of the targets: {why[1]}. Start the repair agent for it "
-                  f"(reference/repair-agent.md){'; when it finds nothing wrong, R repair --qid ' + q + ' --clear' if q in doubted else ''}"
-                  f"; or keep it with --target-ok {q} --why \"<the reason>\".",
+            print(f"# {q} is left out of the targets: {why[1]}. "
+                  + ("" if why[0] == "right_target" else
+                     f"Start the repair agent for it (reference/repair-agent.md)"
+                     f"{'; when it finds nothing wrong, R repair --qid ' + q + ' --clear' if q in doubted else ''}; or ")
+                  + f"{'Keep' if why[0] == 'right_target' else 'keep'} it with --target-ok {q} --why \"<the reason>\".",
                   file=sys.stderr)
     for q in sorted(ok - set(targets)):
         print(f"# --target-ok {q}: not one of --targets, so it does nothing.", file=sys.stderr)
