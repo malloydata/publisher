@@ -4015,6 +4015,10 @@ export class Environment {
          packageName,
          version.versionId,
       );
+      // The verdicts kept for the location in force: a load against this
+      // one replaces them, and a restore puts them back with it.
+      const verdictKey = versionInputsKey(packageName, version.versionId);
+      const previousVerdicts = this.lastVerdicts.get(verdictKey);
       await store.setVersionContractLocation(
          environmentId,
          packageName,
@@ -4032,6 +4036,11 @@ export class Environment {
             version.versionId,
          );
          if (!current || current.contractLocation !== location) return;
+         if (previousVerdicts) {
+            this.lastVerdicts.set(verdictKey, previousVerdicts);
+         } else {
+            this.lastVerdicts.delete(verdictKey);
+         }
          if (previous === null && current.contract === null) {
             await store.deleteVersionContract(
                environmentId,

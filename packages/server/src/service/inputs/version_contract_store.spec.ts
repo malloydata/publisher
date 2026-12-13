@@ -590,6 +590,28 @@ describe("a version's input contract, behind a host", () => {
       ).toBe(hosted);
    });
 
+   it("puts back the verdicts kept for the location it restores", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source("1.0.0"));
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const one = path.join(envPath, "contract-1.json");
+      fs.writeFileSync(one, JSON.stringify(first.inputsAnswer().contract));
+      const lastVerdicts = (
+         env as unknown as { lastVerdicts: Map<string, unknown> }
+      ).lastVerdicts;
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      const accepted = { contentHash: row.contentHash, verdicts: new Map() };
+      lastVerdicts.set(key, accepted);
+      const restore = await env.recordVersionContractLocation(PKG, row, one);
+      // A load against the placement's location keeps its own verdicts.
+      lastVerdicts.set(key, {
+         contentHash: row.contentHash,
+         verdicts: new Map(),
+      });
+      await restore();
+      expect(lastVerdicts.get(key)).toBe(accepted);
+   });
+
    it("restores only the location its own request recorded, never a newer one", async () => {
       const env = await newEnvironment();
       const first = await publish(env, source("1.0.0"));
