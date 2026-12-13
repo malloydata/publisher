@@ -92,6 +92,7 @@
   "route_checks": {
    "expected": "the final query read a route's fields on that route's source",
    "forbidden": "the final query used a field the golden says must not be used",
+   "no_route": "no route to check: the model lacks a definition the question rests on",
    "other": "the final query read no route's fields on its source",
    "unchecked": "no route to compare with: the golden has no routes for this model version, or the final query's fields are unknown"
   },
@@ -175,6 +176,7 @@
   "right_target": "a target an earlier kept edit aimed at, which the base now gets right on every try",
   "search_first": "an edit search cannot test, before the search phase ended",
   "search_open": "the answer check of the kept edits, while search findings were open",
+  "search_unreached": "an edit whose new route the searches already sent do not reach",
   "source_missing": "a define edit that names no attested source, flagged for a person",
   "unkept_model": "a base replay of a model other than the one this run keeps"
  },

@@ -72,7 +72,9 @@ The routes and needs are the other part, kept per question and model version (`r
 set, and a Routes value in the record). A route is a query over what the model publishes that answers the
 question at the highest level the model publishes; its needs are the fields the served model reports it
 reads. A question the model cannot answer as its authority asks has no route, and names the definition
-the model lacks: then search has nothing to find. `golden_routes.py check` runs each route on the model:
+the model lacks: then search has nothing to find. A query that still gives the golden's value from the
+fields the model does publish is kept on the routes line as the value's `derivation`: it is run like a
+route, and no route check or search status reads it. `golden_routes.py check` runs each route on the model:
 
 <!-- table: route_states -->
 | A route's state | Means |
@@ -264,8 +266,8 @@ wrong, put a rule in the source, make values searchable) is in the malloy-model 
 | # | Kind | What it does | Needs an attested source? | Extra checks |
 |---|---|---|---|---|
 | K1 | Describe | Says what exists, in more or better words | No | The free search check |
-| K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles |
-| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none the edit states why it goes ahead, and is flagged to a person. | The source is recorded with the edit |
+| K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles. The searches already sent reach a field it added, checked free before its answer run |
+| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none the edit states why it goes ahead, and is flagged to a person. | The source is recorded with the edit. The searches already sent reach a field it added, checked free before its answer run |
 | K4 | Curate | Removes a wrong route from reach: a private field, a source the package does not publish | Lightly: "always wrong" is a business claim | The whole package still compiles, and the queries people really ran still work (the latency loop's workload) |
 | K5 | Index | Makes a field's values searchable | No | The free search check |
 <!-- end table -->
@@ -281,7 +283,8 @@ afterwards, before it is measured and again before it is decided (`propose_rules
 <!-- table: edit_checks -->
 | Kind | What a script checks once the agent made the edit |
 |---|---|
-| Define | a definition or a default is stated in the model's files (a field's description), not only in a package guide |
+| Structure | the searches answerers already sent return every field of a route written for it (free, before its answer run) |
+| Define | a definition or a default is stated in the model's files (a field's description), not only in a package guide; the searches answerers already sent return every field of a route written for it (free, before its answer run) |
 | Curate | the whole package still compiles; the queries people really ran still compile on the edit |
 | Every kind | the set's sign-off setting is as it was when the run began |
 <!-- end table -->
