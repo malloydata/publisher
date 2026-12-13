@@ -2439,7 +2439,6 @@ def main(argv: list[str] | None = None) -> int:
                   + f"): {', '.join(ids[:8])}{' ...' if len(ids) > 8 else ''}. "
                   f"{len(cases)} case(s) will be answered. --include-unscorable answers them too.")
             # Golden's fix for each kind, named once, on its first question.
-            from boxes import golden_rules
             for why in sorted(set(skipped_unscorable.values()) - {"golden_missing"}):
                 first = min(q for q, w in skipped_unscorable.items() if w == why)
                 print(f"    {golden_rules.unscorable_message(first, why.removeprefix('golden_'))}")
