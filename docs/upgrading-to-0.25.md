@@ -590,7 +590,10 @@ file); with it unset or `0` nothing here changes.
     package: every error finding there refuses its sources once 0.25.0 serves it. Restore the
     tables, or republish the versions, first; or start 0.25.0 with `refuseOnDrift=false` and turn
     it on once the list is empty. Make clients treat `409 SOURCE_REFUSED` as not retryable on
-    another replica, as an extract's refusal is not.
+    another replica, with one exception: an extract not built here (`finding.code`
+    `load-table-unbuilt` with an `extract` object; over MCP `details.finding.code` and
+    `details.extract`) is retried once on another replica. Branch on those, not on
+    `detail.legacyReason`; `load-table-expired` is never retried.
 19. **Find SQL Server databases several connections or environments reach.** They now share one
     cap of `sessions.perDatabase` (default 5), where each connection had the driver's pool of up to
     4; raise it (a connection's `sessionLimit` can only lower it), so the sum over every database on

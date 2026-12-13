@@ -1387,8 +1387,9 @@ sufficient: a host that rewrites one URI in place cannot tell two builds apart b
 | `catalog_unreadable` | 503 `EXTRACT_CATALOG_UNREADABLE` with `Retry-After: 5`, to retry: the destination's catalog could not be read here (a metadata read failed) and no generation was served here before; `problem` names the error. What the catalog holds is not known, so it is never reported as unbuilt. A target that served a generation here before stays `bound` to it while the catalog cannot be read, with `problem` saying so |
 
 There is no separate "not bound on this replica" state or error: a lagging replica serves its
-previous table, one with none answers `SOURCE_REFUSED` (`detail.legacyReason`
-`EXTRACT_AWAITING_BUILD`), and the router retries once elsewhere.
+previous table, one with none answers `SOURCE_REFUSED` with `finding.code` `load-table-unbuilt`
+and an `extract` object (`detail.legacyReason` `EXTRACT_AWAITING_BUILD` for one minor), and the
+router retries once elsewhere ([Retries](#the-extract_-errors)).
 
 ### Findings
 
@@ -1660,12 +1661,17 @@ error body: v0 adds `extract`, and v1 carries the same object as
 | `field` | with `EXTRACT_TIMEZONE_REFUSED` | the stored zone-dependent field the query read, in model names |
 | `findingCode` | with the legacy reason `EXTRACT_REFUSED` | the refusing finding's code |
 
-**Retries.** A refusal whose `detail.legacyReason` is `EXTRACT_AWAITING_BUILD` is worth one retry on
-another replica, which may hold a newer generation. One past the bound is not: every replica
-computes the same instant from the same binding record. One whose legacy reason is
-`EXTRACT_REFUSED` belongs to the version itself and is not
-retried, nor are `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED` (each a 400), which no
-replica answers.
+**Retries.** A `409 SOURCE_REFUSED` is not retried on another replica, with one exception: an
+extract with no generation bound or visible here, which answers `finding.code`
+`load-table-unbuilt` with an `extract` object in the body (over MCP, `details.finding.code` and
+`details.extract`), is worth one retry on another replica, which may hold a newer generation.
+Branch on those two, not on `detail.legacyReason` (`EXTRACT_AWAITING_BUILD`), the 0.24.x reason
+kept for one minor. One past the bound (`load-table-expired`) is not retried: every replica
+computes the same instant from the same binding record. A stored `refuse` table's
+`load-table-unbuilt`, which carries no `extract` object, is not retried either. One refused when
+the package loaded (an `extract-*` code, legacy reason `EXTRACT_REFUSED`) belongs to the version
+itself and is not retried, nor are `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED`
+(each a 400), which no replica answers.
 
 The message is
 `<reason>: the extract into <target> (<what> in <file>) cannot answer: <phrase>[ (<detail>)]. Its readers are answered only from its own table, never from its origin or from another table of <connection>.`

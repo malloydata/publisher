@@ -587,7 +587,12 @@ as above.
 
 **The 409.** A query that reaches a refused source answers **409 `SOURCE_REFUSED`** (or
 `MODEL_REFUSED` for a refused model file), with the finding, its `why` and its `fix`, and MCP advice
-that says the query is fine. Neither 409 is retried on another replica.
+that says the query is fine. Neither 409 is retried on another replica, with one exception: an
+extract's reader answered `load-table-unbuilt` with an `extract` object in the body (MCP
+`details.finding.code` and `details.extract`) is retried once on another replica, which may hold a
+newer generation ([extracts.md](extracts.md#the-extract_-errors), "Retries"). Expiry
+(`load-table-expired`) and a stored `refuse` table's `load-table-unbuilt` (no `extract` object)
+are not.
 
 **The invariant: no statement reaches the warehouse.** Routing and governance still generate SQL,
 and the refusal is checked after the access boundary and the gates and before the query runs. So a
