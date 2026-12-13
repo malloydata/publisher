@@ -31,8 +31,9 @@ simulated time as a table's.
    replay the unchanged model twice as in `measure-latency` (`R measure`,
    `R measure`): the second is the base, and each query's noise counts
    every such replay (`../reference/latency-concepts.md`, "The band, the
-   floor and the noise"). Say how many queries the two replays and
-   `--count-rows` will run against the warehouse, and ask first. When the
+   floor and the noise"). Whether to ask before replaying is
+   `measure-latency.md`'s rule ("A replay costs warehouse time"); count the
+   `--count-rows` queries with the replays. When the
    workload is too costly to replay twice again, two replays of the same
    model from an earlier workflow run can stand in: `R candidate ...
    --baseline-replay <first>,<second>` (oldest first, the last is the
@@ -73,10 +74,12 @@ simulated time as a table's.
       - A stored copy is `#(materialize)` on the source as written. An
         extract is `#(extract) into="<managed connection>.<name>"` on a
         source written as a query (that skill's `reference/serving.md`;
-        simulate prints the line). Set `freshness.window` (`"24h"` or
-        `"1h"`); a package-level `materialization.schedule` cannot be
-        combined with sources that declare freshness. Never write
-        `storage=`.
+        simulate prints the line). Never write `storage=`.
+      - Every table annotation the edit writes (`#(materialize)`,
+        `#(rollup)`, `#(extract)`) takes `freshness.window`, from
+        `[performance] freshness_hours` (`"24h"`, or `"1h"`). A
+        package-level `materialization.schedule` cannot be combined with
+        sources that declare freshness.
       - Before a `#(rollup)` or a stored view or query, follow the source's
         `where:`. When it inherits a `where:` from a base declared in another
         file, add a bare, unexported `import` of that file to the target's

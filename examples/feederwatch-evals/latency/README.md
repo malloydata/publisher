@@ -153,13 +153,22 @@ about what is stored.
 
 ## Run it again
 
-`set/eval.toml` points the loop at `feederwatch-slow`, which it edits in place:
+`set/eval.toml` points the loop at `feederwatch-slow`, which it edits in place. The run writes
+its rows and the history app into the truth package, so copy that package and the set that names
+it outside this repository first (`skills/eval-loop/reference/optimizing-locally.md`, "A set whose
+truth package is in a repository"):
 
 ```bash
-export R_SET=$(pwd)/examples/feederwatch-evals/latency/set R_OUT=<scratch>/opt
+W=<scratch>
+mkdir -p $W/feederwatch-truth
+cp examples/feederwatch-truth/publisher.json examples/feederwatch-truth/truth.malloy $W/feederwatch-truth/
+ln -s "$(pwd)/examples/feederwatch-truth/data" $W/feederwatch-truth/data   # fetch.sh fills it
+cp -R examples/feederwatch-evals/latency/set $W/set
+# In $W/set/eval.toml: [model] repo = "<this repository>/examples/feederwatch-evals/latency/feederwatch-slow"
+# and [truth] package_dir = "../feederwatch-truth".
+export R_SET=$W/set R_OUT=$W/opt
 cd skills/eval-loop/scripts
-# examples/feederwatch-truth, which fetch.sh fills; watched, so the app built into it shows
-python3 eval.py serve truth --set $R_SET --watch-env truth
+python3 eval.py serve truth --set $R_SET --watch-env truth   # watched: the app built into it shows
 python3 eval.py serve model --set $R_SET --watch-env local
 ./R begin --task improve-latency --target feederwatch-slow --origin local
 ./R measure --workload $R_SET/workloads/team.jsonl   # twice: the noise, then the base
@@ -167,6 +176,5 @@ python3 eval.py serve model --set $R_SET --watch-env local
 ```
 
 From there, follow `workflows/improve-latency.md`. At the end, `./R publish-recording --package
-examples/feederwatch-truth` builds the history app into the truth package, which the truth server
-shows. Expect different times on another machine, and
+$W/feederwatch-truth` builds the history app into the copy, which the truth server shows. Expect different times on another machine, and
 expect the same tables and the same unchanged answers.
