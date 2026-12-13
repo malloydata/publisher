@@ -2102,7 +2102,7 @@ describe("the extracts contract", () => {
       // A4, L5: which edits relay, and every note the client's own.
       for (const text of [d, ...describes]) {
          for (const rule of [
-            "A `set_column_compare` edit is relayed only under `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time check of the annotation, which no describe produces, so it never crosses the proxy), and a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`.",
+            "A `set_column_compare` edit is relayed only under `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time check of the annotation, which no describe produces, so it never crosses the proxy), and a cast in the same fix must be a text cast: `text`, `STRING`, `VARCHAR` or `CHAR`.",
             "Every edit's `column` is an asked name and the root of the finding's `location.column`, and a fix holds at most one `set_query_column`.",
             "Every relayed fix's `note` is the client's own, and the remote's note is never shown",
             "The `float8` gate trusts the remote's `originType` (#2218's L5); the client's own note and the forced confirmation cover it.",
@@ -2175,7 +2175,7 @@ describe("the extracts contract", () => {
             "The refused origin, a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, is not one the caller sees: the client logs `the remote refused its connection as an origin` and maps it to `extract-origin-unsupported`, its message `<conn> is a <dialect> connection, which an extract cannot read from`",
             "`the origin refused the extract query's describe or could not be reached; the remote's log has the detail`",
             "`extract-watermark-unsupported` is a load-time check of the annotation, which no describe produces, so it never crosses the proxy",
-            "a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`",
+            "a cast in the same fix must be a text cast: `text`, `STRING`, `VARCHAR` or `CHAR`",
             "`the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently`",
             '`casts to text and declares the column compare="exact": the copy compares the stored values exactly, which can answer differently from the origin\'s comparison`',
          ]) {

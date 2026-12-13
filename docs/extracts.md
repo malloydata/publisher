@@ -505,8 +505,9 @@ Origin rules the type mapping and the collation reads carry:
   `extract-collation-order`, as does an
   `ENUM` under a bytewise collation (it orders by its declared order; under a collation that changes
   equality it is `extract-collation-unacknowledged` like any text). The build reads through DuckDB's `mysql` extension
-  with its session pinned to UTC, `TINYINT(1)` read as its integer, `BIT(1)` as a boolean, and no
-  time limit of the extension's own. It describes the query again at build, as the load did, and reads each text
+  with its session pinned to UTC, `TINYINT(1)` read as its integer, `BIT(1)` as a boolean, no
+  time limit of the extension's own, and `group_concat_max_len` set as on Malloy's own sessions, so a
+  `string_agg` is never cut at MySQL's default 1024 bytes. It describes the query again at build, as the load did, and reads each text
   column converted to `utf8mb4` (the extension reads `_bin` text as bytes; every character valid in
   the column's character set converts unchanged) and each `DECIMAL` at its own precision. A build that meets MySQL's zero date (`0000-00-00`), which the extension would
   store as NULL, fails, writing nothing. So does a build whose read session reads `\` in a string
@@ -615,7 +616,7 @@ It takes a query slot (503 when none is free).
   - **Edits and notes.** A `set_column_compare` edit is relayed only under
     `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time check of
     the annotation, which no describe produces, so it never crosses the proxy), and a cast in the
-    same fix must be a text cast: `text`, `STRING` or `VARCHAR`. Every edit's `column` is an asked
+    same fix must be a text cast: `text`, `STRING`, `VARCHAR` or `CHAR`. Every edit's `column` is an asked
     name and the root of the finding's `location.column`, and a fix holds at most one
     `set_query_column`. Every relayed fix's `note`
     is the client's own, and the remote's note is never shown: for a cast with

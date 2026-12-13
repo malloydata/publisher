@@ -1051,7 +1051,7 @@ paths:
         Edits and notes. A `set_column_compare` edit is relayed only under
         `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time
         check of the annotation, which no describe produces, so it never crosses the proxy),
-        and a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`. Every
+        and a cast in the same fix must be a text cast: `text`, `STRING`, `VARCHAR` or `CHAR`. Every
         edit's `column` is an asked name and the root of the finding's `location.column`,
         and a fix holds at most one `set_query_column`. Every
         relayed fix's `note` is the client's own, and the remote's note is never shown: for

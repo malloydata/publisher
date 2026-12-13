@@ -336,10 +336,11 @@ describe("the describe's session", () => {
             type: { kind: "scalar", origin: "int", duckdb: "INTEGER" },
          },
       ]);
-      expect(statements.slice(0, 6)).toEqual([
+      expect(statements.slice(0, 7)).toEqual([
          // String literals read as Malloy writes them, as on its sessions.
          MYSQL_SESSION_SETUP_SQL,
          "SET SESSION time_zone = '+00:00'",
+         "SET SESSION group_concat_max_len = 10000000",
          "SET SESSION character_set_results = NULL",
          "SET SESSION lock_wait_timeout = 30",
          "START TRANSACTION READ ONLY",

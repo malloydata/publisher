@@ -382,6 +382,8 @@ async function withPreparedFields<T>(
    // String literals read as Malloy writes them, as on its own sessions.
    await session.query(MYSQL_SESSION_SETUP_SQL);
    await session.query("SET SESSION time_zone = '+00:00'");
+   // A GROUP_CONCAT's length as Malloy's sessions and the build's read set it.
+   await session.query("SET SESSION group_concat_max_len = 10000000");
    // Unset, so each column definition names the collation the column
    // compares by; otherwise it names the result character set's default.
    await session.query("SET SESSION character_set_results = NULL");

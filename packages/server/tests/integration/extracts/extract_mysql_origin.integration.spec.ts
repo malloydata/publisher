@@ -74,6 +74,8 @@ const SEED = [
    `INSERT INTO ${db}.t (id, name) VALUES (2, 'b')`,
    `CREATE TABLE ${db}.inc (id INT PRIMARY KEY, ts TIMESTAMP(6) NULL, dtm DATETIME(6))`,
    `INSERT INTO ${db}.inc VALUES (1, '2026-01-01 00:00:00.000001', '2026-01-01 00:00:00'), (2, '2026-01-02 00:00:00.500000', '2026-01-02 00:00:00')`,
+   `CREATE TABLE ${db}.agg (id INT PRIMARY KEY, v VARCHAR(20))`,
+   `INSERT INTO ${db}.agg WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) SELECT i, CONCAT('välue_', i) FROM n`,
    `CREATE TABLE ${db}.zero (id INT PRIMARY KEY, dt DATE)`,
    "SET SESSION sql_mode = ''",
    `INSERT INTO ${db}.zero VALUES (1, '2026-01-01'), (2, '0000-00-00')`,
@@ -597,6 +599,26 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
          } finally {
             await admin.query(`SET GLOBAL sql_mode = '${mode.m}'`);
          }
+      });
+
+      it("holds a GROUP_CONCAT past MySQL's default 1024 bytes whole, as Malloy's string_agg reads it live", async () => {
+         const p = planned("agg", "g", "agg", {
+            // What Malloy compiles string_agg to on MySQL.
+            sql: `SELECT GROUP_CONCAT(base.\`v\` ORDER BY base.\`id\` SEPARATOR ',') AS \`g\` FROM \`${db}\`.\`agg\` AS base`,
+            columns: [{ name: "g", type: "string" }],
+         });
+         const { entry, failure } = await build(p, 1);
+         expect(failure).toBeUndefined();
+         expect(entry).toMatchObject({ rowCount: 1 });
+         const live = Array.from(
+            { length: 300 },
+            (_, i) => `välue_${i + 1}`,
+         ).join(",");
+         expect(Buffer.byteLength(live)).toBeGreaterThan(1024);
+         const [row] = await lake(
+            `SELECT g FROM credible.extracts.${p.address}__g1`,
+         );
+         expect(row).toEqual({ g: live });
       });
 
       it("fails a build whose column holds MySQL's zero date, writing nothing, where the read would store NULL", async () => {

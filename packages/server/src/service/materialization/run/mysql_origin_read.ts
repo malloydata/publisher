@@ -16,6 +16,9 @@
  *    a scale of 0 and for an unsigned one, and fails on a full-width value:
  *    each is cast to the signed DECIMAL whose length it reads as the
  *    column's own precision and scale.
+ *  - **`GROUP_CONCAT` as Malloy reads it.** The statement sets
+ *    `group_concat_max_len` as Malloy's sessions do, so a `string_agg` is
+ *    never cut short at MySQL's default 1024 bytes.
  *  - **Checks.** One per DATE, DATETIME or TIMESTAMP column, 0 on a row
  *    holding MySQL's zero date (`0000-00-00`), which the extension stores as
  *    NULL; and one, 0 on every row, when the read's own session reads `\`
@@ -40,6 +43,13 @@ interface MysqlRead {
    checks: string[];
    findings(row: Record<string, unknown>): never[];
 }
+
+/**
+ * The `GROUP_CONCAT` limit Malloy's own MySQL sessions set
+ * (`@malloydata/db-mysql`). The extension's session keeps MySQL's default
+ * of 1024 bytes, past which `string_agg` is cut short with only a warning.
+ */
+export const MYSQL_GROUP_CONCAT_MAX_LEN = 10_000_000;
 
 /** The check that the read's session parses string literals as Malloy writes them. */
 const ESCAPES_CHECK = "__publisher_escapes";
@@ -115,7 +125,9 @@ export function mysqlOriginRead(
    return {
       wrap: (sql) => {
          const nested = subselectFor(MYSQL.type)(sql, "__o");
-         return `${nested.with}SELECT ${[...columns, ...checks].join(", ")} ${nested.from}`;
+         // The hint holds for the whole statement, the query nested in it
+         // included, as Malloy's session setting does for its own reads.
+         return `${nested.with}SELECT /*+ SET_VAR(group_concat_max_len = ${MYSQL_GROUP_CONCAT_MAX_LEN}) */ ${[...columns, ...checks].join(", ")} ${nested.from}`;
       },
       checks: [...dated.map((_, i) => checkOf(i)), ESCAPES_CHECK],
       findings: (row) => {

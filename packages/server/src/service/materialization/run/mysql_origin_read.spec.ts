@@ -29,6 +29,8 @@ const planned = {
    sql: "SELECT base.`id` AS `id` FROM `d`.`t` AS base -- trailing",
 } as PlannedExtract;
 
+const HINT = "/*+ SET_VAR(group_concat_max_len = 10000000) */";
+
 const ESCAPES =
    "CASE WHEN @@SESSION.sql_mode LIKE '%NO_BACKSLASH_ESCAPES%' THEN 0 ELSE 1 END AS `__publisher_escapes`";
 
@@ -56,7 +58,7 @@ describe("a MySQL origin's read", () => {
          column("we`ird", "bigint unsigned", "UBIGINT"),
       ]);
       expect(read.wrap(planned.sql)).toBe(
-         "SELECT __o.`id`, CONVERT(__o.`code` USING utf8mb4) AS `code`, " +
+         `SELECT ${HINT} __o.\`id\`, CONVERT(__o.\`code\` USING utf8mb4) AS \`code\`, ` +
             "CAST(__o.`n0` AS DECIMAL(11,0)) AS `n0`, CAST(__o.`nu` AS DECIMAL(10,2)) AS `nu`, " +
             `__o.\`n2\`, __o.\`we\`\`ird\`, ${ESCAPES} FROM (\nSELECT base.\`id\` AS \`id\` FROM \`d\`.\`t\` AS base -- trailing\n) AS __o`,
       );
@@ -66,7 +68,7 @@ describe("a MySQL origin's read", () => {
    it("wraps a delta's SQL as it wraps the planned SQL", () => {
       const read = mysqlOriginRead(planned, [column("id", "int", "INTEGER")]);
       expect(read.wrap("SELECT 1 AS `id`;")).toBe(
-         `SELECT __o.\`id\`, ${ESCAPES} FROM (\nSELECT 1 AS \`id\`\n) AS __o`,
+         `SELECT ${HINT} __o.\`id\`, ${ESCAPES} FROM (\nSELECT 1 AS \`id\`\n) AS __o`,
       );
    });
 
