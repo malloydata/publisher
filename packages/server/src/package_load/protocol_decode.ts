@@ -18,6 +18,7 @@
  * inside it (see protocol.ts).
  */
 
+import { decodeContract } from "../service/inputs/contract";
 import type {
    CompileServedCopyResult,
    LoadPackageResult,
@@ -406,6 +407,22 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
       throw new PackageLoadProtocolError(
          `a load-package-result has a refused that is not a refusal`,
       );
+   }
+   if (raw.inputs !== undefined) {
+      if (!isRecord(raw.inputs)) {
+         throw new PackageLoadProtocolError(
+            `a load-package-result has inputs that are not an object`,
+         );
+      }
+      if (raw.inputs.contract !== undefined) {
+         try {
+            decodeContract(raw.inputs.contract);
+         } catch (error) {
+            throw new PackageLoadProtocolError(
+               `a load-package-result has an unreadable contract: ${(error as Error).message}`,
+            );
+         }
+      }
    }
    for (const model of raw.models) decodeSerializedModel(model);
    return raw as unknown as LoadPackageResult;

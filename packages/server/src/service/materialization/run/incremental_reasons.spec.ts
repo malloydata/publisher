@@ -530,6 +530,66 @@ describe("incremental refresh fallback reasons", () => {
       expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({});
    });
 
+   it("carries a bound repeated key onto the entry of a refresh that does not check the key, and clears it once one passes", async () => {
+      const merge = {
+         ...LINEAGE,
+         mergeKeys: ["id"],
+         strategy: "merge",
+      } as unknown as typeof LINEAGE;
+      const prior = new Map([
+         ["sid", { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" }],
+      ]);
+      // Its refresh starts from the build the bound entry describes.
+      const ctx = {
+         ...context(),
+         priorMergeKeysNotUnique: prior,
+         boundIsPriorBuild: new Set(["sid"]),
+      };
+      // A skip checks nothing: the bound finding stands.
+      const skipped = await applyIncrementalStep({
+         context: ctx,
+         lineage: merge,
+         step: {
+            mode: "skip",
+            reasonCode: "no_new_rows",
+            reason: "nothing new",
+            coveredThrough: { malloyType: "date", value: "2024-07-01" },
+         } as never,
+         target: target(merge),
+         sourceName: "daily",
+      });
+      expect(skipped.refresh).toBe("none");
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({
+         mergeKeyNotUnique: { mergeKeys: ["id"] },
+      });
+      // A source with no merge key carries none, whatever is bound.
+      expect(mergeKeyNotUniqueFields(ctx, LINEAGE)).toEqual({});
+      // Nor does a refresh from another build (a newer one a caller's
+      // ledger names, whose check may have passed).
+      expect(
+         mergeKeyNotUniqueFields(
+            { ...ctx, boundIsPriorBuild: new Set<string>() },
+            merge,
+         ),
+      ).toEqual({});
+
+      // A delta that commits passes the check, which clears it.
+      await applyIncrementalStep({
+         context: ctx,
+         lineage: merge,
+         step: {
+            mode: "delta",
+            start: { malloyType: "date", value: "2024-06-01" },
+            end: { malloyType: "date", value: "2024-07-01" },
+            coveredThrough: { malloyType: "date", value: "2024-07-01" },
+            statements: ["MERGE INTO t USING s ON true"],
+         } as never,
+         target: { ...target(merge), runner: async () => ({ rows: [] }) },
+         sourceName: "daily",
+      });
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({});
+   });
+
    it("tells the package when the repeated-key check after a rebuild fails, and records no boundary", async () => {
       const merge = {
          ...LINEAGE,

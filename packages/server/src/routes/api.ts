@@ -8,6 +8,7 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
+import { requestContractLocation } from "../service/inputs/contract_location";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
@@ -465,21 +466,36 @@ function registerConnectionRoutes(
          req: express.Request,
          packageName: string | undefined,
          versionId: VersionRef,
+         signal: AbortSignal,
       ) => Promise<unknown>,
    ) => {
+      // A client that goes away cancels the statement it started, where the
+      // driver allows: the slot is released on `close`.
       app.post(
          `${conn}${suffix}`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) => handler(req, undefined, VersionRef.LATEST)),
+            apiRoute((req, res) =>
+               handler(
+                  req,
+                  undefined,
+                  VersionRef.LATEST,
+                  disconnectSignal(res),
+               ),
+            ),
          ),
       );
       app.post(
          `${pkgConn}${suffix}`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) =>
-               handler(req, req.params.packageName, versionRefOf(req)),
+            apiRoute((req, res) =>
+               handler(
+                  req,
+                  req.params.packageName,
+                  versionRefOf(req),
+                  disconnectSignal(res),
+               ),
             ),
          ),
       );
@@ -500,16 +516,17 @@ function registerConnectionRoutes(
          ),
       ),
    );
-   bothScopes("/sqlSource", (req, packageName, versionId) =>
+   bothScopes("/sqlSource", (req, packageName, versionId, signal) =>
       connectionController.getConnectionSqlSource(
          req.params.environmentName,
          req.params.connectionName,
          req.body.sqlStatement as string,
          packageName,
          versionId,
+         signal,
       ),
    );
-   bothScopes("/sqlQuery", (req, packageName, versionId) =>
+   bothScopes("/sqlQuery", (req, packageName, versionId, signal) =>
       connectionController.getConnectionQueryData(
          req.params.environmentName,
          req.params.connectionName,
@@ -522,9 +539,10 @@ function registerConnectionRoutes(
          },
          versionId,
          accessIdentityOf(req.headers),
+         signal,
       ),
    );
-   bothScopes("/sqlTemporaryTable", (req, packageName, versionId) =>
+   bothScopes("/sqlTemporaryTable", (req, packageName, versionId, signal) =>
       connectionController.getConnectionTemporaryTable(
          req.params.environmentName,
          req.params.connectionName,
@@ -532,6 +550,7 @@ function registerConnectionRoutes(
          packageName,
          versionId,
          accessIdentityOf(req.headers),
+         signal,
       ),
    );
 }
@@ -619,7 +638,12 @@ function registerPackageRoutes(
             parseEnvironmentName(req.params.environmentName),
             false,
          );
-         return environment.describePackage(added);
+         // A publish also answers what the version reads and the contract
+         // it captured (docs/inputs.md, §2).
+         return {
+            ...(await environment.describePackage(added)),
+            ...added.inputsAnswer(),
+         };
       }),
    );
    // A package's published versions, their lifecycle and its `latest`.
@@ -628,12 +652,26 @@ function registerPackageRoutes(
       pkg,
       apiRoute((req) => {
          const reload = booleanParam(req, "reload");
-         return packageController.getPackage(
-            req.params.environmentName,
-            req.params.packageName,
-            reload,
-            versionRefOf(req),
+         // A reload's input-contract requests (docs/inputs.md, §2), passed
+         // only when asked for.
+         const strict = booleanParam(req, "strict");
+         const contractLocation = requestContractLocation(
+            req.query.contractLocation,
          );
+         return strict || contractLocation
+            ? packageController.getPackage(
+                 req.params.environmentName,
+                 req.params.packageName,
+                 reload,
+                 versionRefOf(req),
+                 { strict, contractLocation },
+              )
+            : packageController.getPackage(
+                 req.params.environmentName,
+                 req.params.packageName,
+                 reload,
+                 versionRefOf(req),
+              );
       }),
    );
    // Deprecated (see setPackagePatchDeprecationHeaders), and kept working.
