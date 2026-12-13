@@ -9,6 +9,11 @@
 > database, and how it behaves when that database is under pressure. Where Publisher runs behind a
 > host that places, rolls out and scales servers, it says what Publisher does and what it asks of
 > the host.
+>
+> Sessions are one budget a database imposes; memory is the server's own. DuckDB's memory is
+> bounded across instances and released under pressure in #2483 (`duckdb.memoryLimit`), and the
+> memory governor reports a server stuck on native memory unready, then restarts it, in #2482
+> ([upgrading-to-0.25.md](upgrading-to-0.25.md#the-memory-governor)).
 
 ## 1. The problem and the rule
 
@@ -54,47 +59,47 @@ in a bounded queue, never by logging in again.
 
 ## 2. Today
 
-This section describes main before #2461.
+This section describes main before #2461 (at f7b04a327); file names are from there, without line
+numbers.
 
 The Postgres path, on main:
 
-- `EnvironmentPooledPostgresConnection` (`packages/server/src/service/connection.ts:1372`) opens a
-  pg-pool with `max` set to `postgres.poolMax` (default 5) and `maxUses: 1` (the constant at
-  `connection.ts:1361`, set at `:1387`), so every query logs in, runs one statement and closes. The
+- `EnvironmentPooledPostgresConnection` (`packages/server/src/service/connection.ts`) opens a
+  pg-pool with `max` set to `postgres.poolMax` (default 5) and `maxUses: 1` (a constant in
+  `connection.ts`), so every query logs in, runs one statement and closes. The
   pool waits 30 s for a free session, then fails with `503 CONNECTION_POOL_EXHAUSTED`. A
   connection's own `statementTimeoutMilliseconds` becomes a `SET statement_timeout` in its setup
-  SQL (`connection.ts:1559`-`1565`).
+  SQL (`connection.ts`).
 - An SSH-proxied Postgres connection gets the same pool, over a local tunnel endpoint
-  (`proxyConnectionCache`, `connection.ts:1847`).
+  (`proxyConnectionCache`, `connection.ts`).
 - There is one pool per connection name per environment config generation (the
-  `postgresConnectionCache` at `connection.ts:1851`). Two environments over one database hold two
+  `postgresConnectionCache` in `connection.ts`). Two environments over one database hold two
   pools and two caps. A connection edit makes a new generation and a new pool beside the old one
   until it drains.
 - Load workers read schemas over RPC to the main thread
-  (`packages/server/src/package_load/package_load_pool.ts:1538`, `:1687`), so their reads go
+  (`packages/server/src/package_load/package_load_pool.ts`), so their reads go
   through these pools.
 - Collation reads hold one session for a load
   (`packages/server/src/service/materialization/serve/collation/catalog_io.ts`): it is given back
-  after 1 s idle (`SESSION_IDLE_MS`, `:188`) and handed to a waiting query after a 250 ms slice
-  (`SESSION_SLICE_MS`, `:200`). Given back means destroyed (`release(true)`, `:256`), so the waiter
+  after 1 s idle (`SESSION_IDLE_MS`) and handed to a waiting query after a 250 ms slice
+  (`SESSION_SLICE_MS`). Given back means destroyed (`release(true)`), so the waiter
   logs in again.
 - Other reads run on the same pools with their own concurrency: upstream schema reads
   (`materialization/run/upstream_schema_read.ts`), bind and catalog reads
-  (`materialization/run/database_column_read.ts`, `BIND_READ_CONCURRENCY = 4` at `:56`) and schema
-  search (`service/db_utils.ts`, `SCHEMA_READ_CONCURRENCY = 8` at `:39`).
+  (`materialization/run/database_column_read.ts`, `BIND_READ_CONCURRENCY = 4`) and schema
+  search (`service/db_utils.ts`, `SCHEMA_READ_CONCURRENCY = 8`).
 - DuckDB opens Postgres sessions itself, from its own pool inside the `postgres` extension, outside
   `postgres.poolMax`, in five places:
   - a `TYPE postgres` attach of a Postgres connection (`service/dialects/postgres.ts`);
-  - a DuckLake catalog whose metadata lives in Postgres (`service/dialects/ducklake.ts:697`);
-  - the DuckLake catalog read attach (`service/dialects/ducklake.ts:418`);
-  - the admin API's `admin_pg` attach (`service/catalog_admin.ts:2142`);
-  - storage-destination attaches (`service/postgres_conninfo.ts:979`-`1007`).
+  - a DuckLake catalog whose metadata lives in Postgres (`service/dialects/ducklake.ts`);
+  - the DuckLake catalog read attach (`service/dialects/ducklake.ts`);
+  - the admin API's `admin_pg` attach (`service/catalog_admin.ts`);
+  - storage-destination attaches (`service/postgres_conninfo.ts`).
 
   None sets a pool limit. On the pinned DuckDB the extension's acquire mode defaults to `force`,
   which ignores the limit, and a parallel scan can open more sessions than the pool holds.
 - The admin API's DuckLake write holds a Postgres advisory lock on the table
-  (`CatalogAdmin.withTableLock`, `service/catalog_admin.ts:1127`-`1156`; `pg_advisory_lock` at
-  `:1202`). It is one unpooled node-pg session (`connectPgClient`, `service/postgres_conninfo.ts`)
+  (`CatalogAdmin.withTableLock`, `service/catalog_admin.ts`; `pg_advisory_lock`). It is one unpooled node-pg session (`connectPgClient`, `service/postgres_conninfo.ts`)
   on the admin catalog's database, not on a connection's.
 - Timeouts that race a promise stop waiting but do not cancel the statement on the server.
 - `query.maxConcurrent` (default 32) caps in-flight work per process, across every database.
@@ -108,7 +113,7 @@ connection.
 
 Other drivers:
 
-- Snowflake keeps a pool with keep-alive (`service/snowflake_connection.ts:98`): `min` 1 and `max`
+- Snowflake keeps a pool with keep-alive (`service/snowflake_connection.ts`): `min` 1 and `max`
   20, which Publisher sets over the connector's own default of `max` 1.
 - SQL Server is an `mssql` `ConnectionPool` with `min` 0 and `max` 4, the Malloy connector's
   defaults, which Publisher does not change.
@@ -344,7 +349,8 @@ configured connections declare past its room, before any is attempted.
 serving worker has all three lanes. The `build` lane's ceiling is also the per-database cap on
 concurrent builds, which was missing. When builds move to per-build runners (the
 [build runner design](build-runner.md)), serving workers drop to two lanes, `query` and `metadata`.
-A runner has its own broker, with a small cap per database: `sessions.runnerPerDatabase`, 3 by
+A runner has its own broker, with a small cap per database: `sessions.runnerPerDatabase` (name
+pending: Kyle), 3 by
 default. That setting is decided, not built: no build runner exists yet.
 
 **Concurrent statements.** Separate from sessions, a cap on statements in flight per database
@@ -664,18 +670,34 @@ Server connection gets the brokered connection too.
 package load, until the package is committed. It defaults to twice `packageLoad.jobTimeoutMs`.
 That is not the old bound moved: the old kill timer started when a worker took the job, while a
 request load's deadline counts its fetch and its waits too, so a request that waited 239 s for a
-worker and then compiled for 2 s used to load and now answers 504; #2473's upgrade notes say so. A
-request load (a publish, a dry run, a reload, an MCP reload) counts
-from the request's arrival, so its fetch, lock wait and queue wait count. A load nobody waits on (a
-boot load, a watch recompile, a background retry) counts from when a worker takes its job, so a
-deep boot queue behind one worker still loads every package.
+worker and then compiled for 2 s used to load and now answers 504; #2473's upgrade notes say so.
+
+When the deadline counts from:
+
+- a request load (a publish, a dry run, a reload, an MCP reload): the request's arrival, so its
+  fetch, lock wait and queue wait count;
+- the shared first load of a published version, which every request and query needing that version
+  shares: its own start, so restoring its files and its waits count. A request that runs out of
+  time waiting on it answers 504 and stops waiting, while the shared load keeps its own deadline;
+- a load nobody waits on (a boot load, a watch recompile, a background retry): when a worker takes
+  its job, so a deep boot queue behind one worker still loads every package.
 
 Each load runs under one abort signal. At the deadline, or when the client of a publish or reload
-disconnects, the fetch stops, the lock wait ends, a queued job leaves the queue and a running
-worker is terminated, and every brokered statement the load started, the worker's schema reads
-included, is cancelled on the database through the broker (§6). The load answers
-`504 PACKAGE_LOAD_TIMEOUT`, with no `Retry-After`; a boot or watch load's `/status` `loadErrors`
-entry carries the code `package-load-timeout`. A cancelled reload keeps serving the model it had.
+disconnects, a git clone is killed and an S3 request aborted, the lock wait ends, a queued job
+leaves the queue and a running worker is terminated, and a cancel is sent to the database, through
+the broker (§6), for each Postgres statement the load started, the worker's schema reads included.
+Only Postgres statements are cancelled: a statement on another database (DuckDB, BigQuery,
+Snowflake and the rest) runs to its end, and the answer is prompt only because the worker is
+terminated and a main-thread phase stops at its next phase check. Not stopped either, only no
+longer waited on or still waited on: a GCS download, a `.zip` archive's extraction and a local
+directory's copy. A changed upstream withdrawn before the cancel stays withdrawn: the old models
+answer those sources live until a reload or a rebuild.
+
+The load answers `504 PACKAGE_LOAD_TIMEOUT`, with no `Retry-After`, as does one whose compile ran
+past twice `packageLoad.jobTimeoutMs` (it answered `503 ADMISSION_REFUSED` before). A boot or watch
+load's `/status` `loadErrors` entry carries the code `package-load-timeout`. Nothing is committed,
+save a same-version publish's new `manifestLocation`, which the message names, and a cancelled
+reload keeps serving the model it had.
 
 ## 13. The session budget spec
 
@@ -719,7 +741,8 @@ Beside these, the package-load deadline (§12) is in review in #2473, and the Du
 open-transaction guard (§3) merged in #2472.
 
 The release that ships PR 1 carries a release note: `postgres.poolMax` becomes a deprecated alias
-of `sessions.perDatabase`, which is per database and covers every driver. Three connections to one
+of `sessions.perDatabase`, which is per database and, today, covers Postgres only (SQL Server joins
+in #2468). Three connections to one
 database at 5 each used to open up to 15 sessions; now they share 5. A caller waits for a session
 up to `sessions.waitMs` (10 s), down from 30 s, before its `503`. The release that ships #2468 says
 the same for SQL Server, whose connections held up to 4 sessions each. The release that ships #2473
@@ -816,7 +839,7 @@ Decided:
     one case where a floor is not fully held. Direct queries keep at least one slot of their floor
     whenever it is more than one, and a build's own statement never takes the `metadata` floor's
     slot. The worked examples are in §5.
-21. **Built (#2461)**, except `sessions.runnerPerDatabase`. Names: `sessions.idleMs`,
+21. **Built (#2461)**, except `sessions.runnerPerDatabase` (name pending: Kyle). Names: `sessions.idleMs`,
     `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`,
     `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.runnerPerDatabase`,
     `sessions.queryStatementTimeoutMs`, `sessions.metadataStatementTimeoutMs` (30 s) and
@@ -884,9 +907,9 @@ Names follow the settings registry; each gets its `PUBLISHER_` variable and its 
 | `sessions.maxLifetimeMs` | 1800000 (30 min) | a session closes at its next return after this |
 | `sessions.loginsPerSecond` | 5 | new sessions a second per database (the token bucket's rate) |
 | `sessions.loginBurst` | 5 | logins a database may take at once above the rate (the bucket's size) |
-| `sessions.statementsPerDatabase` | the session cap; `query.maxConcurrent` (32) for BigQuery and Trino | statements in flight per database |
+| `sessions.statementsPerDatabase` | the session cap; `query.maxConcurrent` (32) for BigQuery and Trino (decided, not built) | statements in flight per database |
 | `sessions.breaker` | `true` | the refusal breaker; `false` turns it off |
-| `sessions.runnerPerDatabase` | 3 | a build runner's per-database cap (decided, not built) |
+| `sessions.runnerPerDatabase` (name pending: Kyle) | 3 | a build runner's per-database cap (decided, not built) |
 | `sessions.queryStatementTimeoutMs` | `query.timeoutMs` less 30 s (§6) | the `query` lane's statement timeout |
 | `sessions.metadataStatementTimeoutMs` | 30000 | the `metadata` lane's statement timeout |
 | `sessions.buildStatementTimeoutMs` | 3600000 (60 min) | the `build` lane's statement timeout |
@@ -921,8 +944,8 @@ Codes:
 - `503 DATABASE_BUSY` for the database's own refusals, as today.
 - `502 CONNECTION_FAILED` for a statement whose own login was still running at its deadline.
 - `504` for a query the database cancelled for its statement timeout (`57014`).
-- `504 PACKAGE_LOAD_TIMEOUT`, with no `Retry-After`, for a load past `packageLoad.timeoutMs` (§12;
-  in review, #2473).
+- `504 PACKAGE_LOAD_TIMEOUT`, with no `Retry-After`, for a load past `packageLoad.timeoutMs`, or whose
+  compile ran past twice `packageLoad.jobTimeoutMs` (§12; in review, #2473).
 - `SourceFailure` `code: "connection_pool_exhausted"` (v1 `reason: CONNECTION_POOL_EXHAUSTED`) for a
   build the broker refused.
 
@@ -931,4 +954,4 @@ Load codes:
 | Code | Severity | When |
 | --- | --- | --- |
 | `sessions-cap-too-small` | warn, and the attach is refused | a long-lived DuckDB Postgres attach has no room above its database's `query` floor, or a federated build's attach is below a cap of 4; names the connection, its cap and the cap it needs (`max(5, 2n + 2)` for `n` long-lived attaches, 4 for a federated build); from the broker's actual refusals, by environment, on that environment's packages and in `/status`; the load-time check names declared attaches past the room in the log |
-| `package-load-timeout` | error | a boot or watch load ran past `packageLoad.timeoutMs`; in `/status` `loadErrors` (in review, #2473) |
+| `package-load-timeout` | error | a boot or watch load ran past `packageLoad.timeoutMs`, or its compile past twice `packageLoad.jobTimeoutMs`; in `/status` `loadErrors` (in review, #2473) |
