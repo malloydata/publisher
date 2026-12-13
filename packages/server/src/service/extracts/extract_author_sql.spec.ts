@@ -7,9 +7,8 @@
  * it compiles, and a `sql_*` expression as each statement runs
  * (extract_binding.spec.ts). Its `.table()` sources are held to the bound
  * scope at load. The bound scope is what the managed connection reads plus
- * the extract schema: its own extracts at their bound snapshot, and another
- * package's only when publisher.json lists it in `reads`, at that package's
- * bound snapshot (extract-read-out-of-scope otherwise). On a managed
+ * the extract schema: its own extracts at their bound snapshot, and no other
+ * table there (extract-read-out-of-scope). On a managed
  * connection no package extracts into, model text reads no destination's
  * schema and no table at a version. The moved text keeps everything but its
  * tables' paths.
@@ -161,11 +160,10 @@ describe("a .table() of the extract schema on an extract-bound connection, at lo
       });
    };
 
-   it("is refused unless the package lists a package in reads, whose statements are then checked", async () => {
+   it("is refused (extract-read-out-of-scope)", async () => {
       const refused = await refusals(SCOPE);
       expect(refused.length).toBe(1);
       expect(refused[0]).toContain("extract-read-out-of-scope:");
-      expect(await refusals({ ...SCOPE, declared: "deferred" })).toEqual([]);
    });
 });
 
@@ -211,7 +209,7 @@ source: s is credible.sql("SELECT 1 AS n") extend {
       expect(
          await read("SELECT * FROM credible.extracts.orders__xaaaa"),
       ).toEqual({
-         reads: { moved: [], extracts: ["orders__xaaaa"], published: [] },
+         reads: { moved: [], extracts: ["orders__xaaaa"] },
       });
       // A generation read at its snapshot: aliased, or in a subquery, and
       // only at exactly the snapshot its binding names.
@@ -228,7 +226,7 @@ source: s is credible.sql("SELECT 1 AS n") extend {
          expect([sql, await readAt(sql)]).toEqual([
             sql,
             {
-               reads: { moved: [], extracts: ["orders__xaaaa"], published: [] },
+               reads: { moved: [], extracts: ["orders__xaaaa"] },
             },
          ]);
       }
@@ -255,54 +253,16 @@ source: s is credible.sql("SELECT 1 AS n") extend {
          outOfScope: true,
       });
       expect(await read("SELECT * FROM credible.main.customers")).toEqual({
-         reads: { moved: [["main", "customers"]], extracts: [], published: [] },
+         reads: { moved: [["main", "customers"]], extracts: [] },
       });
       // K-5: another table of the extract schema (another package's
-      // extract, a stored table) is refused, at any version, unless the
-      // package lists its package in `reads`, and then only at the snapshot
-      // that package's binding serves it at.
+      // extract, a stored table) is refused, at any version.
       for (const sql of [
          "SELECT * FROM credible.extracts.orders__xbbbb",
          "SELECT * FROM credible.extracts.orders__xbbbb AT (VERSION => 2)",
          "SELECT * FROM credible.extracts.events__p1234abcd",
       ]) {
          expect([sql, await read(sql)]).toEqual([
-            sql,
-            expect.objectContaining({ outOfScope: true }),
-         ]);
-      }
-      const declared = (sql: string) =>
-         serializeSQL(sql).then((parsed) =>
-            boundCatalogReadsInParse(parsed.statements, {
-               ...SCOPE,
-               declared: new Map([
-                  ["orders__xbbbb__g4", 7],
-                  ["items__xcccc__g1", undefined],
-               ]),
-            }),
-         );
-      for (const sql of [
-         "SELECT * FROM credible.extracts.orders__xbbbb__g4 AT (VERSION => 7)",
-         "SELECT * FROM credible.extracts.items__xcccc__g1",
-      ]) {
-         expect([sql, await declared(sql)]).toEqual([
-            sql,
-            {
-               reads: {
-                  moved: [],
-                  extracts: [],
-                  published: [sql.split(".")[2].split(" ")[0]],
-               },
-            },
-         ]);
-      }
-      for (const sql of [
-         "SELECT * FROM credible.extracts.orders__xbbbb__g4",
-         "SELECT * FROM credible.extracts.orders__xbbbb__g4 AT (VERSION => 6)",
-         "SELECT * FROM credible.extracts.items__xcccc__g1 AT (VERSION => 1)",
-         "SELECT * FROM credible.extracts.orders__xbbbb__g3 AT (VERSION => 7)",
-      ]) {
-         expect([sql, await declared(sql)]).toEqual([
             sql,
             expect.objectContaining({ outOfScope: true }),
          ]);

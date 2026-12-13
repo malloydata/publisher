@@ -398,13 +398,12 @@ a source that should not answer schema questions to outsiders wants a lock as we
   per caller over the copy ([extracts.md](extracts.md)). Tables are named predictably, by package
   and source. Gates apply only to reads through the model. Model text is held to its own package:
   a `.table()` path, a `.sql()` source or a `sql_*` expression reads no table of a destination's
-  schema but its own extracts, through their targets, and the extracts of a package its
-  publisher.json lists in `reads`, at the generation and snapshot that package's binding serves;
-  never a stored table there, and no table at a version its package does not bind. Anything else
-  fails the load, or the statement, `extract-read-out-of-scope`
-  ([extracts.md](extracts.md#reading-another-packages-extract)). A listed read applies none of the
-  other package's gates, so listing a package in `reads` grants its callers every row of its
-  extracts. Raw SQL is not held so: a `managed` connection's raw SQL routes and table routes read
+  schema but its own package's extracts, through their targets, at the bound snapshot: never
+  another package's extract, a stored table there, or a table at a version its package does not
+  bind. Anything else fails the load, or the statement, `extract-read-out-of-scope`
+  ([extracts.md](extracts.md#what-model-text-reads-in-a-destinations-schema)). Model text cannot
+  read another package's extracts; to share them, read through the owning package's sources, over
+  its API, where its gates apply. Raw SQL is not held so: a `managed` connection's raw SQL routes and table routes read
   the destination's schema, and any connection that reaches a destination's catalog, data path or
   DuckDB file reads its tables by name, every caller's rows, with no gate. So who may reach such a
   connection through raw SQL or a table route is the gateway's and the operator's to decide, as it

@@ -2048,6 +2048,53 @@ source: by_name is credible.table('${table}') extend {
             }
          });
 
+         it("refuses another package's model text the gated extract's table by name: a .table() fails its load, a sql_* its caller's query (extract-read-out-of-scope)", async () => {
+            const table = generationTable("gated", "credible.g_sales", 1);
+            const admin = await gatedRun(
+               "run: g_sales -> { aggregate: revenue }",
+               { ROLE: "admin" },
+            );
+            expect([admin.status, rows(admin)]).toEqual([
+               200,
+               [{ revenue: 12 }],
+            ]);
+            const file = path.join(dirs.other, "other.malloy");
+            try {
+               fs.writeFileSync(
+                  file,
+                  `${OTHER}
+source: by_name is credible.table('${table}') extend {
+  measure: n is count()
+}
+`,
+               );
+               expect(await reload("other")).not.toBe(200);
+               const loadErrors = JSON.stringify(await loadErrorsOf("other"));
+               expect(loadErrors).toContain("extract-read-out-of-scope");
+               fs.writeFileSync(
+                  file,
+                  `##! experimental.sql_functions\n${OTHER}
+source: probe is credible.table('customers') extend {
+  dimension: theirs is sql_number("(SELECT sum(amount) FROM ${table})")
+}
+`,
+               );
+               await reload("other");
+               const read = await run(
+                  "other",
+                  "other.malloy",
+                  "run: probe -> { group_by: theirs }",
+               );
+               expect(read.status).toBe(400);
+               expect(String(read.body.message)).toContain(
+                  "extract-read-out-of-scope",
+               );
+            } finally {
+               fs.writeFileSync(file, OTHER);
+               await reload("other");
+            }
+         });
+
          it("fails the load for a chained extract over a gated upstream target, or one whose copied query reads a gated source, and binds one over an ungated upstream", async () => {
             const refused = (await loadErrorsOf("gated_refused")) as {
                message?: string;
@@ -2217,13 +2264,12 @@ run: customers -> { aggregate: customer_count }
          expect(String(answer.body.sql)).not.toContain("main.customers");
       });
 
-      it("lets package B read package A's extract by its physical name only when B lists A in reads, at A's bound snapshot, with a load warning; never by a computed name of its own (K-5)", async () => {
+      it("refuses package B's model text package A's extract by its physical name or its address, at load, at compile and per statement, a publisher.json reads key notwithstanding (K-5)", async () => {
          const a = generationTable("sales", "credible.orders", 2);
          await build(a, "A-SECRET");
          await bindGeneration("sales", "credible.orders", 2);
          try {
-            // Its generation's name reads, for a package that lists it; its
-            // address names no table.
+            // Neither its generation's name nor its address reads.
             await readAttempts(a.split(".")[2], true);
             await readAttempts(
                boundTable("sales", "credible.orders").split(".")[2],
@@ -2236,12 +2282,10 @@ run: customers -> { aggregate: customer_count }
 
       /**
        * Every route package B could read A's table `physical` by. Model text
-       * of a package that does not list A in publisher.json `reads` reads it
-       * by none (extract-read-out-of-scope); one that lists A reads it by its
-       * physical name in the destination's extract schema when it is the
-       * generation A's binding serves (`readable`); never as a table of the
-       * managed connection's own. Raw SQL routes are the gateway's to
-       * restrict, and read it as any reader of the database may.
+       * reads it by none (extract-read-out-of-scope when `readable`, a table
+       * that exists), and a publisher.json `reads` key, an unknown key, does
+       * not change that. Raw SQL routes are the gateway's to restrict, and
+       * read it as any reader of the database may.
        */
       async function readAttempts(
          physical: string,
@@ -2263,8 +2307,8 @@ run: customers -> { aggregate: customer_count }
             });
             return ((answer.body.problems as unknown[]) ?? []).length === 0;
          };
-         // Package `other` lists nothing in reads: no route compiles, never
-         // as a table of the managed connection's main either.
+         // No route compiles, never as a table of the managed connection's
+         // main either.
          for (const attempt of [
             `source: x is credible.table('${physical}')`,
             `source: x is credible.table('extracts.${physical}')`,
@@ -2278,9 +2322,33 @@ run: customers -> { aggregate: customer_count }
             ]);
          }
 
+         // A .table() added by an edit fails the load.
+         const file = path.join(dirs.other, "other.malloy");
+         fs.writeFileSync(
+            file,
+            `${OTHER}\nsource: x is credible.table('credible.extracts.${physical}')\n`,
+         );
+         try {
+            expect(await reload("other")).not.toBe(200);
+            if (readable) {
+               const status = (await (
+                  await fetch(`${server!.baseUrl}/api/v0/status`)
+               ).json()) as { loadErrors?: { package?: string }[] };
+               expect(
+                  JSON.stringify(
+                     (status.loadErrors ?? []).filter(
+                        (e) => e.package === "other",
+                     ),
+                  ),
+               ).toContain("extract-read-out-of-scope");
+            }
+         } finally {
+            fs.writeFileSync(file, OTHER);
+            await reload("other");
+         }
+
          // A sql_* expression added by an edit loads, and is refused when a
          // caller's query runs it: the caller gets the refusal, not the rows.
-         const file = path.join(dirs.other, "other.malloy");
          const byName = `##! experimental.sql_functions\n${OTHER}
 source: probe is credible.table('customers') extend {
   dimension: theirs is sql_string("(SELECT max(name) FROM credible.extracts.${physical} WHERE name = 'A-SECRET')")
@@ -2306,8 +2374,9 @@ source: probe is credible.table('customers') extend {
             await reload("other");
          }
 
-         // The same expression in a package that lists A (`sales`) in
-         // reads loads, warns, and reads A's served generation.
+         // The same expression in a package whose publisher.json carries a
+         // `reads` key naming A loads (the key is unknown, and ignored, as
+         // any other), warns, and its caller's query is refused all the same.
          const sqlPkg = tempDir("extracts-bsql-");
          cleanups.push(sqlPkg.cleanup);
          const name = readable ? "bsql" : "bsql_address";
@@ -2343,14 +2412,12 @@ source: probe is credible.table('customers') extend {
             "b.malloy",
             "run: probe -> { group_by: theirs }",
          );
+         expect(declared.status).toBe(400);
+         expect(JSON.stringify(declared.body)).not.toContain("A-SECRET");
          if (readable) {
-            expect([declared.status, declared.body.message]).toEqual([
-               200,
-               undefined,
-            ]);
-            expect(JSON.stringify(declared.body)).toContain("A-SECRET");
-         } else {
-            expect(declared.status).toBe(400);
+            expect(String(declared.body.message)).toContain(
+               "extract-read-out-of-scope",
+            );
          }
 
          // Raw SQL routes run on the environment's managed connection,

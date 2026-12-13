@@ -185,21 +185,16 @@ export interface BoundReads {
    moved: [string, string][];
    /** The package's own extract tables. */
    extracts: string[];
-   /**
-    * Tables of the extract schema another package serves, read by name:
-    * only those the scope's `declared` admits (publisher.json `reads`).
-    */
-   published: string[];
 }
 
-/** The refusal code of a model-text read past what its package binds or declares. */
+/** The refusal code of a model-text read past what its package binds. */
 export const EXTRACT_READ_OUT_OF_SCOPE = "extract-read-out-of-scope";
 
 /**
  * The author-facing refusal of a read by model text (a `.table()` path, a
  * `.sql()` source, a `sql_*` expression) of `refused`, a table of a storage
- * destination's schema, or any table at a version, that its package neither
- * binds nor declares.
+ * destination's schema, or any table at a version, that its package does
+ * not bind.
  */
 export function extractReadOutOfScopeMessage(
    what: string,
@@ -210,28 +205,11 @@ export function extractReadOutOfScopeMessage(
       `${EXTRACT_READ_OUT_OF_SCOPE}: ${what} on '${connection}' reads ` +
       `${refused}, which it may not. Model text reads a table Publisher ` +
       `wrote in a storage destination's schema only as the package's own ` +
-      `extract readers do, or, for a package its publisher.json lists in ` +
-      `"reads", the generation that package's binding serves, at its bound ` +
-      `snapshot. It reads no stored table there, and no table at a version ` +
-      `(AT (VERSION ...)) its package does not bind. Read another package's ` +
-      `data through that package's model, or list it in "reads".`
+      `extract readers do: through its extracts' targets, at the bound ` +
+      `snapshot. It reads no other package's extract, no stored table, and ` +
+      `no table at a version (AT (VERSION ...)) its package does not bind. ` +
+      `Read another package's data through that package's sources, over its API.`
    );
-}
-
-/**
- * Whether `declared` ({@link BoundCatalogScope}) admits a read of `table`,
- * at `version` when the read names one.
- */
-function declaredRead(
-   declared: BoundCatalogScope["declared"],
-   table: string,
-   version: number | undefined,
-): boolean {
-   if (declared === undefined) return false;
-   if (declared === "deferred") return true;
-   if (!declared.has(table)) return false;
-   const snapshot = declared.get(table);
-   return snapshot === undefined ? version === undefined : version === snapshot;
 }
 
 /** What a node's own `WITH` declares (its `cte_map`), in order: each name, lower case, and its body. */
@@ -314,7 +292,7 @@ export const SESSION_DISCLOSING_FUNCTIONS: ReadonlySet<string> = new Set([
 /**
  * Why a statement on a package's extract-bound connection may not run (the
  * first reference it may not make, described as written, and whether it is
- * a read past what the package binds or declares, {@link
+ * a read past what the package binds, {@link
  * EXTRACT_READ_OUT_OF_SCOPE}), or what it reads.
  * Held to what the managed connection reads, plus the destination's extract
  * schema: the statement runs on a destination's session, which reads the
@@ -322,10 +300,9 @@ export const SESSION_DISCLOSING_FUNCTIONS: ReadonlySet<string> = new Set([
  * named in full, in `scope.catalog`, and be in a schema the managed
  * connection may read or in the extract schema, where Publisher writes its
  * extracts (this package's own, read at the snapshot its binding names, and
- * another package's only as `scope.declared` admits: a package its
- * publisher.json lists in `reads`, at that package's bound snapshot; never a
- * stored table, nor any table at another version); an unqualified name only as a CTE in scope where
- * it is named (one its own `SELECT` or an enclosing one declares), since
+ * no other: never another package's extract, a stored table, nor any table
+ * at another version); an unqualified name only as a CTE in scope where it
+ * is named (one its own `SELECT` or an enclosing one declares), since
  * DuckDB reads any other unqualified name as a table of the session's own.
  * Functions and table functions are held as on a managed connection, and a
  * function that discloses the session ({@link SESSION_DISCLOSING_FUNCTIONS})
@@ -335,7 +312,7 @@ export function boundCatalogReadsInParse(
    statements: unknown,
    scope: BoundCatalogScope,
 ): { refused: string; outOfScope?: true } | { reads: BoundReads } {
-   const reads: BoundReads = { moved: [], extracts: [], published: [] };
+   const reads: BoundReads = { moved: [], extracts: [] };
    let refused: string | undefined;
    let outOfScope = false;
    walkScoped(statements, (record, inScope) => {
@@ -349,8 +326,8 @@ export function boundCatalogReadsInParse(
          // A generation this package's readers compile to is read at
          // exactly the snapshot its binding names (as the rename writes it),
          // or with none bound, at no version; any other read of a table of
-         // the extract schema is a read of it by name, admitted only as
-         // `scope.declared` admits it. A table of the managed connection's
+         // the extract schema (another package's extract, a stored table, a
+         // generation at another version) is refused. A table of the managed connection's
          // is read at no version, since the destination's credential reaches
          // files its scope does not.
          const at = record.at_clause as
@@ -375,12 +352,8 @@ export function boundCatalogReadsInParse(
          } else if (c !== scope.catalog) refused = shown;
          else if (isExtract) reads.extracts.push(t);
          else if (inExtractSchema) {
-            if (declaredRead(scope.declared, t, at ? version : undefined)) {
-               reads.published.push(t);
-            } else {
-               refused = at ? `${shown} at another version` : shown;
-               outOfScope = true;
-            }
+            refused = at ? `${shown} at another version` : shown;
+            outOfScope = true;
          } else if (scope.schemas.has(s)) reads.moved.push([s, t]);
          else refused = shown;
       } else if (

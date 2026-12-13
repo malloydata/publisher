@@ -1524,8 +1524,6 @@ export class Environment {
          connections: () => this.apiConnections,
          describe: describeExtractColumns,
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
-         servedExtractTables: (packages, destination) =>
-            this.servedExtractTables(packages, destination),
          root: this.environmentPath,
          snapshotsChangingTables,
          gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
@@ -1535,43 +1533,6 @@ export class Environment {
                namedMeasures: true,
             }),
       };
-   }
-
-   /**
-    * The tables of `destination`'s schema the packages named serve now, by
-    * the snapshot each is read at (`ExtractEnvironment.servedExtractTables`).
-    * Only a package already loaded here is asked: this never loads one, so
-    * two packages that list each other never wait on each other's load. A
-    * package not loaded, or whose extracts cannot be read now, serves none:
-    * a read of its tables is refused, never admitted.
-    */
-   private async servedExtractTables(
-      packages: readonly string[],
-      destination: { name: string; schema: string },
-   ): Promise<ReadonlyMap<string, number | undefined>> {
-      const out = new Map<string, number | undefined>();
-      for (const name of packages) {
-         try {
-            // As getPackage resolves a name: an unversioned package held
-            // here first, else the `latest` version, when it is loaded.
-            const pkg =
-               this.packages.get(name) ??
-               (await this.versionService?.peekResolvedLatestLoaded(name));
-            if (!pkg) continue;
-            for (const [table, snapshot] of await pkg.servedExtractTables(
-               destination,
-            )) {
-               out.set(table, snapshot);
-            }
-         } catch (error) {
-            logger.warn("A package listed in reads serves no extract tables", {
-               environmentName: this.environmentName,
-               package: name,
-               error: error instanceof Error ? error.message : String(error),
-            });
-         }
-      }
-      return out;
    }
 
    /** The stored destinations could not be read; see {@link destinationsAuthoritative}. */

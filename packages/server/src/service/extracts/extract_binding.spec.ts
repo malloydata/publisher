@@ -716,7 +716,7 @@ source: leak is credible.table('customers') extend {
       expect(String((caller as Error).message)).not.toContain("B-ROWS");
    });
 
-   it("reads a package its publisher.json lists in reads, only at the generation and snapshot that package's binding serves", async () => {
+   it("ignores a publisher.json reads key: a package listing another is still refused that package's generation by name", async () => {
       const owner = binderFor(
          "owner4",
          writePackage("owner4", { "o.malloy": SALES }),
@@ -728,102 +728,58 @@ source: leak is credible.table('customers') extend {
       const ownerAddress = [...ownerBound.addresses][0];
       await generation(ownerAddress, 1, `SELECT 'OWNER-1' AS name`);
       ownerManifest.push(entryOf("credible.orders", ownerAddress, 1));
-      // A later generation the owner's binding does not serve.
-      await generation(ownerAddress, 2, `SELECT 'OWNER-2' AS name`);
-      const readerEnv: ExtractEnvironment = {
-         ...env,
-         servedExtractTables: async (packages, d) =>
-            packages.includes("owner4")
-               ? owner.servedTables(d)
-               : new Map<string, number | undefined>(),
-      };
-      const readerFor = (name: string, manifestJson: object) =>
-         new ExtractBinder(
-            {
-               packageName: name,
-               packagePath: writePackage(name, {
-                  "r.malloy": SALES,
-                  "publisher.json": JSON.stringify(manifestJson),
-               }),
-            },
-            readerEnv,
-            async (n) => {
-               if (n === "credible") return managed;
-               if (n === "pg") return origin;
-               throw new UnconfiguredConnectionError(n ?? "");
-            },
-         );
-      const reader = (await readerFor("reader4", {
-         reads: ["owner4"],
-      }).lookup("credible")) as ExtractBoundConnection;
-      const undeclared = (await readerFor("reader5", {
-         reads: ["someone-else"],
-      }).lookup("credible")) as ExtractBoundConnection;
-      const sql = `SELECT name FROM credible.extracts.${ownerAddress}__g1`;
-      // Listed: read at the owner's bound snapshot, or at that snapshot
-      // named as written.
-      expect((await reader.runSQL(sql)).rows).toEqual([{ name: "OWNER-1" }]);
+      // The owner's own readers read it.
       expect(
          (
-            await reader.runSQL(
-               `${sql} AT (VERSION => ${snapshots.get(`${ownerAddress}__g1`)})`,
+            await ownerBound.runSQL(
+               `SELECT name FROM credible.extracts.${ownerAddress}`,
             )
          ).rows,
       ).toEqual([{ name: "OWNER-1" }]);
-      // A .sql() source compiles without asking the owner what it serves
-      // (a generation it does not serve included): each statement checks.
-      const compiled = await reader.fetchSchemaForSQLStruct(
+      // `reads` was a key of an unreleased draft: now an unknown key, which
+      // a manifest ignores, as it ignores any other.
+      const reader = (await new ExtractBinder(
          {
-            connection: "credible",
-            selectStr: `SELECT name FROM extracts.${ownerAddress}__g2`,
+            packageName: "reader4",
+            packagePath: writePackage("reader4", {
+               "r.malloy": SALES,
+               "publisher.json": JSON.stringify({ reads: ["owner4"] }),
+            }),
          },
-         {},
-      );
-      expect(compiled.error).toBeUndefined();
-      // Compiled as a .table() too.
+         env,
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      ).lookup("credible")) as ExtractBoundConnection;
+      const at = snapshots.get(`${ownerAddress}__g1`);
+      for (const sql of [
+         `SELECT name FROM credible.extracts.${ownerAddress}__g1`,
+         `SELECT name FROM credible.extracts.${ownerAddress}__g1 AT (VERSION => ${at})`,
+      ]) {
+         const error = await failureOf(reader.runSQL(sql));
+         expect([sql, error instanceof BadRequestError]).toEqual([sql, true]);
+         expect([sql, String((error as Error).message)]).toEqual([
+            sql,
+            expect.stringContaining("extract-read-out-of-scope:"),
+         ]);
+         expect(String((error as Error).message)).not.toContain("OWNER-1");
+      }
       const byTable = await reader.fetchSchemaForTables(
          { k: `credible.extracts.${ownerAddress}__g1` },
          {},
       );
-      expect(byTable.errors).toEqual({});
-      // Not listed: refused.
-      const notListed = await failureOf(undeclared.runSQL(sql));
-      expect(String((notListed as Error).message)).toStartWith(
-         "extract-read-out-of-scope:",
+      expect(byTable.schemas).toEqual({});
+      expect(byTable.errors.k).toStartWith("extract-read-out-of-scope:");
+      const bySql = await reader.fetchSchemaForSQLStruct(
+         {
+            connection: "credible",
+            selectStr: `SELECT name FROM extracts.${ownerAddress}__g1`,
+         },
+         {},
       );
-      // A generation the owner does not serve, or the served one at another
-      // version, is refused.
-      for (const refused of [
-         `SELECT name FROM credible.extracts.${ownerAddress}__g2`,
-         `SELECT name FROM credible.extracts.${ownerAddress}__g1 AT (VERSION => ${snapshots.get(`${ownerAddress}__g2`)})`,
-      ]) {
-         const error = await failureOf(reader.runSQL(refused));
-         expect([refused, error instanceof BadRequestError]).toEqual([
-            refused,
-            true,
-         ]);
-         // Refused by the scope, not by SQL that does not parse.
-         expect([refused, String((error as Error).message)]).toEqual([
-            refused,
-            expect.stringContaining("extract-read-out-of-scope:"),
-         ]);
-      }
-      // Once the owner serves generation 2, generation 1 is refused and 2 read.
-      ownerManifest.splice(
-         0,
-         ownerManifest.length,
-         entryOf("credible.orders", ownerAddress, 2),
-      );
-      expect(await failureOf(reader.runSQL(sql))).toBeInstanceOf(
-         BadRequestError,
-      );
-      expect(
-         (
-            await reader.runSQL(
-               `SELECT name FROM credible.extracts.${ownerAddress}__g2`,
-            )
-         ).rows,
-      ).toEqual([{ name: "OWNER-2" }]);
+      expect(bySql.error).toStartWith("extract-read-out-of-scope:");
    });
 
    it("refuses, before it runs, every statement that names anything past the managed database's schemas and the extract schema", async () => {

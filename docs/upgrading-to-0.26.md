@@ -23,20 +23,19 @@ nothing changed there: until the release, the
 
 ## 1. Package authors (models)
 
-### Model text reads only its own extracts, and those of a package it lists in `reads`
+### Model text reads only its own package's extracts
 
 Model text (a `.table()` path, a `.sql()` source, a `sql_*` expression) no longer reads tables
 Publisher wrote for other packages, nor any table at a version its package does not bind. Such a
 read applied none of the owning package's gates. Raw SQL routes are unchanged: who may call them is
-the gateway's to decide. See [extracts.md](extracts.md#reading-another-packages-extract).
+the gateway's to decide. See [extracts.md](extracts.md#what-model-text-reads-in-a-destinations-schema).
 
 | Written | 0.25.x | 0.26.0 | What to do |
 | --- | --- | --- | --- |
-| Another package's extract generation read by its physical name (`credible.table('extracts.orders__x…__g3')`, or in a `.sql()` or `sql_*`), on a connection the package extracts into | Read, at any version, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope`: a `.table()` fails the load, a `.sql()` its compile, a `sql_*` each query, unless publisher.json lists the owning package in `reads`. A listed read is of the generation that package's binding serves, at its bound snapshot, and still warns | Read the data through the owning package's model, or add `"reads": ["<package>"]` to publisher.json when this package's callers may see every row of that package's extracts |
-| A table of a storage destination's schema read on a managed connection the package declares no extract into | Read | **Stricter:** fails the load, `extract-read-out-of-scope` | As above, from a connection the package extracts into, or read it through its owner's model |
-| A stored table (`#(materialize)`, `#@ persist`, `#(rollup)`) in a storage destination's schema, read by its physical name | Read, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope`, `reads` or not | Read it through the model that declares it |
+| Another package's extract generation read by its physical name (`credible.table('extracts.orders__x…__g3')`, or in a `.sql()` or `sql_*`), on a connection the package extracts into | Read, at any version, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope`: a `.table()` fails the load, a `.sql()` its compile, a `sql_*` each query | Model text cannot read another package's extracts: read the data through the owning package's sources, over its API |
+| A table of a storage destination's schema read on a managed connection the package declares no extract into | Read | **Stricter:** fails the load, `extract-read-out-of-scope` | As above |
+| A stored table (`#(materialize)`, `#@ persist`, `#(rollup)`) in a storage destination's schema, read by its physical name | Read, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope` | Read it through the model that declares it |
 | Any table read at a version (`AT (VERSION => n)`) in model text, other than the snapshot a binding names, this package's own extract generations included | Read | **Stricter:** refused, `extract-read-out-of-scope` | Read the extract through its target, which reads its bound generation |
-| `reads` in publisher.json | Ignored, as any unknown key | Read: a list of package names in the same environment; anything else fails the load | Nothing, unless a package already used the key for something else |
 
 ## 2. API clients and hosts
 
@@ -44,8 +43,8 @@ No change.
 
 ## 3. Operators
 
-No change. A host that lets package authors read one another's extracts by name lists the owning
-package in each reader's `reads`.
+No change. A host that wants one package's data in another's answers reads it through the owning
+package's sources, over its API.
 
 ## 4. Check before you upgrade
 
@@ -56,4 +55,4 @@ grep -rnE "AT \(VERSION|__x[0-9a-f]{16}__g[0-9]+|__p[0-9a-f]{8}|__g[0-9]+__[0-9a
 ```
 
 A package that loads on 0.25.x with a `physical-table-read-by-name` warning reads one of those
-tables by name: on 0.26.0 that read is refused unless it lists the owning package in `reads`.
+tables by name: on 0.26.0 that read is refused.

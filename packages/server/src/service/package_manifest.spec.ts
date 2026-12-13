@@ -7,7 +7,6 @@ import { deserializeError, serializeError } from "../package_load/error_wire";
 import {
    materializationWithQueryMetadata,
    parsePackageMaterialization,
-   parsePackageReads,
    parsePackageScope,
    resolveExplores,
    resolvePackageQueryMetadata,
@@ -15,25 +14,6 @@ import {
 } from "./package_manifest";
 
 describe("service/package_manifest", () => {
-   describe("parsePackageReads", () => {
-      it("reads a list of package names, none when absent", () => {
-         expect(parsePackageReads(undefined)).toEqual([]);
-         expect(parsePackageReads(null)).toEqual([]);
-         expect(parsePackageReads(["orders", "orders", "items"])).toEqual([
-            "orders",
-            "items",
-         ]);
-      });
-
-      it("fails the load on anything else", () => {
-         for (const raw of ["orders", [""], [1], { orders: true }]) {
-            expect(() => parsePackageReads(raw)).toThrow(
-               'Invalid "reads" in the package manifest',
-            );
-         }
-      });
-   });
-
    describe("resolveExplores", () => {
       const resolve = (
          declaredExplores: unknown,

@@ -144,9 +144,8 @@ path, a `.sql()` source or a `sql_*` expression) is held more narrowly: it reads
 
 In a package that declares extracts, SQL on that connection runs on the storage destination's
 session, held to those same schemas: every table named in full, in `main` or a `readableSchemas`
-schema (a base table made only of files the managed connection may read), or a base table of the
-`destinationSchema`, named as the managed connection names it (`<schema>.<table>`) or in full as
-`<destination>.<destinationSchema>.<table>`, in a `.table()` path too. A `.sql()` source's tables
+schema (a base table made only of files the managed connection may read), or the package's own
+extracts in the `destinationSchema`, as the next section says. A `.sql()` source's tables
 move as a `.table()` path's do, each in place in its text, and the rest of its text is kept as
 written; one that names a declared target is refused when it compiles (`A .sql() source on
 '<connection>' names '<path>', the extract target <target>: read an extract through its target's
@@ -154,49 +153,41 @@ written; one that names a declared target is refused when it compiles (`A .sql()
 written. A statement that reads past that scope fails the query with a 400 that names what it
 read.
 
-### Reading another package's extract
+### What model text reads in a destination's schema
 
-Model text reads a table of a destination's schema only in two ways:
+Model text reads a table of a destination's schema only one way: **its own package's extracts,
+through their targets.** A reader compiles to its extract's address, and each statement reads the
+generation its binding names, at the snapshot it names.
 
-- **Its own extracts, through their targets.** A reader compiles to its extract's address, and each
-  statement reads the generation its binding names, at the snapshot it names.
-- **Another package's extract, when publisher.json lists that package in `reads`.** `"reads":
-  ["orders"]` names packages in the same environment ([packages.md](packages.md#the-manifest-publisherjson)).
-  The model names the generation table that package's binding serves, by its physical name, on a
-  connection this package extracts into, and each statement reads it at the snapshot that
-  binding reads it at, as that package's own readers do. A generation it no longer serves, or
-  any version of it but that one, is refused. The read applies none of the other package's gates,
-  so list a package only when this package's callers may see all of its extracts' rows.
+Model text cannot read another package's extracts. To share an extract's data, read it through the
+owning package's sources, over its API, where that package's gates apply.
 
-Everything else is refused, at load where the text is static and on every statement where it is
-not: another package's extract, unlisted; a stored table (`#(materialize)`, `#@ persist`,
-`#(rollup)`) in a destination's schema; any table at a version (`AT (VERSION => n)`) other than
-the one a binding names, this package's own generations included; and, on a managed connection
-the package declares no extract into, any table of a destination's schema at all. Its code is
-`extract-read-out-of-scope`:
+Everything else in a destination's schema is refused, with the code `extract-read-out-of-scope`:
+
+- another package's extract;
+- a stored table (`#(materialize)`, `#@ persist`, `#(rollup)`);
+- any table at a version (`AT (VERSION => n)`) other than the one this package's binding names,
+  this package's own generations included.
+
+The message reads:
 
 ```
 extract-read-out-of-scope: <what> on '<connection>' reads <table>, which it may not. Model text
 reads a table Publisher wrote in a storage destination's schema only as the package's own extract
-readers do, or, for a package its publisher.json lists in "reads", the generation that package's
-binding serves, at its bound snapshot. It reads no stored table there, and no table at a version
-(AT (VERSION ...)) its package does not bind. Read another package's data through that package's
-model, or list it in "reads".
+readers do: through its extracts' targets, at the bound snapshot. It reads no other package's
+extract, no stored table, and no table at a version (AT (VERSION ...)) its package does not bind.
+Read another package's data through that package's sources, over its API.
 ```
 
-On a managed connection the package declares no extract into, a `.table()` path, a `.sql()`
-source and a `sql_*` expression that read a destination's schema fail the package's load. On a connection it extracts into, a `.table()` path
-fails the load and a `.sql()` source its compile, unless the package lists some package in
-`reads`; a `sql_*` expression, and a listed package's tables, are checked on every statement, so a
-caller of a source that reads past them gets the 400, never the rows. Which tables a listed package
-serves is read from its binding when the statement runs (a package that is not loaded, or serves
-none there, serves nothing), never from a table's name.
+Where each is refused:
 
-A listed read still warns `physical-table-read-by-name` (`<what> on '<connection>' reads <table> by
-its physical name, a table Publisher wrote (a stored table or an extract). The read is allowed, but
-the name is not stable: a rebuild writes a new table under a new name, and reclaiming drops the old
-one. Read it through the model that declares it.`). A package's own readers, which compile to its
-extracts' addresses, are not reads by name.
+- A `.table()` path fails the package's load.
+- A `.sql()` source fails its compile, and with it the load.
+- A `sql_*` expression is checked on every statement, so a caller of a source that reads past the
+  scope gets the 400, never the rows. It still loads, with a `physical-table-read-by-name` warning
+  when it names a table Publisher wrote.
+- On a managed connection the package declares no extract into, any of the three that reads a
+  destination's schema, or a table at a version, fails the load.
 
 Raw SQL routes are not model text, and are unchanged: who may call them is the gateway's to decide
 (below, and [security-posture.md](security-posture.md)).

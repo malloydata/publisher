@@ -3748,22 +3748,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * The tables of `destination`'s schema this package's extracts serve now,
-    * by the snapshot each is read at: what a package that lists this one in
-    * publisher.json `reads` may read by name. Read outside the asking
-    * query's pin, which holds the asking package's generations, never this
-    * one's.
-    */
-   public async servedExtractTables(destination: {
-      name: string;
-      schema: string;
-   }): Promise<ReadonlyMap<string, number | undefined>> {
-      const binder = extractBinderOf(this.malloyConfig);
-      if (!binder) return new Map();
-      return outsideQueryPin(() => binder.servedTables(destination));
-   }
-
-   /**
     * Author SQL in this package's models that would not run read-only on a
     * DuckDB connection, one line per refusal (duckdb_lockdown.ts).
     */
