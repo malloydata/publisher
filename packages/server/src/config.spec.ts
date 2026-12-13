@@ -13,7 +13,7 @@ import {
    getMaxQueryRows,
    getMaxResponseBytes,
    getMemoryGovernorConfig,
-   getPostgresPoolMax,
+   getSessionsPerDatabase,
    getProcessedPublisherConfig,
    getPublisherConfig,
    getPublisherConfigDir,
@@ -25,7 +25,7 @@ import {
    DEFAULT_MAX_CONCURRENT_QUERIES,
    DEFAULT_MAX_QUERY_ROWS,
    DEFAULT_MAX_RESPONSE_BYTES,
-   DEFAULT_POSTGRES_POOL_MAX,
+   DEFAULT_SESSIONS_PER_DATABASE,
    DEFAULT_QUERY_ROW_LIMIT,
    DEFAULT_QUERY_TIMEOUT_MS,
    PUBLISHER_CONFIG_NAME,
@@ -1481,16 +1481,20 @@ describe("getMaxConcurrentQueries", () => {
    });
 });
 
-describe("getPostgresPoolMax", () => {
+describe("getSessionsPerDatabase", () => {
    const poolMax = (value?: string) =>
-      readWith("PUBLISHER_POSTGRES_POOL_MAX", value, getPostgresPoolMax);
+      readWith(
+         "PUBLISHER_SESSIONS_PER_DATABASE",
+         value,
+         getSessionsPerDatabase,
+      );
 
-   it("returns DEFAULT_POSTGRES_POOL_MAX when the env var is unset", () => {
-      expect(DEFAULT_POSTGRES_POOL_MAX).toBe(5);
-      expect(poolMax()).toBe(DEFAULT_POSTGRES_POOL_MAX);
+   it("returns DEFAULT_SESSIONS_PER_DATABASE when the env var is unset", () => {
+      expect(DEFAULT_SESSIONS_PER_DATABASE).toBe(5);
+      expect(poolMax()).toBe(DEFAULT_SESSIONS_PER_DATABASE);
    });
 
-   it("returns DEFAULT_POSTGRES_POOL_MAX when the env var is empty", () => {
+   it("returns DEFAULT_SESSIONS_PER_DATABASE when the env var is empty", () => {
       expect(poolMax("")).toBe(5);
    });
 
@@ -1498,21 +1502,21 @@ describe("getPostgresPoolMax", () => {
       expect(poolMax("12")).toBe(12);
    });
 
-   it("rejects 0, which would leave the pool unable to open a session", () => {
+   it("rejects 0, which would leave the broker unable to open a session", () => {
       expect(() => poolMax("0")).toThrow(
-         'postgres.poolMax from PUBLISHER_POSTGRES_POOL_MAX: expected an integer of at least 1, got "0"',
+         'sessions.perDatabase from PUBLISHER_SESSIONS_PER_DATABASE: expected an integer of at least 1, got "0"',
       );
    });
 
    it("rejects a negative override", () => {
       expect(() => poolMax("-1")).toThrow(
-         'postgres.poolMax from PUBLISHER_POSTGRES_POOL_MAX: expected an integer of at least 1, got "-1"',
+         'sessions.perDatabase from PUBLISHER_SESSIONS_PER_DATABASE: expected an integer of at least 1, got "-1"',
       );
    });
 
    it("rejects a non-integer override", () => {
       expect(() => poolMax("1.5")).toThrow(
-         'postgres.poolMax from PUBLISHER_POSTGRES_POOL_MAX: expected an integer of at least 1, got "1.5"',
+         'sessions.perDatabase from PUBLISHER_SESSIONS_PER_DATABASE: expected an integer of at least 1, got "1.5"',
       );
    });
 });
