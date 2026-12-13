@@ -194,16 +194,6 @@ describe("each way it can differ binds in full", () => {
       binding.reportIncompatible([ADDRESS]);
       expect(binding.manifestRebindUnchanged(KEY)).toBe(false);
    });
-
-   it("an upstream withdrawn as unread since", async () => {
-      const { binding, plan } = await lifecycle();
-      await bindManifest(binding);
-      const sourceID = Object.keys(plan.servingPlan()?.sources ?? {})[0];
-      expect(sourceID).toBeString();
-      plan.withdraw([], [sourceID]);
-      expect(plan.withdrawnUnread.size).toBe(1);
-      expect(binding.manifestRebindUnchanged(KEY)).toBe(false);
-   });
 });
 
 describe("the unread retry runs whatever a rebind skips", () => {

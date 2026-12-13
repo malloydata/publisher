@@ -701,8 +701,6 @@ export class BindingLifecycle implements BoundTables {
          plan.materializePlans,
          plan.databaseSourceEligibility,
          plan.asOfBuild,
-         plan.withdrawn,
-         plan.withdrawnUnread,
          plan.compilerKeys,
          this.owner.models(),
          this.mode(),
@@ -1050,9 +1048,8 @@ export class BindingLifecycle implements BoundTables {
     * a rebind may skip its reads and its commit: it is the manifest the last
     * manifest bind bound, it is still bound, and since then nothing else
     * moved what is bound or served (no commit, no publish, no mark), the
-    * models were not replaced, the plan not derived again, no table the
-    * bind read is unread or awaiting its retry, and no upstream withdrawn
-    * for a failed read is waiting to be read again. Each of those makes a
+    * models were not replaced, the plan not derived again, and no table the
+    * bind read is unread or awaiting its retry. Each of those makes a
     * rebind a full one.
     */
    manifestRebindUnchanged(key: string): boolean {
@@ -1066,7 +1063,6 @@ export class BindingLifecycle implements BoundTables {
          this.manifestBindingStatus === "bound" &&
          this.committing === undefined &&
          this.readFailed.size === 0 &&
-         this.plan.withdrawnUnread.size === 0 &&
          !this.hasUnreadDatabaseTables()
       );
    }
