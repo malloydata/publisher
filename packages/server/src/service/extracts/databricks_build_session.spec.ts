@@ -7,13 +7,21 @@
  * stream, against a driver that answers as `@databricks/sql` does.
  */
 
+import type { Connection } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
+import { recordConnectionType } from "../connection_type";
 import {
    type DatabricksConnect,
    type DatabricksOperation,
+   databricksRowStream,
    databricksSessionStatements,
    streamDatabricksRows,
 } from "./databricks_build_session";
+import {
+   ORIGIN_STREAMS,
+   stageOriginRead,
+   stagingDirectory,
+} from "./staged_origin_read";
 
 describe("the Databricks build session", () => {
    const config = {
@@ -158,5 +166,32 @@ describe("the Databricks build session", () => {
       expect(d.log).toContain("cancel");
       expect(seen.length).toBeLessThan(4);
       expect(d.open()).toBe(0);
+   });
+});
+
+describe("the staged read of a Databricks origin", () => {
+   it("streams through the registered build session, never the connection", async () => {
+      // Malloy's Databricks connection has no runSQLStream: without the
+      // registered streamer the read would be refused as unstreamable.
+      const connection = recordConnectionType(
+         { name: "dbx", dialectName: "databricks" } as unknown as Connection,
+         "databricks",
+      );
+      expect(ORIGIN_STREAMS.get("databricks")).toBe(databricksRowStream);
+      const dir = await stagingDirectory();
+      try {
+         await expect(
+            stageOriginRead(
+               { connection },
+               "SELECT 1 AS a",
+               [{ name: "a", type: "INTEGER" }],
+               dir.dir,
+            ),
+         ).rejects.toThrow(
+            "dbx has no Databricks configuration to open a build session from",
+         );
+      } finally {
+         await dir.remove();
+      }
    });
 });
