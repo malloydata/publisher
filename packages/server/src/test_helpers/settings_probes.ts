@@ -1,6 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   inputCheckModeSetting,
+   strictPublishDefault,
+} from "../service/inputs/binding_check";
 import { reportAppOrigin } from "../mcp/tools/report_app_tools";
 import {
    BYPASS_AUTHORIZE_HEADER,
@@ -85,6 +89,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    host: () => settings.get("host"),
    rateLimit: () => settings.get("rateLimit"),
    contractLargeColumns: () => settings.get("contractLargeColumns"),
+   refuseOnDrift: () => inputCheckModeSetting() === "enforce",
+   strictPublish: () => strictPublishDefault(),
    contractLocationRoots: () => settings.get("contractLocationRoots"),
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),

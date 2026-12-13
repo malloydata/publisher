@@ -385,7 +385,12 @@ async function storedReadFor(
    // oldest table that build read; a carried table keeps its own.
    const anchors = stampDeclaredFreshness(
       built.entries,
-      declaredFreshnessIndex(target.pkg.getBuildPlan({ mechanism: "stored" })),
+      // The plan and the extracts: every kind is stamped by the one rule
+      // (divergence 5).
+      declaredFreshnessIndex(
+         target.pkg.getBuildPlan({ mechanism: "stored" }),
+         target.pkg.getExtractPlan?.(),
+      ),
       new Set(Object.keys(derived.carried)),
       new Date(run.startedAt),
       built.readFrom,
@@ -1860,7 +1865,12 @@ export class MaterializationService {
                   },
                   {
                      forceRefresh: opts.forceRefresh ?? false,
+                     // A stored table whose entry has no anchor (built
+                     // before tables were stamped) is rebuilt too, window
+                     // or none: every stored entry carries its dataAsOf.
                      pastWindow: (sourceEntityId, prior) =>
+                        (prior.extract === undefined &&
+                           prior.dataAsOf === undefined) ||
                         pastDeclaredWindow(
                            prior,
                            freshness.factsAt(sourceEntityId),
@@ -2374,10 +2384,11 @@ export class MaterializationService {
       // stamps the manifest it distributes; a host's run leaves the window
       // and fallback to the host. Either stamps each database entry's
       // `dataAsOf`, which an extract over the table reads its age from.
-      // Stored entries alone: an extract's entry carries no freshness
-      // values (freshness_stamp.ts).
+      // The plan and the extracts: an extract's entry is stamped by the
+      // same rule as every other kind's (divergence 5).
       const freshnessIndex = declaredFreshnessIndex(
          pkg.getBuildPlan({ mechanism: "stored" }),
+         pkg.getExtractPlan?.(),
       );
       const committedEntries = (
          orchestrated ? stampDataAsOf : stampDeclaredFreshness

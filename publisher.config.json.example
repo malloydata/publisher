@@ -5,6 +5,8 @@
   "port": null,
   "host": null,
   "rateLimit": 0,
+  "refuseOnDrift": true,
+  "strictPublish": true,
   "contractLargeColumns": 5000,
   "contractLocationRoots": [],
   "frameAncestors": "'self'",
