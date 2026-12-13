@@ -25,7 +25,7 @@ merge, so a section with no rows is not yet a statement that nothing changed the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
 the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2493, #2495; and, since 0.24.0, #2472
 the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2493, #2494; and, since 0.24.0, #2472
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2492, #2493, #2498; and, since 0.24.0, #2472
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2492, #2493, #2498, #2504; and, since 0.24.0, #2472
 (released in 0.24.1).
 
 ## 1. Package authors (models)
@@ -58,7 +58,7 @@ retired route, so removing a note on one changes nothing a package does.
 | A bare tag opening with `dbt` or `ingest` (`# dbt …`, `## ingest …`) | Failed the load, `dbt-invalid` or `ingest-invalid` | Fails the load, `dbt-retired` or `ingest-retired`, with the same rewrite | Rename the tag |
 | A bracketed note on `#(pipeline)` | Read by nothing | Reserved: read by nothing and not checked | Nothing |
 | A bare tag opening with `pipeline` (`# pipeline …`, `## pipeline …`) | Loaded: a render tag nothing reads | **Stricter:** fails the load, `pipeline-invalid`, as a bare tag named for any owned route does | Rename the tag |
-| A bare tag named for any owned route (`# doc …`, `# test …`, `# dbt …`, `# preaggregate …`) above a field in a view's or a query's stage (`view: v is { # doc x … group_by: a }`) | Loaded: not checked there | **Stricter:** fails the load with the code it already had on a source or a field (`doc-invalid`, `test-invalid`, `dbt-retired`, `rollup-invalid`, …) (#FOLLOWUPS) | Rename the tag, or write the bracketed route it was reaching for |
+| A bare tag named for any owned route (`# doc …`, `# test …`, `# dbt …`, `# preaggregate …`) above a field in a view's or a query's stage (`view: v is { # doc x … group_by: a }`) | Loaded: not checked there | **Stricter:** fails the load with the code it already had on a source or a field (`doc-invalid`, `test-invalid`, `dbt-retired`, `rollup-invalid`, …) (#2504) | Rename the tag, or write the bracketed route it was reaching for |
 
 ### `#@ persist` on a source is `#(materialize)` (#2395)
 
@@ -182,6 +182,11 @@ the parent by delta only when it defines the watermark as the parent does.
   supports cancel and was asked to stop the statement, not whether it stopped ([cancelling a running query](configuration.md#cancelling-a-running-query)).
   `publisher_query_timeout_total` still counts every 504, now including a timed-out query whose
   driver finished late, which 0.24.x answered `200` (#2493).
+- **A statement the driver cannot stop keeps its slot.** A `sqlSource` or `sqlTemporaryTable`
+  answered at the timeout or a disconnect while its statement runs on (any driver but DuckDB's)
+  now holds its `PUBLISHER_MAX_CONCURRENT_QUERIES` slot until the statement settles, where 0.24.x
+  released it at the answer. At the cap, a request may be refused `503` until that statement ends
+  (#2504).
 
 ### The admin listener
 
