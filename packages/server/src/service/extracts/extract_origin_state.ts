@@ -48,6 +48,8 @@ export const NEVER_AT_LOAD = [
    "extract-build-conflict",
    // A notice: it refuses nothing.
    "extract-collation-order",
+   // A package warning that names another code's refusal; never a finding.
+   "extract-refused",
 ] as const;
 
 type NeverAtLoad = (typeof NEVER_AT_LOAD)[number];
