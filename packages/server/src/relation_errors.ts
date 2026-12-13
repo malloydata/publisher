@@ -40,3 +40,16 @@ export function isTableNotFound(err: unknown): boolean {
 export function isPostgresSchemaUnread(message: string): boolean {
    return /\bUnable to read schema\.?$/.test(message.trim());
 }
+
+/**
+ * Whether `message` is the connection's own login being refused (a bad
+ * credential, a role or user that is not there), which says nothing of any
+ * table: MySQL's "Access denied for user 'u'@'h'", Postgres's "password
+ * authentication failed" and `role "u" does not exist`, SQL Server's "Login
+ * failed for user", Snowflake's "Incorrect username or password".
+ */
+export function isLoginFailure(message: string): boolean {
+   return /Access denied for user '[^']*'@|password authentication failed|Login failed for user|role "[^"]*" does not exist|Incorrect username or password/i.test(
+      message,
+   );
+}

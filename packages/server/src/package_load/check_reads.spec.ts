@@ -165,6 +165,11 @@ describe("a check read the database turned away", () => {
          "Snowflake request timed out",
          "Warehouse 'W' is resuming",
          "something this check has never seen",
+         // Logins refused, as errors.spec.ts:765 and :774 record them: a bad
+         // credential refuses no input.
+         "Access denied for user 'root'@'192.168.215.1' (using password: YES)",
+         "Login failed for user 'sa'.",
+         'password authentication failed for user "reader"',
       ]) {
          expect(unreadForNow({ error })).toEqual({
             incomplete: ["structure"],

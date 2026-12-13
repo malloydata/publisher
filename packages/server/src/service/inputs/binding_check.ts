@@ -36,7 +36,11 @@ import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { redactSecrets } from "../../redaction";
 import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
-import { isPostgresSchemaUnread, isTableNotFound } from "../../relation_errors";
+import {
+   isLoginFailure,
+   isPostgresSchemaUnread,
+   isTableNotFound,
+} from "../../relation_errors";
 
 /**
  * Whether a failed binding check refuses what it breaks (`enforce`) or is
@@ -320,6 +324,8 @@ export function affirmativeUnreadCode(
    error: string | undefined,
 ): "load-table-missing" | "load-table-unreadable" | undefined {
    if (!error) return undefined;
+   // A login refused says nothing of the table: every input would refuse.
+   if (isLoginFailure(error)) return undefined;
    if (
       isTableNotFound(error) ||
       isPostgresSchemaUnread(error) ||
