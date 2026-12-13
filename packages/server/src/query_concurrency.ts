@@ -7,6 +7,7 @@ import {
    publisherMeter,
    resetInstrumentsForTesting,
 } from "./telemetry";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import {
    E_TIMEOUT,
@@ -104,6 +105,54 @@ export function resetQueryConcurrencyTelemetryForTesting(): void {
  */
 export interface QuerySlotHandle {
    release: () => void;
+}
+
+/**
+ * A gated request's hold on its slot and running count past its answer. A
+ * driver call that cannot be cancelled (a `sqlSource` describe on most
+ * warehouses, `manifestTemporaryTable`) is answered at the deadline or the
+ * disconnect while the database keeps working; {@link holdQuerySlotUntil}
+ * keeps the request's slot, and its count in {@link QuerySlots.running},
+ * until that work settles, so the cap and the memory governor see it.
+ */
+class SlotLease {
+   #pending = 0;
+   readonly #deferred = new Set<() => void>();
+
+   hold(work: Promise<unknown>): void {
+      this.#pending += 1;
+      const settled = () => {
+         this.#pending -= 1;
+         if (this.#pending > 0) return;
+         const releases = [...this.#deferred];
+         this.#deferred.clear();
+         for (const release of releases) release();
+      };
+      work.then(settled, settled);
+   }
+
+   /** `handle`, whose release waits for every held piece of work to settle. */
+   wrap(handle: QuerySlotHandle): QuerySlotHandle {
+      return {
+         release: () => {
+            if (this.#pending > 0) this.#deferred.add(handle.release);
+            else handle.release();
+         },
+      };
+   }
+}
+
+const slotLeases = new AsyncLocalStorage<SlotLease>();
+
+/**
+ * Keep the current gated request's query slot and running count held until
+ * `work` settles, even once the request is answered (504 or 499) or its
+ * client is gone. Called with the driver call itself as soon as it starts,
+ * so a disconnect that releases the slot first still waits for it. Outside a
+ * request behind {@link QuerySlots.middleware}, it does nothing.
+ */
+export function holdQuerySlotUntil(work: Promise<unknown>): void {
+   slotLeases.getStore()?.hold(work);
 }
 
 /** Marks the middleware a QuerySlots hands out, so a route table can tell a gated route. */
@@ -279,8 +328,10 @@ export class QuerySlots {
     * bounded by the HTTP server timeout (`close` releases the slot); the MCP
     * compile tool releases in a `finally`, so a client that disconnects
     * mid-compile holds its slot until the compile finishes. The sqlSource
-    * routes answer at the query timeout or the disconnect, but only DuckDB
-    * stops their describe; elsewhere it runs on after the slot is released.
+    * and sqlTemporaryTable routes answer at the query timeout or the
+    * disconnect, but only DuckDB stops their statement; elsewhere it runs on,
+    * and {@link holdQuerySlotUntil} keeps the slot and the running count held
+    * until it settles.
     *
     * It does NOT queue: a queue hides load and inflates p99, while failing fast
     * hands the caller a 503 it can retry. Where several replicas sit behind a
@@ -291,18 +342,20 @@ export class QuerySlots {
     */
    readonly middleware: RequestHandler = Object.assign(
       (req: Request, res: Response, next: NextFunction): void => {
-         let handle: QuerySlotHandle;
-         let run: QuerySlotHandle;
+         let acquired: { slot: QuerySlotHandle; run: QuerySlotHandle };
          try {
             // The registered route pattern, not the concrete URL, keeps label
             // cardinality bounded.
-            ({ slot: handle, run } = this.#acquire(
-               req.route?.path ?? req.path,
-            ));
+            acquired = this.#acquire(req.route?.path ?? req.path);
          } catch (error) {
             next(error);
             return;
          }
+         // Every release below waits for database work the handler started
+         // and could not cancel (holdQuerySlotUntil).
+         const lease = new SlotLease();
+         const handle = lease.wrap(acquired.slot);
+         const run = lease.wrap(acquired.run);
          // `close` fires on client disconnect (and sometimes after `finish`);
          // the release is idempotent. A disconnect gives the slot back but not
          // the running count: a handler with no abort signal (compile,
@@ -327,7 +380,7 @@ export class QuerySlots {
             run.release();
             return (end as (...a: unknown[]) => Response).apply(this, args);
          } as Response["end"];
-         next();
+         slotLeases.run(lease, next);
       },
       { [QUERY_SLOT_MIDDLEWARE]: true },
    );
