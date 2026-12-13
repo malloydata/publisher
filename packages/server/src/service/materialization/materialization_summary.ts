@@ -10,6 +10,7 @@
  * Pure: it reads what its caller hands it and computes no verdict itself.
  */
 
+import { queryNameOfBuildName } from "./domain/table_name";
 import type { components } from "../../api";
 import {
    extractFindingOf,
@@ -20,7 +21,6 @@ import {
    isPersistedQuerySourceID,
    isRollupOrigin,
    originOf,
-   persistedQueryName,
    viewSubject,
 } from "./domain/table_plans";
 import type { BuildPlan } from "./domain/types";
@@ -177,7 +177,7 @@ function identityOf(
       };
    }
    if (isPersistedQuerySourceID(sourceID) || origin === "query") {
-      const name = persistedQueryName(planName);
+      const name = queryNameOfBuildName(planName);
       return { name, kind: "query", queries: [name] };
    }
    if (isRollupOrigin(origin) || rollup) {

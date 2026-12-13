@@ -24,6 +24,7 @@
  * caller.
  */
 
+import { queryNameOfBuildName } from "../domain/table_name";
 import { isUnkeyable } from "./addressing";
 import { sourceDefOf } from "../../governance/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
@@ -51,7 +52,6 @@ import {
    isPersistedResultSourceID,
    type PersistSourceGateOutcome,
    type TablePlan,
-   persistedQueryName,
 } from "../domain/table_plans";
 import {
    buildReadsCurrentTime,
@@ -740,7 +740,7 @@ export function persistedResultSubject(
    if (isPersistedQuerySourceID(source.sourceID)) {
       const name =
          plan?.persistedQueries?.[source.sourceID]?.queryName ??
-         persistedQueryName(source.name);
+         queryNameOfBuildName(source.name);
       return {
          label: `${sigil} query '${name}'`,
          ...(spelling ? { spelling } : {}),

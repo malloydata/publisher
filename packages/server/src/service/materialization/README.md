@@ -41,7 +41,7 @@ one word on every wire field and metric label (`domain/vocabulary.ts`).
 | Lossless widening | one rule, `domain/lossless_widening.ts` |
 | The watermark and lookback rule | one module, `domain/watermark.ts` |
 | Build telemetry | `publisher_materialization_build_total` and its duration and read-cost series, `kind="extract"` among the kinds |
-| The refusal record | `RefusedSource` (`domain/types.ts`, keyed by `plan/refusal_key.ts`), its `tier` saying which mechanism refused |
+| The refusal record | `RefusedSource` (`domain/types.ts`, keyed by `plan/refusal.ts`), its `tier` saying which mechanism refused |
 | Gate policy | `domain/gate_policy.ts`, with a row for extracts; a gate refusal's name is `domain/gate_refusal.ts`'s |
 
 ### Per-mechanism variations

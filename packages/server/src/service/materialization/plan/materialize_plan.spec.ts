@@ -16,11 +16,8 @@ import {
 import { derivePackagePlan } from "./build_plan";
 import { addressSQL, computeSourceEntityId } from "./addressing";
 import { compilePackageBuildPlan } from "./build_plan_compile";
-import {
-   materializeRefusalFinding,
-   materializeTableName,
-   planModelMaterialize,
-} from "./materialize_plan";
+import { materializeTableName, planModelMaterialize } from "./materialize_plan";
+import { refusalFinding } from "./refusal";
 import {
    BASE,
    contentsOf,
@@ -920,9 +917,7 @@ source: orders is orders_raw -> { select: * }
       for (const text of ["#(materialize)\n", '#(materialize) name="t"\n']) {
          const { plans, refused } = outcome(text);
          expect(plans).toEqual([]);
-         expect(
-            materializeRefusalFinding(refused[0], "m.malloy"),
-         ).toMatchObject({
+         expect(refusalFinding(refused[0], "m.malloy")).toMatchObject({
             code: "materialize-not-built",
             message: expect.stringContaining(
                "needs a dataset-qualified name= (`dataset.table`)",
@@ -980,11 +975,17 @@ source: orders is orders_raw -> { select: * }
       expect(plans).toEqual([]);
       expect(refused).toEqual([
          {
+            kind: "materialize",
             sourceName: "empty",
             sourceID: "empty@file:///pkg/m.malloy",
             reason: "the source has no dimension to store",
             outcome: {
-               refused: { reason: "no_stored_columns", tier: "database" },
+               refused: {
+                  sourceID: "empty@file:///pkg/m.malloy",
+                  name: "empty",
+                  reason: "no_stored_columns",
+                  tier: "database",
+               },
             },
          },
       ]);
@@ -1028,9 +1029,10 @@ source: orders is orders_raw -> { select: * }
       expect(unparseable?.outcome).toEqual({
          malformed: "materialize-unparseable",
       });
-      expect(materializeRefusalFinding(unparseable!, "m.malloy")).toMatchObject(
-         { outcome: "malformed", code: "materialize-unparseable" },
-      );
+      expect(refusalFinding(unparseable!, "m.malloy")).toMatchObject({
+         outcome: "malformed",
+         code: "materialize-unparseable",
+      });
    });
 
    it(
