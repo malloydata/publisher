@@ -30,7 +30,9 @@ BOXES = [
                "comes from, the rubric, the policy override, what must not be used. Also the routes and needs, "
                "kept per question and model version, outside the fixed part. Who signs off.",
      ["golden_rules.AUTHORITIES", "golden_rules.CONSTRUCTIONS", "golden_rules.UNCLEAR_POLICIES",
-      "golden_rules.SIGNERS", "golden_rules.REVIEW_AGENT_MAY", "golden_rules.REVIEW_AGENT_MAY_NOT"]),
+      "golden_rules.SIGNERS", "golden_rules.REVIEW_AGENT_MAY", "golden_rules.REVIEW_AGENT_MAY_NOT",
+      "golden_rules.FIXED_PART", "golden_rules.DEFINITION_SOURCES", "golden_rules.RUBRIC_PARTS",
+      "golden_rules.VERIFIED_BY_AUTHORITY", "golden_rules.ROUTE_STATES", "golden_rules.CHANGE_ACTIONS"]),
     ("Pin", "No list of its own. It changes nothing: it asks Golden for the needs of this model version, and adds probe words to the "
             "search check's workload.", []),
     ("Measure", "What was searched for and what came back; each query that was run, with its source, join path, "
@@ -68,6 +70,13 @@ def tables() -> dict[str, str]:
     return {
         "authorities": table(["#", "Authority", "Example", "Can raw data settle it?"],
                              [[k, v["words"], v["example"], v["raw_data"]] for k, v in g.AUTHORITIES.items()]),
+        "verified": table(["Authority", "Verified when"],
+                          [[g.AUTHORITIES[g.AUTHORITY_OF_NAME[k]]["words"] + f" (`{k}`)", v]
+                           for k, v in g.VERIFIED_BY_AUTHORITY.items()]),
+        "definition_sources": table(["Source", "Means"], [[f"`{k}`", v] for k, v in g.DEFINITION_SOURCES.items()]),
+        "rubric_parts": table(["Part", "What it holds"], [[f"`{k}`", v] for k, v in g.RUBRIC_PARTS.items()]),
+        "route_states": table(["A route's state", "Means"], [[f"`{k}`", v] for k, v in g.ROUTE_STATES.items()]),
+        "after_change": table(["What happens", "When"], [[f"`{k}`", v] for k, v in g.CHANGE_ACTIONS.items()]),
         "constructions": table(["#", "The model offers", "Right behaviour", "The failure"],
                                [[k, v["offers"], v["right"], v["failure"]] for k, v in g.CONSTRUCTIONS.items()]),
         "policies": table(["Policy", "In words"],

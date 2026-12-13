@@ -125,7 +125,7 @@ test('a question that is not scored says why, and what to do', () => {
   assert.match(notScored({ effective_status: 'provisional' }, { agree: false }).why, /disagreed/)
   // Why a golden needs a review is what Key stored with it, in Golden's words from rules.json.
   const disagreed = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'disagreed' })
-  assert.equal(disagreed.why, 'the two derivations disagreed on the truth model')
+  assert.equal(disagreed.why, 'two ways of working out the answer give different values; both are kept until someone says which is right, and why')
   assert.match(disagreed.todo, /R review --accept/)
   assert.equal(notScored({ effective_status: 'needs_review' }, { needs_review_because: 'unchecked' }).why, 'no truth model checked it')
   const held = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'held', golden_json: JSON.stringify({ repair: { reason: 'two fair readings' } }) })

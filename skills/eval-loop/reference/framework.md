@@ -30,7 +30,75 @@ Every golden answers two questions before anything is scored.
 
 So a golden for "how many orders in 2025?" can be verified by two queries of the raw data that agree. A
 golden for "summer sales" cannot: the summer dates come from a person or a document, and the golden says
-which.
+which. What verified takes, by authority (`verify_goldens.py --promote` asks `golden_rules.verified_blocker`):
+
+<!-- table: verified -->
+| Authority | Verified when |
+|---|---|
+| The data (`data`) | Two derivations on the raw data, by different routes, agree. |
+| The model's definition (`model_definition`) | A route on the model reproduces the value (golden_routes.py check), and the derivation on the raw data agrees with it. The raw data only checks the model for bugs. |
+| A business definition that is not in the model (`business_definition`) | Every definition it rests on that the model lacks is attested (a convention that names who or which document, and when), and two derivations on the raw data under that definition agree. |
+| An attested value (`attested_value`) | A person attests the value: --promote --attest '<who, when, how>'. The logic behind it is not checked. |
+| Nobody (`nobody`) | Its rubric states the readings it accepts, each with its value, or leaves the answer to the policy for an unclear question. |
+<!-- end table -->
+
+### A golden's two parts
+
+The fixed part is what the loop guards, and a golden's hash covers it and nothing else: the authority, the
+value, the definitions it rests on, the rubric, the policy override and what must not be used. Each
+definition says where it comes from:
+
+<!-- table: definition_sources -->
+| Source | Means |
+|---|---|
+| `model` | A field of the model defines it (`field` names it) |
+| `attested` | A person or a document attested it (`convention` names the set's entry) |
+| `nobody` | Nobody defines it |
+<!-- end table -->
+
+An attested definition names an entry of the set's `conventions`, which says who or which document
+attested it, and when. The rubric is in parts:
+
+<!-- table: rubric_parts -->
+| Part | What it holds |
+|---|---|
+| `readings` | The readings the answer may give: each a `reading` in words, its `value`, and what it must say when it takes that reading (`mustSay`). The first is the golden's value |
+| `traps` | Named wrong answers: each a `name`, its `value` when it has one, and `why` it is wrong |
+| `tolerance` | How far a figure may be from the reading's value and still be right: `exact`, an `absolute` difference, or a `relative` one (a fraction), with `words` when the rule needs saying |
+| `notes` | Anything else the judge must know, in prose |
+<!-- end table -->
+
+The routes and needs are the other part, kept per question and model version (`routes.jsonl` beside the
+set, and a Routes value in the record). A route is a query over what the model publishes that answers the
+question at the highest level the model publishes; its needs are the fields the served model reports it
+reads. A question the model cannot answer as its authority asks has no route, and names the definition
+the model lacks: then search has nothing to find. `golden_routes.py check` runs each route on the model:
+
+<!-- table: route_states -->
+| A route's state | Means |
+|---|---|
+| `reproduces` | It runs on this model version and gives the reading's value |
+| `differs` | It runs on this model version and gives another value |
+| `fails` | It does not compile or run on this model version |
+<!-- end table -->
+
+When every route of a question runs and none gives the value, the model and the raw data disagree. The
+question needs review (`disagreed`), both values are kept, and it is not scored until someone says which is
+right and why (`golden_routes.py resolve`). After a model change, `golden_routes.py rerun` runs every
+stored route on the new version:
+
+<!-- table: after_change -->
+| What happens | When |
+|---|---|
+| `carry` | A route still gives the value: the routes carry over to the new version. |
+| `rewrite` | No route runs on the new version (a field was renamed or removed): the golden agent writes the routes again and a script checks them. Nobody waits. |
+| `flag_edit` | The data is the authority and the model now gives another value: the edit is flagged, and the golden stays. |
+| `rederive_and_report` | A person changed the model's definition: the golden is derived again on the new version, and the change is reported. |
+| `needs_source` | The loop changed the model's definition: the golden follows it only with an attested source for the new definition. |
+| `wait_for_person` | The authority is a person or a document: the golden waits for them. |
+<!-- end table -->
+
+A rename never waits for a person. An attested value never changes without one.
 
 ### How is the answer meant to be built from this model?
 
@@ -69,7 +137,9 @@ picked one. A confident list with no word on what "best" meant is wrong.
 ### Who signs off
 
 A change to a golden's fixed part (its authority, value, definitions, rubric, policy override, or what must
-not be used) waits for sign-off. Who signs is a setting on the set, and only a person changes it:
+not be used) waits for sign-off. Who signs is a setting on the set, and only a person changes it: `[signoff]`
+in its eval.toml, `by = "person"` (the default) or `by = "review_agent"` with `turned_on_by` naming the
+person who turned it on (`golden_rules.signoff`; anything else is a person). A run pins it:
 
 <!-- table: sign_off -->
 | Who signs | May sign | May not sign |
@@ -243,7 +313,7 @@ skills point at the modelling skills, never the reverse.
 | Box | Owns | Its lists in code (`scripts/boxes/`) |
 |---|---|---|
 | Collect | Reading live query logs into a workload, with the same query reader Measure uses | None |
-| Golden | The fixed part of a golden: the authority, the value, the definitions relied on and where each comes from, the rubric, the policy override, what must not be used. Also the routes and needs, kept per question and model version, outside the fixed part. Who signs off. | `golden_rules.AUTHORITIES`, `golden_rules.CONSTRUCTIONS`, `golden_rules.UNCLEAR_POLICIES`, `golden_rules.SIGNERS`, `golden_rules.REVIEW_AGENT_MAY`, `golden_rules.REVIEW_AGENT_MAY_NOT` |
+| Golden | The fixed part of a golden: the authority, the value, the definitions relied on and where each comes from, the rubric, the policy override, what must not be used. Also the routes and needs, kept per question and model version, outside the fixed part. Who signs off. | `golden_rules.AUTHORITIES`, `golden_rules.CONSTRUCTIONS`, `golden_rules.UNCLEAR_POLICIES`, `golden_rules.SIGNERS`, `golden_rules.REVIEW_AGENT_MAY`, `golden_rules.REVIEW_AGENT_MAY_NOT`, `golden_rules.FIXED_PART`, `golden_rules.DEFINITION_SOURCES`, `golden_rules.RUBRIC_PARTS`, `golden_rules.VERIFIED_BY_AUTHORITY`, `golden_rules.ROUTE_STATES`, `golden_rules.CHANGE_ACTIONS` |
 | Pin | No list of its own. It changes nothing: it asks Golden for the needs of this model version, and adds probe words to the search check's workload. | None |
 | Measure | What was searched for and what came back; each query that was run, with its source, join path, fields and whether it failed | None |
 | Score | The outcome of one try and its tag. The search status, including "nothing to find". The judge reads the golden's fields, not the framework. | `score_rules.TRY_OUTCOMES`, `score_rules.WRONG_TAGS` |

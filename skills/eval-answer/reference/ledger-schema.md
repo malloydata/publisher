@@ -75,6 +75,8 @@ Rules:
 | `truthModel` | Model file inside that package. Default `truth.malloy`. |
 | `targetPackage` | Name of the package UNDER TEST. `verify_goldens.py` refuses a "truth" server that also serves it. `run_baseline.py` and `improve.py` pass the package they were given; this field is the fallback for a direct call. |
 | `truthTableRewrite` | Boolean, default false. Rewrites `duckdb.table('data/x.parquet')` refs to bare `x` in canonical queries, for a truth package whose tables are registered rather than read from files. |
+| `conventions` | A list of objects, each a term the business defines: `id`, `term`, `means`, `source` (`by` a person or `document`, and `when`) and `questions`, the questions whose goldens rest on it, which `import_cases.py --stamp` writes from their `definitions`. eval-import `reference/case-format.md`. |
+| `unclearPolicy` | What a right answer does with an unclear question: `answer_and_state` (the default), `every_reading` or `ask` (eval-loop `boxes/golden_rules.UNCLEAR_POLICIES`). A golden's own `unclearPolicy` wins. |
 
 ## `cases.jsonl`
 
@@ -90,12 +92,27 @@ One JSON object per line:
 | `source` | Where the case came from. |
 | `golden` | `status` (the statuses and which are scored: eval-loop `reference/set-states.md`; `verified_wrong` is dropped from every total), `kind`, `value` or `path`, `canonicalQuery` (runs against the **truth** package, never the model under test), `verifiedBy`, and `verification` (`{primaryAxis, variesAxis, note}`, naming what the second derivation varied). A `scalar` value is an object naming the canonical query's column, `{"net_sales": 834216}`, never a bare number. A `rows` golden's `path` is relative to the set directory and names a CSV with a header row or a JSON array of row objects; `value` wins when both are present; `gold/<qid>.json` (the derivation record) is refused as a path; a golden that is no rows is written `value: []`. `gold/<qid>.json` holds both derivations (`truthRows`, `verifyRows`, `agreement`). What a second derivation must vary, and what `verified` takes: eval-import `reference/deriving-a-golden.md`. |
 | `golden.kind` | A value (`scalar`, rows), `unanswerable`, or `criteria` (prose with no value, where the criteria are the whole golden). `criteria` and `unanswerable` may arrive `verified`; one that arrives `provisional` is promoted on its rubric (`verifiedBy: authored_criteria`). **`verify_goldens.py --promote` is the only thing that promotes a value-bearing golden to `verified`**: when it re-derived cleanly AND a second derivation agrees, or with `--attest`, which records who vouched. `--refresh` rewrites a drifted value and never changes a status. |
-| `golden.rubric` | **On the golden, not on the case.** The prose the judge is shown as `CASE RUBRIC`. A rubric at the case's top level is not passed, and the judge is told `CASE RUBRIC: none`. How to write one: eval-judge `reference/writing-rubrics.md`. |
+| `golden.rubric` | **On the golden, not on the case.** An object of parts: `readings` (the first is the golden's value), `traps`, `tolerance` and `notes` (eval-loop `boxes/golden_rules.RUBRIC_PARTS`). The judge is shown them as one text, `CASE RUBRIC` (`golden_rules.rubric_text`). A rubric at the case's top level is not passed, and the judge is told `CASE RUBRIC: none`. How to write one: eval-judge `reference/writing-rubrics.md`. |
+| `golden.authority` | Who has the authority over the answer: `data`, `model_definition`, `business_definition`, `attested_value` or `nobody` (`golden_rules.AUTHORITIES`). It decides what verified takes (eval-import `reference/deriving-a-golden.md`). |
+| `golden.definitions` | Each term the value rests on: `term`, `source` (`model` with a `field`, `attested` with the `convention` it names, or `nobody`). |
+| `golden.unclearPolicy` | This question's policy for an unclear question, over the set's. |
+| `golden.toSupply` | What `convert_set.py` could not state without a judgement (`authority`, `definitions`, `rubric`): for the golden agent or a person. A golden that states no authority is never promoted. |
+| `golden.disagreement` | Set when the model's route and the raw derivation give different values: `rawValue`, `modelValue`, `modelRoute`, and `resolved` (`side`, `by`, `why`, `at`) once someone settles it (`golden_routes.py resolve`). The golden is `needs_review` because `disagreed` until then. |
 | `golden.mustState` | **On the golden, not on the case.** What the answer has to say out loud. Read from `golden.mustState` by the run-package builder. |
 | `goldenRevision` | Integer. Bump on every golden change; `score` events stamp the revision they compared against. A golden belongs to the data, not to a package version. |
 | `expectedEntities` | `required`: entity ids (`kind:source:name`) the answer cannot be produced without. `requiredAnyOf`: a list of groups, each a list of ids of which any one suffices, for a case the model answers by more than one route (naming only one scores the other as a miss). `acceptable`: ids that are not noise if returned. How delivery is credited: `eval-answer` SKILL.md Step 4; `score_retrieval.py` records the route as `delivery`. |
 | `searchTargets` | Optional. The `get_context` search targets a good agent sends for this question, one per concept, in the request's own field names: `target_type`, `search_text` (absent for a target that enumerates its type), `example_values` (values the user named, on a `dimension` target only), and `expectedEntities`, the entities that target should return. It does not replace the case-level `expectedEntities`. A golden the target's type cannot return is refused by `import_cases.py`; `check_findable.py` sends each target and checks its golden comes back. `score_targets.py` scores an answer run's searches against it; `retrieval_replay.py` (eval-loop) sends it as one `get_context` call with no agent. A target's `expectedEntities` may say `"absent": true` (nothing in the model answers it; the right result is nothing, or a near miss in `closest`). A target may carry `tags`; the replay scores per target (`target_outcomes.py`). |
 | `scope` | Optional, replay only. A `get_context` scope object (`environment`, `package`, `model_path`, `source`) sent for this case in place of the set's scope, so a set built from real requests can span packages and pinned sources. |
+
+## `routes.jsonl`
+
+A golden's routes and needs, outside its fixed part (eval-loop `scripts/golden_routes.py`): one line per
+question and model version. `qid`; `model`, the served package's content hash; `goldenSha`, the hash of
+the fixed part they were checked against; `routes`, each with its `query`, `reading`, `source`, `view`,
+`joins`, `fields` and `needs` (as the served model reported the query reads them) and `state`
+(`reproduces`, `differs`, `fails`); `missing`, the definitions the model lacks (`term`, `why`); and
+`state`, the question's best route state, `nothing_to_find` or `none`. A held-out question's lines are in
+`held-out/routes.jsonl`. They are not part of the set's version (`dataset_sha`).
 
 ## Term files (`eval-retrieval` only)
 

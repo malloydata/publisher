@@ -128,7 +128,7 @@ ROLE_FILES: dict[str, tuple[str, ...]] = {
                  "eval-loop/reference/latency-concepts.md", "eval-loop/reference/query-performance.md",
                  "malloy-model", "malloy-document", "malloy-gotchas-modeling", "malloy-queries",
                  "malloy-materialization"),
-    "deriver": ("eval-import/reference/deriving-a-golden.md", "malloy-queries"),
+    "deriver": ("eval-import/reference/deriving-a-golden.md", "eval-loop/reference/framework.md", "malloy-queries"),
     "reviewer": ("eval-transcript-review/SKILL.md", "malloy-analysis"),
     "conductor-edit": ("eval-loop/workflows/improve-quality.md", "eval-loop/workflows/concepts.md",
                        "eval-improve/SKILL.md", "eval-loop/reference/latency-concepts.md",

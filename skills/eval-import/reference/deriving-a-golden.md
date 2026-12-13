@@ -1,99 +1,136 @@
 # Deriving a golden
 
-Use this when a question arrived with no golden, nobody knows the right answer,
-and the set still needs one. It also says what "verified" takes, for every
-golden.
+This is the golden agent's one file (eval-loop `reference/roles.md`). The golden agent derives a golden,
+states who has the authority over its answer and the definitions it rests on, writes its rubric in parts,
+and writes its routes: the queries that answer the question on the model under test. It also says what
+"verified" takes, for every golden. Read eval-loop `reference/framework.md`, "The two questions", first.
 
-**When `derive_keys.py` started you** (its prompt says so), the prompt sets your
-tools and your reply. With a truth model you have no Publisher tools: read the
-model text in your folder and run each query with the script the prompt names.
-Then:
+A golden is two parts. The fixed part is the authority, the value, the definitions, the rubric, the policy
+override and what must not be used; the loop guards it. The routes and needs belong to one model version
+and sit outside it (`routes.jsonl` beside the set). An edit that renames a field changes the routes, never
+the golden.
 
-- Reply in one of the prompt's three shapes. A golden is `kind: scalar` or
-  `rows`; the script refuses any other kind.
-- Two defensible readings: reply `two_readings`. Do not write an ambiguous
-  golden yourself; a person settles it later.
-- The data lacks what the question asks: reply `not_answerable`, with two
-  queries by different routes that confirm the gap.
-- Take each `expectedEntities` id from the model text. You cannot run
-  `get_context` or `check_findable.py`; the importer checks the ids later.
+**When a script started you**, its prompt sets your tools and your reply:
 
-Everything else below applies to you too.
+- `derive_keys.py`: derive one golden. With a truth model you have no Publisher tools: read the model text
+  in your folder and run each query with the script the prompt names. Reply in one of the prompt's three
+  shapes. A golden is `kind: scalar` or `rows`. Two defensible readings: reply `two_readings`. The data
+  lacks what the question asks: reply `not_answerable`, with two queries by different routes that confirm
+  the gap. Take each `expectedEntities` id from the model text.
+- `golden_routes.py ask`: write the routes for goldens that exist (section "Write the routes"). Your folder
+  holds the whole model under test and `questions.json` with each golden's fixed part.
+
+You are never the improver of the edit whose routes you write.
 
 ## Derive it
 
-- Use your full model access, and query until you can defend the answer. The
-  agent tested later holds only `get_context` and `execute_query`. You are not
-  that agent.
-- Write the query as `canonicalQuery`. A number with no query is a guess.
+- Use your full model access, and query until you can defend the answer. The agent tested later holds only
+  `get_context` and `execute_query`. You are not that agent.
+- Write the query on the raw data (the truth package) as `canonicalQuery`. A number with no query is a guess.
 - Write a second query that reaches the same answer by another route as
-  `golden.verification.verifyQuery`, with `primaryAxis` and `variesAxis` saying
-  how the two differ. Two routes over the same raw parsing share its bugs. Where
-  an independent source exists (the model's own answer, as a check, never as the
-  golden), compare with it and find out why they disagree.
-- Set `status: provisional`. You derived it through the model under test, so a
-  model bug would certify its own golden.
-- Where two readings are both defensible from the model, do not pick one. By
-  hand, record the competing readings as an ambiguous golden (the eval-loop
-  skill's `reference/golden-side-door.md`).
-- By hand, a question no query can settle is not a failed derivation. It is a
-  criteria golden (eval-import SKILL.md, step 4).
+  `golden.verification.verifyQuery`, with `primaryAxis` and `variesAxis` saying how the two differ. Two
+  routes over the same raw parsing share its bugs.
+- Set `status: provisional`. Only `verify_goldens.py --promote` marks a golden verified.
+- Where two readings are both defensible and nothing settles one, do not pick: record both as readings
+  (below), or by hand as an ambiguous golden (the eval-loop skill's `reference/golden-side-door.md`).
+- A question no query can settle is not a failed derivation. It is a `criteria` golden (eval-import
+  SKILL.md, step 4).
 
-## Write `expectedEntities.required`
+## State the authority and the definitions
 
-List the measures, dimensions and views the answer cannot be produced without,
-as `kind:source:name`. You used them, so you are the one producer of this
-field who is not guessing.
+`golden.authority` is one of `data`, `model_definition`, `business_definition`, `attested_value`, `nobody`
+(the framework's table "Who has the authority to say what is true?"). Ask what would settle the answer:
 
-- Work from the model, not from memory or grep. When you have `get_context`,
-  confirm every id with it before you write it.
-- `requiredAnyOf` is for two routes the MODEL defines (a carrier's `name` and
-  its `nickname`; `destination_count` and the `destination.airport_count` it
-  wraps). It is never for "the model's entity, or a raw expression that agrees
-  today". Keep the named entity in `required`: finding it is what the eval tests.
-- Before you call any entity "not strictly required", run both expressions and
-  compare the rows. Reading a definition is not evidence: a measure averaged
-  over distinct aircraft and the inline average over flights gave 229 and 196.93.
-- Agreeing today is no reason to drop the model's entity. A thin wrapper such as
-  `airport_count is count()` stops agreeing the day someone adds a filter to it.
+- The data alone, read the obvious way: `data`.
+- A field the model defines, whose definition is the truth (its revenue, its species): `model_definition`.
+- A meaning someone gave that the model does not hold (a summer window, who counts as a customer):
+  `business_definition`.
+- A number someone gave, with no logic you can check: `attested_value`.
+- No single truth (who are our best customers?): `nobody`, as a `criteria` golden with its readings.
 
-Then, by hand (an importer with Publisher access), prove each id is retrievable:
+`golden.definitions` lists each term the value rests on, with where it comes from:
 
-```
-python3 check_findable.py --set <set> --mcp-url <mcp> --publisher <rest> --environment <env> --package <pkg>
-```
+- `{"term": "revenue", "source": "model", "field": "measure:order_items:total_sales"}`
+- `{"term": "summer", "source": "attested", "convention": "summer"}`: an entry of set.json's
+  `conventions`, which says who or which document attested it, and when.
+- `{"term": "best", "source": "nobody"}`.
 
-It reads the compiled model (does the field exist, and is it a measure or a
-dimension) and searches for each entity by its own name. Trust it over
-`verify_goldens.py` check 5, which is a grep: a grep passes a field named as the
-wrong kind and misses a field the source exposes from the data. A pass is a
-floor: an entity found by its identifier can still be missed by the words a
-question uses.
+Record only a definition someone gave you. Never invent an attestation: where nobody in the set attests a
+definition, leave `"toSupply": ["definitions"]` on the golden for a person. A value that the set's own
+convention would change is for a person too: say so in the rubric's notes, and leave the value alone.
+
+## Write the rubric in parts
+
+`golden.mustState` says what the answer must say out loud. `golden.rubric` holds the parts the framework's
+table "rubric parts" names: `readings` (the first is the golden's own value; each other one names what an
+answer taking it must say), `traps` (named wrong answers, each with its value and why), `tolerance`
+(`exact`, an `absolute` difference or a `relative` one, with `words` when the rule needs saying) and
+`notes` (anything else, in prose). The judge reads them as one text (`golden_rules.rubric_text`). Set
+`golden.unclearPolicy` only where this question needs another behaviour than the set's `unclearPolicy`.
+How to write the words: eval-judge `reference/writing-rubrics.md`.
+
+## Write the routes
+
+Read every model file before you write a route. For each question, write the query or queries that answer
+it at the highest level the model publishes: its measure over its own expression, its view over a query
+you rebuild, the source whose rows are the population the question means. Write one route per reading
+that has a value, and name the reading it answers (`reading`, an index into `rubric.readings`).
+
+- Name the answer's columns as the golden's value names them: `revenue is total_sales`.
+- Read only what the model publishes. Never `.table(` or `.sql(`. A join or a field built inside the query
+  (`extend`) is allowed only where the model lacks it, and then you name what it lacks.
+- Where the model cannot answer the question as its authority asks (the summer window is in no field), give
+  the route that composes the pieces it does have, if any, and say in `missing` which definition the model
+  lacks. With no route at all, search has nothing to find for the question, and that is the finding.
+
+Reply with the JSON object the request shows (`golden_routes.py`, `REQUEST`). The script runs each route
+on the served model, reads the fields it reads from the model's own report (its needs), and keeps whether
+it gives the reading's value. It never writes a golden's fixed part: an authority or definition you read
+differently is reported for a person.
+
+## Write `expectedEntities`
+
+Until the search check reads the needs off the routes, a golden also lists `expectedEntities.required`:
+the measures, dimensions and views the answer cannot be produced without, as `kind:source:name`, taken from
+the model. `requiredAnyOf` is for two routes the MODEL defines, never for "the model's entity, or a raw
+expression that agrees today". Before you call an entity "not strictly required", run both expressions and
+compare the rows. By hand, prove each id is retrievable with `check_findable.py` (eval-answer skill), which
+reads the compiled model: trust it over `verify_goldens.py` check 5, which is a grep.
 
 ## What "verified" takes
 
-A golden is scored only when its status is `verified` or `repaired` (the
-eval-loop skill's `reference/set-states.md` lists every status). The ways in:
+A golden is scored only when its status is `verified` or `repaired` (eval-loop `reference/set-states.md`).
+What makes it verified depends on its authority: the framework's table "What verified takes". The ways in:
 
 | Golden | Becomes `verified` by | `verifiedBy` |
 |---|---|---|
-| holds a value | `eval.py verify --set <set> --promote` (or `verify_goldens.py --set <set> --publisher <truth> --promote`), when the value re-derives from the truth package and the two derivations agree (below). | `verify_goldens.py --promote` |
-| `kind: criteria` or `kind: unanswerable` | importing it with a `golden.rubric` that says what a passing answer says. With no rubric it stays provisional, and `--promote` says to write one. | `authored_criteria` |
-| holds a value, has no second derivation, and a person vouches for it | `--promote --attest "<who vouched, when and how>"`; the value must still re-derive | `attested: ...` |
+| holds a value, authority `data` or `business_definition` | `verify_goldens.py --promote`, when the value re-derives from the truth package and a second derivation agrees; a business definition's conventions must also name who attested them | `verify_goldens.py --promote` |
+| holds a value, authority `model_definition` | `--promote`, when the value re-derives from the truth package and a stored route on the model gives it (`golden_routes.py check`) | `verify_goldens.py --promote, the model's route and the raw data agree` |
+| holds a value, authority `attested_value` | `--promote --attest "<who vouched, when and how>"` | `attested: ...` |
+| `kind: criteria` or `kind: unanswerable` | its `golden.rubric`, which says what a passing answer says; `--promote` marks it | `authored_criteria` |
 
-Two derivations agree when (`rows_agree` in the eval-loop skill's
-`scripts/boxes/golden_rules.py`):
+A golden that states no authority is never promoted. Two derivations agree when (`rows_agree` in the
+eval-loop skill's `scripts/boxes/golden_rules.py`):
 
-- they return the same number of rows, and each row of one pairs with a row of
-  the other, in any order;
-- every column both queries name agrees in each paired row, numbers within that
-  module's `REL_TOLERANCE`. A column only one side names is how the routes
-  differ, and is not compared;
-- the answer's column (the value of a scalar golden; the fractional numeric
-  columns of a rows golden) has the SAME name in both queries. With no column in
-  common there is nothing to compare, and it does not count.
+- they return the same number of rows, and each row of one pairs with a row of the other, in any order;
+- every column both queries name agrees in each paired row, numbers within that module's `REL_TOLERANCE`;
+- the answer's column has the SAME name in both queries. With no column in common, it does not count.
 
-Both queries' rows are stored in `gold/<qid>.json`. A `verification` block with
-no query, or a hand-written gold file, is not a derivation and does not count.
-`--promote` is the only way a value-bearing golden becomes `verified`. Nothing an
-import does counts as a derivation.
+Both queries' rows are stored in `gold/<qid>.json`. A `verification` block with no query, or a hand-written
+gold file, is not a derivation. Nothing an import does counts as one.
+
+## When the model and the raw data disagree
+
+When every route of a question runs and none gives the golden's value, `golden_routes.py check` sets the
+golden to `needs_review` because `disagreed`, and keeps both values on it (`disagreement`). It is not
+scored until someone says which is right and why: `golden_routes.py resolve --side raw|model --by <who>
+--why "<sentence>"`. Raw data does not win by default; a model bug and a raw query that misses what the
+model gets right both happen. Who may settle it is the set's `[signoff]`.
+
+## After a model change
+
+`golden_routes.py rerun` runs every stored route on the new model version. A route that still gives its
+value carries over. A route that no longer runs (a rename) sends the question back to you, and nobody
+waits. A value that moved goes by authority (the framework's table "after a change"): the data flags the
+edit, the model's definition changed by a person is derived again, changed by the loop needs an attested
+source, and anything a person attested waits for that person.

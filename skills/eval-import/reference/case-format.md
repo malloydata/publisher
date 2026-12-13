@@ -32,31 +32,32 @@ one.
 
 ## A set that arrives with goldens
 
-Before `verify_goldens.py --promote` can verify a golden with a value:
+Before `verify_goldens.py --promote` can verify a golden with a value, the golden holds the result:
+`golden.value` (or for rows, `golden.path` naming a file under `gold/`) is the truth query's result, the
+rows or `{"column": value}` for a scalar. With the query alone, the value check fails with "kind=rows but
+value is not a list". A query someone ran to get the number is provenance: put it in `sourceNote`.
 
-- **The golden holds the result.** `golden.value` (or for rows, `golden.path`
-  naming a file under `gold/`) is the truth query's result: the rows, or
-  `{"column": value}` for a scalar. With the query alone, the value check fails
-  with "kind=rows but value is not a list".
-- **Both queries read the truth package's raw tables.** `golden.canonicalQuery`
-  and `golden.verification.verifyQuery` never run on the model under test. A
-  query someone ran on the model to get the number is provenance: put it in
-  `sourceNote`.
+Who has the authority over each answer, and so what makes it verified, is the golden agent's to state:
+`reference/deriving-a-golden.md` says both, once. Run `convert_set.py --set <set> --write` on a set written
+before goldens stated an authority: it marks what is still to supply (`toSupply`) and guesses none of it.
 
-`conventions` is optional: a list of strings, each defining one term the way the
-business uses it. The coverage check (`check_coverage.py`, eval-answer skill)
-shows them to its judge as definitions it may not replace. End each with the
-questions it governs, or the judge applies it everywhere (the check warns about
-one with none):
+`conventions` in set.json defines terms the way the business uses them, one object each:
 
 ```json
 "conventions": [
-  "\"Summer\" means 25 May to 15 September inclusive. Applies to questions that ask about summer."
+  {"id": "summer", "term": "summer", "means": "25 May to 15 September inclusive.",
+   "source": {"document": "as-received/questions.md", "by": "the business", "when": "2026-09-21"},
+   "questions": ["shop-summer-sales"]}
 ]
 ```
 
-Record only a definition someone gave you. An invented one makes your guess the
-business's rule.
+`source` says who or which document attested it, and when. A golden that rests on it names it in its
+`definitions`, and `import_cases.py --stamp` writes `questions` from those goldens. The coverage check
+(`check_coverage.py`, eval-answer skill) shows each question only the conventions it rests on. Record only a
+definition someone gave you. An invented one makes your guess the business's rule.
+
+`unclearPolicy` in set.json says what a right answer does with an unclear question (eval-loop
+`reference/framework.md`, "An unclear question"). With none, the default applies, and the loop says so.
 
 ## Their field names will not be your field names
 
@@ -117,12 +118,14 @@ Yours:
 {"qid": "ecom-q-014", "question": "How did denim sell last quarter versus the one before?",
  "questionSha": "<stamped>", "split": "dev", "source": "questions.jsonl",
  "golden": {"status": "provisional", "kind": "scalar", "value": {"denim_change": 1830000},
-            "rubric": "Reports the quarter-over-quarter change for denim, and breaks the figure out by channel."},
+            "authority": "attested_value", "definitions": [],
+            "rubric": {"readings": [{"reading": "their figure", "value": {"denim_change": 1830000}}],
+                       "notes": "Reports the quarter-over-quarter change for denim, and breaks the figure out by channel."}},
  "sourceFields": {"difficulty": "hard", "sql": "SELECT ..."}}
 ```
 
-The number is a provisional value until it is derived in Malloy over the truth
-package; their SQL is kept as evidence. "Should break out by channel" is a shape
+Their number is an attested value until it is derived in Malloy over the truth
+package, which can make its authority the data; their SQL is kept as evidence. "Should break out by channel" is a shape
 no query settles, so it is rubric prose. "Up 12.4%" is a second figure the
 rubric must state consistently with the value.
 
@@ -131,9 +134,9 @@ Criteria alone, no number:
 ```json
 {"qid": "ecom-q-021", "question": "Which channels are underperforming?",
  "questionSha": "<stamped>", "split": "dev", "source": "questions.jsonl",
- "golden": {"status": "verified", "kind": "criteria",
-            "verifiedBy": "authored_criteria",
-            "rubric": "Names the channels and says what it measured underperformance against. Does not use list price.",
+ "golden": {"status": "verified", "kind": "criteria", "verifiedBy": "authored_criteria",
+            "authority": "nobody", "definitions": [{"term": "underperforming", "source": "nobody"}],
+            "rubric": {"notes": "Names the channels and says what it measured underperformance against."},
             "mustNotUse": ["retail_price"]}}
 ```
 

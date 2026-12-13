@@ -47,7 +47,7 @@ status reads as `provisional`.
 |---|---|---|
 | `verified` | yes | `R sample-logs keys`, when its two derivations returned the same rows on the truth model, or it is a refusal two different queries confirmed; `verify_goldens.py --promote`; `R review --accept` |
 | `repaired` | yes, and reported both with and without it until a person reviews it | `R repair` during a workflow run, when it repairs the golden or the rubric, or rewords the question (`repair-agent.md`) |
-| `needs_review` | no | `R sample-logs keys` for every other golden, and `R repair --hold`. `needsReviewBecause` says why: `disagreed` (its derivations disagreed), `unchecked` (no truth model checked it) or `held` (the repair agent held it). A held question ends the workflow run "Incomplete: needs a person" |
+| `needs_review` | no | `R sample-logs keys` for every other golden, and `R repair --hold`. `needsReviewBecause` says why: `disagreed` (its two derivations, or its route on the model and its raw derivation, give different values; both are kept, and `golden_routes.py resolve` settles it with a reason), `unchecked` (no truth model checked it) or `held` (the repair agent held it). A held question ends the workflow run "Incomplete: needs a person" |
 | `provisional` | no | an imported or derived golden before `verify_goldens.py --promote`, or one stored with `R set-rows` as it was |
 | `invalid`, `ambiguous`, `verified_wrong` | no | `R review --reject` (as `invalid`); otherwise a person settles these through `golden-side-door.md` |
 

@@ -36,8 +36,8 @@ STATUSES = tuple(STATUS_MEANING)
 SCORED = ("verified", "repaired")
 # Why a golden needs a review, stored with it as `needsReviewBecause`.
 NEEDS_REVIEW_BECAUSE = {
-    "disagreed": "the model's route and the raw derivation give different values, or the two raw "
-                 "derivations do; both values are kept, and whoever settles it states which is right and why",
+    "disagreed": "two ways of working out the answer give different values; both are kept until someone says "
+                 "which is right, and why",
     "unchecked": "no truth model checked it",
     "held": "the repair agent could not settle it during a run",
 }

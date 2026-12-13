@@ -15,7 +15,7 @@ not need it.
 | Blind answerer | `run_baseline.py` | sonnet (`--model`) | answer with `get_context` and `execute_query`; end with the number and the final query | the analysis skills and the package's skills; no eval file |
 | Judge | `run_baseline.py run_judge`; `check_judge.py` | sonnet (`--judge-model`) | the case, the reply format, and follow skill:eval-judge | eval-judge `SKILL.md` and its `reference/` |
 | Flip classifier | `flip_triage.py`, inside `R check` | opus (`--model`), 4 turns | four classes and two tie-breaks, complete in the prompt | nothing (no skill is installed) |
-| Golden deriver | `derive_keys.py` (`R sample-logs keys`, judge-sample, build-set) | opus (`--model`) | follow eval-import `reference/deriving-a-golden.md`; reply in one of three shapes | eval-import `reference/deriving-a-golden.md` |
+| Golden deriver (the golden agent) | `derive_keys.py` (`R sample-logs keys`, judge-sample, build-set); `golden_routes.py ask` for routes | opus (`--model`) | follow eval-import `reference/deriving-a-golden.md`; reply in one of three shapes, or with the routes `golden_routes.REQUEST` shows | eval-import `reference/deriving-a-golden.md`, `reference/framework.md` |
 | Second deriver | the repair agent, with its own agent tool | the repair agent's choice | only the question and the raw tables (`reference/repair-agent.md` step 4.1) | nothing |
 | Repair agent | `optimize.py agent` (role `repair`), asked by `R repair` | `--model` in `$OPTIMIZE_CLAUDE_FLAGS`, else opus | follow `reference/repair-agent.md`; do not run `R repair`; reply with its JSON | `reference/repair-agent.md`, `workflows/concepts.md` "Who reads which golden", `reference/set-states.md` |
 | Coverage checker | `check_coverage.py` | sonnet (`--agent-model`), 2 turns | its four verdicts, complete in the prompt | nothing (its skill tools are blocked) |
@@ -57,17 +57,18 @@ this file must agree; the prompt should only point here.
 `reference/framework.md` states what is true, where to look for a failure, the failure groups and the kinds
 of edit. Each role reads only the sections named here. The page names three roles:
 
-- **Golden agent**: derives a golden and writes its routes (the queries that answer it on this model). It is
-  the golden deriver above; no script asks it for routes yet.
-- **Review agent**: signs off a change to a golden's fixed part, when a person has turned it on for the set.
-  No script starts it yet.
+- **Golden agent**: derives a golden, states its authority and definitions, and writes its routes (the
+  queries that answer it on this model). It is the golden deriver above; `golden_routes.py` asks it for
+  routes and checks its reply. It is never the improver of the same edit.
+- **Review agent**: signs off a change to a golden's fixed part, when a person has turned it on for the set
+  (`[signoff]` in eval.toml). No script starts it yet.
 - **Model reader**: reads the whole model before an answer run, with the compiler and search at hand, using
   the malloy-review skill. No script starts it yet.
 
 | Role | Sections of `reference/framework.md` |
 | --- | --- |
 | Conductor | all of it |
-| Golden agent, golden deriver | "The two questions" |
+| Golden agent, golden deriver | "The two questions" (with "A golden's two parts") |
 | Review agent | "Who signs off", "The two questions" |
 | Repair agent | "The two questions", "Who signs off" |
 | Judge | none: it reads the golden's fields, never the page |
