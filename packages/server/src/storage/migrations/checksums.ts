@@ -52,3 +52,11 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0022_version_contracts":
       "de06682c915dc533af51796f0ae282b5fb6308845c1ff625d238e84135eba016",
 };
+
+// Checksums of earlier copies of a shipped migration that was rewritten on
+// purpose (`--accept-previous`). A store that recorded one of these still
+// opens, and keeps the checksum it recorded, so the release before still
+// recognizes it.
+export const MIGRATION_PREVIOUS_CHECKSUMS: Readonly<
+   Record<string, readonly string[]>
+> = {};

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { DuckDBConnection } from "./DuckDBConnection";
+import type { CatalogDriver } from "../catalog_driver";
 import type { StoredVersionContract } from "../DatabaseInterface";
 
 const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
@@ -19,7 +19,7 @@ interface Row {
  * contract, or where its host keeps one (docs/inputs.md, section 2).
  */
 export class VersionContractRepository {
-   constructor(private readonly db: DuckDBConnection) {}
+   constructor(private readonly db: CatalogDriver) {}
 
    async get(
       environmentId: string,

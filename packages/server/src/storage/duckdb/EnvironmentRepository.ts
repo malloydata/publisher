@@ -3,11 +3,11 @@
 
 import { logger } from "../../logger";
 import { EnvironmentRecord } from "../DatabaseInterface";
-import { DuckDBConnection, TransactionQueries } from "./DuckDBConnection";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { newId, Row, rowTimestamps, updateRow } from "./rows";
 
 export class EnvironmentRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async listEnvironments(): Promise<EnvironmentRecord[]> {
       const rows = await this.db.all<Row>(
@@ -120,7 +120,7 @@ export class EnvironmentRepository {
     */
    async deleteEnvironmentCascade(
       id: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<void> {
       await this.db.transaction(async (tx) => {
          for (const table of [

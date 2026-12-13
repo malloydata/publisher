@@ -156,6 +156,7 @@ which rewrites a `run` step's source. It reads the committed `checksums.ts`, so 
 hash. `bun run generate-migration-checksums` adds the line of each new migration and never changes a recorded one:
 for a file that changed after its checksum was recorded it leaves the checksum as it was, names the migration and
 exits 1. `--rewrite <label>` replaces one, and is for a migration that has not shipped in a release.
+`--accept-previous <label>` is for a shipped migration rewritten on purpose (below).
 `migrations.spec.ts` fails while `checksums.ts` disagrees with the files.
 
 `guards.ts` is frozen. Its text is part of the checksums of 0001, 0009, 0010 and 0011, so any edit there, a new
@@ -182,6 +183,22 @@ flowchart LR
 Editing a migration that has not shipped (still on a branch, or on `main` with no release since) refuses only the
 stores a build from that branch migrated: a developer's local `publisher.db`. Delete it, or start once with
 `--initialize-storage`.
+
+### Rewriting a shipped migration on purpose
+
+Sometimes a shipped migration has to change without changing what it does to a store: its SQL made to run on another
+database, say. Then the change is not a fix, so it does not belong in a new migration, and the stores that applied
+the old copy must keep opening. `bun run generate-migration-checksums --accept-previous <label>` takes the file's new
+checksum and records the old one in `MIGRATION_PREVIOUS_CHECKSUMS`, the migration's accepted earlier checksums. A
+store that recorded one of them opens; the boot logs `store_migration_earlier_copy` naming the migration. A checksum
+that is neither the current one nor a listed earlier one is still refused.
+
+The store keeps the checksum it recorded. Rewriting it to the new one would make the release before this one refuse
+the store after a rollback, because that release has never seen the new checksum. A later release can rewrite the
+recorded checksums once the release it would roll back to accepts both, so nothing about the change is breaking.
+
+Use it only when the rewrite is equivalent: a store migrated by either copy holds the same schema and rows, which the
+shape check and the migration specs show. A change in what a migration does is still a new migration.
 
 ### Repairing a checksum
 

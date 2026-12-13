@@ -1,0 +1,31 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The statements the catalog's repositories and the migration runner issue,
+ * with positional `?` parameters. A driver that numbers its parameters
+ * (`$1`) translates them.
+ */
+export interface CatalogQueries {
+   run(query: string, params?: unknown[]): Promise<void>;
+   all<T>(query: string, params?: unknown[]): Promise<T[]>;
+   get<T>(query: string, params?: unknown[]): Promise<T | null>;
+}
+
+/**
+ * The catalog's database as the repositories and the migration runner reach
+ * it (docs/publisher-v1.md, "Step 3"). Today its one implementation is the
+ * embedded `publisher.db` (`DuckDBConnection`); anything particular to one
+ * database, such as how it reports a duplicate key, stays behind this
+ * interface, so a second backend implements it rather than the repositories.
+ */
+export interface CatalogDriver extends CatalogQueries {
+   /**
+    * Run `fn` as one transaction: every statement it issues through `tx`
+    * commits together, or none does, and nothing else on this driver runs
+    * between them.
+    */
+   transaction<T>(fn: (tx: CatalogQueries) => Promise<T>): Promise<T>;
+   /** Whether `err` is this database refusing a duplicate unique or primary key. */
+   isUniqueViolation(err: unknown): boolean;
+}

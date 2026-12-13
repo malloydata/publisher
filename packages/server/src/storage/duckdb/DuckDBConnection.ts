@@ -19,6 +19,7 @@ import {
    getDuckDBTempDirectory,
    getDuckDBThreads,
 } from "../../config";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 
 /**
  * The `memory_limit` / `temp_directory` / `threads` instance options, when
@@ -66,11 +67,7 @@ export function isUniqueViolation(err: unknown): boolean {
  * run on the transaction's connection without taking its mutex, which the
  * transaction already holds.
  */
-export interface TransactionQueries {
-   run(query: string, params?: unknown[]): Promise<void>;
-   all<T>(query: string, params?: unknown[]): Promise<T[]>;
-   get<T>(query: string, params?: unknown[]): Promise<T | null>;
-}
+export type TransactionQueries = CatalogQueries;
 
 /**
  * Embedded persistence layer for the publisher's own metadata (environments,
@@ -99,7 +96,7 @@ export class StoreCloseIncompleteError extends Error {
    }
 }
 
-export class DuckDBConnection {
+export class DuckDBConnection implements CatalogDriver {
    private instance: DuckDBInstance | null = null;
    private connection: NeoConnection | null = null;
    private dbPath: string;
@@ -264,6 +261,10 @@ export class DuckDBConnection {
             await this.replaceIfInvalidated();
          }
       });
+   }
+
+   isUniqueViolation(err: unknown): boolean {
+      return isUniqueViolation(err);
    }
 
    async get<T>(query: string, params?: unknown[]): Promise<T | null> {

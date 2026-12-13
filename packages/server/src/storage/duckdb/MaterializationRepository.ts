@@ -12,7 +12,7 @@ import {
    ACTIVE_RUN_STATUSES,
    isActiveRun,
 } from "../../service/materialization/domain/types";
-import { DuckDBConnection } from "./DuckDBConnection";
+import type { CatalogDriver } from "../catalog_driver";
 import { logger } from "../../logger";
 import { newId, Row, rowTimestamps, updateRowSql } from "./rows";
 import {
@@ -61,7 +61,7 @@ export class DuplicateActiveMaterializationError extends Error {
  */
 export class MaterializationRepository {
    constructor(
-      private db: DuckDBConnection,
+      private db: CatalogDriver,
       private readonly lease: RunLeasePolicy = createRunLeasePolicy(),
    ) {}
 

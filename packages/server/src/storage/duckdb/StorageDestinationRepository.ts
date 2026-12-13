@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { StorageDestination } from "../DatabaseInterface";
-import { DuckDBConnection } from "./DuckDBConnection";
+import type { CatalogDriver } from "../catalog_driver";
 import { newId, Row, rowTimestamps } from "./rows";
 
 /**
@@ -14,7 +14,7 @@ import { newId, Row, rowTimestamps } from "./rows";
  * a delete suffice. No `getById`, because no caller holds a destination id.
  */
 export class StorageDestinationRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async list(environmentId: string): Promise<StorageDestination[]> {
       const rows = await this.db.all<Row>(
