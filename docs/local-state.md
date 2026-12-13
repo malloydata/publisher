@@ -186,6 +186,9 @@ Stop the server, then copy, as one set:
   folder and every `<connection>.duckdb` with its `.wal` are in it;
 - `publisher.config.json`;
 - for a DuckLake destination: its catalog database and its data bucket, which live outside the root.
+- with `catalog.url`: a dump of the Postgres catalog's schema, taken while the server is stopped. Its records
+  name the version folders under `publisher_data/`, so restore the dump and the root together: a root
+  restored beside an older dump has folders no record names, and startup removes them.
 
 Restore to the **same absolute path**: the catalog records absolute paths, so a root restored
 elsewhere points at folders that are not there.

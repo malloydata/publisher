@@ -60,11 +60,17 @@ describe("a boot that cannot use publisher.db", () => {
       fs.rmSync(root, { recursive: true, force: true });
    });
 
-   async function boot(onUnusable?: string): Promise<StoreInternals> {
+   async function boot(
+      onUnusable?: string,
+      env: Record<string, string> = {},
+   ): Promise<StoreInternals> {
       restoreSettings?.();
       restoreSettings = installSettings({
          cwd: root,
-         env: onUnusable ? { PUBLISHER_STORE_ON_UNUSABLE: onUnusable } : {},
+         env: {
+            ...(onUnusable ? { PUBLISHER_STORE_ON_UNUSABLE: onUnusable } : {}),
+            ...env,
+         },
       }).restore;
       store = startedStore(new EnvironmentStore(root));
       await store.finishedInitialization;
@@ -166,6 +172,29 @@ describe("a boot that cannot use publisher.db", () => {
       } finally {
          warn.mockRestore();
       }
+   });
+
+   it("with recreate and a Postgres catalog, moves nothing: the catalog's records still name the package files", async () => {
+      writeDamagedStore();
+      const before = fs.readFileSync(db);
+
+      // publisher.db fails before the catalog is ever opened, so the URL
+      // need not answer.
+      const booted = await boot("recreate", {
+         PUBLISHER_CATALOG_URL: "postgres://u:p@127.0.0.1:1/catalog",
+      });
+
+      expect(booted.isInitialized).toBe(false);
+      expect(booted.storeUnusable?.code).toBe("PUBLISHER_STORE_UNREADABLE");
+      expect(booted.initError).toContain("catalog.url");
+      expect(fs.readFileSync(db).equals(before)).toBe(true);
+      expect(
+         fs.readFileSync(
+            path.join(root, "publisher_data", "env1", "kept"),
+            "utf8",
+         ),
+      ).toBe("x");
+      expect(fs.existsSync(path.join(root, UNUSABLE_DIR))).toBe(false);
    });
 
    it("with recreate, sets aside a store a newer release migrated past what this one reads", async () => {

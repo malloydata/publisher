@@ -239,6 +239,11 @@ export class StorageManager {
     * (retrieval, caches), so one transaction can hold both. False on a
     * Postgres catalog.
     */
+   /** Whether catalog.url is set: the catalog's records live in Postgres. */
+   usesRemoteCatalog(): boolean {
+      return Boolean(this.config.catalogUrl);
+   }
+
    catalogIsEmbedded(): boolean {
       return this.catalog === null || this.catalog === this.connection;
    }

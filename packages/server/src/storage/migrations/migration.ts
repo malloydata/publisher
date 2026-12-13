@@ -27,6 +27,13 @@ export interface Migration {
     */
    readonly compatibleWithPrior: boolean;
    /**
+    * Whether it only reshapes what a release left in `publisher.db`. A
+    * Postgres catalog, which no release before catalog.url wrote, records it
+    * without running it: its guards read table names a schema shared with
+    * another application can hold too.
+    */
+   readonly embeddedOnly?: boolean;
+   /**
     * The SQL the migration applies. Without `run` they are executed in order;
     * with `run`, `run` executes them where they belong among its other steps.
     * The ledger's checksum covers the whole file, not only these.

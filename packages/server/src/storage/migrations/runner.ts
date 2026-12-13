@@ -210,7 +210,9 @@ export async function migrate(
                await tx.run(statement);
             }
          };
-         if (migration.run) {
+         if (migration.embeddedOnly && db.dialect === "postgres") {
+            // Recorded, not run: see Migration.embeddedOnly.
+         } else if (migration.run) {
             await migration.run(tx, applyStatements);
          } else {
             await applyStatements();
@@ -288,6 +290,7 @@ export async function declaredShape(
       db ? freshCatalogShape(db, create) : shapeOfFreshStore(create);
    return fresh(async (scratch) => {
       for (const migration of migrations) {
+         if (migration.embeddedOnly && scratch.dialect === "postgres") continue;
          await scratch.transaction(async (tx) => {
             const applyStatements = async () => {
                for (const statement of migration.statements) {

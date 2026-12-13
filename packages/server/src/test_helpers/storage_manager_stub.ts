@@ -21,6 +21,7 @@ export function stubStorageManager(stub: StorageManagerStub): StorageManager {
    return {
       initialize: async () => {},
       catalogIsEmbedded: () => true,
+      usesRemoteCatalog: () => false,
       ...stub,
    } as unknown as StorageManager;
 }

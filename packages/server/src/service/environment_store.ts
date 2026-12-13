@@ -1384,6 +1384,15 @@ export class EnvironmentStore
                "The refused store is the Postgres catalog at catalog.url, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
             );
          }
+         if (mode === "recreate" && this.storageManager.usesRemoteCatalog()) {
+            // A set-aside moves the package copies with publisher.db, and a
+            // Postgres catalog's records still name them.
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               "store.onUnusable=recreate does not set the server root aside while catalog.url is set: the Postgres catalog's records name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with catalog.url they hold only what the models rebuild) and start again.",
+            );
+         }
          if (mode !== "recreate" || !RECREATABLE.has(reason)) {
             throw new StoreUnusableError(
                reason,
@@ -1781,21 +1790,26 @@ export class EnvironmentStore
                location,
                stagingPath,
             ),
-         // The package row and retrieval's rows for it go in one commit.
-         purgeWithPackageRow: async (packageName, tx) => {
-            const hook = this.hooks.packageDeleted;
-            if (!hook) return;
-            try {
-               await hook(environmentName, packageName, tx);
-            } catch (error) {
-               this.reportPurgeFailure(
-                  "package",
-                  { environmentName, packageName },
-                  error,
-               );
-               throw error;
-            }
-         },
+         // The package row and retrieval's rows for it go in one commit,
+         // when both are in publisher.db. On a Postgres catalog this is not
+         // offered, so the purge is never attempted on the catalog's
+         // transaction and packageRemoved cleans publisher.db after.
+         purgeWithPackageRow: !this.storageManager.catalogIsEmbedded()
+            ? undefined
+            : async (packageName, tx) => {
+                 const hook = this.hooks.packageDeleted;
+                 if (!hook) return;
+                 try {
+                    await hook(environmentName, packageName, tx);
+                 } catch (error) {
+                    this.reportPurgeFailure(
+                       "package",
+                       { environmentName, packageName },
+                       error,
+                    );
+                    throw error;
+                 }
+              },
          packageRemoved: (packageName, purgeAttempted) => {
             // Only when the purge did not ride the row's transaction (it was
             // never attempted), not after one that failed and was counted.
@@ -2484,8 +2498,9 @@ export class EnvironmentStore
     * and the delete is repeated without it: retrieval's rows are derived data,
     * and a purge that cannot run must not keep the package from being deleted.
     * A repository that does not run `within` (it found no row to delete) gets
-    * the purge on its own afterwards, and so does a Postgres catalog, whose
-    * transactions cannot reach publisher.db where retrieval's rows are.
+    * the purge on its own afterwards. On a Postgres catalog, whose
+    * transactions cannot reach publisher.db where retrieval's rows are, the
+    * purge runs on its own before the delete.
     */
    private async deleteRowsWithPurge<T>(
       kind: RetrievalPurgeKind,
@@ -2498,11 +2513,11 @@ export class EnvironmentStore
       if (!purge) return deleteRows();
       if (!this.storageManager.catalogIsEmbedded()) {
          // Retrieval's rows are in publisher.db and the catalog's in
-         // Postgres: no transaction holds both, so the rows go first and the
-         // purge runs on its own database after.
-         const result = await deleteRows();
+         // Postgres: no transaction holds both. The purge goes first, so a
+         // crash between the two loses only rows the models rebuild, never
+         // leaves a deleted package's indexed values behind.
          await this.purgeAlone(kind, names, purge);
-         return result;
+         return deleteRows();
       }
       let ran = false;
       let failed = false;

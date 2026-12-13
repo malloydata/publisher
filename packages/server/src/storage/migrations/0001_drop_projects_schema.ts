@@ -7,7 +7,9 @@
 // `project_id`. CREATE TABLE IF NOT EXISTS would leave those children as they
 // are, and the first query on `environment_id` would fail, so they are
 // dropped, children first: operators re-create environments and packages
-// through the API. Only a store with `projects` and no `environments` is one.
+// through the API. Only a store with `projects` and no `environments` is one,
+// and only in publisher.db: a Postgres catalog's schema may hold another
+// application's `projects`, `packages` and `connections`.
 
 import { logger } from "../../logger";
 import { tableExists } from "./introspect";
@@ -17,6 +19,7 @@ export const dropProjectsSchema: Migration = {
    id: 1,
    name: "drop_projects_schema",
    compatibleWithPrior: true,
+   embeddedOnly: true,
    statements: [
       "DROP TABLE IF EXISTS build_manifests",
       "DROP TABLE IF EXISTS materializations",
