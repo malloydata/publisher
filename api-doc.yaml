@@ -2533,6 +2533,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
         "500":
           $ref: "#/components/responses/InternalServerError"
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}/checks:
@@ -2581,6 +2583,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
         "500":
