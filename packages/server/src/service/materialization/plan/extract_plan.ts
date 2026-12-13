@@ -121,6 +121,18 @@ export function withExtractPlan(
    return { ...plan, graphs, sources, refusedSources };
 }
 
+/**
+ * Whether the one build plan `plan` holds any table the package declares: a
+ * stored entry or an extract, planned, refused or omitted.
+ */
+export function plansAnyTable(plan: BuildPlan): boolean {
+   return (
+      Object.keys(plan.sources).length > 0 ||
+      Object.keys(plan.refusedSources ?? {}).length > 0 ||
+      (plan.omittedSources?.length ?? 0) > 0
+   );
+}
+
 /** A node's place in `levelOf`: a level is counted within its own graph. */
 function levelKey(connectionName: string, sourceID: string): string {
    return `${connectionName}\0${sourceID}`;

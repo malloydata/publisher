@@ -29,7 +29,11 @@ import {
    inheritDigestConnections,
    recordDigestConnections,
 } from "./connection_digest_peers";
-import type { BoundTables, OriginDescribe } from "./materialization";
+import type {
+   BoundTables,
+   OriginDescribe,
+   StoredEntriesOnly,
+} from "./materialization";
 import {
    ExtractBinder,
    extractBinderOf,
@@ -2577,19 +2581,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.reportIncompatible(handles);
    }
 
-   /** The persist build plan, or null when the package declares no persist source. */
-   public getBuildPlan(): BuildPlan | null {
-      return this.mz.getBuildPlan();
-   }
-
-   /**
-    * The build plan as a host reads it (`GET …/build-plan`): with each
-    * `#(index)` dimension's upstreams (`indexes`), rendered against the plan
-    * in force. A package that declares no persist source answers an empty
-    * plan, its indexes listed all the same.
-    */
-   public getServedBuildPlan(): BuildPlan {
-      return this.mz.getServedBuildPlan();
+   /** See {@link PackageMaterialization.getBuildPlan}: the one plan, extracts included. */
+   public getBuildPlan(): BuildPlan;
+   /** Its stored entries alone, for code that must skip extracts; null when none. */
+   public getBuildPlan(only: StoredEntriesOnly): BuildPlan | null;
+   public getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null {
+      return only ? this.mz.getBuildPlan(only) : this.mz.getBuildPlan();
    }
 
    /**
@@ -2757,7 +2754,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.indexReachMs + (performance.now() - started);
    }
 
-   /** Whether the build plan could not be derived at load, so `getBuildPlan` says nothing. */
+   /** Whether the build plan could not be derived at load, so `getBuildPlan` holds no stored entry. */
    public isBuildPlanUnavailable(): boolean {
       return this.mz.isBuildPlanUnavailable();
    }
@@ -5318,7 +5315,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          quoted: quoting.quoted,
          models: this.models,
          database: this.mz.boundTables().boundDatabaseEntries(),
-         buildPlan: this.mz.getBuildPlan(),
+         // The served copies hold stored tables only: an extract's readers
+         // are pinned per query, so its plan moving recompiles nothing.
+         buildPlan: this.mz.getBuildPlan({ mechanism: "stored" }),
          connectionEdits: this.connectionEdits,
       };
    }
@@ -5341,7 +5340,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          last.compiledFor === compiledFor &&
          last.models === this.models &&
          last.database === this.mz.boundTables().boundDatabaseEntries() &&
-         last.buildPlan === this.mz.getBuildPlan() &&
+         last.buildPlan === this.mz.getBuildPlan({ mechanism: "stored" }) &&
          last.connectionEdits === this.connectionEdits
       );
    }
