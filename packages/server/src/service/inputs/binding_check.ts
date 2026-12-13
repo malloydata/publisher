@@ -592,6 +592,43 @@ export function checkIncomplete(
 }
 
 /**
+ * One input held to what the check read of its bound relation. What the
+ * check could not read is not compared (decided item 24): an input whose
+ * columns were not read reports only `load-check-incomplete`, and so does an
+ * inferred one whose native types were not read, since its comparison reads
+ * them, so either keeps the verdict it had. A declared input is checked by
+ * its check file, which reads the table itself: `declared` is true when that
+ * check runs next.
+ */
+export function checkReadInput(
+   input: InputContract,
+   relation: LiveRelation,
+   sources: readonly string[],
+   untypedSources: readonly string[],
+): { findings: FindingDraft[]; declared: boolean } {
+   const incomplete = relation.incomplete?.length
+      ? checkIncomplete(input, relation.incomplete, sources)
+      : [];
+   if (relation.incomplete?.includes("structure")) {
+      return { findings: incomplete, declared: false };
+   }
+   if (input.origin === "declared") {
+      return {
+         findings: [
+            ...incomplete,
+            ...checkDeclaredPrecision(input, relation, sources),
+         ],
+         declared: true,
+      };
+   }
+   if (incomplete.length) return { findings: incomplete, declared: false };
+   return {
+      findings: checkInferred(input, relation, sources, untypedSources),
+      declared: false,
+   };
+}
+
+/**
  * The live columns the table had no column for when the contract was
  * captured: compared with the whole captured schema, not the contract's
  * columns, which hold only what the version depends on, so a column the

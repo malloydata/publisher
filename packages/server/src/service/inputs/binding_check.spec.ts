@@ -19,6 +19,7 @@ import {
    checkDeclaredPrecision,
    checkIncomplete,
    checkInferred,
+   checkReadInput,
    declaredDrafts,
    inputCheckMode,
    loadFindingId,
@@ -816,6 +817,37 @@ describe("a check that could not read all of an input", () => {
       expect(finding.severity).toBe("warn");
       expect(finding.why).toContain("its native types");
       expect(finding.detail?.virtualName).toBe("orders");
+   });
+
+   it("compares nothing of an inferred input whose native types were not read, so it refuses nothing", () => {
+      const input = {
+         connectionName: "duckdb",
+         handle: "orders",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [{ name: "amount", type: "number" as const }],
+      };
+      // Its columns were read and `amount` now reads as a string, but its
+      // native types were not: the check did not finish, so the handle
+      // keeps its verdict (decided item 24).
+      const live = {
+         schema: { fields: [{ name: "amount", type: "string" }] },
+         incomplete: ["native" as const],
+      };
+      const checked = checkReadInput(input, live, ["orders"], ["orders"]);
+      expect(checked.findings.map((f) => f.code)).toEqual([
+         "load-check-incomplete",
+      ]);
+      expect(checked.declared).toBe(false);
+      // Read whole, the same change is drift.
+      expect(
+         checkReadInput(
+            input,
+            { schema: live.schema },
+            ["orders"],
+            ["orders"],
+         ).findings.map((f) => f.code),
+      ).toEqual(["load-type-field-mismatch"]);
    });
 });
 

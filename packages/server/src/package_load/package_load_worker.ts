@@ -191,13 +191,11 @@ import { ContractSchemas } from "../service/inputs/contract_schemas";
 /** The `contractLargeColumns` default, for a job that names none. */
 const DEFAULT_CONTRACT_LARGE_COLUMNS = 5000;
 import {
-   checkDeclaredPrecision,
-   checkInferred,
    checkIncomplete,
+   checkReadInput,
    inputTypeUnchecked,
    virtualTypeConflict,
    contractLarge,
-   declaredDrafts,
    type FindingDraft,
    type LiveRelation,
 } from "../service/inputs/binding_check";
@@ -209,6 +207,7 @@ import { upstreamTableKey } from "../service/materialization/domain/upstream_sch
 import {
    applyNativeReadings,
    beforeDeadline,
+   declaredFindings,
    LATE,
    unreadForNow,
 } from "./check_reads";
@@ -2453,22 +2452,14 @@ async function checkInputs(
          // Only what a compiled model reads is checked.
          if (!live.has(key)) continue;
          const sources = sourcesOf(input);
-         const relation = live.get(key) ?? {};
-         if (relation.incomplete?.length) {
-            findings.push(
-               ...checkIncomplete(input, relation.incomplete, sources),
-            );
-            // Its columns were not read: nothing to compare.
-            if (relation.incomplete.includes("structure")) continue;
-         }
-         if (input.origin === "declared") {
-            declared.push(input);
-            findings.push(...checkDeclaredPrecision(input, relation, sources));
-            continue;
-         }
-         findings.push(
-            ...checkInferred(input, relation, sources, untypedSourcesOf(input)),
+         const checked = checkReadInput(
+            input,
+            live.get(key) ?? {},
+            sources,
+            untypedSourcesOf(input),
          );
+         findings.push(...checked.findings);
+         if (checked.declared) declared.push(input);
       }
       findings.push(
          ...(await checkDeclared(job, declared, sourcesOf, softDeadline)),
@@ -2621,7 +2612,7 @@ async function checkDeclared(
       }
    }
    return [...byInput].flatMap(([input, list]) =>
-      declaredDrafts(input, list, sourcesOf(input)),
+      declaredFindings(input, list, sourcesOf(input)),
    );
 }
 
