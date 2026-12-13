@@ -71,6 +71,7 @@ import {
    type ExtractEnvironment,
    type ExtractManifestEntry,
    DATA_AS_OF_SKEW_MS,
+   REFUSED_STAND_IN_COLUMN,
 } from "./extract_binding";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
@@ -2335,8 +2336,23 @@ query: n_extract is gone.table('main.t') -> { select: * }
          },
       );
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const { errors } = await bound.fetchSchemaForTables({ t: "n" }, {});
-      expect(errors.t).toContain(
+      // Its readers compile against a stand-in column, and are refused
+      // with the finding when they run.
+      const { schemas, errors } = await bound.fetchSchemaForTables(
+         { t: "n" },
+         {},
+      );
+      expect(errors).toEqual({});
+      expect(schemas.t.fields.map((f) => f.name)).toEqual([
+         REFUSED_STAND_IN_COLUMN,
+      ]);
+      const error = await failureOf(
+         bound.runSQL(
+            `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
+         ),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect((error as Error).message).toContain(
          "extract-origin-unreachable: gone could not describe n_extract: no connection gone",
       );
    });

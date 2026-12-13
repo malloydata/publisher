@@ -2206,6 +2206,23 @@ function incoherentIncrementalOf(
 }
 
 /**
+ * Why `def`'s `#(materialize)` declaration is malformed by its incremental
+ * keys as written, judged without a build source: for a source set aside
+ * before it has one (an unexported source, one under a dot-directory), so
+ * an invalid declaration still fails the load. Undefined when it is not.
+ */
+export function incoherentIncrementalReason(
+   def: unknown,
+   contents: Record<string, unknown>,
+): string | undefined {
+   const declaration = materializeDeclarationOf(def as PlannedDef, contents);
+   if (declaration === undefined || declaration instanceof Declined) {
+      return undefined;
+   }
+   return incoherentIncrementalOf(declaration)?.reason;
+}
+
+/**
  * The refusal of a source with a parameter left unbound (`free_parameter`):
  * a parameterized source is a template instantiated per query, so there is
  * no single relation to store. Fail-closed: a parameter surface that cannot
@@ -2898,6 +2915,11 @@ function chainExtensionTables(
 export function materializedUnbuiltReason(
    modelDef: { contents?: unknown; sourceRegistry?: unknown },
    sourceID: string,
+   /**
+    * Whether its file's `export { … }` lists name a source, when the file has
+    * lists: an unexported stored source is refused, so it builds no table.
+    */
+   exported?: (name: string) => boolean,
 ): string | undefined {
    const map = SourceMap.of(modelDef);
    const def = map.node(sourceID)?.def as PlannedDef | undefined;
@@ -2911,10 +2933,21 @@ export function materializedUnbuiltReason(
       return undefined;
    }
    if (freeParameterRefusal("", def) !== undefined) return UNBUILT_PARENT;
+   const name = parseSourceID(sourceID)?.name;
+   if (exported && name !== undefined && !exported(name)) {
+      return UNEXPORTED_PARENT;
+   }
    return unkeyableInChain(map, sourceID) !== undefined
       ? UNKEYABLE_PARENT
       : undefined;
 }
+
+/**
+ * Why an extension of a stored parent its file's `export { … }` lists leave
+ * out is refused: the parent is refused, so it has no table to build over.
+ */
+const UNEXPORTED_PARENT =
+   "whose table is not built because its file's `export { … }` list leaves it out";
 
 /**
  * Why an extension of a `#(materialize)` parent refused for an unbound
