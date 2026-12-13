@@ -23,6 +23,7 @@ Each row cites the pull request that made the change. The release notes on the
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2493, #2495; and, since 0.24.0, #2472
 the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2493, #2494; and, since 0.24.0, #2472
 the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2492, #2493, #2498; and, since 0.24.0, #2472
 (released in 0.24.1).
@@ -68,7 +69,7 @@ has the detail.
 
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
-| A query-shaped `#@ persist` source | Built by the persist leg | Built by the `#(materialize)` leg, at the same content address: nothing rebuilds. One exception: when a model's `#@ persist` sources cannot be planned for the name fold, a source sharing a build with a refused one may move address and rebuild once, logged and counted as `fold_siblings_unplanned` | Nothing. Moving the line to `#(materialize)` rebuilds it once |
+| A query-shaped `#@ persist` source | Built by the persist leg | Built by the `#(materialize)` leg, at the same content address: nothing rebuilds, except in one shape [below](#one-rule-for-stored-bases-across-files-2495) | Nothing. Moving the line to `#(materialize)` rebuilds it once |
 | A table-shaped `#@ persist` source (a filtered pass-through, a table with added fields, a source with a reference join) | Failed the load, `persist-not-materializable` | Builds | Nothing; remove the annotation if you did not want a table. To store a join's columns, write `#(materialize) inline=[…]`: `#@ persist inline=` still fails the load (`persist-unknown-key`) |
 | A `#@ persist` source whose `#@ persist` extension inherits its given-reading `where:`, when the two do not write two different `name=`s: both bare, a keyed source with a bare extension, or one `name=` on both | Both refused, `inherited_where_with_given` | The source builds, its `where:` applied at read; the extension is still refused | Nothing |
 | One bare `#@ persist` statement declaring a source and an extension that inherits its given-reading `where:` | The extension planned at the source's address, served from its table | The extension is refused (`inherited_where_with_given`, `materialize-not-built`) and answered live, with the same answers; the source keeps its address | Nothing; or give the extension its own declaration without the inherited `where:` |
@@ -77,7 +78,27 @@ has the detail.
 | A refusal of a `#@ persist` source (a given or gate in the build, `.sql()`, `@env.`, an empty `storage=`, a reserved `name=`) | `persist-not-built`, `persist-invalid` | `materialize-not-built`, `materialize-invalid`, same outcome | Nothing |
 | A `#(rollup)` on a gated extension of a stored source that only inherits | Refused, `upstream_table_unusable` | Planned over the base's table, gate applied at read | Nothing |
 | A query-shaped source whose own statement refines `#@ persist` sources inline (`pc is pb extend { join_one: pa … } -> { … }`) | Built over the `#@ persist` sources' tables | Recomputed from the warehouse, one rule with `#(materialize)`: it does not read the `#@ persist` sources' tables. That costs more compute, and its stored rows can differ from those tables' snapshot when the warehouse has changed since they were built. A query reads a `#@ persist` source's table only through a named source | Name the extension (`source: pbx is pb extend { join_one: pa … }`), then `pc is pbx -> { … }`: the query then reads `pb`'s table |
-| A persisted view, named query or rollup over a query-shaped stored source, a join of two or more stored sources, or a stored base in another file | Refused under `#(materialize)` | Built over those tables, under either spelling, when the downstream's model imports each stored base's declaring file itself. A base reached only through another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is planned as on 0.24.x: over a `#@ persist` base the downstream reads its table through the files between, when there are at most seven of them (with more, it is refused, `upstream_table_unusable`, and answered live); over a `#(materialize)` base it is refused (`upstream_table_unusable`) and answered live however many files are between, never recomputed from the warehouse (a rollup there is built from its base's definition, as on 0.24.x) | For a `#(materialize)` base, have the downstream read the stored base through its own model's import of the base's file: declare the refinement the downstream reads in that model (`import { orders } from "a.malloy"`, then `source: s is orders extend { … }`). Adding a direct import beside a refinement that another file defines does not rebind it: that downstream is still refused |
+| A persisted view, named query or rollup over a query-shaped stored source, a join of two or more stored sources, or a stored base in another file | Refused under `#(materialize)` | Built over those tables, under either spelling, when the downstream's model imports each stored base's declaring file itself. A base reached only through another file's import is refused: see [the table below](#one-rule-for-stored-bases-across-files-2495) | Have the downstream read the stored base through its own model's import of the base's file: declare the refinement the downstream reads in that model (`import { orders } from "a.malloy"`, then `source: s is orders extend { … }`). Adding a direct import beside a refinement that another file defines does not rebind it: that downstream is still refused |
+
+### One rule for stored bases across files (#2495)
+
+A downstream (a persisted view, a named query, a rollup) over a stored base declared in another
+file reads the base's table only when its own model imports that file; a base in the downstream's
+own file needs no import. A stored source is planned only when its file exports it and is not under
+a dot-directory. Each case below but one was planned on 0.24.x and is now refused or left
+unplanned, and answered live: a query reads the current warehouse data, as for any source with no
+table, so its answer can differ from a stored snapshot taken earlier. No table is built by
+recomputing a stored base, and none reads a wrong table. The one other case rebuilds a table once,
+with the same answers.
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A persisted view, named query or rollup whose `#@ persist` base it reaches only through another file's refinement (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) | Built over the base's table, through the files between | **Stricter:** refused, `upstream_table_unusable` ("only through another file's import"), and answered live, however many files are between, as a `#(materialize)` base always was | Declare the refinement the downstream reads in its own model, over its own import of the base's file (`import { orders } from "a.malloy"`) |
+| A `#(rollup)` whose `#(materialize)` base it reaches only through another file's refinement | Built from its base's definition, recomputing the base from the warehouse | **Stricter:** refused, `upstream_table_unusable`, and answered live, as a persisted view there is | As above |
+| A downstream that reads a stored base both through its own model's import of the base's file and through another file's refinement of it | Built over the base's table (under `#(materialize)`, the other file's refinement recomputed the base beside it) | **Stricter:** refused, `upstream_table_unusable`, and answered live | Read the base through one path: refine it in the downstream's own model |
+| A stored source (`#@ persist` or `#(materialize)`) that its file's `export { … }` list leaves out | `#@ persist`: planned; `#(materialize)`: not built | **Stricter:** not planned under either spelling: refused, `generated_build_failed` ("its file's `export { … }` list leaves it out"), with a `materialize-not-built` warning, and answered live, as is an extension built over it | Add the source to the file's `export { … }` list |
+| A stored source that shares its build (the same build SQL, another `name=`) with a source now refused or left unplanned: a keyed `#@ persist` extension that inherits a given-reading `where:`, a stored source its file's export list leaves out, one under a dot-directory | The source built at an address folded with that one's | **Rebuilds once:** the source moves to its own address (a source with no table is no member of its build's name fold). Its answers do not change | Nothing |
+| A stored source (`#@ persist` or `#(materialize)`) under a dot-directory (`.shared/…`, `..shared/…`) that a model reaches | `#@ persist`: planned; `#(materialize)`: not planned on a server | **Stricter:** not planned under either spelling: a `materialize-not-built` warning ("its file is under a dot-directory"), and the source is answered live. An extension or a persisted view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live, however many files are between; a query-shaped source over it is built from the warehouse. Its lines are still validated as a model's own are: deprecated keys and unparseable lines are reported, and a malformed line (both annotations on one source, an invalid key) fails the load | Move the file out of the dot-directory to store the source |
 
 ### An incremental extension on a computed watermark of its parent's name (#2486)
 
@@ -169,12 +190,12 @@ the parent by delta only when it defines the watermark as the parent does.
 ### Materialization metrics and rebuilds
 
 - **Metrics.** The `kind` and `origin` labels of a `#@ persist` source's build, refusal and plan
-  metrics read `materialize`. Update dashboards and alerts that filter on `persist` (#2395).
+  metrics read `materialize`. Update dashboards and alerts that filter on `persist` (#2395). The
+  `code` label of `publisher_materialization_plan_findings_total` no longer takes the value
+  `fold_siblings_unplanned`: the name fold it reported on is gone, so nothing produces it (#2495).
+  Remove it from any alert that matches it.
 - **Rebuilds.** None on upgrade: a query-shaped `#@ persist` source keeps its content address, and
-  a bound table keeps serving, also when a source sharing its build is refused (#2395). The one
-  exception: when a model's `#@ persist` sources cannot be planned for the name fold, a source
-  sharing a build with a refused one may move address and rebuild once, logged and counted as the
-  plan finding `fold_siblings_unplanned`. A source
+  a bound table keeps serving (#2395). The one exception: a source that shares its build with a source now refused or left unplanned (a keyed extension under another `name=` that inherits a given-reading `where:`, a source its file's export list leaves out, one under a dot-directory) may move to its own address and rebuild once, with the same answers (#2495). Two `#@ persist` sources with the same build and two `name=`s shared a name fold; when one of them is now refused or not planned, the other is no longer folded with it. A source
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the
   shapes listed in section 1) is built for the first time on the next run. Moving a line to
   `#(materialize)` rebuilds that source once.
