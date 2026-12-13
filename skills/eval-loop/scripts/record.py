@@ -3218,6 +3218,7 @@ def cmd_end(a) -> int:
                       f"{unaudited} The step is ended as stopped, golden_audit_failed.", unaudited.fix)
     if step["task"] == "improve-quality":
         store_overfit(a, st)
+        store_unstable(a, st)
     print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
     return 0
 
@@ -3345,6 +3346,24 @@ def overfit_words(a, st: State) -> str:
                                   if x["kind"] else "") + f": {said}"
                    + (f" ({named})" if named else ""))
     return " Overfit: " + "; ".join(out) + "." if out else ""
+
+
+def store_unstable(a, st: State) -> None:
+    """Store the Finding of each question unstable where the model stands at R end, when the record
+    does not hold it yet. R check stores those its two runs disagree on. A question that became
+    unstable through a rerun after its check had a finding R show and R end named and no row held
+    (paid run 8: summer sales, right twice and then left for a person on the keep rule's rerun)."""
+    if not st.get("baseline_check"):
+        return
+    try:
+        found = unstable_findings(a, st, current_check(st)[1])
+    except (Refused, SystemExit, KeyError, OSError, ValueError):
+        return
+    store = record_store(a, st)
+    have = {r.get("finding_id") for r in store.rows("finding")}
+    new = [f for f in found if f.id not in have]
+    if new:
+        store.write_findings("", new, batch=f"{st.wf}_end_un")
 
 
 def store_overfit(a, st: State) -> None:

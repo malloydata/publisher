@@ -7220,6 +7220,25 @@ class UnstableQuestionTest(ModelRepoBase):
                       f"on some tries; 1 steady wrong. Unstable, each a failure with a finding: q1 (finding {fid}, "
                       f"UNSTABLE-ANSWER, owner model).", self.err)
 
+    def test_r_end_stores_an_unstable_finding_no_check_stored(self):
+        """Paid run 8: summer sales became unstable on the keep rule's rerun, after its check. R show and R
+        end named a finding no row of the record held. R end stores it; one R check stored is not doubled."""
+        self.check(verdict_b="needs_human")
+        (at_check,) = self.unstable()
+        # As after a rerun: the record holds no row of it.
+        for f in self.out.glob("opt_finding*_un*"):
+            f.unlink()
+        self.assertEqual(self.unstable(), [])
+        self.R("end")
+        (f,) = self.unstable()
+        self.assertEqual((f["finding_id"], f["code"], f["owner"]), (at_check["finding_id"], "UNSTABLE-JUDGE", "dataset"))
+        self.assertIn(f"(finding {f['finding_id']}, UNSTABLE-JUDGE, owner dataset)", self.err)
+
+    def test_r_end_does_not_store_twice_what_r_check_stored(self):
+        self.check(text_b="It is 9,100 for q1.")
+        self.R("end")
+        self.assertEqual(len(self.unstable()), 1)
+
     def test_r_candidate_takes_an_unstable_question_with_no_reason(self):
         self.check(text_b="It is 9,100 for q1.")
         st = self.state()
