@@ -3351,6 +3351,22 @@ export class QueryTimeoutError extends Error {
    }
 }
 
+/**
+ * A query whose caller went away (or whose own signal aborted) was cancelled:
+ * 499, the status the access record has always written for it. Nobody reads
+ * the answer, so routes do not log it. A timeout is never this: the timeout
+ * wrapper answers {@link QueryTimeoutError} (504) for an abort it caused.
+ */
+export class QueryCancelledError extends Error {
+   get kind(): "query_cancelled" {
+      return "query_cancelled";
+   }
+
+   constructor(message: string, options?: { cause?: unknown }) {
+      super(message, options);
+   }
+}
+
 // ---------------------------------------------------------------------------
 // The error table: one row per error kind, read by both transports.
 //
@@ -3511,6 +3527,7 @@ interface ErrorByKind {
    payload_too_large: PayloadTooLargeError;
    response_unserializable: ResponseUnserializableError;
    query_timeout: QueryTimeoutError;
+   query_cancelled: QueryCancelledError;
    // Foreign errors: no class of ours, so recognized by what they are.
    /** A MalloyError from @malloydata/malloy that is not our QueryCompileError. */
    malloy: MalloyError;
@@ -3640,6 +3657,7 @@ const ERROR_CLASSES: {
    payload_too_large: PayloadTooLargeError,
    response_unserializable: ResponseUnserializableError,
    query_timeout: QueryTimeoutError,
+   query_cancelled: QueryCancelledError,
 };
 
 /** Every class kind's class, for a spec that checks each declares its own `kind`. */
@@ -4578,6 +4596,11 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    query_timeout: {
       status: 504,
       mcp: TOO_LARGE.mcp,
+   },
+   // Client Closed Request: the caller left, so nobody reads this answer.
+   query_cancelled: {
+      status: 499,
+      mcp: { advice: "internal" },
    },
    // A feature the server does not have (e.g. `versionId`) is not an
    // internal failure; the OpenAPI spec documents 501 on those routes.
