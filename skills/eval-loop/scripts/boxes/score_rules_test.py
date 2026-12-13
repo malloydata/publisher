@@ -121,20 +121,20 @@ class ScoreLine(unittest.TestCase):
         rows = [{"verdict": "match"}] * 8 + [{"verdict": "near_match"}] * 2 + [{"verdict": "no_match"}] * 2
         p = R.score_parts(R.tally(rows), asked=12)
         self.assertEqual(p, {"right": 8, "asked": 12, "decided": 10, "rate": 0.8, "near": 2, "unsure": 0})
-        self.assertEqual(R.score_line(p), "8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure")
+        self.assertEqual(R.score_line(p), "8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 near match, 0 unsure")
 
     def test_a_rate_said_another_way_and_none_decided(self):
         p = R.score_parts(R.tally([{"verdict": "needs_human"}]), asked=1)
-        self.assertEqual(R.score_line(p), "0 right of 1 asked; none decided, so no rate; neither: 0 near match, 1 unsure")
+        self.assertEqual(R.score_line(p), "0 of 1 right; no answer was right or wrong, so no rate; left out of the rate: 0 near match, 1 unsure")
         p = R.score_parts(R.tally([{"verdict": "match"}, {"verdict": "no_match"}]), asked=2)
-        self.assertEqual(R.score_line(p, rate="withheld"), "1 right of 2 asked; 1 of 2 decided (withheld); "
-                         "neither: 0 near match, 0 unsure")
+        self.assertEqual(R.score_line(p, rate="withheld"), "1 of 2 right; the rate is 1 of 2 (withheld); "
+                         "left out of the rate: 0 near match, 0 unsure")
 
     def test_a_number_averaged_over_tries_says_the_rest_in_whole_answers(self):
         # Two tries, 87 and 86 right of 88, one near match in the second: nobody has half a near match.
         p = {"right": 173, "asked": 176, "decided": 175, "rate": 173 / 175, "near": 1, "unsure": 0}
         self.assertEqual(R.score_line(p, tries=2), "over its two tries, 1 near match and 0 unsure were left out of the rate")
-        self.assertEqual(R.score_line(p, tries=1), "173 right of 176 asked; 173 of 175 decided (99%); neither: 1 near match, 0 unsure")
+        self.assertEqual(R.score_line(p, tries=1), "173 of 176 right; the rate is 173 of 175 (99%); left out of the rate: 1 near match, 0 unsure")
 
     def test_the_app_reads_the_same_words(self):
         from boxes import decide_rules

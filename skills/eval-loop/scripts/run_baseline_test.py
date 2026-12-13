@@ -506,9 +506,9 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
         # Live storefront run: R printed "passed 8 of 10 decided (80%)" and the
         # app "Answers right: 8 of 12"; both now print one line.
         body = self.summary(attempted=12, decided=10, passed=8, near=2)
-        self.assertIn("  score         8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure\n",
+        self.assertIn("  score         8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 near match, 0 unsure\n",
                       body + "\n")
-        self.assertIn("  score         4 right of 10 asked; 4 of 8 decided (no rate); neither: 0 near match, "
+        self.assertIn("  score         4 of 10 right; the rate is 4 of 8 (no rate); left out of the rate: 0 near match, "
                       "0 unsure  -- INCOMPLETE: the arm ABORTED; no pass rate until re-run",
                       self.summary(aborted=True))
 

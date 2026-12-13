@@ -328,11 +328,11 @@
   }
  },
  "score_line": {
-  "none_decided": "none decided, so no rate",
+  "none_decided": "no answer was right or wrong, so no rate",
   "parts": [
-   "{right} right of {asked} asked",
-   "{right} of {decided} decided ({rate})",
-   "neither: {near} near match, {unsure} unsure"
+   "{right} of {asked} right",
+   "the rate is {right} of {decided} ({rate})",
+   "left out of the rate: {near} near match, {unsure} unsure"
   ],
   "tries": "over its {tries} tries, {near} near match and {unsure} unsure were left out of the rate"
  },

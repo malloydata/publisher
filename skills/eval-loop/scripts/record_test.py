@@ -6167,8 +6167,8 @@ class OutcomeTest(Base):
         n = len(QIDS)
         line = next(x for x in self.err.splitlines() if x.startswith("# run a "))
         self.assertEqual(n, 10)
-        self.assertIn("all 8 right of 10 asked; 8 of 8 decided (100%, likely 68% to 100%); "
-                      "neither: 1 near match, 1 unsure; dev 8 of 8, 68% to 100%", line)
+        self.assertIn("all 8 of 10 right; the rate is 8 of 8 (100%, likely 68% to 100%); "
+                      "left out of the rate: 1 near match, 1 unsure; dev 8 of 8, 68% to 100%", line)
         # The check's own number counts a question right only when every try was; the rest is whole
         # answers over the tries.
         line = next(x for x in self.err.splitlines() if x.startswith("# check 1, its two tries: "))

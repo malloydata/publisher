@@ -214,13 +214,14 @@ def pass_rate(rows: Iterable[dict[str, Any]]) -> float | None:
 
 # The one line every report prints for a measurement's answers, so R, the run
 # summary and the history app never read as two different scores: the count
-# right of all asked (the app's headline count), the pass rate over decided
-# answers, and what is neither. The app reads these words from rules.json
-# (decide_rules.app_rules) and fills them the same way.
-SCORE_LINE = ("{right} right of {asked} asked", "{right} of {decided} decided ({rate})",
-              "neither: {near} near match, {unsure} unsure")
+# right of all asked (the app's headline count), the pass rate over the
+# answers judged right or wrong, and what is neither, which the rate leaves
+# out. In plain words: a reader sees them. The app reads these words from
+# rules.json (decide_rules.app_rules) and fills them the same way.
+SCORE_LINE = ("{right} of {asked} right", "the rate is {right} of {decided} ({rate})",
+              "left out of the rate: {near} near match, {unsure} unsure")
 # The middle part when no answer passed or failed: there is no rate to show.
-NONE_DECIDED = "none decided, so no rate"
+NONE_DECIDED = "no answer was right or wrong, so no rate"
 # A number that averages a check's tries: the caller says right as their
 # average ("86.5 of 88 right on average"), and this says the rest in whole
 # answers over the tries, since nobody can have half a near match.
@@ -237,8 +238,8 @@ def score_parts(t: dict[str, int], asked: int) -> dict[str, Any]:
 
 
 def score_line(p: dict[str, Any], rate: str | None = None, tries: int = 1) -> str:
-    """"8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match,
-    0 unsure". `rate` replaces the percentage (a range, or why it is withheld).
+    """"8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2
+    near match, 0 unsure". `rate` replaces the percentage (a range, or why it is withheld).
     With `tries` above one, `p` is added up over the tries and the line is
     SCORE_TRIES: "over its two tries, 1 near match and 0 unsure were left out
     of the rate"."""

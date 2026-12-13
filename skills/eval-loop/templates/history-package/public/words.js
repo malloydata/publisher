@@ -738,7 +738,7 @@ export const recordedNothing = (w) => !w.checks_total && !w.measurements_taken &
 export const stoppedEarly = (w) => recordedNothing(w) && !w.steps_running && !(w.workflows_done > 0 && !list(w.kinds).some((k) => ['stopped', 'lost'].includes(k.status)))
 /**
  * A run's latest quality measurement in Score's one line, for a run with no check of two tries (a quick one): "one
- * measurement, not a check of two tries, so no number over time: 11 right of 12 asked; ...". `ms` are its measurement
+ * measurement, not a check of two tries, so no number over time: 11 of 12 right; ...". `ms` are its measurement
  * rows (history.malloy measurements -> in_run). Null when it measured no answer.
  */
 export function measuredOnce(ms) {
@@ -853,7 +853,7 @@ export function trafficLine({ queries = 0, runs = 0, sources = 0, asks = 0 } = {
   if (asks) parts.push(`${runs ? 'and asked' : 'People asked'} ${plural(asks, 'question')}`)
   return parts.length ? `${parts.join(', ')}.` : null
 }
-/** One scored try of the model in use, in Score's one line: "18 right of 22 asked; 18 of 20 decided (90%); neither: 2 near match, 0 unsure. Search found 84% of what they needed." */
+/** One scored try of the model in use, in Score's one line: "18 of 22 right; the rate is 18 of 20 (90%); left out of the rate: 2 near match, 0 unsure. Search found 84% of what they needed." */
 export function qualityNow(p) {
   if (!p || !p.scored) return null
   const found = p.entities_needed ? ` Search found ${pct(p.entities_found / p.entities_needed)} of what they needed.` : ''
@@ -2273,7 +2273,7 @@ export function tryPlace(m, links = (i) => `Try ${i + 1}`) {
 }
 /**
  * Score's one line, filled from rules.json (`score_line`, written from eval-loop/scripts/boxes/score_rules.py) the way R
- * fills it: "8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure". `p` is { right, asked,
+ * fills it: "8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 near match, 0 unsure". `p` is { right, asked,
  * decided, near, unsure }, whole answers of one try. `from` 1 leaves out the first part, for a sentence that already
  * says how many were right. With `tries` above one, `p` holds near and unsure added up over the tries, and the line is
  * the one a number averaged over tries carries beside it: "over its two tries, 1 near match and 0 unsure were left out
@@ -2290,7 +2290,7 @@ export function scoreLine(p, from = 0, tries = 1) {
   return parts.slice(from).join('; ')
 }
 /**
- * A history point's line after its count right: for one try, "8 of 10 decided (80%); neither: ..."; for a measurement
+ * A history point's line after its count right: for one try, "the rate is 8 of 10 (80%); left out of the rate: ..."; for a measurement
  * of several, what it left out of the rate, in whole answers over its tries. Null for a point that does not carry it.
  */
 const pointScoreRest = (p) => {
@@ -2306,12 +2306,12 @@ export function qualityScoreLine(points) {
   if (!rest) return null
   return Number(f.latest.tries) > 1 ? `At the latest measurement, ${rest}.` : `At the latest measurement: ${rest}.`
 }
-/** One measurement's answers in R's words (verdictKey decides each; a person's override wins). */
+/** One measurement's answers in Score's one line (verdictKey decides each; a person's override wins). */
 export function measurementScoreLine(rows) {
   const list = rows || []
   if (!list.length) return null
   const n = (k) => list.filter((a) => verdictKey(a) === k).length
-  return `As R prints it: ${scoreLine({ right: n('right'), asked: list.length, decided: n('right') + n('wrong'), near: n('near'), unsure: n('human') })}.`
+  return `${scoreLine({ right: n('right'), asked: list.length, decided: n('right') + n('wrong'), near: n('near'), unsure: n('human') })}.`
 }
 /**
  * The quality headline's words: { first, latest } each "77.5 of 88", and the sentence's other parts. With one

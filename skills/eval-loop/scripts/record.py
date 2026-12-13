@@ -6007,8 +6007,8 @@ def side_splits(side: list[dict]) -> dict[str, dict[str, int]]:
 
 
 def ranges_line(side: list[dict]) -> str:
-    """'all 8 right of 10 asked; 8 of 8 decided (100%, likely 68% to 100%);
-    neither: 1 near match, 1 unsure; dev 8 of 8, 68% to 100%': one side's
+    """'all 8 of 10 right; the rate is 8 of 8 (100%, likely 68% to 100%);
+    left out of the rate: 1 near match, 1 unsure; dev 8 of 8, 68% to 100%': one side's
     whole score in Score's one line (score_rules.score_line, the words the
     run summary and the history app use), then each split's rate and range."""
     from boxes import score_rules
