@@ -767,6 +767,21 @@ class PiecesTest(record_test.Base):
         finally:
             os.environ.pop("R_HOLDER", None)
 
+    def test_a_repair_agent_in_the_conductors_session_runs_r_repair_as_it_is(self):
+        # Paid run 5: the repair agent ran R repair with no R_HOLDER, in the conductor's session, and the lock
+        # let it: the lock names the session (repair-agent.md, step 4).
+        old = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        os.environ.pop("R_HOLDER", None)
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-paid-5"
+        try:
+            self.R("begin", "--task", "improve-quality", "--target", TARGET)
+            self.assertNotIn("another conductor", self.refused("repair", "--qid", "q1", "--clear",
+                                                               "--reason", "the doubt was the model's"))
+        finally:
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            if old is not None:
+                os.environ["CLAUDE_CODE_SESSION_ID"] = old
+
     def test_a_lock_another_conductor_creates_after_the_check_still_refuses(self):
         # Both begins found no lock (three reads: held before, held by another, this
         # place); the other one wrote its lock first.
