@@ -23,18 +23,34 @@ class Refuses(unittest.TestCase):
 
 
 class Moves(unittest.TestCase):
-    def test_each_item_is_gained_lost_same_or_undecided(self):
+    def test_a_search_item_moved_only_when_it_became_found_or_stopped_being_found(self):
+        # Paid run 6, item 6: the search decision said "gained 3, lost 1" for questions missed on both sides
+        # with more of their fields returned, and one with nothing to find on both sides. Two lines later the
+        # statuses said gained 1, lost 0. A search item's move is now read from found (ready, shaky) alone.
         base = scorecard([("up", "miss", 0.5), ("down", "ready", 1.0), ("closer", "miss", 0.0),
-                          ("still", "shaky", 1.0), ("unjudged", "undecided", None), ("both", "undecided", None)])
+                          ("still", "shaky", 1.0), ("unjudged", "undecided", None), ("both", "undecided", None),
+                          ("nothing", "nothing_to_find", 0.5), ("gone", "shaky", 1.0),
+                          ("defined", "nothing_to_find", 0.0)])
         cand = scorecard([("up", "shaky", 1.0), ("down", "shaky", 1.0), ("closer", "miss", 0.5),
-                          ("still", "shaky", 1.0), ("unjudged", "ready", 1.0), ("both", "undecided", None)],
+                          ("still", "shaky", 1.0), ("unjudged", "ready", 1.0), ("both", "undecided", None),
+                          ("nothing", "nothing_to_find", 0.0), ("gone", "miss", 0.5), ("defined", "ready", 1.0)],
                          subject_id="sb-2", measurement_id="ms-2")
         c = compare.compare(base, cand)
         self.assertEqual({i["qid"]: i["moved"] for i in c.items},
-                         {"up": "gained", "down": "lost", "closer": "gained", "still": "same",
-                          "unjudged": "undecided", "both": "same"})
+                         {"up": "gained", "down": "same", "closer": "same", "still": "same",
+                          "unjudged": "undecided", "both": "same", "nothing": "same", "gone": "lost",
+                          "defined": "gained"})
+        self.assertEqual((compare.moves(c, "gained"), compare.moves(c, "lost")), (["up", "defined"], ["gone"]))
         self.assertEqual((c.base_subject_id, c.candidate_subject_id), ("sb-1", "sb-2"))
         self.assertEqual(c.parents(), [base.id, cand.id])
+
+    def test_with_no_found_statuses_a_better_status_is_gained_and_then_a_higher_score(self):
+        order = ["ready", "shaky", "miss"]
+        v = lambda status, score: {"status": status, "score": score}  # noqa: E731
+        self.assertEqual([compare.moved(v("miss", 0.0), v("miss", 0.5), order),
+                          compare.moved(v("ready", 1.0), v("shaky", 1.0), order),
+                          compare.moved(v("miss", 0.5), v("miss", 0.5), order),
+                          compare.moved(v("miss", 0.5), None, order)], ["gained", "lost", "same", "undecided"])
 
 
 class Noise(unittest.TestCase):

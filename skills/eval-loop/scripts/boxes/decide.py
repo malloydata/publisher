@@ -101,6 +101,18 @@ def judged(c: values.Comparison) -> list[dict[str, Any]]:
     return [i for i in c.items if i["moved"] != "set_aside"]
 
 
+def scored_move(c: values.Comparison, i: dict[str, Any]) -> str:
+    """gained, lost or same for one item judged on both sides, by its status
+    first and its score second (compare.score_move), in the instrument's own
+    order of statuses. An item outside that order did not move."""
+    from boxes import compare, instruments
+    order = instruments.get(c.instrument).statuses
+    if i.get("base_status") not in order or i.get("candidate_status") not in order:
+        return "same"
+    return compare.score_move({"status": i["base_status"], "score": i.get("base_score")},
+                              {"status": i["candidate_status"], "score": i.get("candidate_score")}, order)
+
+
 def no_aims(cond: dict[str, Any], c: values.Comparison, aside: list[str]) -> tuple[bool | None, str]:
     o = cond["otherwise"]
     ok, detail = total_check(c, o["total"], o["op"])
@@ -131,10 +143,13 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
             return no_aims(cond, c, aside)
         by = {i["qid"]: i for i in c.items}
         unread = [q for q in aims if q not in by or by[q]["moved"] == "undecided"]
+        # Better or worse by status first and score second (compare.score_move), not by the item's
+        # `moved`: an aimed item still missed, with more of its fields returned, improved and is not gained.
+        way = {q: scored_move(c, by[q]) for q in aims if q not in unread}
         fell = [f"{q} ({i['base_status']} {fmt(i['base_score'])} -> {i['candidate_status']} "
                 f"{fmt(i['candidate_score'])})"
-                for q in aims if q not in unread for i in [by[q]] if i["moved"] == "lost"]
-        rose = [q for q in aims if q not in unread and by[q]["moved"] == "gained"]
+                for q in aims if q not in unread for i in [by[q]] if way[q] == "lost"]
+        rose = [q for q in aims if q not in unread and way[q] == "gained"]
         if fell:
             return False, f"aimed items got worse: {', '.join(fell)}"
         if unread:

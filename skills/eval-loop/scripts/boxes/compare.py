@@ -93,11 +93,26 @@ def rest_totals(sc: values.Scorecard, aside: set[str]) -> dict[str, Any]:
     return {**make(rest, sc.totals), "set_aside": len(aside), "totals_over": "the rest"}
 
 
-def moved(a: dict[str, Any] | None, b: dict[str, Any] | None, order: list[str]) -> str:
+def moved(a: dict[str, Any] | None, b: dict[str, Any] | None, order: list[str],
+          found: tuple[str, ...] = ()) -> str:
+    """How one item moved between two scorecards: gained, lost, same or
+    undecided (judged on one side only). With `found` (the instrument's
+    statuses that count as found, instruments.Instrument.found) it moved only
+    when it became found or stopped being found. Otherwise a better status is
+    gained, and within one status a higher score is."""
     sa = a["status"] if a else None
     sb = b["status"] if b else None
     if sa not in order or sb not in order:
         return "same" if (sa not in order and sb not in order) else "undecided"
+    if found:
+        return "same" if (sa in found) == (sb in found) else ("gained" if sb in found else "lost")
+    return score_move(a, b, order)
+
+
+def score_move(a: dict[str, Any], b: dict[str, Any], order: list[str] | tuple[str, ...]) -> str:
+    """gained, lost or same by status first and score second: a better status
+    is gained, and within one status a higher score is. Both sides judged."""
+    sa, sb = a["status"], b["status"]
     ra, rb = order.index(sa), order.index(sb)
     if ra != rb:
         return "gained" if rb < ra else "lost"
@@ -114,6 +129,8 @@ def compare(base: values.Scorecard, cand: values.Scorecard) -> values.Comparison
     A = {v["qid"]: v for v in base.items}
     B = {v["qid"]: v for v in cand.items}
     qids = list(A) + [q for q in B if q not in A]
+    from boxes import instruments
+    found = instruments.get(base.instrument).found if base.instrument in instruments.NAMES else ()
     items = []
     for q in qids:
         a, b = A.get(q), B.get(q)
@@ -122,7 +139,8 @@ def compare(base: values.Scorecard, cand: values.Scorecard) -> values.Comparison
                       "candidate_status": b["status"] if b else None,
                       "base_score": a.get("score") if a else None,
                       "candidate_score": b.get("score") if b else None,
-                      "moved": "set_aside" if why else moved(a, b, base.statuses), **({"why": why} if why else {})})
+                      "moved": "set_aside" if why else moved(a, b, base.statuses, found),
+                      **({"why": why} if why else {})})
     aside = {i["qid"] for i in items if i["moved"] == "set_aside"}
     return values.Comparison(
         instrument=base.instrument, workload_version=base.workload_version, search_mode=base.search_mode,

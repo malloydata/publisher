@@ -72,6 +72,11 @@ class Instrument:
     keep_rule: Callable[[Any], dict[str, Any]]
     # Several scorecards a side (compare.pool), or one.
     pooled: bool = False
+    # The statuses that count as found. When set, Compare reads an item's move from them alone: gained
+    # when it became found, lost when it stopped being found, the same otherwise, whatever its score did
+    # (an item missed on both sides, or with nothing to find on both, is neither gained nor lost). Empty:
+    # a move is a change of status, then of score.
+    found: tuple[str, ...] = ()
     # A side's totals over some of its verdicts: (verdicts, the scorecard's totals) -> totals. None when its
     # totals cannot be made from verdicts alone.
     rest_totals: Callable[[list[dict[str, Any]], dict[str, Any]], dict[str, Any]] | None = None

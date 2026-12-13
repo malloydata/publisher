@@ -200,7 +200,9 @@ def _spec():
         context_of=lambda sc, w: {"set": w.set_dir, "routes_id": sc.routes_id}, score=score_cli, line=line,
         headline=("exact recall", "recall_exact"), keep_rule=keep_rule,
         rest_totals=lambda vs, t: totals(vs), extra_rows=need_rows, diagnose="boxes.diagnose_search",
-        # Found is ready or shaky (search_loop.FOUND).
+        # Found is ready or shaky (search_loop.FOUND), and a question gained or lost is one that
+        # became found or stopped being found: the words of a search decision agree with the statuses.
+        found=("ready", "shaky"),
         readings={"found": by_status(("ready", "shaky"), ("miss",))})
 
 

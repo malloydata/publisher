@@ -5214,9 +5214,7 @@ def measure_search(a, st: State) -> int:
     store.write_decision(d, c, loop=search_loop.bar(search_account(a, st, (d, c, sc)), d.result == "kept"))
     sr["decisions"].append([d.id, c.id])
     cand["search"] = {"result": d.result, "decision": d.id, "comparison": c.id, "scorecard": sc.id}
-    g, lost = compare_box.moves(c, "gained"), compare_box.moves(c, "lost")
-    moved = f"gained {len(g)}" + (f" ({', '.join(g)})" if g else "") + f", lost {len(lost)}" \
-        + (f" ({', '.join(lost)})" if lost else "")
+    moved = search_moves_words(a, c)
     if d.result == "dropped":
         event(a, st, cid, "dropped", reason=box_store.decision_reason(d))
         cand["last"] = "dropped"
@@ -5243,6 +5241,24 @@ def measure_search(a, st: State) -> int:
           + ("undo the edit, then " if d.result != "kept" else "") + phase_next(a, st, ph)
           + ("" if d.result == "kept" else ". No answer run was started for it."), file=sys.stderr)
     return 0
+
+
+def search_moves_words(a, c) -> str:
+    """'gained 1 (q), lost 0' for one search comparison: a question gained is one search did not find on
+    the base and finds with the edit, a question lost the reverse (compare.moved over the search
+    instrument's found statuses), so the words agree with the statuses the search loop prints after them.
+    A question missed on both sides, or with nothing to find on both, is neither. A held-out question is
+    counted, never named."""
+    from boxes import compare as compare_box
+    splits = case_splits(a.set_dir)
+
+    def said(way: str) -> str:
+        qs = compare_box.moves(c, way)
+        work = [q for q in qs if splits.get(q, "") in WORKING_SPLITS]
+        held = len(qs) - len(work)
+        return (f"{way} {len(qs)}" + (f" ({', '.join(work)}" + (f" and {held} held out" if held else "") + ")"
+                                      if work else f" ({held} held out)" if held else ""))
+    return f"{said('gained')}, {said('lost')}"
 
 
 def first_pin(a, st: State) -> pathlib.Path:

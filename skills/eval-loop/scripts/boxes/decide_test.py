@@ -29,8 +29,9 @@ class Outcomes(unittest.TestCase):
         d = decide.decide(c, decide.SEARCH_RULE, [], "cd-1")
         self.assertEqual(d.result, "dropped")
         self.assertEqual(d.reason, "dropped: no aimed items, so recall exact did not rise (0.833 -> 0.833); "
-                                   "1 item(s) went from ready or shaky to miss; items lost (2): b, c")
-        self.assertEqual(d.lost, ["b", "c"])
+                                   "1 item(s) went from ready or shaky to miss; items lost (1): b")
+        # Lost is a question search found before and misses now: ready to shaky is still found.
+        self.assertEqual(d.lost, ["b"])
 
     def test_undecided_says_what_is_missing(self):
         c = comparison([("a", "miss", 0.0)], [("a", "ready", 1.0)], 0.0, None)
@@ -64,8 +65,9 @@ class AimedScores(unittest.TestCase):
         base = [("a", "miss", 0.5), ("b", "miss", 0.5)]
         cand = [("a", "shaky", 1.0), ("b", "miss", 0.0)]
         d = decide.decide(comparison(base, cand, 0.5, 0.5), decide.SEARCH_RULE, ["a", "b"], "cd")
-        self.assertEqual((d.result, d.reason), ("dropped", "dropped: aimed items got worse: b (miss 0.500 -> miss "
-                                                           "0.000); items lost (1): b"))
+        # b got worse (fewer of its fields came back) and was missed on both sides: worse, and not lost.
+        self.assertEqual((d.result, d.reason, d.lost),
+                         ("dropped", "dropped: aimed items got worse: b (miss 0.500 -> miss 0.000)", []))
 
     def test_dropped_when_nothing_changes(self):
         items = [("a", "miss", 0.5), ("b", "ready", 1.0)]

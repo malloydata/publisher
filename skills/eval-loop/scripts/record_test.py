@@ -2115,6 +2115,10 @@ class SearchFirstTest(Base):
         self.assertEqual(stored, [f"{wf}_c2"])
         self.assertIn("found 6 of 10 working items (60.0%) before, 9 of 10", self.err)
         self.assertIn("gain reached", self.err)
+        # The decision's words and the statuses printed after them agree (paid run 6, item 6): a question
+        # gained is one search did not find before and finds now.
+        self.assertIn(f"{wf}_c2: kept at the search check (gained 3 (q0, q1, q2), lost 0)", self.err)
+        self.assertIn("gained 3 (q0, q1, q2), lost 0\n", self.err.split("working items")[1])
         # Every decision ends with a reason, a kept search edit too.
         kept = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
         self.assertEqual([(r["rule"], r["reason"]) for r in kept], [("search_check_keep", "search_rule_held")])
