@@ -139,6 +139,14 @@ exact recall rises); no `ready` or `shaky` item becomes a `miss`; and exact
 recall does not fall. An aimed item that stays the same, because it needs a
 second field the candidate did not address, does not block a real gain.
 
+The same Measure and Score also run on an answer candidate's edit before its
+answer run is paid for, when the edit changed the model's fields (`R
+measure`), or when the conductor asks (`R measure --search` once the search
+phase is over). That check is stored under the candidate's id with no
+Comparison and no Decision. Propose's rule reads it: each stored try's
+searches must return every field of a route written for the edit, or a
+description that comes back must name it (`propose_rules.unreached`).
+
 ```
 python3 box.py pin       --set <set> --record <dir>
 python3 box.py measure   --instrument search --record <dir> --workload <id> --subject <id>
