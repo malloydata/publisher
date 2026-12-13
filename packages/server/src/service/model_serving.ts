@@ -77,7 +77,6 @@ import {
    ExtractCatalogUnreadableError,
    ExtractRefinementRefusedError,
    ExtractTimezoneRefusedError,
-   ExtractUnavailableError,
    IndexSourceUnbuiltError,
    ModelCompilationError,
    ModelRefusedError,
@@ -106,7 +105,6 @@ import {
    type Answer,
    canDegradeToLive,
    isDestinationCatalogUnavailableError,
-   isStoredSchemaError,
    isStoredDecimalArithmeticError,
    liveFallbackAnswer,
    LIVE_ANSWER,
@@ -1741,7 +1739,7 @@ export class ModelServing {
          // A stored table that no longer holds what the query reads: fail it
          // closed, and have its package read and bind its tables again
          // (the drift handler's failed-read trigger).
-         if (answer.leg !== "live" && isStoredSchemaError(error)) {
+         if (answer.leg !== "live" && isMissingRelation(error)) {
             this.host.reportIncompatible([
                ...(answer.answer.tablesRead ?? []).map((b) => b.virtualHandle),
                ...answer.databaseRead,
@@ -1957,7 +1955,7 @@ export class ModelServing {
       // check its inputs again, so the source is refused rather than
       // failing query by query (docs/inputs.md, §4, "At query time"). Read
       // from the driver's own error, before it is mapped to a 400.
-      if (!isPublisherError(err) && isMissingRelationError(err)) {
+      if (!isPublisherError(err) && isMissingRelation(err)) {
          this.host.onWarehouseRejection?.();
       }
       const errorEndTime = performance.now();
@@ -2270,8 +2268,12 @@ function pinnedManifest(pinned: Pinned): BuildManifest | undefined {
 function extractRefusalReasonOf(
    error: unknown,
 ): ExtractRefusalReason | undefined {
-   if (error instanceof ExtractUnavailableError) {
-      return EXTRACT_UNAVAILABLE_REASON[error.reason];
+   // An extract with no table here answers `load-table-unbuilt`; one refused
+   // at load, its refusal's own code.
+   if (error instanceof SourceRefusedError && error.extract) {
+      return error.finding.code === "load-table-unbuilt"
+         ? "awaiting_build"
+         : "refused";
    }
    if (error instanceof ExtractRefinementRefusedError) return "refinement";
    if (error instanceof ExtractTimezoneRefusedError) return "timezone";
@@ -2280,14 +2282,6 @@ function extractRefusalReasonOf(
    }
    return undefined;
 }
-
-const EXTRACT_UNAVAILABLE_REASON: Record<
-   ExtractUnavailableError["reason"],
-   ExtractRefusalReason
-> = {
-   EXTRACT_AWAITING_BUILD: "awaiting_build",
-   EXTRACT_REFUSED: "refused",
-};
 
 /**
  * What a routed answer's run reads over `pinned`: the manifest it runs with
@@ -2613,15 +2607,6 @@ async function roundStoredAnswerAsLive(
 }
 
 /**
- * Whether `error` is the warehouse saying something a query read does not
- * exist (a dropped column or table). Read only to start a re-check, never
- * to refuse: the check decides.
- */
-export function isMissingRelationError(error: unknown): boolean {
-   return isMissingRelation(error);
-}
-
-/**
  * Whether `error` is one Publisher raised itself (a refusal, a 404, a bad
  * request, a compile error), not the warehouse's: never a reason to
  * re-check.
@@ -2632,7 +2617,6 @@ function isPublisherError(error: unknown): boolean {
       error instanceof ModelCompilationError ||
       error instanceof BadRequestError ||
       error instanceof AccessDeniedError ||
-      error instanceof ExtractUnavailableError ||
       error instanceof MalloyError
    );
 }

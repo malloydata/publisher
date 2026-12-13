@@ -32,6 +32,7 @@
  */
 
 import { lazyCounter, resetInstrumentsForTesting } from "./telemetry";
+import { assertTestSeam } from "./test_seam";
 
 export type DeprecatedFeature =
    | "console_alias"
@@ -65,5 +66,6 @@ export function recordDeprecatedUsage(
 
 /** Drop the memoized instrument so a test can install a fresh MeterProvider. */
 export function resetDeprecatedUsageMetricsForTest(): void {
+   assertTestSeam("resetDeprecatedUsageMetricsForTest");
    resetInstrumentsForTesting();
 }

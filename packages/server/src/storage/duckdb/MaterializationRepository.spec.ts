@@ -327,6 +327,31 @@ describe("MaterializationRepository edges (real DuckDB)", () => {
       expect(updated.metadata).toEqual({ a: 1 });
    });
 
+   it("never reads back a failed source an older release mirrored into a run's entries", async () => {
+      // Releases before 0.25.0 also wrote a failed source into `entries`,
+      // carrying `error` and naming a table its build never created: under
+      // auto-run's stable names, the previous generation's real table. A
+      // run at rest in publisher.db must not hand it to serving or reuse.
+      const { repo } = await freshDb();
+      const run = await repo.create(ENV_ID, PKG, "PENDING");
+      await repo.update(run.id, {
+         status: "MANIFEST_FILE_READY",
+         manifest: {
+            builtAt: "2026-12-01T00:00:00.000Z",
+            entries: {
+               ok: { sourceEntityId: "ok", physicalTableName: "ok_t" },
+               failed: {
+                  sourceEntityId: "failed",
+                  physicalTableName: "failed_prior_generation",
+                  error: "Permission denied while writing",
+               },
+            },
+         } as never,
+      });
+      const [read] = await repo.list(ENV_ID, PKG);
+      expect(Object.keys(read.manifest?.entries ?? {})).toEqual(["ok"]);
+   });
+
    it("update of a run that is gone throws", async () => {
       const { repo } = await freshDb();
       await expect(

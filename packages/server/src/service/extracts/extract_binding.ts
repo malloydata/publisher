@@ -103,7 +103,7 @@ import {
    ExtractCatalogUnreadableError,
    ExtractDeclarationsRefusedError,
    ConnectionNotFoundError,
-   ExtractUnavailableError,
+   extractUnavailable,
    SourceRefusedError,
    type ExtractTargetForm,
    type ExtractUnavailableReason,
@@ -151,7 +151,6 @@ import {
 } from "../inputs/binding_check";
 import { extractKeepsGate } from "../materialization/domain/gate_policy";
 import { EXTRACT_GATE_REFUSAL } from "../materialization/domain/gate_refusal";
-import { entryDestination } from "../materialization/domain/types";
 import {
    watermarkLookback,
    watermarkType,
@@ -275,14 +274,25 @@ export function extractFreshnessFacts(
    freshnessMaxSeconds?: number;
    freshnessFallback: "refuse";
 } {
-   const window =
+   return extractFreshnessFactsOf(
       declaration.freshnessWindow !== undefined
          ? freshnessWindowSeconds(declaration.freshnessWindow)
-         : undefined;
-   const declared =
+         : undefined,
       declaration.freshnessMax !== undefined
          ? freshnessWindowSeconds(declaration.freshnessMax)
-         : undefined;
+         : undefined,
+      dataAsOf,
+      hostMaxSeconds,
+   );
+}
+
+/** {@link extractFreshnessFacts}, from the declaration's window and max in seconds. */
+function extractFreshnessFactsOf(
+   window: number | undefined,
+   declared: number | undefined,
+   dataAsOf: string | undefined,
+   hostMaxSeconds: number | undefined,
+): ReturnType<typeof extractFreshnessFacts> {
    const max = effectiveFreshnessMax(declared, hostMaxSeconds, window);
    return {
       ...(dataAsOf !== undefined ? { dataAsOf } : {}),
@@ -1176,8 +1186,6 @@ interface ExtractTableFacts {
 export interface ExtractManifestEntry {
    physicalTableName?: string;
    destination?: string;
-   /** The name this release still accepts for `destination` on input. */
-   storageDestinationName?: string;
    dataAsOf?: string;
    /**
     * A host's tightening of the extract's freshness bound, in seconds: it
@@ -1297,10 +1305,10 @@ function generationOf(
       }
       table = entry.physicalTableName!;
    }
-   const namedDestination = entryDestination(entry);
-   if ((namedDestination ?? "").toLowerCase() !== destination.toLowerCase()) {
+   // `destination` only: the retired `storageDestinationName` is not read.
+   if ((entry.destination ?? "").toLowerCase() !== destination.toLowerCase()) {
       return {
-         problem: `its entry's destination ${String(namedDestination)} is not ${destination}, the storage destination over the target's catalog`,
+         problem: `its entry's destination ${String(entry.destination)} is not ${destination}, the storage destination over the target's catalog`,
       };
    }
    if (!entry.dataAsOf) return { problem: "its entry has no dataAsOf" };
@@ -1329,10 +1337,13 @@ function generationOf(
 
 /**
  * Whether `entries` bind a generation of `planned` that its readers accept
- * now ({@link generationOf}, and not past its `freshness.max=`, which they
- * answer `SOURCE_REFUSED` with `load-table-expired`, legacy reason `EXTRACT_EXPIRED`): what a package's materialization summary reads
- * as bound and serving. Read from the manifest alone; the catalog's
- * snapshot is checked only when a reader runs.
+ * now ({@link generationOf}, and not past its bound by the rule its readers
+ * apply, {@link extractFreshnessFacts}: its declared max tightened by the
+ * host's on the generation's entry, else twice its window; past it they
+ * answer `SOURCE_REFUSED` with `load-table-expired`): what a package's
+ * materialization summary and serve verdicts read as bound and serving.
+ * Read from the manifest alone; the catalog's snapshot is checked only when
+ * a reader runs.
  */
 export function plannedExtractGenerationBound(
    entries: readonly ExtractManifestEntry[],
@@ -1340,6 +1351,8 @@ export function plannedExtractGenerationBound(
       target: string;
       address: string;
       destination?: { name: string };
+      freshnessWindow?: string;
+      freshnessWindowSeconds?: number;
       freshnessMaxSeconds?: number;
    },
    now: number = Date.now(),
@@ -1352,12 +1365,38 @@ export function plannedExtractGenerationBound(
       now,
    );
    if (!("table" in found)) return false;
-   const max = planned.freshnessMaxSeconds;
-   if (max === undefined) return true;
-   const ageSeconds = Math.floor(
-      (now - dateOf(found.dataAsOf)!.getTime()) / 1000,
+   const window =
+      planned.freshnessWindowSeconds ??
+      (planned.freshnessWindow !== undefined
+         ? freshnessWindowSeconds(planned.freshnessWindow)
+         : undefined);
+   const facts = extractFreshnessFactsOf(
+      window,
+      planned.freshnessMaxSeconds,
+      found.dataAsOf,
+      hostMaxOfEntry(entries, planned.target, found.generation),
    );
-   return ageSeconds <= max;
+   return freshnessOf(facts, new Date(now)) !== "expired";
+}
+
+/**
+ * The host's `freshnessMaxSeconds` on the entry of `target`'s generation
+ * `generation`, when it is a positive whole number of seconds.
+ */
+function hostMaxOfEntry(
+   entries: readonly ExtractManifestEntry[],
+   target: string,
+   generation: number,
+): number | undefined {
+   const max = entries.find(
+      (e) =>
+         typeof e.extract?.target === "string" &&
+         e.extract.target.toLowerCase() === target.toLowerCase() &&
+         e.extract.generation === generation,
+   )?.freshnessMaxSeconds;
+   return typeof max === "number" && Number.isSafeInteger(max) && max > 0
+      ? max
+      : undefined;
 }
 
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
@@ -1712,17 +1751,7 @@ export class ExtractBoundConnection implements Connection {
     * bound, never a loosening (`effectiveFreshnessMax` clamps it).
     */
    private hostMaxOf(target: string, generation: number): number | undefined {
-      const max = this.args
-         .manifestEntries()
-         .find(
-            (e) =>
-               typeof e.extract?.target === "string" &&
-               e.extract.target.toLowerCase() === target.toLowerCase() &&
-               e.extract.generation === generation,
-         )?.freshnessMaxSeconds;
-      return typeof max === "number" && Number.isSafeInteger(max) && max > 0
-         ? max
-         : undefined;
+      return hostMaxOfEntry(this.args.manifestEntries(), target, generation);
    }
 
    /**
@@ -2751,14 +2780,12 @@ export class ExtractBoundConnection implements Connection {
       reason: ExtractUnavailableReason,
       target: BoundTarget,
       detail?: string,
-      facts?: ConstructorParameters<typeof ExtractUnavailableError>[4],
-   ): ExtractUnavailableError {
-      return new ExtractUnavailableError(
+      facts?: { findingCode?: string },
+   ): SourceRefusedError {
+      return extractUnavailable(
          reason,
          target.declared,
          extractTargetForm(target.declaration),
-         detail,
-         facts,
          extractUnavailableFinding(
             reason,
             target.declared,
@@ -2769,6 +2796,8 @@ export class ExtractBoundConnection implements Connection {
             },
             new Date(),
          ),
+         detail,
+         facts,
       );
    }
 

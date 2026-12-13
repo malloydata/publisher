@@ -40,6 +40,7 @@ import {
    type PlanFindingCode,
 } from "./service/materialization/domain/plan_diagnostic";
 import { LEGS, type Leg } from "./service/materialization/domain/vocabulary";
+import { assertTestSeam } from "./test_seam";
 
 /**
  * Every label below is a closed union whose values are listed in a const array
@@ -1293,5 +1294,6 @@ export function recordSimulationReads(
 
 /** Visible for tests. Drops cached instruments so a fresh MeterProvider can capture emissions. */
 export function resetMaterializationTelemetryForTesting(): void {
+   assertTestSeam("resetMaterializationTelemetryForTesting");
    resetInstrumentsForTesting();
 }

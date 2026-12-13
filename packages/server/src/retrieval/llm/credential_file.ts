@@ -25,6 +25,7 @@
 import fs from "fs";
 
 import { logger } from "../../logger";
+import { assertTestSeam } from "../../test_seam";
 
 /** What the file holds, once it parsed and has the right shape. */
 export interface CredentialFileContent {
@@ -311,5 +312,6 @@ export function noCredentialIn(error: unknown): NoCredentialError | undefined {
 
 /** Test seam: forget every file read, so the next read parses again. */
 export function _clearCredentialFileCacheForTests(): void {
+   assertTestSeam("_clearCredentialFileCacheForTests");
    cache.clear();
 }

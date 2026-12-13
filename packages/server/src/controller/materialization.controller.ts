@@ -622,18 +622,9 @@ export class MaterializationController {
       ) {
          return malformed("'mergeKeys' must be an array of strings");
       }
-      if (
-         entry.storageDestinationName !== undefined &&
-         (typeof entry.storageDestinationName !== "string" ||
-            entry.storageDestinationName === "")
-      ) {
-         return malformed(
-            "'storageDestinationName' must be a non-empty string when present",
-         );
-      }
       // Absent and empty `mergeKeys` both mean a keyless (range-replace)
-      // source; absent `storageDestinationName` means database. Both stay as
-      // sent, like every other key.
+      // source; it stays as sent, like every other key. A retired
+      // `storageDestinationName` is refused by the service, with a 400.
       return { entry: { ...entry } as LedgerEntry };
    }
 
