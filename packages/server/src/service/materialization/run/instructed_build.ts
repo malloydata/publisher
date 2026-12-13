@@ -32,6 +32,12 @@ import {
    tableKey,
 } from "../domain/physical_table";
 import { BuildCancelledError } from "../domain/build_cancelled";
+import {
+   storedKey,
+   walkBuildGraph,
+   type MechanismBuilder,
+   type WalkNode,
+} from "./run_walk";
 import { keyCheckCompilerKey } from "../domain/key_check";
 import {
    assertInlinedJoinsUnique,
@@ -321,6 +327,12 @@ function recordGatedSourceFailure(
  * hands it to its tier (source_build.ts) and records what came of it on the
  * run.
  */
+/** A stored table's node in the run's walk (run_walk.ts). */
+interface StoredNode extends WalkNode {
+   sourceID: string;
+   connectionName: string;
+}
+
 export class InstructedBuild {
    constructor(
       private readonly seams: {
@@ -488,59 +500,97 @@ export class InstructedBuild {
       };
       assertNoTableCollisions(builds, compiled, index);
 
-      await this.buildEveryTable(run, builds, tables, connections);
-      // Stopped during the last source: the loop has nothing left to check
-      // before, so the run settles CANCELLED here rather than committing a
-      // partial manifest that would serve.
-      if (run.signal?.aborted) throw new BuildCancelledError();
-      recordUnresolvedInstructions(run, instructions, options.refusedAtPlan);
-
-      const settled = settleRefusals(run);
-
-      // A run that produced nothing must not report success with errors
-      // attached.
-      if (run.builtSources.length === 0 && run.failedReasons.length > 0) {
-         throw failedRunError(
-            run,
-            settled,
-            new BuildRunFailedError(
-               [
-                  ...run.failedReasons,
-                  ...run.refusals.map((e) => e.message),
-                  ...priorRefusals.map((r) => r.message),
-               ].join("; "),
-               // Every source's own answer (a refusal is recorded in
-               // `failures` as `false` too), plus auto-run's refusals, which
-               // never reached this loop and are deterministic.
-               combineRetryable([
-                  ...Object.values(run.failures).map((f) => f.retryable),
-                  ...priorRefusals.map(() => false),
-               ]),
-            ),
-         );
+      for (const build of builds) {
+         if (!connections.get(build.connectionName)) {
+            throw new BadRequestError(
+               `Connection '${build.connectionName}' not found`,
+            );
+         }
       }
-      // Every instructed source was refused by its own gate: the refusal is
-      // the answer. Not when a source its own gate admits was held back only
-      // because a database sibling on its table is refused: the address
-      // fails in `failures`, as an address with a refused source always
-      // has, and the run is not failed for it.
-      if (
-         run.builtSources.length === 0 &&
-         run.refusals.length > 0 &&
-         !run.heldBackBySibling
-      ) {
-         throw failedRunError(
-            run,
-            settled,
-            allSourcesRefusedError(run.refusals),
-         );
-      }
+      const others =
+         options.otherBuilders?.({
+            entries: () => run.entries,
+            readFrom: () => run.readFrom,
+         }) ?? [];
+      // The stored tables settle once they are all built: before the first
+      // table of another mechanism, which no stored table reads, so the
+      // walk orders every stored table first.
+      let settled: ReturnType<typeof settleRefusals> | undefined;
+      const settleStored = () => {
+         if (settled) return settled;
+         // Stopped during the last source: the loop has nothing left to
+         // check before, so the run settles CANCELLED here rather than
+         // committing a partial manifest that would serve.
+         if (run.signal?.aborted) throw new BuildCancelledError();
+         recordUnresolvedInstructions(run, instructions, options.refusedAtPlan);
+         settled = settleRefusals(run);
+         // A run that produced nothing must not report success with errors
+         // attached.
+         if (run.builtSources.length === 0 && run.failedReasons.length > 0) {
+            throw failedRunError(
+               run,
+               settled,
+               new BuildRunFailedError(
+                  [
+                     ...run.failedReasons,
+                     ...run.refusals.map((e) => e.message),
+                     ...priorRefusals.map((r) => r.message),
+                  ].join("; "),
+                  // Every source's own answer (a refusal is recorded in
+                  // `failures` as `false` too), plus auto-run's refusals,
+                  // which never reached this loop and are deterministic.
+                  combineRetryable([
+                     ...Object.values(run.failures).map((f) => f.retryable),
+                     ...priorRefusals.map(() => false),
+                  ]),
+               ),
+            );
+         }
+         // Every instructed source was refused by its own gate: the refusal
+         // is the answer. Not when a source its own gate admits was held
+         // back only because a database sibling on its table is refused:
+         // the address fails in `failures`, as an address with a refused
+         // source always has, and the run is not failed for it.
+         if (
+            run.builtSources.length === 0 &&
+            run.refusals.length > 0 &&
+            !run.heldBackBySibling
+         ) {
+            throw failedRunError(
+               run,
+               settled,
+               allSourcesRefusedError(run.refusals),
+            );
+         }
+         return settled;
+      };
+      // One walk of every table, whatever its mechanism (run_walk.ts).
+      await walkBuildGraph([
+         this.storedBuilder(run, builds, tables, connections),
+         ...others.map((builder) => ({
+            ...builder,
+            nodes: () => builder.nodes(),
+            build: async (node: WalkNode) => {
+               settleStored();
+               await builder.build(node);
+            },
+         })),
+      ]);
+      // Settles what the walk did not reach: a run of stored tables alone.
+      const storedSettled = settleStored();
+      const otherFailures = Object.assign(
+         {},
+         ...others.map((b) => b.failures()),
+      ) as Record<string, SourceFailure>;
 
       return {
-         entries: run.entries,
-         failures: run.failures,
+         entries: Object.assign(
+            { ...run.entries },
+            ...others.map((b) => b.entries()),
+         ) as Record<string, ManifestEntry>,
+         failures: { ...run.failures, ...otherFailures },
          sourcesRefused: run.refusals.length,
-         ...settled,
+         ...storedSettled,
          ...(uniqueness?.toMetadata()
             ? { uniquenessChecks: uniqueness.toMetadata() }
             : {}),
@@ -619,36 +669,50 @@ export class InstructedBuild {
    }
 
    /**
-    * Build every planned table in the plan's order: each after every table
-    * it reads (a rollup after its base, through the plan's edges), so an
-    * upstream this run builds is there to read.
+    * The stored mechanism's builder (run_walk.ts): every planned table, each
+    * after every table it reads (a rollup after its base, through the
+    * plan's edges), so an upstream this run builds is there to read. A
+    * source records its own failure; one whose upstream failed is refused
+    * by its own build.
     */
-   private async buildEveryTable(
+   private storedBuilder(
       run: InstructedRun,
       builds: RunPlan["builds"],
       tables: RunPlan["tables"],
       connections: RunPlan["connections"],
-   ): Promise<void> {
-      for (const build of builds) {
-         if (!connections.get(build.connectionName)) {
-            throw new BadRequestError(
-               `Connection '${build.connectionName}' not found`,
-            );
-         }
-      }
+   ): MechanismBuilder<StoredNode> {
       // Each source after every source it reads, across builds: a
       // downstream's edges (a persisted view, query or rollup) may name a
       // source another build orders, and the instructions' own order is
       // never read.
-      for (const { sourceID, connectionName } of sourcesInDependencyOrder(
-         builds,
-      )) {
-         const table = tables[sourceID];
-         if (!table) continue;
-         const persistSource = table.source;
-         const connection = connections.get(connectionName)!;
-         await this.buildInRun(run, persistSource, connectionName, connection);
-      }
+      const edges = edgesBySourceID(builds);
+      const nodes: StoredNode[] = sourcesInDependencyOrder(builds).map(
+         ({ sourceID, connectionName }) => ({
+            keys: [storedKey(sourceID)],
+            upstreams: (edges.get(sourceID) ?? []).map(storedKey),
+            sourceID,
+            connectionName,
+         }),
+      );
+      return {
+         mechanism: "stored",
+         nodes: () => nodes,
+         build: async (node) => {
+            // Ordered (it may order others), but a plan with no table for
+            // it builds nothing.
+            const table = tables[node.sourceID];
+            if (!table) return;
+            await this.buildInRun(
+               run,
+               table.source,
+               node.connectionName,
+               connections.get(node.connectionName)!,
+            );
+         },
+         built: () => run.builtSources.length,
+         entries: () => run.entries,
+         failures: () => run.failures,
+      };
    }
 
    /** One source's turn in the run's loop, under its span. */

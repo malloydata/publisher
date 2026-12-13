@@ -77,7 +77,12 @@ import {
    withFailedRunManifest,
 } from "./build_failure_class";
 import { autoExtractOrders } from "./extract_auto_orders";
-import { buildExtracts, type StoredRead } from "./extract_build";
+import { extractBuilder, type StoredRead } from "./extract_build";
+import type { MechanismBuilder } from "./run_walk";
+import type {
+   InstructedBuildOptions,
+   StoredSoFar,
+} from "./materialization_instructed_run";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import type {
    ExtractBuildOrder,
@@ -346,7 +351,7 @@ async function storedReadFor(
    run: Pick<RunScope, "startedAt" | "orchestrated">,
    target: RunTarget,
    derived: RunInstructions,
-   built: InstructedBuildResult,
+   built: Pick<InstructedBuildResult, "entries" | "readFrom">,
 ): Promise<StoredRead> {
    const p = order.planned;
    const upstreams = p.storedUpstreams ?? [];
@@ -1459,17 +1464,12 @@ export class MaterializationService {
             instructions.map((instruction) => instruction.sourceEntityId),
          );
 
-         const built = await this.withExtractBuilds(
+         const built = await this.runInstructedBuild(
             run,
             target,
             derived,
-            await this.runInstructedBuild(
-               run,
-               target,
-               derived,
-               incremental,
-               state,
-            ),
+            incremental,
+            state,
          );
          await this.replanWhereDefinitionChanged(run, target, built.failures);
          // The warehouse may have moved since the package's plan was
@@ -2069,28 +2069,19 @@ export class MaterializationService {
    }
 
    /**
-    * `built` with the run's extract generations built beside it
-    * (extract_build.ts): each one's manifest entry or failure joins the
-    * run's. A run that wrote nothing at all, and failed something, fails
-    * as a run whose every source failed does.
+    * The builder of the run's extract generations (extract_build.ts), in
+    * the run's one walk (run_walk.ts): each built after the stored tables
+    * its query reads, over `stored`, the stored tables built or carried so
+    * far, beneath what a run of named sources leaves untouched.
     */
-   private async withExtractBuilds(
+   private extractBuilderFor(
       run: RunScope,
       target: RunTarget,
       derived: RunInstructions,
-      built: InstructedBuildResult,
-   ): Promise<InstructedBuildResult> {
-      // A run of named sources carries forward what it did not touch,
-      // beneath what it built.
-      if (derived.untouched && Object.keys(derived.untouched).length > 0) {
-         built = {
-            ...built,
-            entries: { ...derived.untouched, ...built.entries },
-         };
-      }
-      if (derived.extracts.length === 0) return built;
+      stored: StoredSoFar,
+   ): MechanismBuilder {
       const { environment } = target;
-      const extracts = await buildExtracts(derived.extracts, {
+      return extractBuilder(derived.extracts, {
          environment,
          managedSchemas: async (connection) =>
             new Set(
@@ -2116,40 +2107,84 @@ export class MaterializationService {
          // base; a host's run fails it, and the host reseeds.
          reseedInRun: !run.orchestrated,
          storedRead: (order) =>
-            storedReadFor(order, run, target, derived, built),
+            storedReadFor(order, run, target, derived, {
+               entries: { ...derived.untouched, ...stored.entries() },
+               readFrom: stored.readFrom(),
+            }),
          buildMetadata: {
             packageMaterialization: target.pkg.getMaterializationConfig(),
             context: runQueryContext(run),
          },
       });
-      const entries = { ...built.entries, ...extracts.entries };
-      const failures = { ...built.failures, ...extracts.failures };
-      if (
-         Object.keys(entries).length === 0 &&
-         Object.keys(extracts.failures).length > 0
-      ) {
-         throw withFailedRunManifest(
-            new BuildRunFailedError(
-               Object.values(failures)
-                  .map((f) => f.reason)
-                  .join("; "),
-               combineRetryable(
-                  Object.values(failures).map((f) => f.retryable),
-               ),
-            ),
-            { failures },
-         );
-      }
-      return { ...built, entries, failures };
    }
 
-   /** The instructed build of the run's sources, with its uniqueness ledger. */
+   /**
+    * The instructed build of the run's tables, of every mechanism, in one
+    * walk, with its uniqueness ledger. A run of named sources carries
+    * forward what it did not touch, beneath what it built. A run that wrote
+    * nothing at all, and failed an extract, fails as a run whose every
+    * source failed does.
+    */
    private async runInstructedBuild(
       run: RunScope,
       target: RunTarget,
       derived: RunInstructions,
       incremental: IncrementalRunContext | undefined,
       state: RunState,
+   ): Promise<InstructedBuildResult> {
+      let extracts: MechanismBuilder | undefined;
+      let built = await this.executeInstructedBuild(
+         run,
+         target,
+         derived,
+         incremental,
+         state,
+         derived.extracts.length === 0
+            ? undefined
+            : (stored) => {
+                 extracts = this.extractBuilderFor(
+                    run,
+                    target,
+                    derived,
+                    stored,
+                 );
+                 return [extracts];
+              },
+      );
+      if (derived.untouched && Object.keys(derived.untouched).length > 0) {
+         built = {
+            ...built,
+            entries: { ...derived.untouched, ...built.entries },
+         };
+      }
+      const extractFailures = extracts?.failures() ?? {};
+      if (
+         Object.keys(built.entries).length === 0 &&
+         Object.keys(extractFailures).length > 0
+      ) {
+         throw withFailedRunManifest(
+            new BuildRunFailedError(
+               Object.values(built.failures)
+                  .map((f) => f.reason)
+                  .join("; "),
+               combineRetryable(
+                  Object.values(built.failures).map((f) => f.retryable),
+               ),
+            ),
+            { failures: built.failures },
+         );
+      }
+      return built;
+   }
+
+   /** The instructed build of the run's tables (InstructedBuild.run). */
+   private async executeInstructedBuild(
+      run: RunScope,
+      target: RunTarget,
+      derived: RunInstructions,
+      incremental: IncrementalRunContext | undefined,
+      state: RunState,
+      otherBuilders: InstructedBuildOptions["otherBuilders"],
    ): Promise<InstructedBuildResult> {
       const { id, packageName, opts, signal, orchestrated } = run;
       const { environmentId, environment, pkg, compiled } = target;
@@ -2225,6 +2260,7 @@ export class MaterializationService {
             state.buildsStarted.push({ instruction, authorNamed });
             this.buildInFlight(run, instruction.physicalTableName);
          },
+         ...(otherBuilders ? { otherBuilders } : {}),
       });
    }
 

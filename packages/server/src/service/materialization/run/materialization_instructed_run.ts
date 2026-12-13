@@ -68,6 +68,7 @@ import {
 } from "../domain/table_plans";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { reportSourceFailed } from "./run_telemetry";
+import type { MechanismBuilder } from "./run_walk";
 
 /** One instructed run: what `InstructedBuild.run` reads. */
 export interface InstructedBuildOptions {
@@ -145,6 +146,25 @@ export interface InstructedBuildOptions {
       instruction: BuildInstruction,
       authorNamed: boolean,
    ) => void;
+   /**
+    * The builders of the run's tables of other mechanisms (an extract's
+    * generations, run_walk.ts), each made over a view of the stored tables
+    * this run has built so far: one walk orders every table after every
+    * table it reads, whatever its kind. Their entries and failures join
+    * the run's. Absent: the run builds its stored tables alone.
+    */
+   otherBuilders?: (stored: StoredSoFar) => readonly MechanismBuilder[];
+}
+
+/**
+ * The stored tables an instructed run has built or carried so far, read
+ * live by a builder of another mechanism while the walk runs.
+ */
+export interface StoredSoFar {
+   /** Each carried or built entry, by `sourceEntityId`. */
+   entries(): Readonly<Record<string, ManifestEntry>>;
+   /** See {@link InstructedRun.readFrom}. */
+   readFrom(): ReadonlyMap<string, readonly string[]> | undefined;
 }
 
 /** The eligibility gate a source was cleared by. */
