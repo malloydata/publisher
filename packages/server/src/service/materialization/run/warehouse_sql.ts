@@ -33,6 +33,7 @@ import {
    type DeltaRange,
 } from "../domain/watermark";
 import {
+   doubledQuoteString,
    duckdbLiteral,
    quoteIdentifier,
    sqlString as dialectString,
@@ -58,6 +59,14 @@ import {
    registeredDialect,
    type DialectName,
 } from "../domain/dialect";
+import {
+   BACKSLASH,
+   BACKSLASH_LINE_BREAKS,
+   escapeStringBody,
+   QUOTE_DOUBLED,
+   QUOTE_DOUBLED_BACKSLASH,
+   stringLiteral,
+} from "../domain/sql_literal";
 
 /**
  * The `default` of a switch over a registered dialect, where `knownDialect` is
@@ -84,8 +93,7 @@ export function sqlString(value: string, dialect: string): string {
       case "mysql":
          return mysqlString(value);
       case "databricks":
-         // MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
-         return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+         return stringLiteral(value, BACKSLASH);
       default:
          return dialectString(value, dialect);
    }
@@ -103,27 +111,15 @@ export function sqlString(value: string, dialect: string): string {
  * syntax error) and takes `\'`; its backslashes are escaped first so they
  * cannot pair with that escape.
  */
-// MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
 export function escapeSqlString(value: string, dialect?: string): string {
-   const knownDialect = registeredDialect(dialect);
-   switch (knownDialect) {
+   switch (registeredDialect(dialect)) {
       case "standardsql":
-         return bigQueryNewlines(
-            value.replace(/\\/g, "\\\\").replace(/'/g, "\\'"),
-         );
+         return escapeStringBody(value, BACKSLASH_LINE_BREAKS);
       case "snowflake":
-         return value.replace(/'/g, "''").replace(/\\/g, "\\\\");
+         return escapeStringBody(value, QUOTE_DOUBLED_BACKSLASH);
       default:
-         return value.replace(/'/g, "''");
+         return escapeStringBody(value, QUOTE_DOUBLED);
    }
-}
-
-/**
- * A BigQuery string body with its line breaks escaped (`\n`, `\r`), which a
- * quoted BigQuery string cannot hold raw. Its backslashes are escaped first.
- */
-function bigQueryNewlines(escaped: string): string {
-   return escaped.replace(/\n/g, "\\n").replace(/\r/g, "\\r");
 }
 
 /**
@@ -140,11 +136,6 @@ function mysqlString(value: string): string {
    if (!value.includes("\\")) return doubledQuoteString(value);
    const pieces = value.split("\\").map(doubledQuoteString);
    return `CONCAT(${pieces.join(", CHAR(92 USING utf8mb4), ")})`;
-}
-
-/** A SQL string literal with its single quotes doubled, in any dialect. */
-function doubledQuoteString(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
 }
 
 /** A column of a result row, whatever case the driver reports it in; `key` is lower-case. */

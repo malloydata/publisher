@@ -60,7 +60,7 @@ const Q = (s: string) =>
 type Answer = { rows: unknown; kind?: string } | { error: string };
 
 for (const failure of ["reload", "publish"] as const) {
-   describe(`N-07: a failed ${failure} holds an unread upstream's withdrawal across rebinds`, () => {
+   describe(`N-07: a failed ${failure} keeps an unread upstream's stored table serving across rebinds`, () => {
       let restore: () => void;
       let root: string;
       let envPath: string;
@@ -258,12 +258,12 @@ for (const failure of ["reload", "publish"] as const) {
          expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
       });
 
-      it("serves side again at the next rebind once a read finds up_side unchanged", async () => {
+      it("serves side on at the next rebind once the read succeeds", async () => {
          fault.on = false;
          await rebind(true);
          expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
          expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
-         // Released: a plan refresh keeps it serving.
+         // A plan refresh keeps it serving.
          await refreshPlan();
          expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
       });

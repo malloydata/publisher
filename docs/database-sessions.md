@@ -699,8 +699,7 @@ Only Postgres statements are cancelled: a statement on another database (DuckDB,
 Snowflake and the rest) runs to its end, and the answer is prompt only because the worker is
 terminated and a main-thread phase stops at its next phase check. Not stopped either, only no
 longer waited on or still waited on: a GCS download, a `.zip` archive's extraction and a local
-directory's copy. A changed upstream withdrawn before the cancel stays withdrawn: the old models
-answer those sources live until a reload or a rebuild.
+directory's copy.
 
 The load answers `504 PACKAGE_LOAD_TIMEOUT`, with no `Retry-After`, as does one whose compile ran
 past twice `packageLoad.jobTimeoutMs` (it answered `503 ADMISSION_REFUSED` before). A boot or watch

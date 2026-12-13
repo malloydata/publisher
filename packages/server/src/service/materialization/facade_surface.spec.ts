@@ -251,7 +251,6 @@ const ENTRY_EXPORTS = [
    "./serve/bind:connectionMismatch",
    "./serve/bind:connectionsByAddress",
    "./serve/collation/bigquery:DRY_RUN_CANARY_SQL",
-   "./serve/collation/bigquery:bqPathSegments",
    "./serve/collation/bigquery:canaryPassed",
    "./serve/collation/bigquery:dryRunResult",
    "./serve/collation/catalog_io:catalogIO",

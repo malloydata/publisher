@@ -5983,9 +5983,8 @@ components:
                   reads was dropped), so that file serves the model it last
                   compiled (the `model-recompile-failed` warning); or, with
                   transient = true, the database refused what would bring it
-                  current (a version's rebind from the store, a manifest
-                  bind, or the read of an upstream table its stored tables
-                  were built from). Absent on ordinary load failures. This
+                  current (a version's rebind from the store, or a manifest
+                  bind). Absent on ordinary load failures. This
                   array is the only place staleness is reported, because the
                   package's entry under environments, and its own package
                   resource, both read SERVING; join on the package name here to
@@ -6009,9 +6008,7 @@ components:
                   serving (the next request for it tries again). With stale =
                   true, the package still serves: a version's rebind from the
                   store or a manifest bind failed that way for the whole
-                  window, so it serves what it served before; or its stored
-                  tables (`sources`) serve over an upstream table a transient
-                  error left unread, until a read succeeds. A first load, a
+                  window, so it serves what it served before. A first load, a
                   rebind and a bind are reported only once the window passes;
                   until then a first load is a load not yet done. A wrong host
                   or port reads as transient too, so a lasting entry whose
@@ -6024,15 +6021,6 @@ components:
                   How many attempts the transient error stopped. Present
                   alongside transient = true for a first load, a rebind or a
                   bind.
-              sources:
-                type: array
-                items:
-                  type: string
-                description:
-                  The sources serving their stored tables over an upstream
-                  table a transient error left unread, whether it changed
-                  unknown. Present alongside transient = true, until a read of
-                  that upstream succeeds.
               lastError:
                 type: string
                 description:
@@ -7127,21 +7115,18 @@ components:
             table unread (answered live, read again), never `incompatible`.
             Both are non-terminal and never a plan-time refusal: a rebuild
             fixes them, and a source with either counts as stale, so the next
-            build rebuilds it in full. `upstream_unread` (bound, but withdrawn
-            after a recompile, reload or publish failed, and the read of a
-            warehouse table it was built from failed, then or at any read
-            since, so whether that table changed is not known: answered live
-            until a read of it succeeds and finds it unchanged, at the
-            package's next manifest bind or rebind, or a reload plans it
-            again; it judges nothing about the table and never counts it
-            stale). Each names the generation it judged in
+            build rebuilds it in full. `upstream_unread` is no longer
+            produced since 0.25.0: a table whose upstream could not be read
+            keeps serving within its freshness bound. It stays in the enum
+            for older servers. Each names the generation it judged in
             `table`, so a consumer drops a verdict about a table it has since
             replaced. An open set.
         table:
           type: object
           required: [physicalTableName]
           description: >-
-            With `contract_missing`, `incompatible` or `upstream_unread`: the
+            With `contract_missing` or `incompatible` (or, from an older
+            server, `upstream_unread`): the
             table generation the verdict judged, its `physicalTableName` and the `builtAt` its
             entry carried (absent when the entry carried none).
           properties:

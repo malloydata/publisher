@@ -11,11 +11,9 @@
  * PR 2b, I8) a stored table keeps serving within its freshness bound when
  * its upstream changes: `kept` and `gone` both serve their tables (`gone`
  * declares no window, so no bound), and a `model-recompile-failed` warning
- * names the file, its sources and the changed upstream.
+ * names the file and its sources.
  *
- * Postgres only, when `PUBLISHER_TEST_POSTGRES_URL` names one: DuckDB's
- * read of a dropped table fails rather than reading it as gone, so a
- * DuckDB upstream keeps its last reading and is not withdrawn.
+ * Postgres only, when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -261,9 +259,6 @@ describe.skipIf(!POSTGRES_URL)(
             severity: "warn",
          });
          expect(warnings[0].message).toContain("its sources (gone, kept)");
-         expect(warnings[0].message).toContain(
-            "keep serving their stored tables",
-         );
          expect(warnings[0].message).not.toContain("answer live");
       });
 

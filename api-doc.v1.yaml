@@ -7676,18 +7676,11 @@ components:
           description: "The database refused: a transient database error (out of sessions, shutting down, a session
             lost, a connect refused or timed out, a DuckDB instance being replaced, a lost DuckLake catalog), not a fault in the version. Without `stale`, its load failed on every
             attempt for about 5 minutes, and the next read tries again. With `stale`, it still serves: its rebind from
-            the store or its manifest bind failed for that window, or its stored tables (`sources`) serve over an
-            upstream a transient error left unread, until a read succeeds. A wrong host or port reads as transient too,
+            the store or its manifest bind failed for that window. A wrong host or port reads as transient too,
             so a lasting entry is most often a connection's configuration. Absent on every other failure."
         attempts:
           type: integer
           description: How many attempts the transient error stopped, for a load, a rebind or a bind.
-        sources:
-          type: array
-          items:
-            type: string
-          description: The sources serving their stored tables over an upstream a transient error left unread. Only
-            with `transient`.
         lastError:
           type: string
           description: The last attempt's error, as the database or its driver reported it. Only with `transient`.
