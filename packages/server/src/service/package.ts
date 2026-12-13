@@ -692,6 +692,23 @@ function boundedWait<T>(
    ]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * What a load of a published version is told to compile against its stored
+ * contract (docs/inputs.md, §8): the contract, the check's mode, and the
+ * declared check file.
+ */
+function contractLoadRequest(
+   contract: VersionContract,
+): NonNullable<LoadPackageRequest["inputs"]> {
+   const checkFile = checkFileOf(contract);
+   return {
+      contract,
+      mode: inputCheckMode(),
+      contractLargeColumns: settings.get("contractLargeColumns"),
+      ...(checkFile ? { checkFile } : {}),
+   };
+}
+
 export class Package implements LoadGatedPackage, ReportViewPackage {
    private readonly environmentName: string;
    private packageName: string;
@@ -2099,18 +2116,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                  }
                : inputs?.contract
                  ? // Compiled against its stored contract (docs/inputs.md, §8).
-                   {
-                      inputs: {
-                         contract: inputs.contract,
-                         mode: inputCheckMode(),
-                         contractLargeColumns: settings.get(
-                            "contractLargeColumns",
-                         ),
-                         ...(checkFileOf(inputs.contract)
-                            ? { checkFile: checkFileOf(inputs.contract) }
-                            : {}),
-                      },
-                   }
+                   { inputs: contractLoadRequest(inputs.contract) }
                  : {}),
             adoptExtracts: true,
          }),
@@ -2569,6 +2575,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          previous ?? this.inputVerdicts,
          at,
       );
+      // A refusal a check that did not finish carried over keeps the
+      // finding that explains it, which `degraded` names by id.
+      const reported = new Set(this.inputFindings.map((f) => f.id));
+      for (const verdict of this.inputVerdicts.values()) {
+         if (verdict.verdict !== "refused") continue;
+         for (const finding of verdict.findings) {
+            if (reported.has(finding.id)) continue;
+            reported.add(finding.id);
+            this.inputFindings.push(finding);
+         }
+      }
       const refused = [...this.inputVerdicts.values()].filter(
          (v) => v.verdict === "refused",
       );
@@ -2616,10 +2633,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             | Record<string, { type?: unknown }>
             | undefined;
          for (const entry of Object.values(contents ?? {})) {
+            // A `given:` declaration serves no query.
             if (
                entry &&
                typeof entry === "object" &&
-               entry.type !== "function"
+               entry.type !== "function" &&
+               entry.type !== "given"
             ) {
                total++;
             }
@@ -5195,6 +5214,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                buildManifest,
                readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
                adoptExtracts: true,
+               // A published version compiles against its contract on a
+               // bind as on a load, and its inputs are checked again
+               // (docs/inputs.md, §4, "On every load").
+               ...(this.getVersionId() !== undefined && this.inputs?.contract
+                  ? { inputs: contractLoadRequest(this.inputs.contract) }
+                  : {}),
             }),
          );
       } catch (error) {
@@ -5294,6 +5319,28 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             : undefined;
       // Moves the identity as soon as the new models are installed.
       this.adoptOutcomeMetadata(outcome);
+      // The bind's check of the version's inputs: its findings replace the
+      // last check's, and its verdicts follow them; a check that did not
+      // finish keeps each verdict it had.
+      if (outcome.inputs?.findings !== undefined) {
+         const at = new Date();
+         this.inputFindings = outcome.inputs.findings.map((draft) =>
+            finishFinding(
+               draft,
+               {
+                  environment: this.environmentName,
+                  package: this.packageName,
+                  versionId: this.getVersionId(),
+               },
+               at,
+            ),
+         );
+         recordInputCheckIncomplete(
+            this.inputFindings.filter((f) => f.code === "load-check-incomplete")
+               .length,
+         );
+         this.applyInputVerdicts(undefined, at);
+      }
       // A version's binding is serving state on its registry row, which a
       // reload keeps; its publisher.json is immutable content. Only a package
       // with no versions keeps its `manifestLocation` in publisher.json.
