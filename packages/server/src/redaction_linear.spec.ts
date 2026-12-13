@@ -39,10 +39,14 @@ const ADVERSARIAL: [string, string][] = [
       repeated("https:" + "/\\".repeat(250)),
    ],
    ["one long slash run", "https:" + "/".repeat(SIZE) + "u:"],
-   ["slash runs, userinfo, no @", repeated("https:///u:p")],
+   ["slash runs, userinfo, no @", repeated("https:///u:p,")],
    ["colons with no @", repeated("a:b")],
-   ["special schemes, user and password, no slash or @", repeated("https:u:p")],
-   ["file and ws schemes", repeated("file:ws:wss:ftp:")],
+   // 3 MB: slicing to the run's last `@` per match is quadratic (390 ms at 800 KB, 11 s here).
+   [
+      "special schemes, user and password, no slash or @",
+      "https:u:p,".repeat(300_000) + "!",
+   ],
+   ["ws, wss and ftp schemes", repeated("ws:wss:ftp:")],
    ["letters before ://", "a".repeat(SIZE) + "://"],
    ["password=", repeated("password=")],
    ["quoted keys", repeated(`"password":`)],

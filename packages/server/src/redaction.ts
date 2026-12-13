@@ -8,7 +8,8 @@
 
 // Redact Postgres credentials from a string before it goes into a log line
 // or HTTP response body. Covers both libpq forms: keyword `password=...`
-// (bare and quoted values) and URI userinfo (`scheme://user:pass@host`).
+// (bare and quoted values) and URI userinfo (`scheme://user:pass@host`, or
+// `https:user:pass@host` after a special scheme).
 // The input is arbitrary error prose that may carry zero or more connection
 // strings: attach failures echo user-supplied connection strings verbatim
 // (DuckDB's postgres extension embeds the full DSN), so URL-parsing is not
@@ -17,7 +18,9 @@
 // Three passes, and the order is load-bearing (URI passes first: the
 // keyword pass's \S+ would otherwise eat a URI's `@host/db` tail whenever
 // a password contains the text `password=`):
-//   1. Any-scheme URI userinfo. The password class ([^/\s]+) is greedy to
+//   1. URI userinfo after `scheme://` for any scheme, or after a special scheme
+//      (http, https, ws, wss, ftp) and any run of `/` and `\`, none included,
+//      as the URL parser reads it. The password class ([^/\s]+) is greedy to
 //      the LAST `@` before a `/`, matching how WHATWG URL and libpq split
 //      userinfo, so a literal `@` in a password redacts fully; bounding at
 //      `/` keeps path-@ URLs (https://h:443/@scope/pkg) and comma-joined
@@ -38,17 +41,22 @@
 //   3. The keyword-form pass. A single-quoted value is matched whole, escaped
 //      quotes included, since libpq conninfo quoting backslash-escapes `'`.
 //
-// The scheme has no leading `\b`/anchor on purpose: a scheme abutting a
-// word char (`x_postgres://u:pw@h`) should still redact. Over-matching is the
+// The scheme before a `://` has no leading `\b`/anchor on purpose: a scheme
+// abutting a word char (`x_postgres://u:pw@h`) should still redact. A special
+// scheme without `//` is anchored, or `rows:2024:q1@v2` would open at its
+// `ws:`. Over-matching is the
 // safe direction; usernames stay visible to aid debugging. Over-redacted
-// non-secret shapes include `?password=a&sslmode=b` (loses `&sslmode=b`) and a
+// non-secret shapes include `?password=a&sslmode=b` (loses `&sslmode=b`), a
 // passwordless `@`-username URI with a raw `@` later in its query/fragment
-// (`postgres://u@srv:5432/db?x=a@b`, tail replaced by `***`). Residual gaps (accepted): the pass-2 shape above
-// (a raw `@` and then a raw `/` in one password, doubly invalid) keeps its
-// post-`@` tail; and a raw (unencoded) whitespace inside a password ends
-// the match early. A valid URI/libpq string encodes whitespace, and
-// dropping the `\s` bound would let a match run across surrounding
-// message text.
+// (`postgres://u@srv:5432/db?x=a@b`, tail replaced by `***`), and a special
+// scheme's `:` followed by text shaped like userinfo (`ws:a:b@c`). Residual
+// gaps (accepted): the pass-2 shape above (a raw `@` and then a raw `/` in one
+// password, doubly invalid) keeps its post-`@` tail; and whitespace ends a
+// match early, so a raw space, or a tab, LF, CR or non-ASCII space the URL
+// parser reads past (it drops the first three, keeps the last), inside a URL's
+// userinfo or password can hide the password from this pass. A valid URI/libpq
+// string encodes whitespace, and dropping the `\s` bound would let a match run
+// across surrounding message text.
 //
 // The two URI passes are scanners rather than regular expressions, because
 // both regex forms are quadratic on attacker-controlled input (the message
@@ -56,9 +64,9 @@
 // retried at every position of a long run of letters; pass 2's password class
 // crosses `/`, so each of many `postgres://` with no `@` rescans to the end.
 // Each scanner matches exactly what its regex
-// (`[a-z][a-z0-9+.-]*://[^:/?#\s]*:[^/\s]+@` and
-// `(?:postgres|postgresql)://[^:/?#\s]*:[^@\s]+@`, case-insensitive) matches,
-// in one left-to-right pass (40,000 letters: 1.6s for the pass-1 regex, under
+// (`(?:(?<![a-z0-9+.-])(?:https?|wss?|ftp):[/\\]*|[a-z][a-z0-9+.-]*://)[^:/?#\s]*:[^/\s]+@`
+// and `(?:postgres|postgresql)://[^:/?#\s]*:[^@\s]+@`, case-insensitive)
+// matches, in one left-to-right pass (40,000 letters: 1.6s for the pass-1 regex, under
 // 1ms for its scanner). The keyword pass is linear and stays a regex.
 function redactPgSecrets(s: string): string {
    return redactUserinfoPasswords(
@@ -67,21 +75,24 @@ function redactPgSecrets(s: string): string {
    ).replace(/password=('(?:\\.|[^'\\])*'|"[^"]*"|\S+)/gi, "password=***");
 }
 
-// One URI-userinfo pass: which schemes it accepts and where the password ends.
+// One URI-userinfo pass: which openers it accepts and where the password ends.
 interface UserinfoPass {
-   // Whether this pass accepts a special scheme (`https:`, `ftp:`, ...), whose
-   // authority the URL parser reads after any run of `/` and `\`, none included.
-   special: boolean;
-   // Whether a scheme this pass accepts ends at `sep` (the index of its `://`)
-   // and starts at or after `floor`, the end of the previous match.
-   hasScheme(s: string, sep: number, floor: number): boolean;
+   // Whether this pass accepts `opener`, a {@link URL_OPENER} match: a special
+   // scheme's, or the `://` of a scheme that ends there and starts at or after
+   // `floor`, the end of the previous match.
+   accepts(s: string, opener: RegExpExecArray, floor: number): boolean;
    // Sticky; reads the run of characters a password may contain.
    passwordRun: RegExp;
    // The index of the `@` that ends a password starting at `from` whose run
-   // ends at `stop`, or -1 when the userinfo carries no password. `lastAt` is
+   // ends at `stop`, or -1 when the userinfo carries no password. `lastAt()` is
    // the last `@` in the run at or after `from`, or -1: read once per run, so
    // an unbounded run (`https:u:p` repeated, no `/`) is not sliced per match.
-   passwordEnd(s: string, from: number, stop: number, lastAt: number): number;
+   passwordEnd(
+      s: string,
+      from: number,
+      stop: number,
+      lastAt: () => number,
+   ): number;
 }
 
 // This and each pass's `passwordRun` are sticky, so a read starts exactly at
@@ -98,16 +109,18 @@ const PG_SCHEMES = ["postgres", "postgresql"];
 // first such letter is where the regex's leftmost match began. The password
 // runs to the LAST `@` before a `/`, and holds at least one character.
 const ANY_SCHEME_LAST_AT: UserinfoPass = {
-   special: true,
-   hasScheme(s, sep, floor) {
-      for (let i = sep - 1; i >= floor && SCHEME_CHAR.test(s[i]); i--) {
+   accepts(s, opener, floor) {
+      if (opener[0][0] !== ":") return true;
+      for (let i = opener.index - 1; i >= floor; i--) {
+         if (!SCHEME_CHAR.test(s[i])) return false;
          if (SCHEME_LETTER.test(s[i])) return true;
       }
       return false;
    },
    passwordRun: /[^/\s]*/y,
    passwordEnd(_s, from, _stop, lastAt) {
-      return lastAt > from ? lastAt : -1;
+      const at = lastAt();
+      return at > from ? at : -1;
    },
 };
 
@@ -117,12 +130,15 @@ const ANY_SCHEME_LAST_AT: UserinfoPass = {
 // words: the only non-ASCII characters that lowercase to ASCII letters become
 // `i` or `k`, which neither contains.
 const PG_SCHEME_FIRST_AT: UserinfoPass = {
-   special: false,
-   hasScheme(s, sep, floor) {
-      return PG_SCHEMES.some(
-         (scheme) =>
-            sep - scheme.length >= floor &&
-            s.slice(sep - scheme.length, sep).toLowerCase() === scheme,
+   accepts(s, opener, floor) {
+      const sep = opener.index;
+      return (
+         opener[0][0] === ":" &&
+         PG_SCHEMES.some(
+            (scheme) =>
+               sep - scheme.length >= floor &&
+               s.slice(sep - scheme.length, sep).toLowerCase() === scheme,
+         )
       );
    },
    passwordRun: /[^@\s]*/y,
@@ -131,11 +147,8 @@ const PG_SCHEME_FIRST_AT: UserinfoPass = {
    },
 };
 
-// Where a URL's authority can start: after a special scheme and any run of `/`
-// and `\` (the parser skips them, so `https:u:pw@h` and `https:///u:pw@h` carry
-// userinfo), or after the `://` of any other scheme. Each match is consumed
-// once and the next search starts at its end, so no text is read twice.
-const URL_OPENER = /(?:https?|wss?|ftp|file):[/\\]*|:\/\//gi;
+// A special scheme (not inside a longer scheme name) opens an authority after any run of `/` and `\`, any other scheme after `://`; the search resumes at each match's end, so the pass stays linear.
+const URL_OPENER = /(?<![a-z0-9+.-])(?:https?|wss?|ftp):[/\\]*|:\/\//gi;
 
 function runEnd(run: RegExp, s: string, from: number): number {
    run.lastIndex = from;
@@ -155,25 +168,32 @@ function redactUserinfoPasswords(s: string, pass: UserinfoPass): string {
    // keeps pass 2 linear: its run crosses `/`, so many `postgres://`
    // occurrences can share one run.
    let stop = -1;
-   let lastAt = -1;
+   // The last `@` in the run read from `runFrom`, or -1; UNREAD until asked for.
+   const UNREAD = -2;
+   let runFrom = 0;
+   let lastAt = UNREAD;
+   const lastAtInRun = () => {
+      if (lastAt === UNREAD) {
+         lastAt = stop - 1;
+         while (lastAt >= runFrom && s[lastAt] !== "@") lastAt--;
+         if (lastAt < runFrom) lastAt = -1;
+      }
+      return lastAt;
+   };
    URL_OPENER.lastIndex = 0;
    let opener: RegExpExecArray | null;
    while ((opener = URL_OPENER.exec(s)) !== null) {
-      const special = opener[0][0] !== ":";
-      if (special ? !pass.special : !pass.hasScheme(s, opener.index, copied)) {
-         continue;
-      }
+      if (!pass.accepts(s, opener, copied)) continue;
       const userEnd = runEnd(USERNAME_RUN, s, opener.index + opener[0].length);
       let at = -1;
       if (s[userEnd] === ":") {
          const from = userEnd + 1;
          if (stop < from) {
+            runFrom = from;
             stop = runEnd(pass.passwordRun, s, from);
-            lastAt = stop - 1;
-            while (lastAt >= from && s[lastAt] !== "@") lastAt--;
-            if (lastAt < from) lastAt = -1;
+            lastAt = UNREAD;
          }
-         at = pass.passwordEnd(s, from, stop, lastAt);
+         at = pass.passwordEnd(s, from, stop, lastAtInRun);
       }
       if (at === -1) continue;
       out += s.slice(copied, userEnd + 1) + "***@";

@@ -291,7 +291,7 @@ describe("redactPgSecrets", () => {
       const regexForm = (s: string) =>
          s
             .replace(
-               /([a-z][a-z0-9+.-]*:\/\/[^:/?#\s]*):([^/\s]+)@/gi,
+               /((?:(?<![a-z0-9+.-])(?:https?|wss?|ftp):[/\\]*|[a-z][a-z0-9+.-]*:\/\/)[^:/?#\s]*):([^/\s]+)@/gi,
                "$1:***@",
             )
             .replace(
@@ -308,6 +308,12 @@ describe("redactPgSecrets", () => {
          "POSTGRES",
          "postgres://",
          "a://",
+         "https:",
+         "HTTP:",
+         "ftp:",
+         "ws:",
+         "wss:",
+         "\\",
          "u:p@",
          "://",
          ":",

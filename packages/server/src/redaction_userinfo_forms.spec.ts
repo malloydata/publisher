@@ -6,9 +6,10 @@ import { redactSecrets } from "./redaction";
 
 /**
  * The URL parser reads the authority of a special scheme (http, https, ws, wss,
- * ftp, file) after `<scheme>:` and any run of `/` and `\`, an empty run
- * included, so those forms carry a password the free-text pass must hide. Any
- * other scheme needs `//`. `new URL` is the oracle.
+ * ftp) after `<scheme>:` and any run of `/` and `\`, an empty run included, so
+ * those forms carry a password the free-text pass must hide. Any other scheme
+ * needs `//`, and a special scheme's name does not start inside a longer word.
+ * `new URL` is the oracle.
  */
 
 const AUDIENCES = ["caller", "operator", "digest"] as const;
@@ -32,15 +33,24 @@ describe("the userinfo pass hides a password after any run of slashes", () => {
       }
    });
 
-   it("leaves a non-special scheme without `//` alone, and a port is not a password", () => {
+   it("leaves alone what the parser reads no password from, for every audience", () => {
       for (const input of [
          "redis:u:pw@h.test/k",
          "postgres:u:pw@h.test/d",
          "https://h.test:443/x",
          "https:h.test:443/x",
          "file:///C:/x/y",
+         "file:u:pw@h",
+         "sftp:u:pw@h",
+         "xws:u:pw@h",
+         "x-https:u:pw@h",
+         "/data/rows:2024:q1@v2.duckdb",
+         "rows:2024:q1@v2",
+         "views::jsonb@>",
       ]) {
-         expect(redactSecrets(input, "caller")).toBe(input);
+         for (const audience of AUDIENCES) {
+            expect(redactSecrets(input, audience)).toBe(input);
+         }
       }
    });
 });
@@ -100,7 +110,7 @@ describe("the userinfo pass against the URL parser, over generated URLs", () => 
       ['"', '" and "other"'],
    ];
 
-   it("never shows a password the parser reads, alone or in log text", () => {
+   it("hides the password of a generated URL the parser reads, alone or in log text", () => {
       const rand = generator(7_340_117);
       let withPassword = 0;
       for (let i = 0; i < 20_000; i++) {
