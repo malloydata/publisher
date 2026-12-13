@@ -393,6 +393,10 @@ class Base(unittest.TestCase):
         sim = self.tmp / f"sim-{len(list(self.tmp.glob('sim-*')))}"
         sim.mkdir()
         (sim / "options.csv").write_text("option,kind\n" + "".join(f"{n},materialize\n" for n in names))
+        # Each option is forecast to answer w0 from a stored table: the query
+        # a latency candidate of it is aimed at (propose_rules.latency_aims).
+        (sim / "predictions.csv").write_text("option,qid,source,count,covered\n"
+                                             + "".join(f"{n},w0,s,4,yes\n" for n in names))
         self.R("options", "--simulation", str(sim))
 
     def baseline(self, task="improve-quality"):
@@ -823,7 +827,7 @@ class OptionMatchTest(ModelRepoBase):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")
         self.option()
-        self.R("candidate", "--option", "o1", "--title", "t")  # nothing edited yet: not checked
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")  # nothing edited yet: not checked
         self.edit("-- a comment\n#(materialize)\nsource: other is t\nsource: s is t\n")
         wf = self.state()["workflow"]
         self.assertIn("the edit declares a stored copy of other", self.refused("measure", "--confirm", f"{wf}_c1"))

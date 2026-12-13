@@ -56,7 +56,9 @@ simulated time as a table's.
       (the report does), name what would change it, and stop: `R end
       --status stopped --reason nothing_to_do`.
    3. **Open the candidate:** `R candidate --option fastest --title "..."
-      --what "..."`.
+      --what "..."`. It is aimed at the queries the option is forecast to
+      answer from a stored table; name others with `--targets <qid,qid>`.
+      With neither, `R` refuses.
    4. **Edit** (an agent writes it), in an editable copy: annotations only,
       by the `malloy-materialization` skill's authoring rule.
       - A stored copy is `#(materialize)` on the source as written. An

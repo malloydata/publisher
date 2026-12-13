@@ -114,18 +114,37 @@ tables answer.
 
 ## 2. What counts as slow
 
-Set it in `eval.toml`. It is not part of the set, so it does not move
-`datasetSha`:
+Set it in `eval.toml`, under `[performance]`. It is not part of the set, so
+it does not move `datasetSha`. These are every constraint a set can state.
+Three are forms of "slow", and each is read only by what its row names.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `budget_ms` | unset | A query whose median is over it is marked slow in a replay's findings (`SLOW-QUERY`). Unset, the replay only reports times |
+| `slow_query_ms` | 1000 | The simulator's slow run, one a person waits for: the default objective lowers the share of runs over it first |
+| `tail_ms` | 1000 | A domain's target for its slowest 5% of runs, tiles and reports (below) |
+| `freshness_hours` | 24 | How old a domain's stored data may be (`max_staleness_hours` is its older name) |
+| `max_build_ms_per_day` | 1 hour | Warehouse time a day may spend building tables. A limit, never netted against time saved |
+| `max_usd_per_day` | unset | The most an option may cost a day |
+| `serving` | `lake` | Where stored tables live: `lake` or `warehouse` (below) |
+| `objective` | `targets` | What `simulate` picks: the cheapest option that meets every target, fast first and then cheap |
+| `latency_band`, `min_delta_ms` | 0.2, 30 ms | How far a query's time must move to count as faster or slower: by more than both (`latency-concepts.md`, "The keep rule"). 100 ms suits a warehouse |
+| `repeats` | 3 | Timed calls per query in a replay, after one warm-up |
+
+The prices `simulate` charges (`usd_per_*`, `lake_usd_per_*`) and its read
+speeds (`table_read_ms`, `stored_scan_rows_per_second`) are cost-model inputs,
+not constraints (`../../eval-answer/scripts/config.py` lists each).
+
+A latency candidate names the queries it is meant to speed up (`R candidate
+--targets`, or by default the ones its option is forecast to answer from a
+stored table). That is narrower than any setting above: the keep rule asks a
+stored table to answer those queries.
 
 ```toml
 [performance]
-budget_ms    = 2000   # a query slower than this is marked slow; unset, nothing is
-repeats      = 3      # timed calls per query, after one warm-up
-latency_band = 0.2    # see latency-concepts.md, "The keep rule"
-min_delta_ms = 30    # 100 suits a warehouse, whose timings are noisier
-serving      = "lake"       # where stored tables live: "lake" or "warehouse"
-freshness_hours = 24  # how old any domain's data may be
-tail_ms      = 1000   # how slow any domain's slowest runs, tiles and reports may be
+budget_ms    = 2000
+min_delta_ms = 100    # a warehouse
+tail_ms      = 1000
 
 [performance.domain.orders]   # one domain's own targets
 freshness_hours = 1

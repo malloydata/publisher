@@ -5924,6 +5924,12 @@ def cmd_candidate(a) -> int:
     n = len(st.cands()) + 1
     cid = candidate_id(st.wf, n)
     targets = [t.strip() for t in (a.targets or "").split(",") if t.strip()]
+    if kind == "latency":
+        # The queries it is meant to make faster (propose_rules.latency_aims):
+        # named, or the ones its option's tables are forecast to answer.
+        targets, said = latency_aims(a, st, targets)
+        if said:
+            raise Refused(said + ".", "--targets <qid,qid>: the queries the option's tables should answer")
     if kind == "quality":
         not_dev = non_dev_targets(a.set_dir, targets)
         if not_dev:
@@ -5997,6 +6003,22 @@ def cmd_candidate(a) -> int:
         print("# Next: edit, reload, then R measure --search (free); no answer run until search improves",
               file=sys.stderr)
     return 0
+
+
+def latency_aims(a, st: State, named: list[str]) -> tuple[list[str], str | None]:
+    """propose_rules.latency_aims over this workflow run: the baseline
+    replay's queries, and the ones the stored simulation forecasts the
+    candidate's option to answer from a stored table."""
+    from boxes import propose_rules
+    try:
+        rows = (run_dir(a, st["baseline_replay"]) / "results.jsonl").read_text().splitlines()
+        workload = {json.loads(x).get("qid") for x in rows if x.strip()}
+    except (OSError, ValueError):
+        workload = None
+    covered = [r.get("query_id") for r in stored_rows(a, "option_query")
+               if r.get("workflow_run_id") == st.wf and r.get("simulation_id") == st.get("simulation_id")
+               and r.get("option") == a.option and str(r.get("covered")).lower() == "true"]
+    return propose_rules.latency_aims(named, covered, workload)
 
 
 def rejudge_reopened(a, st: State, c: dict, qids: list[str], n: int) -> None:
@@ -9479,7 +9501,8 @@ def parser() -> argparse.ArgumentParser:
                         "voided answers (then taken again as the next check)")
 
     cd = P("candidate", "open the next candidate")
-    cd.add_argument("--targets", default="", help="quality: the qids it targets, comma-separated")
+    cd.add_argument("--targets", default="", help="the qids it targets, comma-separated; latency: the queries it "
+                    "is meant to make faster (default: the ones its option is forecast to answer from a table)")
     cd.add_argument("--option", default="", help="latency: the simulated option it writes")
     cd.add_argument("--title", default="")
     cd.add_argument("--reopen", default="", metavar="CANDIDATE",

@@ -13,6 +13,10 @@ or a conductor in an agent session running `R candidate`):
   repeated_edit   the edit is not one already dropped
   golden_read        the candidate's author read no sealed golden
 
+A latency candidate names the queries it is meant to make faster
+(`latency_aims`): the ones given, each a query of the baseline replay, or
+else the ones its option's tables are forecast to answer.
+
 `check_candidate` runs them and returns each refusal. The golden-read check is
 also asked again just before a decision (`R decide`, through record.py's
 golden_audit_gate), because a golden can be read after a candidate is recorded: one
@@ -276,6 +280,28 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
 
 
 # ------------------------------------------------------------------ a latency candidate's tables
+
+def latency_aims(named: list[str], covered: Iterable[str], workload: set[str] | None
+                 ) -> tuple[list[str], str | None]:
+    """The queries a latency candidate is meant to make faster, checked before
+    anything is measured, and why not (None when they hold). `named` are the
+    ones it names (--targets); with none named, the ones its option's tables
+    are forecast to answer (`covered`, the stored option_query rows).
+    `workload` is the baseline replay's query ids, None when it cannot be
+    read. Without aims the latency keep rule would keep a table that answers
+    any one query of the workload."""
+    if named:
+        outside = [q for q in named if workload is not None and q not in workload]
+        if outside:
+            return [], (f"{', '.join(outside)} is not a query of the baseline replay, so the candidate cannot be "
+                        f"aimed at it")
+        return sorted(set(named)), None
+    aims = sorted(set(covered))
+    if not aims:
+        return [], ("the candidate names no query it is meant to make faster, and its option's forecast answers none "
+                    "from a stored table")
+    return aims, None
+
 
 def option_mismatch(option: dict[str, Any], before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     """What a latency edit's new tables get wrong against the option it names.

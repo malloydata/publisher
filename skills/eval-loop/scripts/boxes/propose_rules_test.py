@@ -105,6 +105,23 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class LatencyAims(unittest.TestCase):
+    """The owner's ruling L2: a latency candidate names the queries it is meant to make faster."""
+
+    def test_named_queries_must_be_in_the_workload_and_else_the_option_names_them(self):
+        aims = pr.latency_aims
+        self.assertEqual(aims(["w1", "w0"], ["w2"], {"w0", "w1", "w2"}), (["w0", "w1"], None))
+        self.assertEqual(aims([], ["w2", "w0"], {"w0", "w1", "w2"}), (["w0", "w2"], None))
+        got, said = aims(["w9"], ["w0"], {"w0"})
+        self.assertEqual(got, [])
+        self.assertIn("w9 is not a query of the baseline replay", said)
+        got, said = aims([], [], {"w0"})
+        self.assertEqual(got, [])
+        self.assertIn("names no query it is meant to make faster", said)
+        # With no workload to read, named queries are taken as named.
+        self.assertEqual(aims(["w9"], [], None), (["w9"], None))
+
+
 class OptionMatch(unittest.TestCase):
     """A latency candidate's edit declares the tables the option it names was
     costed on (simulate.declared_tables before and after the edit)."""
