@@ -898,8 +898,8 @@
                "size": 13775
             },
             "templates/history-package/public/words.js": {
-               "digest": "sha256:fc3b002ab89c93c00e0a7d4ba7657f972b1c02074d5faf6580ce980d3f416350",
-               "size": 186957
+               "digest": "sha256:e1983796dbf06c7c38bc7cdd80b68b89224fd0a65f45db47edbf4904a8230c1d",
+               "size": 186973
             },
             "templates/history-package/public/words.test.mjs": {
                "digest": "sha256:8138517bb07428025ad4987be163ffe27da9dd31a84bd8f370910e6d45062767",
