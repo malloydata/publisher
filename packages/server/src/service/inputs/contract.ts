@@ -568,6 +568,20 @@ export function decodeContract(raw: unknown): VersionContract {
          if (x.selectStr !== undefined) {
             fail(`inputs[${i}] is a virtual() handle with SQL`);
          }
+         // The check file declares each column again: one no type text
+         // declares would go unchecked.
+         const unrenderable = ((schema?.fields ?? []) as SchemaField[])
+            .filter(
+               (f) =>
+                  !(f.type === "sql native" && typeof f.rawType === "string") &&
+                  typeText(f) === undefined,
+            )
+            .map((f) => String(f.name));
+         if (unrenderable.length > 0) {
+            fail(
+               `inputs[${i}] declares ${unrenderable.join(", ")} with a type the binding check cannot declare`,
+            );
+         }
          // A declared input's columns are its type's: read from its
          // fields, so a list that says otherwise cannot drop a column
          // from the checks the check file makes.
