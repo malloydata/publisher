@@ -13326,7 +13326,7 @@ components:
         includeSql:
           type: boolean
           default: false
-          description:
+          description: >-
             If true, returns the generated SQL alongside compilation results
             (only available at scope "append"/"file", when compilation succeeds
             and the source contains a runnable query). The SQL is made only
