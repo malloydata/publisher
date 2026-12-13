@@ -252,12 +252,15 @@ describe("upgrading a store from each release before the ledger", () => {
                continue;
             }
             expect(now).toHaveLength(rows.length);
-            // Every column the release had keeps its value.
+            // Every column the release had keeps its value, but the ones
+            // cleared by design: environment and package rows carry no
+            // API-shaped JSON (migration 0024).
             for (const [column, value] of Object.entries(rows[0] ?? {})) {
+               const cleared = ["environments.metadata", "packages.metadata"];
                expect([table, column, now[0][column]]).toEqual([
                   table,
                   column,
-                  value,
+                  cleared.includes(`${table}.${column}`) ? null : value,
                ]);
             }
          }

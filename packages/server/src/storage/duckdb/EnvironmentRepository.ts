@@ -51,9 +51,8 @@ export class EnvironmentRepository {
                environment.name,
                environment.path,
                environment.description || null,
-               environment.metadata
-                  ? JSON.stringify(environment.metadata)
-                  : null,
+               // No wire-shaped JSON in the row (docs/publisher-v1.md, step 3).
+               null,
                now.toISOString(),
                now.toISOString(),
             ],
@@ -97,10 +96,6 @@ export class EnvironmentRepository {
             name: updates.name !== existing.name ? updates.name : undefined,
             path: updates.path !== existing.path ? updates.path : undefined,
             description: updates.description,
-            metadata:
-               updates.metadata !== undefined
-                  ? JSON.stringify(updates.metadata)
-                  : undefined,
          },
          [],
          options,
@@ -157,7 +152,6 @@ function mapToEnvironment(row: Row): EnvironmentRecord {
       name: row.name as string,
       path: row.path as string,
       description: row.description as string | undefined,
-      metadata: row.metadata ? JSON.parse(row.metadata as string) : undefined,
       ...rowTimestamps(row),
       ...rowRevision(row),
    };

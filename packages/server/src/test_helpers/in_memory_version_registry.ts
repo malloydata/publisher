@@ -195,7 +195,6 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
                environmentId,
                name: packageName,
                manifestPath: "",
-               metadata: {},
                latestVersion: null,
                createdAt: now,
                updatedAt: now,

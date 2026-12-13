@@ -24,6 +24,7 @@ import { materializationLeases } from "./0020_materialization_leases";
 import { incrementalLedgerMarkRule } from "./0021_incremental_ledger_mark_rule";
 import { versionContracts } from "./0022_version_contracts";
 import { revisions } from "./0023_revisions";
+import { rowsWithoutApiJson } from "./0024_rows_without_api_json";
 import type { Migration } from "./migration";
 
 /**
@@ -57,4 +58,5 @@ export const MIGRATIONS: readonly Migration[] = [
    incrementalLedgerMarkRule,
    versionContracts,
    revisions,
+   rowsWithoutApiJson,
 ];

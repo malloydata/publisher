@@ -94,6 +94,33 @@ const DROPPED = new Set(["workload_log"]);
  */
 const LEDGER_RELEASE = "0.24.0";
 
+/**
+ * A row without the columns a migration clears by design: environment and
+ * package rows carry no API-shaped JSON (migration 0024), so their
+ * `metadata` is NULL after an upgrade, which {@link expectCleared} checks.
+ */
+const CLEARED = new Set(["environments.metadata", "packages.metadata"]);
+function kept(
+   table: string,
+   row: Record<string, unknown>,
+): Record<string, unknown> {
+   return Object.fromEntries(
+      Object.entries(row).filter(
+         ([column]) => !CLEARED.has(`${table}.${column}`),
+      ),
+   );
+}
+
+/** Every cleared column, in every row, NULL. */
+function expectCleared(after: Map<string, Record<string, unknown>[]>): void {
+   for (const key of CLEARED) {
+      const [table, column] = key.split(".");
+      expect(
+         (after.get(table) ?? []).filter((row) => row[column] != null),
+      ).toEqual([]);
+   }
+}
+
 describe("opening a store a release with the ledger wrote", () => {
    it(`${LEDGER_RELEASE}: opens with the checksums it recorded, applies only the migrations it lacks, keeps every row, and a third process applies nothing`, async () => {
       const before = await readAll(unpack(LEDGER_RELEASE, "before.db"));
@@ -116,11 +143,12 @@ describe("opening a store a release with the ledger wrote", () => {
 
       // Every row it held is unchanged, the ledger's recorded checksums included.
       const after = await readAll(store);
+      expectCleared(after);
       for (const [table, rows] of before) {
          const now = after.get(table) ?? [];
          expect([table, now.length >= rows.length]).toEqual([table, true]);
          rows.forEach((row, i) => {
-            for (const [column, value] of Object.entries(row)) {
+            for (const [column, value] of Object.entries(kept(table, row))) {
                expect([table, column, now[i][column]]).toEqual([
                   table,
                   column,
@@ -148,6 +176,8 @@ describe("upgrading a store a released server wrote", () => {
          expect(first.applied).toHaveLength(MIGRATIONS.length);
 
          const after = await readAll(store);
+         expectCleared(after);
+         expectCleared(after);
          for (const [table, rows] of before) {
             if (DROPPED.has(table)) {
                expect([table, after.has(table)]).toEqual([table, false]);
@@ -156,7 +186,7 @@ describe("upgrading a store a released server wrote", () => {
             const now = after.get(table) ?? [];
             expect([table, now.length]).toEqual([table, rows.length]);
             rows.forEach((row, i) => {
-               for (const [column, value] of Object.entries(row)) {
+               for (const [column, value] of Object.entries(kept(table, row))) {
                   expect([table, column, now[i][column]]).toEqual([
                      table,
                      column,
@@ -211,12 +241,13 @@ describe("upgrading a store a released server wrote", () => {
          ),
       );
       const after = await readAll(store);
+      expectCleared(after);
       // Every column the release had keeps its value; later migrations only add.
       for (const table of ["environments", "packages", "connections"]) {
          const rows = before.get(table) ?? [];
          expect(after.get(table)).toHaveLength(rows.length);
          rows.forEach((row, i) =>
-            expect(after.get(table)![i]).toMatchObject(row),
+            expect(after.get(table)![i]).toMatchObject(kept(table, row)),
          );
       }
    });

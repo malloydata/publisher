@@ -129,7 +129,7 @@ export class VersionRepository {
             // before it, so no crash leaves a package with no version.
             const inserted = await tx.all<{ id: string }>(
                `INSERT INTO packages (id, environment_id, name, description, manifest_path, metadata, created_at, updated_at)
-                SELECT ?, ?, ?, NULL, '', '{}', ?, ?
+                SELECT ?, ?, ?, NULL, '', NULL, ?, ?
                 WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)
                 RETURNING id`,
                [

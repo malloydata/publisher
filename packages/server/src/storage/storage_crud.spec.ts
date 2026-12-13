@@ -205,7 +205,6 @@ describe("EnvironmentRepository (through the repository)", () => {
          name: "a",
          path: "/a",
          description: "first",
-         metadata: { team: "data" },
       });
 
       expect(a.id).toMatch(ID_FORMAT);
@@ -215,13 +214,12 @@ describe("EnvironmentRepository (through the repository)", () => {
       const byName = await repo.getEnvironmentByName("a");
       expect(byName).toEqual({ ...a });
       const byId = await repo.getEnvironmentById(b.id);
-      // A NULL description reads back as null; absent metadata as undefined.
+      // A NULL description reads back as null.
       expect(byId).toEqual({
          id: b.id,
          name: "b",
          path: "/b",
          description: null as unknown as undefined,
-         metadata: undefined,
          createdAt: b.createdAt,
          updatedAt: b.updatedAt,
          revision: 1,
@@ -251,14 +249,12 @@ describe("EnvironmentRepository (through the repository)", () => {
          name: "e",
          path: "/q",
          description: "d",
-         metadata: { k: 1 },
       });
       expect(updated).toMatchObject({
          id: env.id,
          name: "e",
          path: "/q",
          description: "d",
-         metadata: { k: 1 },
       });
       expect(updated.createdAt).toEqual(env.createdAt);
       expect(updated.updatedAt.getTime()).toBeGreaterThan(
@@ -285,7 +281,6 @@ describe("PackageRepository (through the repository)", () => {
          name: "a",
          description: "pkg",
          manifestPath: "/e/a",
-         metadata: { v: 1 },
       });
       await repo.createPackage({
          environmentId: other.id,
@@ -298,7 +293,6 @@ describe("PackageRepository (through the repository)", () => {
       expect(await repo.getPackageByName(env.id, "z")).toEqual({
          ...z,
          description: null as unknown as undefined,
-         metadata: undefined,
       });
       expect(await repo.getPackageByName(other.id, "z")).toBeNull();
       expect((await repo.listPackages(env.id)).map((p) => p.name)).toEqual([
@@ -309,13 +303,11 @@ describe("PackageRepository (through the repository)", () => {
       const updated = await repo.updatePackage(z.id, {
          description: "now",
          manifestPath: "/e/z2",
-         metadata: { w: 2 },
       });
       expect(updated).toMatchObject({
          name: "z",
          description: "now",
          manifestPath: "/e/z2",
-         metadata: { w: 2 },
       });
       await expect(repo.updatePackage("missing", {})).rejects.toThrow(
          "Package with id missing not found",

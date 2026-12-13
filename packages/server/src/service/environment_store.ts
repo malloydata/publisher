@@ -2018,17 +2018,13 @@ export class EnvironmentStore
          name: environmentName,
          path: environmentPath,
          description: environmentDescription,
-         metadata: environment.metadata || {},
       };
       const existingEnvironment =
          await repository.getEnvironmentByName(environmentName);
 
       let dbEnvironment: { id: string; name: string; created: boolean };
       if (existingEnvironment) {
-         const updateData = {
-            description: environmentDescription,
-            metadata: environment.metadata || {},
-         };
+         const updateData = { description: environmentDescription };
 
          await repository.updateEnvironment(existingEnvironment.id, updateData);
          dbEnvironment = {

@@ -51,7 +51,8 @@ export class PackageRepository {
             pkg.name,
             pkg.description || null,
             pkg.manifestPath,
-            pkg.metadata ? JSON.stringify(pkg.metadata) : null,
+            // No wire-shaped JSON in the row (docs/publisher-v1.md, step 3).
+            null,
             now.toISOString(),
             now.toISOString(),
          ],
@@ -86,10 +87,6 @@ export class PackageRepository {
             name: updates.name,
             description: updates.description,
             manifest_path: updates.manifestPath,
-            metadata:
-               updates.metadata !== undefined
-                  ? JSON.stringify(updates.metadata)
-                  : undefined,
          },
          [],
          options,
@@ -102,7 +99,7 @@ export class PackageRepository {
       const now = new Date().toISOString();
       await this.db.run(
          `INSERT INTO packages (id, environment_id, name, description, manifest_path, metadata, created_at, updated_at)
-          SELECT ?, ?, ?, NULL, '', '{}', ?, ?
+          SELECT ?, ?, ?, NULL, '', NULL, ?, ?
           WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)`,
          [newId(), environmentId, name, now, now, environmentId, name],
       );
@@ -136,7 +133,6 @@ function mapToPackage(row: Row): PackageRecord {
       name: row.name as string,
       description: row.description as string | undefined,
       manifestPath: row.manifest_path as string,
-      metadata: row.metadata ? JSON.parse(row.metadata as string) : undefined,
       ...rowTimestamps(row),
       ...rowRevision(row),
       latestVersion: (row.latest_version as string | null) ?? null,

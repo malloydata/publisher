@@ -457,7 +457,6 @@ export interface EnvironmentRecord {
    updatedAt: Date;
    /** Each update adds 1; v1's ETag, and the If-Match a write names. */
    revision: number;
-   metadata?: Record<string, unknown>;
 }
 
 export interface PackageRecord {
@@ -471,7 +470,6 @@ export interface PackageRecord {
    updatedAt: Date;
    /** Each update adds 1; v1's ETag, and the If-Match a write names. */
    revision: number;
-   metadata?: Record<string, unknown>;
    /**
     * The package's `latest` version, or null when it has none. Moved only by
     * the version calls (`commitPublish`, `setLatestVersion`); `createPackage`
