@@ -39,7 +39,8 @@ STATUS of an item, best first (STATUSES), and its `score`:
 
 `score` is minus the typical (median) time in ms, so higher is better, for
 an item whose answer held and whose time is the query's own (`timed`); None
-otherwise. Each verdict also says what answered the query (`answered`,
+otherwise. `spread_ms` is the range of its timed calls (`calls_spread`),
+part of its noise (decide_rules.query_noise). Each verdict also says what answered the query (`answered`,
 `answered_from`: a stored table, live, or None when the server did not say).
 A set-aside verdict also keeps the kind its rows had (`kind`).
 Totals: `items`, each status's count, `status` (measure_rules.run_status
@@ -205,6 +206,16 @@ def goldens(base: values.Measurement | None, workload_id: str) -> values.Golden:
          "measurement_id": base.id} for it in base.items])
 
 
+def calls_spread(row: dict[str, Any]) -> float | None:
+    """The range of a row's timed calls (its `max_ms` minus its `min_ms`, the
+    same times as its median), when its time is its query's (`timed`); None
+    otherwise. One timed call gives 0."""
+    lo, hi = row.get("min_ms"), row.get("max_ms")
+    if row.get("error") or lo is None or hi is None or not timed(row):
+        return None
+    return round(float(hi) - float(lo), 1)
+
+
 def counts(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Each source's row count, as the rows recorded it."""
     return {r["source"]: r.get("source_rows") for r in rows if r.get("source")}
@@ -222,7 +233,8 @@ def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[
         return {"qid": qid, "status": "missing", "score": None, "answer": None, "median_ms": None,
                 "finished": False, "error": None, "answered": None,
                 "why": "the golden has this query and the measurement does not"}
-    base = {"qid": qid, "median_ms": row.get("median_ms"), "finished": not row.get("error"),
+    base = {"qid": qid, "median_ms": row.get("median_ms"), "spread_ms": calls_spread(row),
+            "finished": not row.get("error"),
             "error": row.get("error"), "served_by": (row.get("served_by") or {}).get("kind"),
             "answered": None if row.get("error") else answered_from(row)}
     if key is None:

@@ -29,13 +29,14 @@ simulated time as a table's.
 1. **Baseline.** `R begin --task improve-latency --target <target>` (on a
    laptop it refuses unless the model server watches the target), then
    replay the unchanged model twice as in `measure-latency` (`R measure`,
-   `R measure`): what each query moves between the two is its noise, and the
-   second is the base (`../reference/latency-concepts.md`, "The band, the
+   `R measure`): the second is the base, and each query's noise counts
+   every such replay (`../reference/latency-concepts.md`, "The band, the
    floor and the noise"). Say how many queries the two replays and
    `--count-rows` will run against the warehouse, and ask first. When the
    workload is too costly to replay twice again, two replays of the same
    model from an earlier workflow run can stand in: `R candidate ...
-   --baseline-replay <first>,<second>`, before the edit is in the watched
+   --baseline-replay <first>,<second>` (oldest first, the last is the
+   base), before the edit is in the watched
    package (it checks what the server serves now).
 2. **The goal and limits.** Keep the defaults unless the instruction names
    others, and write them in `<set>/eval.toml` under `[performance]`

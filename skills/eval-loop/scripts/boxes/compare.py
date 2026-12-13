@@ -25,10 +25,11 @@ totals over the rest (`rest_totals`), with `set_aside` (how many) and
 `totals_over` ("the rest"); an instrument whose totals cannot be made from
 its verdicts alone keeps them whole and says `totals_over: "every item"`.
 
-THE NOISE (`noise`, `with_noise`): two measurements of the base's unchanged
-model, paired item by item: what each item moved with nothing changed. A
-latency confirm stores it in its Comparison's base totals, and Decide's
-speed test reads it (decide_rules.noise_allowance).
+THE NOISE (`noise`, `with_noise`): every measurement of the base's unchanged
+model in the run, and the spread of each replay's own timed calls: what each
+item moved with nothing changed (decide_rules.query_noise). A latency confirm
+stores it in its Comparison's base totals, and Decide's speed test reads it
+(decide_rules.noise_allowance).
 
 It refuses a pair whose instrument, search mode or status order differ:
 their items were not measured the same way. A pair pinned before items and
@@ -130,32 +131,54 @@ def compare(base: values.Scorecard, cand: values.Scorecard) -> values.Comparison
         candidate_totals=rest_totals(cand, aside))
 
 
-def noise(base: values.Scorecard, other: values.Scorecard) -> dict[str, float]:
-    """What each item's score moved between two scorecards of one subject
-    measured the same way: the noise of a measurement, with nothing changed.
-    For a replay a score is minus a time, so this is how many ms each query
-    moved between two replays of the unchanged model. An item either side
-    did not score has none. Refuses two subjects or two ways of measuring."""
-    why = refusal(base, other)
-    if why or base.subject_id != other.subject_id:
-        raise CompareRefused(why or f"Refused: noise is measured between two measurements of one model, and "
-                             f"these are of {base.subject_id} and {other.subject_id}. Fix: pair two replays "
-                             f"of the unchanged model.")
-    b = {v["qid"]: v.get("score") for v in other.items}
-    return {v["qid"]: round(abs(v["score"] - b[v["qid"]]), 3) for v in base.items
-            if v.get("score") is not None and b.get(v["qid"]) is not None}
+def noise(base: values.Scorecard, others: list[values.Scorecard],
+          cand: values.Scorecard | None = None) -> dict[str, dict[str, float]]:
+    """What each item moved with nothing changed, for a replay (a score is
+    minus a time): `across`, the spread of its typical time over `base` and
+    `others`, every other replay of the base's unchanged model; `base_calls`
+    and `confirm_calls`, the spread of its timed calls within the base replay
+    and within `cand`'s (each verdict's `spread_ms`); and `moves`, the
+    largest of the three (decide_rules.query_noise). An item with nothing
+    measured is left out. Refuses another model or another way of measuring
+    among `others`."""
+    from boxes import decide_rules
+    for o in others:
+        why = refusal(base, o)
+        if why or base.subject_id != o.subject_id:
+            raise CompareRefused(why or f"Refused: noise is measured between measurements of one model, and "
+                                 f"these are of {base.subject_id} and {o.subject_id}. Fix: pair replays "
+                                 f"of the unchanged model.")
+    scores = [{v["qid"]: v.get("score") for v in sc.items} for sc in (base, *others)]
+    calls = [{v["qid"]: v.get("spread_ms") for v in sc.items} for sc in (base, cand) if sc is not None]
+    out: dict[str, dict[str, float]] = {"across": {}, "base_calls": {}, "confirm_calls": {}, "moves": {}}
+    for q in [v["qid"] for v in base.items]:
+        across = decide_rules.spread(-x for x in (s.get(q) for s in scores) if x is not None)
+        if across is not None:
+            out["across"][q] = round(across, 3)
+        for k, side in zip(("base_calls", "confirm_calls"), calls):
+            if side.get(q) is not None:
+                out[k][q] = round(float(side[q]), 3)
+        if q in out["across"] or q in out["base_calls"] or q in out["confirm_calls"]:
+            out["moves"][q] = round(decide_rules.query_noise(
+                *(out[k].get(q) for k in ("across", "base_calls", "confirm_calls"))), 3)
+    return out
 
 
-def with_noise(c: values.Comparison, base: values.Scorecard, other: values.Scorecard,
-               run: str = "") -> values.Comparison:
-    """Comparison `c` with its base's noise in the base totals: `other` is
-    another measurement of the base's model (its run label `run`), and
-    `moves` what each item moved between the two (noise)."""
+def with_noise(c: values.Comparison, base: values.Scorecard, others: list[values.Scorecard],
+               cand: values.Scorecard | None = None, runs: list[str] | None = None) -> values.Comparison:
+    """Comparison `c` with its base's noise in the base totals (`noise`):
+    `others` are the other replays of the base's model, `runs` the run
+    labels of all the replays it was measured over, `cand` the candidate's, and `allowed` the noise each query was
+    allowed (decide_rules.noise_allowance: only one answered live)."""
+    from boxes import decide_rules
     if c.base_scorecard_id != base.id:
         raise CompareRefused(f"Refused: the noise belongs to the comparison's base {c.base_scorecard_id}, "
                              f"not {base.id}.")
+    got = noise(base, others, cand)
+    answered = (cand.totals if cand is not None else c.candidate_totals).get("answered") or {}
+    allowed = {q: x for q, x in got["moves"].items() if decide_rules.noise_allowance(x, answered.get(q))}
     return dataclasses.replace(c, base_totals={**c.base_totals, "noise": {
-        "scorecard_id": other.id, "run": run, "moves": noise(base, other)}})
+        **got, "runs": list(runs or []), "scorecard_ids": [o.id for o in others], "allowed": allowed}})
 
 
 def moves(c: values.Comparison, way: str) -> list[str]:

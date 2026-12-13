@@ -94,15 +94,15 @@ def replay_base(st: box_store.Store, run_dir: pathlib.Path, base: str | None) ->
 
 def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | None,
                       sc: values.Scorecard, band: float, min_delta_ms: float,
-                      noise: str | None = None) -> values.Comparison | None:
+                      noise: list[str] | None = None) -> values.Comparison | None:
     """A replay's Scorecard `sc` beside its base replay's: the base's
     Measurement (replay_base) scored against its own rows, then Compare.
-    `noise` names another replay of the base's model: what each query moved
-    between the two is the base's noise (compare.with_noise); when it cannot
-    be paired, the base totals say why (`noise.refused`) and no query is
-    allowed any. Then each item's move by the band, the floor and its noise
-    (decide.with_moves). None when the base is not here. Raises
-    compare.CompareRefused."""
+    `noise` names the other replays of the base's model in the run: each
+    query's noise is measured over them, the base and the timed calls of the
+    base and of `sc` (compare.with_noise). A replay that cannot be paired is
+    left out and named in the base totals (`noise.refused`). Then each item's
+    move by the band, the floor and its noise (decide.with_moves). None when
+    the base is not here. Raises compare.CompareRefused."""
     from boxes import compare, decide
 
     def own(label: str) -> values.Scorecard | None:
@@ -117,15 +117,21 @@ def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | No
     if bsc is None:
         return None
     c = compare.compare(bsc, sc)
-    if noise:
-        nsc = own(noise)
-        try:
-            if nsc is None:
-                raise compare.CompareRefused(f"its replay {noise} is neither recorded here nor beside it")
-            c = compare.with_noise(c, bsc, nsc, run=noise)
-        except compare.CompareRefused as exc:
-            c = dataclasses.replace(c, base_totals={**c.base_totals, "noise": {
-                "run": noise, "refused": str(exc).removeprefix("Refused: ")}})
+    others, runs, refused = [], [], {}
+    for label in noise or []:
+        nsc = own(label)
+        why = f"its replay {label} is neither recorded here nor beside it" if nsc is None else \
+            compare.refusal(bsc, nsc) or (None if nsc.subject_id == bsc.subject_id else
+                                          f"its replay {label} measured another model")
+        if why:
+            refused[label] = why.removeprefix("Refused: ")
+        else:
+            others.append(nsc)
+            runs.append(label)
+    c = compare.with_noise(c, bsc, others, sc, runs=[*runs, pathlib.Path(str(base)).name])
+    if refused:
+        c = dataclasses.replace(c, base_totals={**c.base_totals, "noise": {
+            **c.base_totals["noise"], "refused": refused}})
     return decide.with_moves(c, bsc, sc, band, min_delta_ms)
 
 

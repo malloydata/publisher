@@ -178,16 +178,22 @@ is never chosen.
   when its time moved by more than the band (`[performance] latency_band`,
   default 0.2 of the old time, at most 1), AND by more than the floor
   (`[performance] min_delta_ms`, default 30 ms), AND, when it ran live, by
-  more than it moved between two replays of the unchanged model (its
-  noise). A smaller move is noise. A query a stored table answered gets no
-  noise allowance: the noise was measured live. A query at 0 ms before is
-  slower once it passes the floor and its noise. The rule is
-  `decide_rules.speed`; the noise is paired by Compare and stored in the
-  confirm's Comparison (`latency-data.md`).
+  more than its noise. A smaller move is noise. A query a stored table
+  answered gets no noise allowance: the noise was measured live. A query at
+  0 ms before is slower once it passes the floor and its noise. The rule is
+  `decide_rules.speed`.
+- **A query's noise** is the largest of three ranges (largest time minus
+  smallest), each measured with nothing changed: its typical time over every
+  replay of the unchanged model in the workflow run, its timed calls within
+  the base replay, and its timed calls within the confirm replay. A range of
+  one value adds nothing, so a query timed once a replay has only its
+  replays' range. Two or three values a side are too few for a steadier
+  statistic. The rule is `decide_rules.query_noise`; each part and the
+  allowance used are stored in the confirm's Comparison (`latency-data.md`)
+  and printed for each query the rule counted.
 - **The base is replayed beside the candidate.** `R candidate` needs two
   replays of the unchanged model in the workflow run (`R measure` twice, no
-  candidate open): what each query moved between them is its noise, and the
-  newer is the base. A first replay on a fresh server is often slow from a
+  candidate open), and the newest is the base. A first replay on a fresh server is often slow from a
   cold start, so it is never a base alone. A kept candidate's confirm replay
   is the first replay of the new base. A confirm counts only against a base
   replayed the same way (cold, same workload, same repeats).

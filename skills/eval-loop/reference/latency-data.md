@@ -77,7 +77,7 @@ not what decides.
 |---|---|
 | `comparison.candidate_id`, `candidate_run_id`, `base_run_id` | the candidate and the run label of each side |
 | `comparison.base_kind` | the base: `beside` (replayed beside the confirm), `same_run` (a replay of the same workflow run) or `baseline` (another run's) |
-| `comparison.base_totals_json` `noise` | the base's noise: `run` (the other replay of the unchanged model), `moves` (each query's ms moved between the two) or `refused` (why they could not be paired). Absent: none was measured, as for a base replayed beside the confirm on a host |
+| `comparison.base_totals_json` `noise` | each query's noise, in ms (`decide_rules.query_noise`): `runs` (the replays of the unchanged model it was measured over, the base last), `across` (the range of its typical time over them), `base_calls` and `confirm_calls` (the range of its timed calls within the base and the confirm replay), `moves` (the largest of the three), `allowed` (the allowance the rule gave: only a query answered live), and `refused` (a replay left out, and why) |
 | `comparison_item.move` | `faster`, `slower` or `within`, by the run's band, floor and, for a query answered live, its noise. Null: either side did not time the query |
 | `decision.result`, `reason` | kept, dropped or undecided, and the reason code (`latency_rule_held` when kept) |
 | `decision.explanation`, `regressions` | the rule's words with each query it counted, and those queries |

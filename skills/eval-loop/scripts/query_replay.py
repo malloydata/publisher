@@ -650,7 +650,10 @@ def load_rows(run: pathlib.Path, rows: list[dict[str, Any]]) -> list[dict[str, A
     return rows
 
 
-def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
+def fmt_compare(c: dict[str, Any], before: str, after: str, tally: bool = True) -> list[str]:
+    """The comparison with the baseline in lines. `tally` False (--no-tally)
+    leaves out which queries got faster or slower and the count: a latency
+    confirm prints the keep rule's, with each query's noise, instead."""
     lines = [f"\nspeed: {after} vs {before}, over {c['compared']} queries with the same text "
              f"(band {c['band']:.0%}, ignoring changes under {c['min_delta_ms']:g} ms)"]
     if c["rows_changed"] or c["broke"]:
@@ -707,6 +710,8 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
     if c.get("not_timed"):
         lines.append(f"  speed not compared, no call timed the query (a table timed on live under "
                      f"simulation, or the result cache answered every call): {', '.join(c['not_timed'])}")
+    if not tally:
+        return lines
     for label, xs in (("faster", c["faster"]), ("slower", c["slower"])):
         for e in xs:
             lines.append(f"  {label:7s} {e['qid'][:44]:44s} {e['before_ms']:>9.1f} -> "
@@ -716,14 +721,14 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
         lines.append("  no query kept its rows and ran in both, so speed was not compared")
         return lines
     if c.get("sameVersion") and c.get("swing") is not None:
-        # The keep rule allows each query answered live its own move between
-        # two replays of the unchanged model (decide_rules.noise_allowance), so
-        # no setting has to cover the largest. The band is a share of the old
+        # The keep rule counts each query's move between replays of the
+        # unchanged model in its noise (decide_rules.query_noise), so no
+        # setting has to cover the largest. The band is a share of the old
         # time, at most 1 (eval.toml refuses more).
         lines.append(f"  the same package version both times, so this is noise: the largest "
-                     f"move is {c['swing']:.0%} ({c['swing_qid']}). A latency confirm whose base is "
-                     f"one of these two replays allows each query answered live the move it made here; "
-                     f"no setting needs to cover it")
+                     f"move is {c['swing']:.0%} ({c['swing_qid']}). A latency confirm counts each "
+                     f"query's moves between replays of the unchanged model in its noise; no setting "
+                     f"needs to cover it")
     lines.append(f"  {len(c['faster'])} faster, {len(c['slower'])} slower, "
                  f"{c['within_band']} within the band; total {c['total_before_ms']} -> "
                  f"{c['total_after_ms']} ms" + (f" (x{c['total_ratio']})" if c["total_ratio"] else ""))
@@ -1097,7 +1102,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
               f"call, so their time is the cache's, not the query's. Replay queries the cache has not "
               f"seen (other filter values), or wait a day")
     if "compare" in s:
-        print("\n".join(fmt_compare(s["compare"], a.baseline.name, a.label)))
+        print("\n".join(fmt_compare(s["compare"], a.baseline.name, a.label, tally=not getattr(a, "no_tally", False))))
     print("\n".join(fmt_build(s["build"], s.get("compare", {}).get("build_before")
                               if "compare" in s else None)))
     print(f"\nrun directory: {a.out}")
@@ -1165,6 +1170,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-stale", action="store_true",
                     help="time the package even when GET /api/v0/status says it is served stale "
                          "(its last reload failed, so it answers from an older model). Default: refuse")
+    ap.add_argument("--no-tally", action="store_true",
+                    help="leave out which queries got faster or slower and the count (R measure --confirm "
+                         "prints the keep rule's tally instead)")
     ap.add_argument("--cold", action="store_true",
                     help="refine every call with a filter that is always true and new each time, "
                          "so the warehouse's result cache answers none of them")

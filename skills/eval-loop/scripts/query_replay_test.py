@@ -485,6 +485,16 @@ class Compare(unittest.TestCase):
         c = compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
         self.assertEqual((c.get("rows_capped"), c.get("rows_capped_untouched"), c["blocked"]), (["w1"], None, True))
 
+    def test_no_tally_leaves_the_speed_lines_out(self):
+        # A latency confirm prints the keep rule's tally, with each query's
+        # noise; run 2 printed the replay's own first, which disagreed with it.
+        c = compare([result("a", 1000), result("b", 100)], [result("a", 10), result("b", 100)],
+                    band=0.2, min_delta_ms=10)
+        self.assertIn("1 faster, 0 slower, 1 within the band", "\n".join(qr.fmt_compare(c, "x", "y")))
+        said = "\n".join(qr.fmt_compare(c, "x", "y", tally=False))
+        self.assertNotIn("faster", said)
+        self.assertIn("speed: y vs x", said)
+
     def test_two_replays_of_one_version_say_how_large_the_noise_is(self):
         old = [result("a", 1000), result("b", 100), result("tiny", 2)]
         new = [result("a", 1270), result("b", 95), result("tiny", 6)]
@@ -494,9 +504,8 @@ class Compare(unittest.TestCase):
         said = "\n".join(qr.fmt_compare({**c, "sameVersion": True}, "x", "y"))
         # Run 1 printed "356% ... Set [performance] latency_band at least that
         # high", and eval.toml refuses a band above 1.
-        self.assertIn("the largest move is 27% (a). A latency confirm whose base is one of these two "
-                      "replays allows each query answered live the move it made here; no setting needs to "
-                      "cover it", said)
+        self.assertIn("the largest move is 27% (a). A latency confirm counts each query's moves between "
+                      "replays of the unchanged model in its noise; no setting needs to cover it", said)
         self.assertNotIn("latency_band", said)
 
     def test_changed_rows_and_new_errors_block_and_are_not_timed(self):

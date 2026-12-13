@@ -40,22 +40,35 @@ class Moves(unittest.TestCase):
 class Noise(unittest.TestCase):
     """Two scorecards of the unchanged model: what each item moved with nothing changed."""
 
-    def test_each_item_s_move_between_two_measurements_of_one_model(self):
-        # A replay's score is minus a time in ms.
-        base = scorecard([("a", "ready", -155.0), ("b", "ready", -40.0), ("c", "ready", None)], instrument="replay")
-        other = scorecard([("a", "ready", -331.0), ("b", "ready", -27.0), ("c", "ready", -9.0)],
-                          instrument="replay", measurement_id="ms-2")
-        self.assertEqual(compare.noise(base, other), {"a": 176.0, "b": 13.0})
-        cand = scorecard([("a", "ready", -192.0)], instrument="replay", subject_id="sb-2", measurement_id="ms-3")
-        c = compare.with_noise(compare.compare(base, cand), base, other, run="l-3")
-        self.assertEqual(c.base_totals["noise"], {"scorecard_id": other.id, "run": "l-3",
-                                                  "moves": {"a": 176.0, "b": 13.0}})
+    def test_each_item_s_noise_from_every_replay_of_the_model_and_each_side_s_calls(self):
+        # A replay's score is minus a time in ms; `spread_ms` is the range of
+        # a query's timed calls in that replay.
+        def sc(items, **kw):
+            c = scorecard([(q, "ready", x) for q, x, _ in items], instrument="replay", **kw)
+            for v, (_, _, s) in zip(c.items, items):
+                v["spread_ms"] = s
+            return c
+        base = sc([("a", -155.0, 28.0), ("b", -40.0, 5.0), ("c", None, None)])
+        others = [sc([("a", -331.0, 650.0), ("b", -27.0, 2.0), ("c", -9.0, 1.0)], measurement_id="ms-2"),
+                  sc([("a", -177.0, 17.0), ("b", -30.0, 1.0)], measurement_id="ms-3")]
+        cand = sc([("a", -192.0, 38.0), ("b", -6.0, 60.0)], subject_id="sb-2", measurement_id="ms-4")
+        cand.totals["answered"] = {"a": "live", "b": "table"}
+        got = compare.noise(base, others, cand)
+        # a: its medians ranged 155 to 331 ms over the three base replays (176);
+        # its base replay's calls 28, the confirm's 38: the largest is 176.
+        self.assertEqual(got, {"across": {"a": 176.0, "b": 13.0}, "base_calls": {"a": 28.0, "b": 5.0},
+                               "confirm_calls": {"a": 38.0, "b": 60.0}, "moves": {"a": 176.0, "b": 60.0}})
+        c = compare.with_noise(compare.compare(base, cand), base, others, cand, runs=["l-1", "l-3"])
+        # The allowance each query was given: only a query answered live.
+        self.assertEqual(c.base_totals["noise"], {**got, "runs": ["l-1", "l-3"],
+                                                  "scorecard_ids": [o.id for o in others],
+                                                  "allowed": {"a": 176.0}})
 
     def test_two_measurements_of_different_models_measure_no_noise(self):
         base = scorecard([("a", "ready", -155.0)], instrument="replay")
         edited = scorecard([("a", "ready", -15.0)], instrument="replay", subject_id="sb-2")
-        with self.assertRaisesRegex(compare.CompareRefused, "two measurements of one model"):
-            compare.noise(base, edited)
+        with self.assertRaisesRegex(compare.CompareRefused, "measurements of one model"):
+            compare.noise(base, [edited])
 
 
 if __name__ == "__main__":

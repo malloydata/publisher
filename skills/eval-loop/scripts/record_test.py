@@ -3056,7 +3056,8 @@ class LatencyTest(Base):
                                                  "slower": slow}), ("dropped", "slower"))
         # An answer that could not be checked is undecided, not a changed one.
         self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "missing": ["m"]}), ("undecided", "answers_unchecked"))
-        self.assertIn("dash-season 21 -> 3809 ms", record.slower_message("w_c1", {"slower": slow}))
+        self.assertIn("Slower: dash-season 21 -> 3809 ms", record.decision_line(
+            "w_c1", "dropped", "slower", {"slower": slow}, None))
         self.assertEqual(record.OUTCOMES, ("kept", "dropped", "undecided"))
 
     def test_a_timing_row_without_tags_carries_the_surfaces_that_ask_it(self):
@@ -3338,22 +3339,22 @@ class LatencyTest(Base):
         self.options("o1")
         msg = self.refused("candidate", "--option", "o1", "--title", "t")
         self.assertIn("the base has one replay", msg)
-        self.assertIn("Fix: R measure once more on the unchanged model: each query's move between the two is its "
-                      "noise, and the newer is the base", msg)
+        self.assertIn("Fix: R measure once more on the unchanged model: each query's moves between the replays are "
+                      "its noise, and the newest is the base", msg)
 
-    def noisy_confirm(self, confirm_rows, workload=None):
-        """Two replays of the unchanged model, w1 at 400 then 200 ms (its
-        noise 200 ms), a candidate, then its confirm with `confirm_rows`
-        (row index -> fields). `workload`: the base replays' --workload.
-        Returns the confirm's query-replay call."""
+    def noisy_confirm(self, confirm_rows, workload=None, w1=(400.0, 200.0)):
+        """Replays of the unchanged model, w1 at each time of `w1` (400 then
+        200 ms: its noise 200 ms; every row's timed calls range 90 to 120
+        ms), a candidate, then its confirm with `confirm_rows` (row index ->
+        fields). `workload`: the base replays' --workload. Returns the
+        confirm's query-replay call."""
         wl = ["--workload", str(workload)] if workload else []
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         live = {"served_by": {"kind": "live"}}
-        self.fake.replay_extra = {0: live, 1: {**live, "median_ms": 400.0}, 2: live}
-        self.R("measure", *wl)
-        self.fake.replay_extra = {0: live, 1: live, 2: live}
-        self.R("measure", *wl)
+        for ms in w1:
+            self.fake.replay_extra = {0: live, 1: {**live, "median_ms": ms}, 2: live}
+            self.R("measure", *wl)
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
@@ -3371,11 +3372,15 @@ class LatencyTest(Base):
         # Kept, with its reason stored and printed with the numbers.
         self.assertEqual(events, {("kept", "latency_rule_held")})
         self.assertIn(f"# candidate {wf}_c1 is kept: a stored table answered the calls it was aimed at", self.err)
-        self.assertIn("1 faster, 0 slower, 2 within (band 20%, floor 30 ms, 1 only by their noise); noise: each "
-                      f"query's move between l-{wf}-1 and the base", self.err)
+        self.assertIn("1 faster, 0 slower, 2 within (band 20%, floor 30 ms, 1 only by their noise). Within "
+                      "their noise: w1 200 -> 260 ms (noise 200 ms: replays 200, base calls 30, confirm calls 30). "
+                      f"Noise: each query's largest move with nothing changed, over replays l-{wf}-1, l-{wf}-2 and "
+                      "the timed calls of the base and this replay, allowed to a query answered live.", self.err)
         (c,) = [r for r in self.rows("opt_comparison__") if r["instrument"] == "replay"]
-        self.assertEqual(json.loads(c["base_totals_json"])["noise"]["run"], f"l-{wf}-1")
-        self.assertEqual(json.loads(c["base_totals_json"])["noise"]["moves"]["w1"], 200.0)
+        noise = json.loads(c["base_totals_json"])["noise"]
+        self.assertEqual((noise["runs"], noise["across"]["w1"], noise["base_calls"]["w1"],
+                          noise["confirm_calls"]["w1"], noise["moves"]["w1"], noise["allowed"]),
+                         ([f"l-{wf}-1", f"l-{wf}-2"], 200.0, 30.0, 30.0, 200.0, {"w1": 200.0, "w2": 30.0}))
         (d,) = [r for r in self.rows("opt_decision__") if r["instrument"] == "replay"]
         self.assertEqual((d["result"], d["reason"], d["lost"]), ("kept", "latency_rule_held", "0"))
 
@@ -3385,7 +3390,43 @@ class LatencyTest(Base):
         self.noisy_confirm({0: table, 1: {**live, "median_ms": 900.0}, 2: live})
         self.assertEqual({r["event"] for r in self.rows("opt_candidate_event__") if r["event"] in record.OUTCOMES},
                          {"dropped"})
-        self.assertIn("(w1 200 -> 900 ms (noise 200 ms))", self.err)
+        self.assertIn("Slower: w1 200 -> 900 ms (noise 200 ms: replays 200, base calls 30, confirm calls 30)",
+                      self.err)
+
+    def test_a_query_s_noise_counts_every_base_replay_and_the_confirm_s_own_calls(self):
+        # FeederWatch run 2: one pair of base replays was too few samples.
+        # state-season-top3's three timed calls in the confirm ranged 7487 to
+        # 10421 ms, wider than its move with the tables.
+        table = {"served_by": {"kind": "materialized"}, "served_from": ["storage"], "median_ms": 4.0}
+        live = {"served_by": {"kind": "live"}}
+        wf, _ = self.noisy_confirm({0: table, 1: {**live, "median_ms": 900.0, "min_ms": 200.0,
+                                                  "max_ms": 1000.0}, 2: live})
+        self.assertEqual({r["event"] for r in self.rows("opt_candidate_event__") if r["event"] in record.OUTCOMES},
+                         {"kept"})
+        self.assertIn("w1 200 -> 900 ms (noise 800 ms: replays 200, base calls 30, confirm calls 800)", self.err)
+        # Every replay of the unchanged model counts, not the newest two.
+        self.R("end")
+        record.utcnow = (lambda t: (lambda: t))(record.utcnow() + datetime.timedelta(minutes=5))
+        self.noisy_confirm({0: table, 1: {**live, "median_ms": 600.0}, 2: live}, w1=(700.0, 220.0, 200.0))
+        (_, c) = sorted((r for r in self.rows("opt_comparison__") if r["instrument"] == "replay"),
+                        key=lambda r: r["at"])
+        noise = json.loads(c["base_totals_json"])["noise"]
+        self.assertEqual((len(noise["runs"]), noise["across"]["w1"]), (3, 500.0))
+        self.assertEqual({r["event"] for r in self.rows("opt_candidate_event__") if r["event"] in record.OUTCOMES},
+                         {"kept"})
+
+    def test_a_confirm_prints_one_tally_and_one_verdict(self):
+        # Run 2 printed the replay's own tally, then the keep rule's, then the
+        # verdict twice ("is tried, not kept", then "is not kept").
+        table = {"served_by": {"kind": "materialized"}, "served_from": ["storage"], "median_ms": 4.0}
+        live = {"served_by": {"kind": "live"}}
+        wf, call = self.noisy_confirm({0: table, 1: {**live, "median_ms": 900.0}, 2: live})
+        self.assertIn("--no-tally", call)
+        base_calls = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][:2]
+        self.assertFalse([c for c in base_calls if "--no-tally" in c])
+        verdicts = [l for l in self.err.splitlines() if l.startswith(f"# candidate {wf}_c1 is ")]
+        self.assertEqual(len(verdicts), 1, verdicts)
+        self.assertEqual(self.err.count(" faster, "), 1)
 
     def test_a_confirm_replays_the_workload_its_base_replayed(self):
         # Run 1: R measure --confirm refused, "there is no workload at
@@ -3411,8 +3452,8 @@ class LatencyTest(Base):
         self.assertIn("the base has one replay", self.refused("candidate", "--option", "o2", "--title", "t2"))
         self.R("measure")
         self.assertEqual(self.R("candidate", "--option", "o2", "--title", "t2")[0], 0)
-        self.assertEqual((self.state()["candidates"]["2"]["baseline"], self.state()["candidates"]["2"]["noise"]),
-                         (f"l-{wf}-4", f"l-{wf}-3"))
+        self.assertEqual((self.state()["candidates"]["2"]["baseline"], self.state()["candidates"]["2"]["noise_runs"]),
+                         (f"l-{wf}-4", [f"l-{wf}-3"]))
 
     def test_a_candidate_whose_base_was_replayed_before_the_last_confirm_is_flagged(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -3473,13 +3514,13 @@ class LatencyTest(Base):
             self.assertIn("there is no baseline replay", self.refused("candidate", "--option", "o1", "--title", "t"))
             self.options("o1")
             # One replay cannot measure its own noise.
-            self.assertIn("names two replays", self.refused("candidate", "--option", "o1", "--title", "t",
+            self.assertIn("names two or more replays", self.refused("candidate", "--option", "o1", "--title", "t",
                                                              "--baseline-replay", "l-old-2"))
             self.assertEqual(self.R("candidate", "--option", "o1", "--title", "t",
                                     "--baseline-replay", "l-old-1,l-old-2")[0], 0)
         self.assertIn("2 day(s) old, the same model content", self.err)
-        self.assertEqual((self.state()["candidates"]["1"]["baseline"], self.state()["candidates"]["1"]["noise"]),
-                         ("l-old-2", "l-old-1"))
+        self.assertEqual((self.state()["candidates"]["1"]["baseline"], self.state()["candidates"]["1"]["noise_runs"]),
+                         ("l-old-2", ["l-old-1"]))
         self.R("reject", "--reason", "other")
         with mock.patch.object(record.publisher_rest, "get_json", lambda b, p, timeout=30: watch), \
                 mock.patch.object(record.publisher_rest, "package_version",
@@ -3690,13 +3731,12 @@ class LatencyTest(Base):
     def test_a_confirm_replay_with_a_slower_query_drops_it_and_says_which(self):
         ev = self.confirm({"w2": {"median_ms": 900.0}}, served={"w0": "materialized"})
         self.assertIn("dropped", ev)
-        self.assertIn("1 queries were slower with its tables than the baseline, beyond the band, the floor and, for "
-                      "a query answered live, its noise (w2 300 -> 900 ms)", self.err)
-        # The decision is printed with its numbers, as a kept one is.
+        # The decision is printed with its numbers, as a kept one is, and
+        # names the slower query with the noise it was allowed.
         self.assertIn("is tried, not kept: a call was slower with its tables by more than the band and the floor "
                       "and its own measured noise. Typical query 200 ms -> 200 ms, slowest 5% 300 ms -> 900 ms; "
-                      "0 faster, 1 slower, 2 within (band 20%, floor 30 ms); noise: each query's move between",
-                      self.err)
+                      "0 faster, 1 slower, 2 within (band 20%, floor 30 ms). Slower: w2 300 -> 900 ms (noise 30 ms: "
+                      "replays 0, base calls 30, confirm calls 30).", self.err)
 
     def test_a_confirm_stores_its_comparison_with_each_querys_move_and_its_decision(self):
         self.confirm({"w2": {"median_ms": 900.0}}, served={"w0": "materialized"})

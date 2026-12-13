@@ -104,8 +104,7 @@ def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
           min_delta_ms: float = MIN_DELTA_MS, noise_ms: float = 0.0) -> str:
     """`faster`, `slower` or `within`: a query's typical time moved by more
     than `band` of the old time AND more than `min_delta_ms` AND more than
-    `noise_ms`, what that query moved between two replays of the unchanged
-    model (noise_allowance). An old time of 0 has no share to move by, so the
+    `noise_ms`, the query's measured noise (query_noise, noise_allowance). An old time of 0 has no share to move by, so the
     floor and the noise decide alone."""
     delta = after_ms - before_ms
     if abs(delta) <= max(min_delta_ms, noise_ms or 0.0) or (
@@ -114,10 +113,32 @@ def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
     return "faster" if delta < 0 else "slower"
 
 
+def spread(times: Iterable[float | None]) -> float | None:
+    """The range of a query's times (largest minus smallest), the statistic
+    every part of its noise uses; None with fewer than two times. A range,
+    not a robust statistic: a replay times each query two or three times and
+    a run replays the unchanged model two or three times, and a median
+    absolute deviation or a quartile of three values is not more stable than
+    their range. The noise is meant as the largest move seen with nothing
+    changed, which is what a range is."""
+    xs = [float(x) for x in times if x is not None]
+    return max(xs) - min(xs) if len(xs) > 1 else None
+
+
+def query_noise(across: float | None, base_calls: float | None, confirm_calls: float | None) -> float:
+    """A query's noise: the largest of three spreads (each `spread`), all
+    measured with nothing changed. `across`: of its typical time over every
+    replay of the unchanged model in the run. `base_calls` and
+    `confirm_calls`: of its timed calls within the base replay and within the
+    confirm replay; one replay holds one model, so its calls differ by noise
+    alone. A part with nothing measured (one timed call, or one replay) is
+    None and adds nothing; with nothing measured at all the noise is 0."""
+    return max((float(x) for x in (across, base_calls, confirm_calls) if x is not None), default=0.0)
+
+
 def noise_allowance(noise_ms: float | None, answered: str | None) -> float:
-    """The measured noise a query's move must pass (speed's `noise_ms`): what
-    it moved between two replays of the unchanged model (compare.noise), for
-    a query answered live. A query a stored table answered, or one the
+    """The measured noise a query's move must pass (speed's `noise_ms`): its
+    query_noise (compare.noise), for a query answered live. A query a stored table answered, or one the
     server did not say, gets none: that noise was measured on the live path
     and says nothing of the table's, so the guard against a table making an
     answered query slower reads the band and the floor alone."""

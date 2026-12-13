@@ -31,7 +31,7 @@ def items_of(rows):
 def boxes_outcome(old, new, before=None, after=None, readable=True, aims=(), rewritten=None, expected=None,
                   noise=None):
     """Measure (from the rows), Score, Compare and Decide: (result, reason code), and the Decision.
-    `noise`: the rows of another replay of the base's model, whose moves are the noise."""
+    `noise`: the rows of other replays of the base's model (one list, or a list of lists)."""
     w = values.Workload(set_name="t", version="v1", items=items_of(old))
     base = measure_replay.measurement_of(w.items, old, before or {}, "sb-base", w.id, "t0", "t1")
     cand = measure_replay.measurement_of(items_of(new), new, after or {}, "sb-cand", w.id, "t2", "t3")
@@ -39,8 +39,12 @@ def boxes_outcome(old, new, before=None, after=None, readable=True, aims=(), rew
     bsc = score_replay.score(base, k, w)
     c = compare.compare(bsc, score_replay.score(cand, k, w, rewritten=rewritten, expected=expected))
     if noise is not None:
-        other = measure_replay.measurement_of(w.items, noise, before or {}, "sb-base", w.id, "t4", "t5")
-        c = compare.with_noise(c, bsc, score_replay.score(other, k, w), run="n")
+        lists = noise if noise and isinstance(noise[0], list) else [noise]
+        others = [score_replay.score(measure_replay.measurement_of(w.items, rows, before or {}, "sb-base", w.id,
+                                                                   f"t{4 + n}", f"t{5 + n}"), k, w)
+                  for n, rows in enumerate(lists)]
+        csc = score_replay.score(cand, k, w, rewritten=rewritten, expected=expected)
+        c = compare.with_noise(c, bsc, others, csc, runs=[f"n{n}" for n in range(len(lists))])
     d = decide.decide(c, decide.replay_rule(BAND, FLOOR), list(aims), "cd-1")
     return (d.result, decision_reason(d) or None), d
 
@@ -160,12 +164,36 @@ class Referee(unittest.TestCase):
         self.assertEqual(boxes_outcome(old, [*new[:1], row("drill", 600), new[2]], noise=noise)[0],
                          ("dropped", "slower"))
 
+    def test_a_query_s_noise_counts_every_base_replay_and_each_side_s_timed_calls(self):
+        # FeederWatch run 2, candidate 1: state-season-top3 moved 6374 -> 8529
+        # ms with the tables, 968 ms between the two base replays, and its
+        # three timed calls in the confirm ranged 7487 to 10421 ms.
+        def calls(qid, ms, lo, hi, **kw):
+            return row(qid, ms, min_ms=lo, max_ms=hi, **kw)
+        old = [row("a", 5000), calls("top3", 6374, 6301, 6423), row("c", 300, source="users")]
+        new = [row("a", 20, by=T), calls("top3", 8529, 7487, 10421), row("c", 300, source="users")]
+        first = [row("a", 5200), calls("top3", 5406, 5009, 5822), row("c", 290, source="users")]
+        got, d = boxes_outcome(old, new, noise=first)
+        self.assertEqual(got, ("kept", "latency_rule_held"))
+        # widespread-species: 2124 -> 2747 ms, base calls 2065 to 2660 (595),
+        # replays 2311 and 2124 (187): slower than all of them by 28 ms.
+        old = [row("a", 5000), calls("wide", 2124, 2065, 2660), row("c", 300, source="users")]
+        new = [row("a", 20, by=T), calls("wide", 2747, 2670, 2810), row("c", 300, source="users")]
+        first = [row("a", 5200), calls("wide", 2311, 2263, 2331), row("c", 290, source="users")]
+        self.assertEqual(boxes_outcome(old, new, noise=first)[0], ("dropped", "slower"))
+        # A third replay of the unchanged model that ran it at 2830 ms widens it.
+        third = [row("a", 5100), calls("wide", 2830, 2800, 2860), row("c", 300, source="users")]
+        self.assertEqual(boxes_outcome(old, new, noise=[first, third])[0], ("kept", "latency_rule_held"))
+
     def test_a_query_a_table_answered_gets_no_noise_allowance(self):
         # The guard against a table making an answered query slower is the
         # band and the floor alone: noise measured live says nothing of it.
         old = [row("a", 100), row("b", 200), row("c", 300, source="users")]
         new = [row("a", 50, by=T), row("b", 300, by=T), row("c", 300, source="users")]
         noise = [row("a", 100), row("b", 400), row("c", 300, source="users")]
+        self.assertEqual(boxes_outcome(old, new, noise=noise)[0], ("dropped", "slower"))
+        # Nor does the spread of its own timed calls.
+        new[1] = row("b", 300, by=T, min_ms=100, max_ms=500)
         self.assertEqual(boxes_outcome(old, new, noise=noise)[0], ("dropped", "slower"))
 
     def test_items_lost_are_the_queries_the_rule_counted(self):

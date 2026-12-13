@@ -99,6 +99,20 @@ class LatencyKeep(unittest.TestCase):
         self.assertEqual(dr.noise_allowance(None, "live"), 0.0)
         self.assertEqual(dr.REASONS[dr.LATENCY_HELD][0], "kept")
 
+    def test_a_query_s_noise_is_the_largest_move_measured_with_nothing_changed(self):
+        # FeederWatch run 2: state-season-top3 moved 968 ms between two base
+        # replays, but its three timed calls in the confirm ranged 7487 to
+        # 10421 ms: one pair of replays was too few samples.
+        s = dr.spread
+        self.assertEqual(dr.query_noise(s([5406, 6374]), s([6301, 6423, 6374]), s([8529, 7487, 10421])), 2934)
+        # Every replay of the unchanged model counts, not the newest pair.
+        self.assertEqual(dr.query_noise(s([2311, 2124, 2202]), s([2124, 2065, 2660]), s([2810, 2670, 2747])), 595)
+        # One timed call, or one replay, has no spread: it adds nothing.
+        self.assertEqual(dr.query_noise(s([155]), s([155]), s([192])), 0.0)
+        self.assertEqual(dr.query_noise(None, None, 40.0), 40.0)
+        self.assertEqual(dr.spread([135, 155, 163]), 28)
+        self.assertIsNone(dr.spread([155]))
+
 
 class DecideQuality(unittest.TestCase):
     KEPT = {"result": "kept", "reason": None, "rules": {"twice": {"ok": True, "detail": "2"}}, "explain": {}}
