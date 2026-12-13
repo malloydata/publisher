@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A DuckDB origin's describe, on real in-memory DuckDB instances: the type
- * parser, DuckDB-to-DuckDB types kept as `DESCRIBE` spells them, what Malloy
- * cannot declare refused with a cast, a `NOCASE` column's collation kept
- * (from its table's definition, or the instance's `default_collation`), and
- * a column a `COLLATE` could reach read as unknown. MotherDuck is refused.
+ * A DuckDB origin's describe, on real DuckDB instances: its conformance
+ * table (DuckDB-to-DuckDB types kept as `DESCRIBE` spells them, what Malloy
+ * cannot declare refused with a cast), then the type parser, a `NOCASE`
+ * column's collation kept (from its table's definition, or the instance's
+ * `default_collation`), and a column a `COLLATE` could reach read as
+ * unknown. MotherDuck is refused.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -15,6 +16,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import {
+   refused,
+   typeTable,
+} from "../../test_helpers/conformance/dialect_describe";
 import { recordConnectionType } from "../connection_type";
 import {
    describeExtractColumns,
@@ -133,10 +138,7 @@ const rowsFile = (dir: string) =>
 const MODEL = (dir: string) => `
 source: t is duckdb.table('main.t')
 source: f is duckdb.table('${rowsFile(dir)}')
-query: kept is t -> {
-  select: id, big, amount, ts, tsn, tags, rec, name, note
-}
-query: refused is t -> { select: m, u, e, bl, iv, arr3, bt, bn, tz }
+query: kept is t -> { select: name }
 query: computed is t -> { select: upper_name is upper(note) }
 query: from_file is f -> { select: id, label }
 `;
@@ -166,6 +168,75 @@ async function describeOn(
 const types = (d: ExtractDescription) =>
    Object.fromEntries(d.columns.map((c) => [c.name, c.duckdbType]));
 
+/** One table per row, in a DuckDB file of its own, read through a Malloy query. */
+let conformanceDir: string;
+let conformanceDuck: DuckDBConnection;
+let tables = 0;
+
+beforeAll(async () => {
+   conformanceDir = fs.mkdtempSync(path.join(os.tmpdir(), "extract-duckdb-t-"));
+   conformanceDuck = new DuckDBConnection(
+      "duckdb",
+      path.join(conformanceDir, "t.duckdb"),
+   );
+   await conformanceDuck.runSQL(`CREATE TYPE mood AS ENUM ('ok', 'sad')`);
+});
+
+afterAll(async () => {
+   await conformanceDuck.close();
+   fs.rmSync(conformanceDir, { recursive: true, force: true });
+});
+
+/** Malloy cannot declare it: refused, with a cast to VARCHAR. */
+const toVarchar = (native: string) =>
+   [native, refused('{}::"VARCHAR"')] as const;
+
+typeTable(
+   "DuckDB types as an extract stores them",
+   [
+      ["INTEGER", "INTEGER"],
+      // No extract column is a HUGEINT, which DuckLake writes as a double:
+      // a BIGINT, range-checked at build.
+      ["HUGEINT", "BIGINT"],
+      ["DECIMAL(12,2)", "DECIMAL(12,2)"],
+      ["TIMESTAMPTZ", "TIMESTAMP WITH TIME ZONE"],
+      // Timestamps map to microseconds; a value past one fails the build.
+      ["TIMESTAMP_NS", "TIMESTAMP"],
+      ["VARCHAR[]", "VARCHAR[]"],
+      ["STRUCT(a INTEGER, s VARCHAR)", 'STRUCT("a" INTEGER, "s" VARCHAR)'],
+      ["VARCHAR", "VARCHAR"],
+      {
+         // Undeclared, a NOCASE column is refused: DuckLake, where the copy
+         // lands, cannot hold its collation, so the copy compares it exactly.
+         native: "VARCHAR COLLATE NOCASE",
+         refused: {
+            code: "extract-collation-unacknowledged",
+            message: `q.{} compares under the collation nocase, which ignores case on duckdb, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on {} to accept that`,
+         },
+      },
+      toVarchar("MAP(VARCHAR, INTEGER)"),
+      toVarchar("UNION(i INTEGER, s VARCHAR)"),
+      toVarchar("mood"),
+      toVarchar("BLOB"),
+      toVarchar("INTERVAL"),
+      toVarchar("INTEGER[3]"),
+      toVarchar("BIT"),
+      toVarchar("BIGNUM"),
+      toVarchar("TIMETZ"),
+   ],
+   async (native, column) => {
+      const table = `t${tables++}`;
+      await conformanceDuck.runSQL(
+         `CREATE TABLE ${table} (${column} ${native})`,
+      );
+      return describeOn(
+         conformanceDuck,
+         `source: s is duckdb.table('main.${table}')\nquery: q is s -> { select: ${column} }`,
+         "q",
+      );
+   },
+);
+
 describe("describeExtractColumns on DuckDB", () => {
    let dir: string;
    let duck: DuckDBConnection;
@@ -174,13 +245,9 @@ describe("describeExtractColumns on DuckDB", () => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "extract-duckdb-"));
       // A file of its own: in-memory instances are shared in a process.
       duck = new DuckDBConnection("duckdb", path.join(dir, "origin.duckdb"));
-      await duck.runSQL(`CREATE TYPE mood AS ENUM ('ok', 'sad')`);
-      await duck.runSQL(`CREATE TABLE t (
-         id INTEGER, big HUGEINT, amount DECIMAL(12,2), ts TIMESTAMPTZ, tsn TIMESTAMP_NS,
-         tags VARCHAR[], rec STRUCT(a INTEGER, s VARCHAR), arr3 INTEGER[3],
-         name VARCHAR COLLATE NOCASE, note VARCHAR,
-         m MAP(VARCHAR, INTEGER), u UNION(i INTEGER, s VARCHAR), e mood, bl BLOB, iv INTERVAL,
-         bt BIT, bn BIGNUM, tz TIMETZ)`);
+      await duck.runSQL(
+         `CREATE TABLE t (name VARCHAR COLLATE NOCASE, note VARCHAR)`,
+      );
       await duck.runSQL(
          `COPY (SELECT 1 AS id, 'a' AS label) TO '${rowsFile(dir)}' (FORMAT parquet)`,
       );
@@ -191,25 +258,11 @@ describe("describeExtractColumns on DuckDB", () => {
       fs.rmSync(dir, { recursive: true, force: true });
    });
 
-   it("keeps every type the copy holds as DuckDB spells it, a TIMESTAMP_NS as the microsecond TIMESTAMP, a HUGEINT as BIGINT, and refuses a NOCASE column until it is declared exact", async () => {
+   it("keeps a NOCASE column's collation once it is declared exact", async () => {
       const d = await describeOn(duck, MODEL(dir), "kept", ["name"]);
-      expect(types(d)).toEqual({
-         id: "INTEGER",
-         // No extract column is a HUGEINT, which DuckLake writes as a double:
-         // a BIGINT, range-checked at build.
-         big: "BIGINT",
-         amount: "DECIMAL(12,2)",
-         ts: "TIMESTAMP WITH TIME ZONE",
-         // Timestamps map to microseconds; a value past one fails the build.
-         tsn: "TIMESTAMP",
-         tags: "VARCHAR[]",
-         rec: 'STRUCT("a" INTEGER, "s" VARCHAR)',
-         name: "VARCHAR",
-         note: "VARCHAR",
-      });
+      expect(types(d)).toEqual({ name: "VARCHAR" });
       expect(d.findings).toEqual([]);
-      expect(d.notices).toEqual([]);
-      expect(d.columns.find((c) => c.name === "name")?.strings).toEqual([
+      expect(d.columns[0].strings).toEqual([
          {
             path: "name",
             comparison: {
@@ -220,47 +273,6 @@ describe("describeExtractColumns on DuckDB", () => {
             acknowledged: true,
          },
       ]);
-      // Undeclared, the NOCASE column is refused: DuckLake, where the copy
-      // lands, cannot hold its collation, so the copy compares it exactly.
-      const refused = await describeOn(duck, MODEL(dir), "kept");
-      expect(refused.findings.map((f) => [f.code, f.location.column])).toEqual([
-         ["extract-collation-unacknowledged", "name"],
-      ]);
-      expect(refused.findings[0].message).toBe(
-         `kept.name compares under the collation nocase, which ignores case on duckdb, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on name to accept that`,
-      );
-   });
-
-   it("refuses MAP, UNION, ENUM, BLOB, INTERVAL, a fixed-size array, BIT, BIGNUM and TIME WITH TIME ZONE, each with a cast to VARCHAR", async () => {
-      const d = await describeOn(duck, MODEL(dir), "refused");
-      expect(d.findings.map((f) => [f.code, f.location.column])).toEqual([
-         ["extract-type-unmapped", "m"],
-         ["extract-type-unmapped", "u"],
-         ["extract-type-unmapped", "e"],
-         ["extract-type-unmapped", "bl"],
-         ["extract-type-unmapped", "iv"],
-         ["extract-type-unmapped", "arr3"],
-         ["extract-type-unmapped", "bt"],
-         ["extract-type-unmapped", "bn"],
-         ["extract-type-unmapped", "tz"],
-      ]);
-      expect(
-         d.findings.slice(5).map((f) => {
-            const edit = f.fix[0]?.edits[0];
-            return edit && "expression" in edit ? edit.expression : undefined;
-         }),
-      ).toEqual([
-         'arr3::"VARCHAR"',
-         'bt::"VARCHAR"',
-         'bn::"VARCHAR"',
-         'tz::"VARCHAR"',
-      ]);
-      expect(d.findings[0].fix[0].edits[0]).toEqual({
-         kind: "set_query_column",
-         queryName: "refused",
-         column: "m",
-         expression: 'm::"VARCHAR"',
-      });
    });
 
    it("reads a computed text column as unknown where a COLLATE could reach it", async () => {
