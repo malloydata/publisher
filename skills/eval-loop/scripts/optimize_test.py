@@ -449,7 +449,7 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual(sorted(events), ["kept", "open", "reopened", "undecided"])
         self.assertEqual(events["undecided"]["reason"], "doubted_golden")
         self.assertEqual([x[1:] for x in sorted(rounds)], [("undecided", "more_runs"), ("undecided", "doubted_golden"),
-                                                          ("kept", "")])
+                                                          ("kept", "keep_rule_held")])
         self.assertIn("repaired", [r["status"] for r in self.rows("opt_golden__") if r["qid"] == "q7"])
         # The repair judged only q7's stored answers again, and answered nothing.
         rj = [w for w in self.fake.calls if w[:2] == ["EVAL", "run"] and "--rejudge" in w]
@@ -761,7 +761,7 @@ class PiecesTest(record_test.Base):
         self.assertIn("holdout 0 of 1", out)
         self.assertIn("q2: check 1 fail fail", out)
         self.assertNotIn("q9", out)
-        self.assertIn("i1 MISSING owner model: q1, q2", out)
+        self.assertIn("i1 MISSING (X7) owner model: q1, q2", out)
         # The workflow's next step after the baseline check (a judge check is stored here): the free search check.
         self.assertIn("waiting for: the free search check of the base: R measure --search", out)
         self.R("candidate", "--targets", "q2", "--title", "t", "--edit-kind", "describe")

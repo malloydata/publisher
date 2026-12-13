@@ -60,7 +60,10 @@ of edit. Each role reads only the sections named here. The page names three role
 
 - **Golden agent**: derives a golden, states its authority and definitions, and writes its routes (the
   queries that answer it on this model). It is the golden deriver above; `golden_routes.py` asks it for
-  routes and checks its reply. It is never the improver of the same edit.
+  routes and checks its reply. After an edit that changed the model's fields, `R measure` has it write
+  again the routes of the questions the edit aims at, before the edit is scored, and keeps a route only
+  when it gives the golden's value (`workflows/improve-quality.md`, step 2.4). It holds Read, Grep and
+  Glob, and no other tool. It is never the improver of the same edit.
 - **Review agent**: signs off a change to a golden's fixed part, when a person has turned it on for the set
   (`[signoff]` in eval.toml). No script starts it yet.
 - **Model reader**: reads the whole model before an answer run, with the compiler and search at hand, using
