@@ -990,10 +990,11 @@ export class SessionBroker {
             if (outcome === "served") continue; // it left the queue
             waiter.blockedOn = outcome;
             if (waiter.grant === undefined && outcome === "lane") {
-               // A statement of a build that holds a reservation runs inside
-               // it, so it passes the waiters without one (another build's
-               // attach, say): it takes none of their room, and waiting
-               // behind them could outlast its own build.
+               // A statement of a build that holds a reservation passes the
+               // waiters without one (another build's attach, say). It does
+               // take a session, but one its build's reservation already
+               // counted when its attach was admitted, so it delays none of
+               // them; waiting behind them could outlast its own build.
                ungrantedBlocked = true;
                i++;
                continue;

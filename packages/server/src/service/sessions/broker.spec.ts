@@ -24,6 +24,7 @@ import {
 } from "./broker";
 import { laneAdmits, laneLimits } from "./lanes";
 import { type Lane, withSessionScope } from "./scope";
+import { withCancelRecord } from "../statement_cancel";
 
 interface FakeSession {
    id: number;
@@ -498,6 +499,26 @@ describe("SessionBroker", () => {
       const next = await m.acquire("query", "q");
       expect(next.session.id).not.toBe(lease.session.id);
       next.release();
+      m.close();
+   });
+
+   it("marks its query's cancel record when it cancels a statement on abort", async () => {
+      const f = fakeDriver();
+      const m = member(new SessionBroker(limits()), f.driver);
+      const controller = new AbortController();
+      const { record, lease } = await withCancelRecord(async (record) => ({
+         record,
+         lease: await withSessionScope({ signal: controller.signal }, () =>
+            m.acquire("query", "q"),
+         ),
+      }));
+      expect(record.interruptedAtDriver).toBe(false);
+      // The abort is dispatched outside the query's context, as the timer
+      // and the response's close are.
+      controller.abort();
+      await tick();
+      expect(record.interruptedAtDriver).toBe(true);
+      lease.release();
       m.close();
    });
 
