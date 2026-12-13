@@ -56,7 +56,7 @@ is dropped with its own warning instead.
 
 **Reserved routes** are read by nothing yet, and nothing on a bracketed note on one is checked, so
 a package that already writes `#(test) …` still loads. A bare tag that opens with a reserved route
-word (`# test …`, `## dbt …`) fails the load like any bare tag named for an owned route: write the
+word (`# test …`, `## pipeline …`) fails the load like any bare tag named for an owned route: write the
 route in brackets, or rename the tag. Holding the name lets the near-miss scan warn about a
 misspelling of it. An **alias** is an older spelling read as its route; the near-miss scan never
 suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
@@ -73,21 +73,22 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 | `#(column)` | dimension, measure, view, join | tag | closed |
 | `#(contract)` | reserved | tag | none |
 | `#(dbmeta)` | source, query, dimension, measure, view, join | tag | closed |
-| `#(dbt)` | reserved | tag | none |
+| `#(dbt)` | retired | tag | none |
 | `#(doc)` | anywhere | prose | none |
 | `#(extract)` | source, query, view | tag | closed |
 | `#(filter)` | deprecated | tag | closed |
 | `#(filters)` | deprecated | list | none |
 | `#(index)` | dimension | tag | closed |
 | `#(index_values)` | retired | tag | none |
-| `#(ingest)` | reserved | tag | none |
+| `#(ingest)` | retired | tag | none |
 | `#(markdown)` | model, source, query, given | prose | none |
 | `#(materialize)` | source, query, view | tag | closed |
+| `#(pipeline)` | reserved | tag | none |
 | `#(preaggregate)` | retired | tag | none |
 | `#(rollup)` | measure | tag | closed |
 | `#(secure)` | given | none | none |
 | `#(test)` | reserved | tag | none |
-| `#(text)` | deprecated | prose | none |
+| `#(text)` | retired | prose | none |
 | `#` (a MOTLY tag) | anywhere | tag | open |
 | `#!` | anywhere | tag | open |
 | `#@` | source, query, view, measure | tag | closed |
@@ -151,9 +152,10 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 
 ### `#(dbt)`
 
-- **Attaches to:** Nothing yet: the route is reserved, not read.
-- **Payload:** Reserved: nothing reads it yet, so nothing on a bracketed note is checked. A bare `#` or `##` tag opening with the route word fails the load.
-- **Keys:** None yet.
+Retired: any note on it, wherever it is written, is `dbt-retired`, which fails the load, with the rewrite: write `#(pipeline) dbt=…`: dbt and dlt share the reserved `#(pipeline)` route, each by its own key, and nothing reads it yet.
+
+- **Attaches to:** Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells what to write instead.
+- **Payload:** Retired: write `#(pipeline) dbt=…`.
 
 ### `#(doc)`
 
@@ -204,9 +206,10 @@ A retired spelling of `#(index)`, no longer read: any note on it fails the load 
 
 ### `#(ingest)`
 
-- **Attaches to:** Nothing yet: the route is reserved, not read.
-- **Payload:** Reserved: nothing reads it yet, so nothing on a bracketed note is checked. A bare `#` or `##` tag opening with the route word fails the load.
-- **Keys:** None yet.
+Retired: any note on it, wherever it is written, is `ingest-retired`, which fails the load, with the rewrite: write `#(pipeline) dlt=…`: dbt and dlt share the reserved `#(pipeline)` route, each by its own key, and nothing reads it yet.
+
+- **Attaches to:** Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells what to write instead.
+- **Payload:** Retired: write `#(pipeline) dlt=…`.
 
 ### `#(markdown)`
 
@@ -226,6 +229,12 @@ A retired spelling of `#(index)`, no longer read: any note on it fails the load 
   - `partition=`: remove it: partition= is not supported, and the stored table is written unpartitioned. It was a layout choice only, so the cost is scan time; what each caller sees is unchanged.
 - **Does not parse:** `materialize-unparseable`, which fails the load.
 - **Before a statement that declares two or more fields:** `materialize-invalid`, which fails the load.
+
+### `#(pipeline)`
+
+- **Attaches to:** Nothing yet: the route is reserved, not read.
+- **Payload:** Reserved: nothing reads it yet, so nothing on a bracketed note is checked. A bare `#` or `##` tag opening with the route word fails the load.
+- **Keys:** None yet.
 
 ### `#(preaggregate)`
 
@@ -256,7 +265,7 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 
 ### `#(text)`
 
-Deprecated, an older spelling of `#(markdown)`: any note on it, wherever it is written, is `text-retired`, which fails the load, with the rewrite: write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; remove the note anywhere else.
+Retired, an older spelling of `#(markdown)`: any note on it, wherever it is written, is `text-retired`, which fails the load, with the rewrite: write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; remove the note anywhere else.
 
 - **Attaches to:** Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells `#(markdown)` where it attaches (the model file (`##`), a source, a named query or a given), and removes the note anywhere else.
 - **Payload:** Free text for a person. Markdown, shown as a report's prose.
