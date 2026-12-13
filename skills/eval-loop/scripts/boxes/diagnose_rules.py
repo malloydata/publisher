@@ -178,20 +178,38 @@ def undescribed(described: bool | None, declared: bool | None) -> str:
     return "unknown" if declared is None else "declared" if declared else "column"
 
 
-def search_edit_words(cause: str | None, described: bool | None = None, declared: bool | None = None) -> str:
-    """What moves an open search finding: SEARCH_EDIT_WORDS by its cause, or, for a field search could
-    return here that has no #(doc) of its own, SEARCH_EDIT_UNDESCRIBED."""
-    key = undescribed(described, declared) if cause != "only under a sibling source" else ""
+# A field that came back only as another source's copy of it, not through a join: a source built on
+# this one carries every field of it, and search returned that copy. There is nothing to declare, so
+# the sibling-source words (a dimension declared for a joined field) do not apply. Seen once the search
+# check sent the scope the answerers sent (paid run 8, item 5): the report sources that extend the
+# fact source took the places of its own fields.
+SEARCH_EDIT_COPY = ("a description does not move it: search returned the same field only as another source's "
+                    "copy of it (a source built on this one, or one that declares the same name), and a "
+                    "description does not choose between copies. What would: taking that source out of what "
+                    "search returns (the package's discovery curation, --edit-kind curate), or a line in the "
+                    "package's search guide naming the source to query, which an answer run tests")
+
+
+def search_edit_words(cause: str | None, described: bool | None = None, declared: bool | None = None,
+                      joined: bool = True) -> str:
+    """What moves an open search finding: SEARCH_EDIT_WORDS by its cause; for a field search could
+    return here that has no #(doc) of its own, SEARCH_EDIT_UNDESCRIBED; for a field returned only under
+    another source that is not reached through a join (`joined` False), SEARCH_EDIT_COPY."""
+    if cause == "only under a sibling source":
+        return SEARCH_EDIT_WORDS[cause] if joined else SEARCH_EDIT_COPY
+    key = undescribed(described, declared)
     return SEARCH_EDIT_UNDESCRIBED[key] if key else SEARCH_EDIT_WORDS.get(cause or "", "an edit search can test")
 
 
-def description_moves(cause: str | None, described: bool | None = None, declared: bool | None = None) -> bool:
+def description_moves(cause: str | None, described: bool | None = None, declared: bool | None = None,
+                      joined: bool = True) -> bool:
     """Can a description edit move a finding with this cause, on a field with these facts: its cause is
     one a description moves, and the field has a #(doc), is declared, or nothing says it is not."""
     return cause in ("not returned", "first hit not needed") and undescribed(described, declared) != "column"
 
 
-def search_edit_order(cause: str | None, described: bool | None = None, declared: bool | None = None) -> int:
+def search_edit_order(cause: str | None, described: bool | None = None, declared: bool | None = None,
+                      joined: bool = True) -> int:
     """Where a search finding stands in the order to aim an edit at: those a description can move
     first, by cause (SEARCH_EDIT_WORDS); then one whose field may or may not be declared; then those a
     description does not move."""

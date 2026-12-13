@@ -4922,12 +4922,13 @@ def declared_in_model(repo: pathlib.Path | None, name: str) -> bool | None:
 
 
 def need_facts(a, store, scorecard_id: str):
-    """need -> (described, declared) for a search finding's needed field, as diagnose_rules.search_edit_words
-    reads them. `described`: the field carries its own #(doc), from the fields Pin stored for the
-    Scorecard's Subject (None when it stored none, or the field is not among them). `declared`: for a
-    dimension with no #(doc), whether the model's files declare it (declared_in_model; None with no
-    model repository). A measure or a view is always declared. A need that names several fields is
-    described when one is."""
+    """need -> (described, declared, joined) for a search finding's needed field, as
+    diagnose_rules.search_edit_words reads them. `described`: the field carries its own #(doc), from the
+    fields Pin stored for the Scorecard's Subject (None when it stored none, or the field is not among
+    them). `declared`: for a dimension with no #(doc), whether the model's files declare it
+    (declared_in_model; None with no model repository). A measure or a view is always declared. A need
+    that names several fields is described when one is. `joined`: the need is a field reached through a
+    join (its name is a dotted path)."""
     from boxes import diagnose_search
     try:
         fields = store.subject_fields(store.scorecard(scorecard_id).subject_id)
@@ -4935,17 +4936,18 @@ def need_facts(a, store, scorecard_id: str):
         fields = None
     repo = model_repo(a)
 
-    def facts(need: str) -> tuple[bool | None, bool | None]:
-        found = [f for f in (diagnose_search.field_of(x.strip(), fields or [])
-                             for part in diagnose_search.members(need) for x in part.split(",") if ":" in x) if f]
+    def facts(need: str) -> tuple[bool | None, bool | None, bool]:
+        ids = [x.strip() for part in diagnose_search.members(need) for x in part.split(",") if ":" in x]
+        joined = any("." in x.rsplit(":", 1)[-1] for x in ids)
+        found = [f for f in (diagnose_search.field_of(x, fields or []) for x in ids) if f]
         if not found:
-            return None, None
+            return None, None, joined
         if any(f["described"] for f in found):
-            return True, True
+            return True, True, joined
         if any(f["kind"] != "dimension" for f in found):
-            return False, True
+            return False, True, joined
         known = [declared_in_model(repo, str(f["name"]).rsplit(".", 1)[-1]) for f in found]
-        return False, (None if None in known else any(known))
+        return False, (None if None in known else any(known)), joined
     return facts
 
 
@@ -5423,7 +5425,8 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
         qids = sorted({i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS})
         from boxes import store as box_store
         facts = need_facts(a, box_store.Store(a.out, st["target"], workflow_run_id=st.wf),
-                           ph["account"]["current_scorecard_id"]) if ph.get("account") else (lambda need: (None, None))
+                           ph["account"]["current_scorecard_id"]) if ph.get("account") else (
+                               lambda need: (None, None, True))
         if diagnose_rules.description_moves(f.cause, *facts(f.need)):
             out.append(f"a search edit for an open search finding ({', '.join(x.id for x in ph['open'])}): R "
                        f"candidate --targets {','.join(qids)} --title \"<what the edit does>\" --edit-kind "

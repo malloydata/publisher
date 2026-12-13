@@ -123,6 +123,11 @@ class Codes(unittest.TestCase):
         # A field only under a sibling source keeps its own words, whatever its facts.
         self.assertEqual(dr.search_edit_words("only under a sibling source", False, False),
                          dr.SEARCH_EDIT_WORDS["only under a sibling source"])
+        # The same field as another source's copy, not through a join: nothing to declare, and it says so.
+        copy = dr.search_edit_words("only under a sibling source", True, True, joined=False)
+        self.assertIn("another source's copy of it", copy)
+        self.assertNotIn("a dimension declared for it", copy)
+        self.assertFalse(dr.description_moves("only under a sibling source", True, True, False))
         # The next to aim at: one a description can move, then one that may or may not take one, then the rest.
         order = sorted([("not returned", False, False), ("first hit not needed", True, True),
                         ("not returned", False, None), ("only under a sibling source", False, None),
