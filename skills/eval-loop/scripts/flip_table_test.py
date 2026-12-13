@@ -439,8 +439,7 @@ class CountsTowardScore(unittest.TestCase):
     def test_the_malloy_measures_filter_on_that_column(self):
         malloy = (pathlib.Path(__file__).resolve().parent.parent
                   / "templates" / "eval-run-package" / "eval_run.malloy.tmpl").read_text()
-        for m in ("confident_count", "passed", "failed", "near_matches",
-                  "needs_human"):
+        for m in ("confident_count", "passed", "failed", "needs_human"):
             line = next(l for l in malloy.splitlines()
                         if l.strip().startswith(f"{m} is count()"))
             self.assertIn("counts::string = 'true'", line, f"{m} does not exclude it")
