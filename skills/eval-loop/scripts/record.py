@@ -6629,6 +6629,10 @@ def cmd_decide(a) -> int:
                               f"edit lost it.")
         else:
             notes(a, c["id"], f"Dropped by the keep rule: {', '.join(d['failed']) or d['reason']}.")
+        said = split_words(c, r)
+        if said:
+            print(f"# {said}", file=sys.stderr)
+            notes(a, c["id"], said)
     elif d["reason"] == "more_runs":
         want = r.get("rerun")
         if want is None:
@@ -6673,6 +6677,28 @@ def cmd_decide(a) -> int:
             serve_model(a, st, c, "candidate" if c["last"] == "kept" else "baseline")
     after_decision(a, st, c, read_result(result))
     return 0
+
+
+def split_words(c: dict, r: dict) -> str:
+    """What to do with a dropped candidate that carried the fixes for
+    several targets in one edit: which targets it fixed, which questions it
+    lost, and to split it. "" for a candidate of one target, or one that lost
+    nothing and fixed nothing to keep."""
+    targets = list(c.get("targets") or [])
+    if len(targets) < 2:
+        return ""
+    moved = {q.get("qid"): q.get("moved") for q in r.get("questions") or [] if q.get("role") == "target"}
+    fixed = [t for t in targets if moved.get(t) == "gained"]
+    lost = list((r.get("score") or {}).get("lost") or [])
+    if not fixed and not lost:
+        return ""
+    not_fixed = [t for t in targets if t not in fixed]
+    return (f"{c['id']} carried fixes for {len(targets)} targets in one edit: it fixed {', '.join(fixed) or 'none'}"
+            + (f"; it did not fix {', '.join(not_fixed)}" if not_fixed else "")
+            + (f"; it lost {', '.join(lost)}" if lost else "")
+            + ". Split it: a candidate with only the fixes for the targets it fixed, and leave out the fixes for "
+              "the rest" + (f"; nothing measured which fix lost {', '.join(lost)}, so if that candidate loses it "
+                            f"again, split it in halves" if lost else "") + ".")
 
 
 def decide_covered(a, st: State, c: dict, covered: list[dict], sd: dict, r: dict) -> None:

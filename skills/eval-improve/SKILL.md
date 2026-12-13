@@ -8,7 +8,9 @@ description: 'Make the smallest safe edit that closes a diagnosed gap the model 
 Takes an issue with `owner: model` or `owner: package-skill` and makes **one
 smallest edit** that closes the gap: one edit for the cluster's shared cause,
 not one per case. Every factual claim is backed by a query
-you ran.
+you ran. The eval loop may carry the edits for several issues in one
+candidate, a target per question (eval-loop `workflows/improve-quality.md`,
+step 2.1); each is still the smallest edit for its own cause.
 
 - **`model`** changes what the data means or how it is described: a `.malloy`
   file.

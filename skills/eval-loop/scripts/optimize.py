@@ -576,7 +576,8 @@ PROMPTS = {
         'one whose edit was dropped stays open, so try it again in other words; mark an edit it cannot test '
         'with "search": false and "why_no_search": "...", and it is held for the '
         'answer phase; "stop" there ends the search phase. In the answer phase, the edits that need an answer '
-        'run: the request\'s `held` edits first.'),
+        'run, the request\'s `held` edits among them: in a first round, one edit with the fix for every failing '
+        'question you can name a cause for, a target per question.'),
     ("conductor", "explain"): (
         "The keep rule asks for your judgement on candidate {candidate} of an eval-loop run. Decide as "
         "{skill}/reference/keep-rule.md, section \"When it asks for your judgement\", says. The keep rule's "

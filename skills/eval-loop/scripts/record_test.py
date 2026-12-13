@@ -537,6 +537,31 @@ class ImproveQualityTest(Base):
         (ev,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"]
         self.assertEqual(ev["reason"], "aimed_unmeasured")
 
+    def test_a_batched_candidate_dropped_for_a_lost_question_says_what_it_fixed_and_to_split_it(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1,q2,q4", "--title", "fix three questions at once")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc = 1
+        self.fake.accept_rules = {"score rises": {"ok": False, "detail": "net +0"}, "holdout held": {"ok": True}}
+        self.fake.accept_score = {"rise": 0, "gained": ["q1"], "lost": ["q3"], "net": 0}
+        tries = {"baseFailures": 2, "baseAttempts": 2, "candidateFailures": 2, "candidateAttempts": 2,
+                 "baseFails": 2, "candidateFails": 2}
+        self.fake.accept_questions = [
+            {**tries, "qid": "q1", "split": "dev", "role": "target", "moved": "gained", "candidateFailures": 0,
+             "candidateFails": 0},
+            {**tries, "qid": "q2", "split": "dev", "role": "target", "moved": "same"},
+            {**tries, "qid": "q4", "split": "dev", "role": "target", "moved": "same"},
+            {**tries, "qid": "q3", "split": "dev", "role": "regression", "moved": "lost", "baseFailures": 0,
+             "baseFails": 0}]
+        self.R("decide")
+        wf = self.state()["workflow"]
+        self.assertIn(f"# {wf}_c1 carried fixes for 3 targets in one edit: it fixed q1; it did not fix q2, q4; it "
+                      f"lost q3. Split it", self.err)
+        # A candidate of one target is not told to split.
+        self.R("candidate", "--targets", "q2", "--title", "one fix")
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        self.assertNotIn("Split it", self.err)
+
     def test_accept_could_not_check_records_nothing(self):
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")

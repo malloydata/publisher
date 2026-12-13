@@ -95,6 +95,13 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         `UNDEFINED-TERM` issues (define the term: a dimension, a filter, or a
         doc that names the default). Diagnose's owner decides, not the flip's
         class.
+      - **Batch by default.** In a first round, put the fix for every
+        failing question you can name a cause for into one candidate, a
+        target per question, so one answer check covers them all. Each fix
+        is still the smallest edit for its cause (`eval-improve`). When `R
+        decide` drops a batched candidate, it says which targets it fixed
+        and which question it lost: split it, keeping the fixes for the
+        targets it fixed.
       - Work unstable questions like any other failure, and first. `R show`
         lists each with its tries and its finding, which names the flaky half
         (eval-diagnose, "A question unstable across tries"). The answer is
@@ -108,7 +115,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         term the model leaves undefined (`R candidate` leaves it out unless
         `--target-ok <qid> --why "<what the doc would change>"`); otherwise
         report it with diagnose's evidence.
-      - Then stable failures, largest cluster first. Never repeat a dropped
+      - Stable failures, largest cluster first. Never repeat a dropped
         candidate unless you can say what differs (with `improve.py`,
         `--repeat-ok <issue> --why "<what differs>"`). A question a kept
         edit targeted may be targeted again while it is still wrong; `R
