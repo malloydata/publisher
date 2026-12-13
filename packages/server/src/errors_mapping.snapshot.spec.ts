@@ -82,6 +82,7 @@ import {
    PayloadTooLargeError,
    PublisherConfigError,
    QueryCompileError,
+   QueryCancelledError,
    QueryTimeoutError,
    RenderTagRefusedError,
    ResponseUnserializableError,
@@ -919,6 +920,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ResponseUnserializableError("result cannot be serialized"),
    ],
    ["QueryTimeoutError", () => new QueryTimeoutError("query timed out")],
+   [
+      "QueryCancelledError",
+      () => new QueryCancelledError("Query cancelled: client disconnected"),
+   ],
    // Not classes of errors.ts, but inputs the mappers branch on.
    [
       "AuthorizeGrammarError (service/authorize_grammar.ts)",
