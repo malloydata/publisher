@@ -767,7 +767,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # one refresh of its tables reads, and a day of the workload with it
         # (its runs and its builds), in bytes read and in time.
         ("build_bytes", "double", V), ("warehouse_bytes_per_day", "double", V),
-        ("warehouse_ms_per_day", "double", V)]),
+        ("warehouse_ms_per_day", "double", V),
+        # When `R options` recorded the simulation: each simulation its own
+        # time, so the newest of two in one run is told apart.
+        ("simulated_at", "timestamp", V)]),
     # One simulated option's forecast for one workload row: its time before
     # and with the option, whether a table of the option answers it
     # (`covered`), which one (`stored_table`), and when none does why
@@ -803,7 +806,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("option_usd_per_day", "double", V), ("price_basis", "varchar", (*costmodel.PRICE_BASES, "")),
         # `target_missed_because`: each target it misses, naming the domain and the tile, report or query.
         ("meets", "boolean", V), ("target_missed_because", "varchar", V), ("closest", "boolean", V),
-        ("chosen", "boolean", V)]),
+        ("chosen", "boolean", V),
+        # When `R options` recorded the simulation (the option's simulated_at).
+        ("simulated_at", "timestamp", V)]),
     # One table built: by a package when a replay read it (`replay`, from
     # the newest materialization's manifest), by the host (`production`), or
     # in a simulated option (`forecast`). Keyed by build, never by source:
@@ -9890,9 +9895,10 @@ def cmd_options(a) -> int:
     replay = (a.run or (pathlib.Path(str(named).rstrip("/")).name if named else None)
               or st.get("baseline_replay") or "")
     keep = [c for c, _, _ in SCHEMA["option"][1]]
+    simulated_at = now()
     write(a.out, "option", f"{st.wf}_o{st['option_n']}{resumed_tag(st)}", [{
         **{k: r.get(k) for k in keep}, "infeasible_because": r.get("why_not"), **base_row(st), "run_id": replay,
-        "simulation_id": a.simulation.name} for r in rows])
+        "simulation_id": a.simulation.name, "simulated_at": simulated_at} for r in rows])
     # Each option's forecast for each workload row, when the simulation wrote
     # it: what the app's page of one replayed row reads.
     preds = a.simulation / "predictions.csv"
@@ -9917,7 +9923,7 @@ def cmd_options(a) -> int:
         with doms.open() as f:
             write(a.out, "domain_result", f"{st.wf}_dr{st['option_n']}{resumed_tag(st)}", [{
                 **base_row(st), "run_id": replay, "simulation_id": a.simulation.name,
-                "recorded_from": "forecast",
+                "recorded_from": "forecast", "simulated_at": simulated_at,
                 **{c: num(d.get(c)) for c in ("option", "domain", "serving", "freshness_hours", "tail_ms",
                                               "staleness_hours", "refreshes_per_day", "p95_ms", "p95_basis",
                                               "queries", "runs_per_day", "slowest_tile", "slowest_tile_ms",

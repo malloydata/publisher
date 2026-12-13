@@ -323,3 +323,17 @@ class ConvertSet(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConvertSimulation(unittest.TestCase):
+    def test_an_old_simulation_takes_its_replays_start_else_its_runs(self):
+        """Two simulations of one run were both "newest" when each read its run's start: an old row takes the start
+        of the replay it was simulated against, and its run's start only when that replay is not stored."""
+        ctx = {"started": {"l-2": "2026-12-13T04:12:55+00:00"}, "wf_started": {"w1": "2026-12-13T04:08:35+00:00"}}
+        for table in ("option", "domain_result"):
+            got = convert_record.convert_row(table, {"run_id": "l-2", "workflow_run_id": "w1"}, ctx)
+            self.assertEqual(got["simulated_at"], "2026-12-13T04:12:55+00:00")
+            got = convert_record.convert_row(table, {"run_id": "l-9", "workflow_run_id": "w1"}, ctx)
+            self.assertEqual(got["simulated_at"], "2026-12-13T04:08:35+00:00")
+            kept = convert_record.convert_row(table, {"run_id": "l-2", "simulated_at": "2026-12-14T00:00:00+00:00"}, ctx)
+            self.assertEqual(kept["simulated_at"], "2026-12-14T00:00:00+00:00")

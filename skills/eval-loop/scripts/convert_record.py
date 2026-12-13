@@ -80,6 +80,11 @@ fastest time, what answered it, its rows' hash, its error on one line, ...)
 are filled as columns of the item (measure_replay.item_summary), and its calls
 as replay_call rows (measure_replay.call_rows), both from its event_json.
 
+Simulations. An option or domain_result row with no simulated_at takes the
+start of the replay it was simulated against, else its workflow run's start:
+an old row never recorded when the simulation ran, and the replay's start at
+least tells two simulations of one run apart.
+
 Latency confirms as values. Each confirm replay R recorded before its
 Comparison was stored gets one (confirm_values): its rows and its base's
 measured, scored and compared from the stored rows (chain.rows_comparison),
@@ -408,6 +413,10 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
         if r.get("working") in (None, ""):
             item = json.loads(r.get("item_json") or "{}") or {}
             r["split"], r["working"] = item.get("split"), search_loop.is_working(item)
+    elif table in ("option", "domain_result"):
+        if r.get("simulated_at") in (None, ""):
+            r["simulated_at"] = (ctx.get("started", {}).get(r.get("run_id"))
+                                 or ctx.get("wf_started", {}).get(r.get("workflow_run_id")) or None)
     elif table == "measurement_item":
         if ctx.get("instruments", {}).get(r.get("run_id")) == measure_search.INSTRUMENT and r.get("searches_sent") in (None, ""):
             r.update(measure_search.item_summary(json.loads(r.get("request_json") or "null"),
