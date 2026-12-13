@@ -50,7 +50,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
-  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHead, unstableAtBaseWordsline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
+  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHead, unstableAtBaseWords, searchEndedByline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -1218,10 +1218,13 @@ const qualitySearchPage = detailPage('quality-search', 'Each question at the lat
     },
   }),
   block({
-    kicker: 'Every search check', span: 12, period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.searchChecks],
+    kicker: 'Every search check', span: 12, period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.searchChecks, Q.candidates],
     what: 'Each search check, oldest first: of the model before any change, or with a change, and what the search rule decided. A change dropped here cost no answer run.',
-    draw: ([rows], body) => {
+    draw: ([rows, cands], body) => {
       if (!arr(rows).length) return hide(body)
+      // The search phase ended early, with search findings open: the reason stored on the change that went past the gate.
+      const ended = searchEndedBy(cands)
+      put(body, ...ended.map((c) => h('p', { class: 'lead2__say' }, 'The search phase was ended early, at ', link('candidate', c.candidate_id, candidateName(c.candidate_id)), `: ${gateWords(c.gates)}. The reason given: ${withoutMoney(c.why)}`)))
       put(body, plainTable(sortAt(rows), [{ label: 'When', cell: (r) => when(r.started_at) }, { label: 'What it measured', cell: (r) => (isTrue(r.is_base) ? searchWhat(r) : link('candidate', r.candidate_id, candidateName(r.candidate_id))) },
         { label: 'Working questions found', cell: (r) => `${r.working_found} of ${r.working_items}`, num: true }, { label: 'Result', cell: searchResult },
         { label: 'Why', cell: (r) => (r.result && r.result !== 'kept' && r.reason_words ? cap(r.reason_words) : '') }]))

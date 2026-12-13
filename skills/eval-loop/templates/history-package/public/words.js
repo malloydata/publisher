@@ -328,6 +328,8 @@ export const hitUnmatched = (h) => !isTrue(h?.matched)
 
 // The gates R candidate went past (record.py's CANDIDATE_GATES), in words, as rules.json says them (record.py GATE_WORDS).
 export const GATE_WORDS = new Proxy({}, { get: (_, k) => RULES?.gates?.[k] })
+/** The changes that ended the search phase early, with search findings open, and stored why (record.py's search_first and search_open gates). */
+export const searchEndedBy = (cands) => (cands || []).filter((c) => c.why && String(c.gates || '').split(',').some((g) => g === 'search_first' || g === 'search_open'))
 export const gateWords = (gates) => cap1(String(gates || '').split(',').filter(Boolean).map((g) => GATE_WORDS[g] || g).join('; ') || 'a gate')
 /**
  * What a measurement answered, in words: "Focus: the targets of a candidate, … (17 questions)", "Every question in

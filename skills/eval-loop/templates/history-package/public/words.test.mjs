@@ -1681,3 +1681,10 @@ test('a change kept at search says whether it reached the bar, from the stored r
   assert.equal(searchBarState({}), null)
   assert.match(runLead([{ candidate_id: 'c1', title: 'Change 2', status: 'waiting', kind: 'quality' }]), /kept none\. Change 2 passed the search check and waits for its answer check\.$/)
 })
+
+test('the Search page names the change that ended the search phase early, with its stored reason', async () => {
+  const { searchEndedBy } = await import('./words.js')
+  const cands = [{ candidate_id: 'c1', gates: 'search_first', why: 'both findings are one wording' }, { candidate_id: 'c2', gates: 'max_tries', why: 'more tries' },
+    { candidate_id: 'c3', gates: 'judge_mixed,search_open', why: 'the city is in no table' }, { candidate_id: 'c4', gates: 'search_first', why: '' }]
+  assert.deepEqual(searchEndedBy(cands).map((c) => c.candidate_id), ['c1', 'c3'])
+})
