@@ -27,6 +27,7 @@ import { revisions } from "./0023_revisions";
 import { rowsWithoutApiJson } from "./0024_rows_without_api_json";
 import { versionLineage } from "./0025_version_lineage";
 import { versionSeqUnique } from "./0026_version_seq_unique";
+import { runControlColumns } from "./0027_run_control_columns";
 import type { Migration } from "./migration";
 
 /**
@@ -63,4 +64,5 @@ export const MIGRATIONS: readonly Migration[] = [
    rowsWithoutApiJson,
    versionLineage,
    versionSeqUnique,
+   runControlColumns,
 ];
