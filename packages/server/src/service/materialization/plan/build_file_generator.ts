@@ -76,7 +76,7 @@
  * is a `group_by:` of the source's own stored columns and the joined source's
  * `j__<field>` columns, whose rows are distinct because the pair's keys (the
  * source's primary key and the joined source's) are among them, and one flag
- * written by a window over them (Evidence 8): {@link PAIR_PARENT_ROW}, true on
+ * written by a window over them: {@link PAIR_PARENT_ROW}, true on
  * exactly one row per parent, childless parents included.
  *
  * The served copy reads the table as the source itself, with no join (see
@@ -243,13 +243,10 @@ import {
 import { buildQueryWindows } from "./rolling_window";
 import { keyCheckPipeline, keyTypeProbePipeline } from "../text/key_check_text";
 
-/** The route `#(materialize)` is on. */
 export const MATERIALIZE_ROUTE = "materialize";
 
-/** Appended to an author model path to name its generated build companion. */
 export const MATERIALIZE_COMPANION_SUFFIX = ".materialize.malloy";
 
-/** The generated build source's name for a materialized source. */
 export function buildSourceName(declaredName: string): string {
    return `${declaredName}__mat`;
 }
@@ -279,7 +276,6 @@ export const PAIR_PARENT_ROW = "__parent_row";
  */
 export const PAIR_LANE_COLUMN = "__pair_lane";
 
-/** The given-reading terms among a plan's read-time terms. */
 export function givenReadTerms(
    plan: Pick<MaterializePlan, "readTimeTerms">,
 ): GivenReadTerm[] {
@@ -332,12 +328,10 @@ function typedNull(type: string): string {
    return type === "number" ? "pick 0 when false else null" : `null::${type}`;
 }
 
-/** One generated build source's `#@ persist` line. */
 function persistLine(plan: MaterializePlan): string {
    return persistLineOf(plan.persist, plan.mergeKeys);
 }
 
-/** The `#@ persist` line carrying `persist`'s keys, each by its key path, and `mergeKeys` as `merge_key=`. */
 export function persistLineOf(
    persist: Readonly<Record<string, string>>,
    mergeKeys?: readonly string[],
@@ -367,17 +361,12 @@ export function persistLineOf(
    return keys ? `#@ persist ${keys}` : "#@ persist";
 }
 
-/** One stored column as a build's select list reads it. */
 function selectItem(c: MaterializeColumn): string {
    if (c.join === undefined) return `    ${identifier(c.dimension)}`;
    const through = (c.path ?? [c.join]).map(identifier).join(".");
    return `    ${identifier(c.column)} is ${through}.${identifier(c.dimension)}`;
 }
 
-/**
- * A generated build source's body: a `select:` of every stored column, or a
- * pair table's build over them ({@link pairBody}).
- */
 function buildSourceBody(plan: MaterializePlan): string {
    const select = plan.columns.map(selectItem).join(",\n");
    // A two-sided window's lower bound, its term left out of the build copy,
@@ -388,7 +377,6 @@ function buildSourceBody(plan: MaterializePlan): string {
    return `${where}${plan.pair ? pairBody(plan.pair, select) : `  select:\n${select}`}`;
 }
 
-/** One generated build source. */
 function emitBuildSource(plan: MaterializePlan): string {
    const given = givenReadTerms(plan);
    // malloy-text: each term is the author's own given-reading where:, re-applied as written on its own declaration
@@ -629,12 +617,10 @@ function checkImport(
    return `import { ${identifier(checkAlias(check))} is ${identifier(joined?.name ?? check.join)} } from ${stringLiteral(path)}`;
 }
 
-/** The alias a generated file imports a uniqueness check's joined source under. */
 function checkAlias(check: InlineUniquenessCheck): string {
    return `${check.queryName}__source`;
 }
 
-/** The alias a generated file imports an author source under. */
 function importAlias(plan: MaterializePlan): string {
    return `${plan.buildSourceName}__base`;
 }
@@ -677,10 +663,8 @@ export function generatedNamesOf(plan: MaterializePlan): string[] {
    ];
 }
 
-/** Ends a level file's name: one depth of a chain's generated sources. */
 const MATERIALIZE_LEVEL_SUFFIX = ".materialize-level.malloy";
 
-/** The level file of `level`'s generated sources, beside the author's model. */
 export function levelFileName(modelFileName: string, level: number): string {
    return `${modelFileName}.${level}${MATERIALIZE_LEVEL_SUFFIX}`;
 }
@@ -865,7 +849,6 @@ ${plans
 `;
 }
 
-/** The generated files for one author model. */
 interface GeneratedBuildFiles {
    /** The companion: compiled, and its build targets are every generated source. */
    entry: string;
