@@ -45,11 +45,12 @@ import {
 } from "./inline_uniqueness";
 import { movedSinceBuild } from "./database_column_read";
 import { assertManagedWriteResolvable } from "./managed_build";
-import type {
-   GrainJoinKeyCheck,
-   ParentKeyCheck,
-   RollupKeyCheck,
-} from "../domain/table_plans";
+import type { ParentKeyCheck } from "../domain/table_plans";
+import {
+   rollupKeyCheckOf,
+   rollupKeyChecksRun,
+   rollupStoredBaseIDs,
+} from "./rollup_key_checks";
 import type { InlineUniquenessCheck } from "../domain/table_plans";
 import { pairLeafContractKeys } from "../domain/table_plans";
 import {
@@ -1821,27 +1822,31 @@ async function storedJoinOf(
  * base are then not run: no verdict, so the join branch reads the key as unknown
  * and declines (`COUNT_SEMANTICS`) rather than trust another set of rows.
  */
-async function checkRollupKeys(
+export async function checkRollupKeys(
    compiled: RunPlan,
-   persistSource: PersistSource,
-   entry: ManifestEntry,
+   persistSource: Pick<PersistSource, "sourceID" | "name">,
+   entry: Pick<ManifestEntry, "upstreamReuse">,
    connection: MalloyConnection,
    connectionName: string,
    /** A sourceID as a contract key names it; absent, no `parent:` key is recorded. */
    relative: ((sourceID: string) => string) | undefined,
 ): Promise<Record<string, ContractKeyCheck>> {
    const { sourceID } = persistSource;
-   const groupsBaseRows = entry.upstreamReuse !== "reused";
-   const baseSourceID = compiled.tables[sourceID]?.rollup?.baseSourceID;
-   const own = rollupKeyCheckOf(compiled, sourceID);
-   if (own && !groupsBaseRows) {
+   // Which checks run: the one list the simulated build predicts from.
+   const checks = rollupKeyChecksRun(compiled, sourceID, {
+      connectionName,
+      ...(entry.upstreamReuse ? { upstreamReuse: entry.upstreamReuse } : {}),
+   });
+   const own = checks.own;
+   const skipped = own ? undefined : rollupKeyCheckOf(compiled, sourceID);
+   if (skipped && entry.upstreamReuse === "reused") {
       logger.info(
          "A #(rollup) rollup was built over a stored upstream, so its key check over the base's rows is not run; queries through its join_one that need the key unique are answered live",
-         { rollup: persistSource.name, keyColumn: own.keyColumn },
+         { rollup: persistSource.name, keyColumn: skipped.keyColumn },
       );
    }
    const keys: Record<string, ContractKeyCheck> = {};
-   if (own && groupsBaseRows) {
+   if (own) {
       const record = await checkKeyAndWarn(
          "rollup",
          () => DATABASE.checkKey({ connection }, own),
@@ -1859,10 +1864,7 @@ async function checkRollupKeys(
          ? { unique: record.unique, level: "rollup" }
          : { unique: false, unverified: true, level: "rollup" };
    }
-   for (const check of groupsBaseRows
-      ? rollupGrainJoinKeyChecksOf(compiled, sourceID)
-      : []) {
-      if (check.connectionName !== connectionName) continue;
+   for (const check of checks.grainJoins) {
       const record = await checkKeyAndWarn(
          "grain_join",
          () => runGrainJoinKeyCheck(check, connection),
@@ -1883,11 +1885,8 @@ async function checkRollupKeys(
          : { unique: false, unverified: true, level: "grain_join" };
    }
    const parents = await checkParentKeys(
-      rollupParentKeyChecksOf(compiled, sourceID).filter(
-         (check) => groupsBaseRows || check.sourceID !== baseSourceID,
-      ),
+      checks.parents,
       connection,
-      connectionName,
       persistSource.name,
    );
    for (const { check, record } of parents) {
@@ -1901,46 +1900,6 @@ async function checkRollupKeys(
    return keys;
 }
 
-/** The key check a run builds for the rollup `sourceID`, if any. */
-function rollupKeyCheckOf(
-   compiled: RunPlan,
-   sourceID: string,
-): RollupKeyCheck | undefined {
-   return (
-      compiled.tables[sourceID]?.rollup as
-         | { keyCheck?: RollupKeyCheck }
-         | undefined
-   )?.keyCheck;
-}
-
-/** The grain join key checks a run builds for the rollup `sourceID`. */
-function rollupGrainJoinKeyChecksOf(
-   compiled: RunPlan,
-   sourceID: string,
-): GrainJoinKeyCheck[] {
-   return (
-      (
-         compiled.tables[sourceID]?.rollup as
-            | { grainJoinKeyChecks?: GrainJoinKeyCheck[] }
-            | undefined
-      )?.grainJoinKeyChecks ?? []
-   );
-}
-
-/** The query source key checks a run builds for the rollup `sourceID`. */
-function rollupParentKeyChecksOf(
-   compiled: RunPlan,
-   sourceID: string,
-): ParentKeyCheck[] {
-   return (
-      (
-         compiled.tables[sourceID]?.rollup as
-            | { parentKeyChecks?: ParentKeyCheck[] }
-            | undefined
-      )?.parentKeyChecks ?? []
-   );
-}
-
 /**
  * Run each query source's primary key check of a built rollup, on the
  * rollup's connection, and say what each found, recorded beside the rollup
@@ -1951,12 +1910,10 @@ function rollupParentKeyChecksOf(
 async function checkParentKeys(
    checks: readonly ParentKeyCheck[],
    connection: MalloyConnection,
-   connectionName: string,
    rollupName: string,
 ): Promise<{ check: ParentKeyCheck; record: KeyCheckRecord }[]> {
    const found: { check: ParentKeyCheck; record: KeyCheckRecord }[] = [];
    for (const check of checks) {
-      if (check.connectionName !== connectionName) continue;
       const record = await checkKeyAndWarn(
          "parent",
          () => DATABASE.checkKey({ connection }, check),
@@ -2362,15 +2319,8 @@ async function overStoredBaseSource(
    // `#@ persist` source a base that only inherits it is a chain over (its
    // upstream).
    const over = table.overStoredBase;
-   const rerooted = over.rerootedSourceID
-      ? [
-           over.rerootedSourceID,
-           ...(over.alsoOver ?? []).map((b) => b.rerootedSourceID),
-        ]
-      : undefined;
-   const fallback = over.upstreamSourceIDs?.[0] ?? table.rollup.baseSourceID;
-   const baseIDs = rerooted ?? (fallback === undefined ? [] : [fallback]);
-   if (baseIDs.length === 0) return undefined;
+   const baseIDs = rollupStoredBaseIDs(compiled, persistSource.sourceID);
+   if (!baseIDs) return undefined;
    const addresses: string[] = [];
    for (const baseID of baseIDs) {
       const address = await readableRollupBase(
