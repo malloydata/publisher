@@ -508,9 +508,10 @@ export class InstructedBuild {
             );
          }
       }
+      const instructed = new Set(instructions.map((i) => i.sourceEntityId));
       const others =
          options.otherBuilders?.({
-            entries: () => walkVisibleEntries(run),
+            entries: () => walkVisibleEntries(run, instructed),
             readFrom: () => run.readFrom,
          }) ?? [];
       // One walk of every table, whatever its mechanism (run_walk.ts): a
@@ -566,11 +567,33 @@ export class InstructedBuild {
       // fails in `failures`, as an address with a refused source always
       // has, and the run is not failed for it.
       if (builtNothing && run.refusals.length > 0 && !run.heldBackBySibling) {
+         // A table of another mechanism failed beside the refusals: the run
+         // failed, and its retry answer is every failure's, as above, never
+         // the refusal's alone (a transient extract failure stays
+         // retryable).
+         if (Object.keys(otherFailures).length > 0) {
+            throw failedRunError(
+               run,
+               settled,
+               new BuildRunFailedError(
+                  [
+                     ...run.refusals.map((e) => e.message),
+                     ...priorRefusals.map((r) => r.message),
+                     ...Object.values(otherFailures).map((f) => f.reason),
+                  ].join("; "),
+                  combineRetryable([
+                     ...Object.values(run.failures).map((f) => f.retryable),
+                     ...priorRefusals.map(() => false),
+                     ...Object.values(otherFailures).map((f) => f.retryable),
+                  ]),
+               ),
+               otherFailures,
+            );
+         }
          throw failedRunError(
             run,
             settled,
             allSourcesRefusedError(run.refusals),
-            otherFailures,
          );
       }
 
@@ -1415,22 +1438,25 @@ function settleRefusals(run: InstructedRun): {
 
 /**
  * The entries a builder of another mechanism reads during the walk
- * (`StoredSoFar`): every carried or built entry, but for an address a
- * source of this run was refused on and nothing built. Its seeded entry
- * names a table this run does not stand behind, so a reader refuses, as it
- * did when refusals settled before any extract was built
- * ({@link settleRefusals}). An address an eligible source built stays.
+ * (`StoredSoFar`): every carried or built entry, but for an address this
+ * run was instructed to build and has not built. Whatever stands there (a
+ * seed naming an earlier table, or this run's failure) is a table this run
+ * does not stand behind, so a reader of it refuses, as it did when the
+ * stored tables settled before any extract was built: a refused, failed or
+ * plan-refused source's address then held only its failure. An address an
+ * eligible sibling built stays.
  */
-function walkVisibleEntries(run: InstructedRun): Record<string, ManifestEntry> {
-   const hidden = new Set(
-      run.pendingRefusals
-         .map((p) => p.failedKey)
-         .filter((key) => !run.builtAddresses.has(key)),
+function walkVisibleEntries(
+   run: InstructedRun,
+   instructed: ReadonlySet<string>,
+): Record<string, ManifestEntry> {
+   const hidden = [...instructed].filter(
+      (key) => !run.builtAddresses.has(key) && key in run.entries,
    );
-   if (hidden.size === 0) return run.entries;
-   return Object.fromEntries(
-      Object.entries(run.entries).filter(([key]) => !hidden.has(key)),
-   );
+   if (hidden.length === 0) return run.entries;
+   const visible = { ...run.entries };
+   for (const key of hidden) delete visible[key];
+   return visible;
 }
 
 /** `SourceFailure.code` of an instruction no planned source resolves to. */
