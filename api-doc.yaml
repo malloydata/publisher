@@ -2102,7 +2102,8 @@ paths:
 
             A version this server owns that captured and stored its own
             contract (a standalone version's first load), with no
-            `contractLocation` recorded, answers that stored contract in the
+            `contractLocation` recorded or one that cannot be read now,
+            answers that stored contract in the
             same shape, writing, recompiling and re-baselining nothing; it
             answers the same until a location is named, so a host can backfill
             a version published before contracts. Each copy answers its OWN
@@ -2120,8 +2121,8 @@ paths:
             Refused with 400 ("already has a contract") for a version whose
             recorded `contractLocation` reads, and for a version this server
             owns whose stored contract is for other content; a recorded
-            location that cannot be read is no contract, whatever this server
-            or a copy holds, so its capture load runs. Refused with 400 too
+            location that cannot be read is no contract, so its capture load
+            runs, answering a stored capture as above when there is one. Refused with 400 too
             for a package with no published versions, and without
             `reload=true`. `true` and `false` only, as `reload`.
           required: false

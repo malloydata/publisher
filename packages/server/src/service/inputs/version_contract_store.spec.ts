@@ -985,7 +985,7 @@ describe("a version's input contract, behind a host", () => {
       );
    });
 
-   it("captures a standalone copy's contract again once its recorded location cannot be read, though it stored its own", async () => {
+   it("answers a standalone copy's own stored capture once its recorded location cannot be read, never capturing over it", async () => {
       const first = await publish(await newEnvironment(), source("1.0.0"));
       const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
       const env = await newEnvironment();
@@ -1000,12 +1000,22 @@ describe("a version's input contract, behind a host", () => {
          BadRequestError,
       );
       // The host's object is gone: the documented recovery is the capture
-      // load, which the stored copy no longer blocks.
+      // load. A cold copy answers the baseline it stored, writing nothing.
       fs.writeFileSync(hosted, "not a contract");
-      const answer = await (
-         await newEnvironment()
-      ).captureVersionContract(PKG, row);
-      expect(answer.contract?.contractsMalloy).toContain("answer :: number");
+      const writes = spyOn(store, "putCapturedVersionContract");
+      let answer: Awaited<ReturnType<Environment["captureVersionContract"]>>;
+      try {
+         answer = await (
+            await newEnvironment()
+         ).captureVersionContract(PKG, row);
+         expect(writes).not.toHaveBeenCalled();
+      } finally {
+         writes.mockRestore();
+      }
+      expect(answer.contract?.schema).toEqual(JSON.parse(kept.contract!));
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toEqual(
+         kept,
+      );
    });
 
    it("answers a capture its findings refused 424 INPUTS_REFUSED, with those findings, never as a server failure", async () => {

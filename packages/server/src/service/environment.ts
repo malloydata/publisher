@@ -4441,8 +4441,8 @@ export class Environment {
     * folder, which captures the contract and returns it, in both forms, for
     * the host to keep and name as `contractLocation` from then on. The
     * version being served is left as it is. A standalone version that
-    * stored its own contract, with no location named, answers that one,
-    * writing nothing. Refused for a version whose location reads, and for a
+    * stored its own contract, with no location that reads, answers that
+    * one, writing nothing. Refused for a version whose location reads, and for a
     * standalone one whose stored contract is for other content.
     */
    public async captureVersionContract(
@@ -4506,13 +4506,14 @@ export class Environment {
            )
          : false;
       // A standalone version that captured its own contract, with no
-      // location named: the capture load answers the contract it stored, as
-      // a host's capture answers its own, so a host can backfill it. Nothing
-      // is written, recompiled or re-baselined; it answers the same until a
-      // location is named.
+      // location named or one that cannot be read now: the capture load
+      // answers the contract it stored, as a host's capture answers its own,
+      // so a host can backfill it or recover a lost location. Nothing is
+      // written, recompiled or re-baselined (item 26): it answers the same
+      // until a location that reads is named.
       if (
          !version.hostOwned &&
-         !stored?.contractLocation &&
+         !locationReadable &&
          storedReadable &&
          stored!.contentHash === version.contentHash
       ) {
@@ -4524,8 +4525,8 @@ export class Environment {
          };
       }
       // Once a location is recorded it is the version's contract, as a load
-      // reads it (`versionContractFor`): what this server stored, or a copy
-      // loaded, does not count, so an unreadable location is captured again.
+      // reads it (`versionContractFor`): a copy loaded does not count, so an
+      // unreadable location with no stored capture is captured again.
       const hasContract =
          locationReadable ||
          (!version.hostOwned &&

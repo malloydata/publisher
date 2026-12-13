@@ -188,8 +188,9 @@ contracts captures it into `publisher.db`. Either load counts it. A version that
 this way, with no `contractLocation` recorded, answers the capture load with the contract it
 stored, writing and recompiling nothing, so a host can still backfill it; each copy answers its own
 capture (copies can differ, at least in `capturedAt`), so the host keeps one and sends it to every
-copy. A recorded location that cannot be read is no contract, whatever a copy stored beside it, so
-the capture load runs for it. A capture the load's own findings refused (`load-input-type-unchecked`)
+copy. A recorded location that cannot be read is no contract, so the capture load runs for it: a
+copy that stored its own capture beside it answers that capture, unchanged, and one with none
+captures it. A capture the load's own findings refused (`load-input-type-unchecked`)
 answers 424 `INPUTS_REFUSED` with them: the model is the author's to fix. A dry-run publish
 (`?dryRun=true`) with no `contractLocation` is another way to obtain a version's contract: it
 captures one from the same files and returns it, and publishes nothing.
