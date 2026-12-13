@@ -6,11 +6,11 @@
 
 Code the 0.25 primitives made dead is deleted, with three removals a client can notice
 
-**[breaking] `ManifestEntry.error` is removed.** It was deprecated in 0.0.247 for one cycle. A run no longer writes a failed or refused source into `entries`: the source has no entry, and is reported only in `BuildManifest.failures`. An entry carrying `error` that a run before 0.25.0 stored in `publisher.db` is dropped when the run is read back, so it is never served or reused as a fresh table. **What to do:** read a source's failure from `failures`.
+**[breaking] `ManifestEntry.error` is removed.** It was deprecated in 0.0.247 for one cycle. A run no longer writes a failed or refused source into `entries`: the source has no entry, and is reported only in `BuildManifest.failures`. An entry carrying `error` that a run before 0.25.0 stored in `publisher.db` is dropped when the run is read back, so it is never served or reused as a fresh table. A standalone `manifestLocation` file hand-exported from a run before 0.25.0 that still carries `error` entries is no longer filtered when it is bound. **What to do:** read a source's failure from `failures`, and export such a file again from a 0.25.0 run.
 
 **[breaking] An extract's manifest entry is read by `destination` alone.** 0.19.0 renamed its `storageDestinationName` to `destination` and promised the old name would stop being read in the next release. An entry that names its place only as `storageDestinationName` is no longer bound: its readers answer `409 SOURCE_REFUSED` with `load-table-unbuilt`. **What to do:** send `destination`.
 
-**[breaking] A standalone table built before 0.14 is no longer moved to its readable name.** A table named `<source>__p<8 hex>`, or a persisted query's `<package>__<file>__<query>_query__p<8 hex>`, keeps its name, and later builds write it there; nothing is renamed or reclaimed. **What to do:** to move one, drop it by hand once nothing reads it, and the next build writes the source's readable name.
+**[breaking] A standalone table built before 0.14 is no longer moved to its readable name.** A table named `<source>__p<8 hex>`, or a persisted query's `<package>__<file>__<query>_query__p<8 hex>`, keeps its name and is rebuilt in place; nothing is renamed or reclaimed, and there is no supported move to the readable name. **What to do:** nothing. Do not drop such a table by hand: the source then answers live until a forced build, and that build recreates the table under its old name.
 
 Also in this change:
 
