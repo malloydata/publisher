@@ -172,6 +172,23 @@ describe("a local contractLocation, as POSIX and Windows read it", () => {
       }
    });
 
+   it("on Windows, refuses a segment that ends in a dot or a space, which Windows trims", () => {
+      for (const local of [
+         "C:\\data\\.. \\c.json",
+         "C:\\data\\...\\c.json",
+         "C:\\data\\x.\\c.json",
+         "C:\\data\\c.json ",
+         "C:\\data/x /c.json",
+      ]) {
+         expect(localPathRefusal(local, path.win32)).toMatch(/dot or a space/);
+      }
+      expect(
+         localPathRefusal("C:\\data\\..report.json", path.win32),
+      ).toBeUndefined();
+      // POSIX keeps such names as written.
+      expect(localPathRefusal("/data/x./c.json ", path.posix)).toBeUndefined();
+   });
+
    it("refuses a control character a file:// URL decoded to", () => {
       expect(localPathRefusal("/data/a\u0000.json", path.posix)).toMatch(
          /control/,

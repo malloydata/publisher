@@ -95,9 +95,15 @@ export function localPathRefusal(
       return "contains a control or line-terminator character";
    }
    if (!p.isAbsolute(local)) return "is not an absolute path";
-   const segments = local.split(p.sep === "\\" ? /[\\/]/ : "/");
+   const windows = p.sep === "\\";
+   const segments = local.split(windows ? /[\\/]/ : "/");
    if (segments.some((s) => s === ".." || s === ".")) {
       return "may not contain . or .. segments";
+   }
+   // Windows drops a name's trailing dots and spaces, so `x.` opens `x` and
+   // `.. ` or `...` can read as a parent.
+   if (windows && segments.some((s) => /[. ]$/.test(s))) {
+      return "may not hold a segment that ends in a dot or a space";
    }
    return undefined;
 }
