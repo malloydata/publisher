@@ -492,9 +492,11 @@ Origin rules the type mapping and the collation reads carry:
   no declaration; `char(n)` pads with spaces, so it is `extract-collation-unacknowledged`, fixed
   by a cast to `VARCHAR` with `compare="exact"`. `timestamp(p) with time zone` is stored as the
   instant, its zone not kept, and each timestamp and `time(p)` with p past 6 is held to the
-  microsecond (`extract-precision-lost` at build; the fix casts to `timestamp(6)`, which rounds
-  at the origin). Arrays and rows with named fields map member by member; `map`, `varbinary`,
-  `json`, an unnamed row field and any type with no DuckDB match are `extract-type-unmapped`
+  microsecond (`extract-precision-lost` at build; the fix casts to the same type at precision 6,
+  `timestamp(6)`, `timestamp(6) with time zone` or `time(6)`, which rounds at the origin).
+  Arrays and rows with named fields map member by member; `map`, `varbinary`, `json`, an
+  unnamed row field, a row field whose name holds a `"` (which `DESCRIBE OUTPUT`
+  writes unescaped) and any type with no DuckDB match are `extract-type-unmapped`
   (`time with time zone`, `interval` and `ipaddress` with a cast to `VARCHAR`). Trino evaluates
   every comparison by its own rules, which a connector must keep when it pushes one down, so a
   column is read as Trino compares it, never as the system behind its catalog does. The build

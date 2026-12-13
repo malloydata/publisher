@@ -35,7 +35,7 @@ export function namedValue(value: unknown, sig: TrinoTypeSignature): unknown {
       }
       case "row": {
          if (!Array.isArray(value)) return value;
-         const out: Record<string, unknown> = {};
+         const out: Record<string, unknown> = Object.create(null);
          args.forEach((a, i) => {
             const field = a.value as {
                fieldName?: { name?: string };
@@ -108,7 +108,7 @@ export async function* trinoRowStream(
          if (columns === undefined) {
             throw new Error("Trino answered rows before their columns");
          }
-         const out: Record<string, unknown> = {};
+         const out: Record<string, unknown> = Object.create(null);
          columns.forEach((c, i) => {
             out[c.name] = namedValue(row[i], c.sig);
          });

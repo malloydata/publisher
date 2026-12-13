@@ -85,14 +85,15 @@ describe("Trino types as an extract stores them", () => {
 
    it("keeps arrays and named rows member by member, every member name quoted", () => {
       const d = judged(
-         'array(row(id bigint, "a b" varchar, at timestamp(3) with time zone, tags array(varchar)))',
+         // As DESCRIBE OUTPUT writes it: names as they are, never quoted.
+         "array(row(id bigint, Label varchar, at timestamp(3) with time zone, tags array(varchar)))",
       );
       expect(d.findings).toEqual([]);
       expect(d.columns[0].duckdbType).toBe(
-         'STRUCT("id" BIGINT, "a b" VARCHAR, "at" TIMESTAMP WITH TIME ZONE, "tags" VARCHAR[])[]',
+         'STRUCT("id" BIGINT, "Label" VARCHAR, "at" TIMESTAMP WITH TIME ZONE, "tags" VARCHAR[])[]',
       );
       expect(d.columns[0].strings.map((s) => s.path)).toEqual([
-         "c[].a b",
+         "c[].Label",
          "c[].tags[]",
       ]);
    });
@@ -146,11 +147,11 @@ describe("parseTrinoType", () => {
          name: "interval day to second",
       });
       expect(
-         parseTrinoType('row("x""y" integer, z array(decimal(10,2)))'),
+         parseTrinoType("row(xy integer, z array(decimal(10,2)))"),
       ).toMatchObject({
          kind: "row",
          fields: [
-            { name: 'x"y', type: { name: "integer" } },
+            { name: "xy", type: { name: "integer" } },
             {
                name: "z",
                type: {
@@ -188,6 +189,14 @@ describe("parseTrinoType", () => {
             { name: "ts", type: { name: "timestamp with time zone" } },
          ],
       });
+   });
+
+   it("refuses a row field whose name holds a quote, which DESCRIBE OUTPUT writes as it is", () => {
+      // Trino 476 writes ROW("""a""" bigint) as row("a" bigint): the field
+      // is named "a", quotes included, and no reading of the text tells it
+      // from a field named a.
+      expect(() => parseTrinoType('row("a" bigint)')).toThrow();
+      expect(() => parseTrinoType('row(id bigint, "x""y" integer)')).toThrow();
    });
 
    it("throws on text that is not a type", () => {

@@ -316,6 +316,19 @@ export async function* trinoPages(
             throw new Error(message);
          }
          next = body.nextUri;
+         // A next page over plain HTTP from an HTTPS session would send its
+         // credentials in the clear: refused, and the statement left to
+         // Trino's own timeout rather than cancelled over that hop.
+         if (
+            next !== undefined &&
+            session.base.protocol === "https:" &&
+            new URL(next, session.base).protocol !== "https:"
+         ) {
+            next = undefined;
+            throw new Error(
+               "Trino answered a next page over plain HTTP from an HTTPS session; its credentials are never sent there",
+            );
+         }
          yield {
             ...(body.columns ? { columns: body.columns } : {}),
             rows: body.data ?? [],

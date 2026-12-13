@@ -193,6 +193,24 @@ describe("trinoPages", () => {
       ]);
    });
 
+   it("never sends an HTTPS session's credentials to a next page over plain HTTP", async () => {
+      const secure = trinoSessionOf(
+         trino({ server: "https://coord:8443", user: "etl", password: "pw" }),
+      );
+      const requests: string[] = [];
+      const fetchImpl = (async (url: string, init: RequestInit) => {
+         requests.push(`${init.method} ${url}`);
+         return new Response(
+            JSON.stringify({ nextUri: "http://coord:8080/v1/statement/q/1" }),
+         );
+      }) as unknown as typeof fetch;
+      await expect(
+         trinoQuery(secure, "SELECT 1", { fetchImpl }),
+      ).rejects.toThrow("over plain HTTP");
+      await Promise.resolve();
+      expect(requests).toEqual(["POST https://coord:8443/v1/statement"]);
+   });
+
    it("never follows a redirect", async () => {
       let redirect: RequestRedirect | undefined;
       const fetchImpl = (async (_url: string, init: RequestInit) => {

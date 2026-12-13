@@ -69,6 +69,23 @@ describe("the Trino row stream's statement", () => {
 });
 
 describe("the Trino row stream's values", () => {
+   it("keeps a field named __proto__ as its own", () => {
+      const value = namedValue([1], {
+         rawType: "row",
+         arguments: [
+            {
+               kind: "NAMED_TYPE",
+               value: {
+                  fieldName: { name: "__proto__" },
+                  typeSignature: { rawType: "bigint", arguments: [] },
+               },
+            },
+         ],
+      }) as Record<string, unknown>;
+      expect(Object.hasOwn(value, "__proto__")).toBe(true);
+      expect(JSON.stringify(value)).toBe('{"__proto__":1}');
+   });
+
    const sig = (
       rawType: string,
       args: { kind: string; value: unknown }[] = [],

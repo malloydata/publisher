@@ -92,7 +92,7 @@ const TYPE_HEADS: ReadonlySet<string> = new Set([
 
 /**
  * `text`, a type as Trino writes it (`decimal(12,2)`, `timestamp(3) with
- * time zone`, `row(id bigint, "a b" varchar)`, `array(map(varchar,
+ * time zone`, `row(id bigint, amount decimal(10,2))`, `array(map(varchar,
  * integer))`), parsed; throws when it does not parse.
  */
 export function parseTrinoType(text: string): TrinoType {
@@ -115,25 +115,6 @@ export function parseTrinoType(text: string): TrinoType {
       if (text[pos] !== ch) return false;
       pos++;
       return true;
-   };
-   const quoted = (): string | undefined => {
-      space();
-      if (text[pos] !== '"') return undefined;
-      let value = "";
-      pos++;
-      for (;;) {
-         if (pos >= text.length) fail();
-         if (text[pos] === '"') {
-            if (text[pos + 1] === '"') {
-               value += '"';
-               pos += 2;
-               continue;
-            }
-            pos++;
-            return value;
-         }
-         value += text[pos++];
-      }
    };
    /** `read`'s result, or undefined (and `pos` restored) when it fails. */
    const attempt = <T>(read: () => T): T | undefined => {
@@ -171,11 +152,12 @@ export function parseTrinoType(text: string): TrinoType {
          if (!take("(")) fail();
          const fields: { name?: string; type: TrinoType }[] = [];
          do {
-            const name = quoted();
-            if (name !== undefined) {
-               fields.push({ name, type: type() });
-               continue;
-            }
+            // `DESCRIBE OUTPUT` writes a field's name as it is, never quoted
+            // or escaped: a `"` is part of a name (`"a"` names the field
+            // `"a"`, never `a`), so no reading of it is safe, and the type
+            // does not parse.
+            space();
+            if (text[pos] === '"') fail();
             // `name type`, or an unnamed field's type alone (`integer`,
             // `decimal(10,2)`, `timestamp with time zone`). Read as a type
             // alone when that reading begins with a type's name and ends

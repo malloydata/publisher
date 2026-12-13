@@ -198,6 +198,21 @@ describe.skipIf(!TRINO_URL)("extract describe on Trino", () => {
       expect(d.findings.map((f) => f.code)).toEqual(["extract-type-unmapped"]);
    });
 
+   it("refuses a row field named with quotes, which Trino writes as a quoted name", async () => {
+      const d = await describeExtractColumns(
+         connection,
+         {
+            sql: `SELECT CAST(ROW(1) AS ROW("""a""" bigint)) AS r`,
+            columns: [],
+         },
+         {},
+      );
+      expect(
+         d.columns.map((c) => [c.originType, c.duckdbType ?? null]),
+      ).toEqual([['row("a" bigint)', null]]);
+      expect(d.findings.map((f) => f.code)).toEqual(["extract-type-unmapped"]);
+   });
+
    it("refuses text that is more than, or other than, one SELECT, and runs none of it", async () => {
       for (const text of [
          `SELECT 1; DROP TABLE memory.${schema}.t`,

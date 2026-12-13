@@ -27,6 +27,7 @@ import {
 } from "../../extracts/extract_types";
 import { parseTrinoType, type TrinoType } from "../../extracts/trino_type";
 import { TRINO } from "../../dialects/trino";
+import { identifier } from "../../malloy_text";
 import { quoteIdentifier } from "../../quoting";
 import {
    extractTargetFormOf,
@@ -146,14 +147,18 @@ function pastMicrosecondsValue(
             v,
          );
       }
-      case "row":
-         return `coalesce(${t.fields
+      case "row": {
+         const candidates = t.fields
             .filter((f) => holds(f.type, finer))
             .map((f) => {
                const member = `${x}.${q(f.name ?? "")}`;
                return `CASE WHEN ${pastMicroseconds(member, f.type, v)} THEN ${pastMicrosecondsValue(member, f.type, v)} END`;
-            })
-            .join(", ")})`;
+            });
+         // Trino's coalesce takes two arguments or more.
+         return candidates.length === 1
+            ? candidates[0]
+            : `coalesce(${candidates.join(", ")})`;
+      }
       default:
          return `CAST(${x} AS varchar)`;
    }
@@ -262,7 +267,7 @@ export function trinoOriginRead(
                                    kind: "set_query_column",
                                    ...target,
                                    column: column.name,
-                                   expression: `${castHead(column.name)}::"${micro}"`,
+                                   expression: `${castHead(identifier(column.name))}::"${micro}"`,
                                 },
                              ],
                           },

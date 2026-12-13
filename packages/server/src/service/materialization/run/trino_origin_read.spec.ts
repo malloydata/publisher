@@ -125,6 +125,26 @@ describe("the Trino staged read", () => {
       ]);
    });
 
+   it("writes a row's witness with one timestamp field without coalesce, which Trino refuses with one argument, and quotes a name in its fix", () => {
+      const row = trinoOriginRead(planned, [
+         col("r", "row(at timestamp(9), id bigint)"),
+      ]);
+      const sql = row.wrap(planned.sql);
+      expect(sql).not.toContain("coalesce(");
+      expect(sql).toContain(
+         'CASE WHEN (__o."r"."at" <> CAST(__o."r"."at" AS timestamp(6))) THEN CASE WHEN __o."r"."at" <> CAST(__o."r"."at" AS timestamp(6)) THEN CAST(__o."r"."at" AS varchar) END END AS "__publisher_sub_us_value_0"',
+      );
+      const spaced = trinoOriginRead(planned, [
+         col("event time", "timestamp(9)"),
+      ]);
+      expect(
+         spaced.findings({
+            __publisher_sub_us_0: 0,
+            __publisher_sub_us_value_0: "2020-01-01 00:00:00.000000001",
+         })[0].fix[0].edits[0],
+      ).toMatchObject({ expression: '`event time`::"timestamp(6)"' });
+   });
+
    it("names a check apart from any output column", () => {
       const read = trinoOriginRead(planned, [
          col("__publisher_sub_us_0", "timestamp(9)"),
