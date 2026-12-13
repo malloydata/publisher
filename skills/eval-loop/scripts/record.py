@@ -2102,7 +2102,9 @@ def cmd_show(a) -> int:
                       if c["net"] is not None else "")
                    + (f"; search check {c['search']}" if c.get("search") else "")
                    + routes_words(a, c.get("routes"))
-                   + (f"; search before its answer run: {reach_words(c['reach'])}"
+                   + (f"; search before its answer run"
+                      + ("" if not c["reach"].get("ran") or any(q.get("new_route") for q in c["reach"].get("questions") or [])
+                         else ", asked for by hand, which stops nothing") + f": {reach_words(c['reach'])}"
                       + (f" (went past with a reason: {c['reach_why']})" if c.get("reach_why") else "")
                       if c.get("reach") else "")
                    + (f"; failed {', '.join(c['failed_rules'])}" if c["failed_rules"] else "")

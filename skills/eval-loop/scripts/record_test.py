@@ -2509,6 +2509,8 @@ class SearchFirstTest(Base):
             self.assertIn("q4: reached on every stored try (2) (its routes were not written again)", self.err)
             self.assertIn("the search check decides nothing for an answer candidate", self.err)
             self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
+            self.assertIn("search before its answer run, asked for by hand, which stops nothing: q4: reached on "
+                          "every stored try (2)", self.R("show")[1])
             self.assertEqual([r for r in self.rows("opt_decision__") if r.get("instrument") == "search"], [])
         self.R("reject", "--reason", "other", "--note", "the test goes on with another edit")
         self.R("candidate", "--targets", "q4", "--title", "a guide, again")
