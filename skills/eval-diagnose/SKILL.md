@@ -86,6 +86,12 @@ itself: when to ask rather than assume, when to commit, what to do when the
 literal request is impossible, how much precision to print, whether to reuse a
 view.
 
+**A term the model leaves undefined is `model` first.** When the question
+uses a word the model does not define ("best customers"), a doc that names
+the default, or each reading to give labelled, is a perfect doc. Do not answer
+the test as if it were absent. Assign `agent-skill` only when such a doc would
+not have changed what the agent did.
+
 **A model doc cannot override a skill instruction.** When the behaviour you want
 contradicts something a loaded skill already says, the owner is `agent-skill`,
 however good a model edit would look.

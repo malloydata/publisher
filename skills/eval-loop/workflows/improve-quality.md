@@ -103,10 +103,11 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         - an ambiguous question meets a rigid rubric (labelled readings, one
           accepted): widen the rubric, through the repair agent;
         - consistently wrong: fix the model.
-      - An unstable question owned by `agent-skill`: target it only if you
-        can say how the model misled the agent (`R candidate` leaves it out
-        unless `--target-ok <qid> --why "<how the model misled the agent>"`);
-        otherwise report it with diagnose's evidence.
+      - A question owned by `agent-skill` or `retrieval`: target it when
+        you can say what a model doc would change for the agent, such as a
+        term the model leaves undefined (`R candidate` leaves it out unless
+        `--target-ok <qid> --why "<what the doc would change>"`); otherwise
+        report it with diagnose's evidence.
       - Then stable failures, largest cluster first. Never repeat a dropped
         candidate unless you can say what differs (with `improve.py`,
         `--repeat-ok <issue> --why "<what differs>"`). Do not target a

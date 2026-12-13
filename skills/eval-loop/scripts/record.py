@@ -5818,7 +5818,7 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
             raise Refused(r["said"], r["fix"] if r["check"] != "golden_read" else f"{r['fix']}; {FRESH_SESSION}")
         if r["check"] == "not_actionable" and r["qid"] not in ok:
             print(f"# {r['qid']} is left out of the targets: {r['said']} Keep it with --target-ok {r['qid']} "
-                  f"--why \"<how the model misled the agent>\".", file=sys.stderr)
+                  f"--why \"<what a model doc would change for the agent>\".", file=sys.stderr)
             kept.remove(r["qid"])
             continue
         past_gate(a, r["check"], r["said"], r["fix"])

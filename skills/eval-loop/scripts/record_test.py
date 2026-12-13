@@ -951,6 +951,14 @@ class CandidateChecksTest(ModelRepoBase):
         self.assertIn("q1 is left out of the targets: q1 is in no open finding owned by model or "
                       "package-skill", self.err)
         self.assertEqual(self.state()["candidates"]["1"]["targets"], ["q2"])
+        self.assertIn("what a model doc would change for the agent", self.err)
+        # Aimed at it anyway with a reason: flagged and stored, never refused.
+        self.R("reject", "--reason", "other")
+        why = "best is undefined in the model; a doc naming each reading changes what the agent gives"
+        self.R("candidate", "--targets", "q1", "--title", "t", "--target-ok", "q1", "--why", why)
+        self.assertEqual(self.state()["candidates"]["2"]["targets"], ["q1"])
+        row = next(r for r in self.rows("opt_candidate__") if r["n"] == "2")
+        self.assertEqual((row["gates"], row["why"]), ("not_actionable", why))
 
     def test_an_edit_already_rejected_needs_a_reason(self):
         import attempts

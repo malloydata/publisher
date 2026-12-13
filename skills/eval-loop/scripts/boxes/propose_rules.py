@@ -250,7 +250,7 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
                                    f"{' or '.join(ACTIONABLE_OWNERS)}, so an edit to the model is not "
                                    f"what diagnose says fixes it.",
                                    f"target a question of a model or package-skill finding; or, when you "
-                                   f"can say how the model misled the agent, keep it", passable=True, qid=t))
+                                   f"can say what a model doc would change for the agent, keep it", passable=True, qid=t))
     if (diff or "").strip():
         for x in (leaks_of(diff) if leaks_of else []):
             out.append(refusal("leaked_golden", leak_said(x) + ".",
