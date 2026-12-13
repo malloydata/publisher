@@ -104,6 +104,7 @@ describe("a query request's own timeoutMs", () => {
          async () => currentSessionScope()?.statementTimeoutMs,
          1_200_000,
          undefined,
+         undefined,
          1_170_000,
       );
       expect(seen).toBe(1_170_000);

@@ -1778,6 +1778,42 @@ describe("SessionBroker", () => {
       await m.close();
    });
 
+   it("runs a build's own statement past another build's queued attach", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 2_000 }),
+      );
+      const m = member(broker, f.driver);
+      const reservations = new Map<string, { k: number; active: number }>();
+      const releaseAttach = await withSessionScope(
+         { lane: "build", reservations },
+         () => m.reserve("build", 1, "attach"),
+      );
+      reservations.set("db1", { k: 1, active: 0 });
+      // A second build's attach waits: the lane holds one at cap 5.
+      const second = withSessionScope({ lane: "build" }, () =>
+         m.reserve("build", 1, "attach"),
+      ).catch((e) => e);
+      await tick();
+      expect(m.waiting()).toBe(1);
+      // The first build's own statement runs inside its reservation now,
+      // not after the second build's attach gives up.
+      const started = Date.now();
+      const own = await withSessionScope({ lane: "build", reservations }, () =>
+         m.acquire("build", "b"),
+      );
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(m.waiting()).toBe(1);
+      own.release();
+      reservations.delete("db1");
+      releaseAttach();
+      // The first build's attach freed: the second build's is served.
+      const secondRelease = await second;
+      expect(typeof secondRelease).toBe("function");
+      (secondRelease as () => void)();
+      await m.close();
+   });
+
    it("tries the waiters behind one that leaves at its deadline", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 200 }));

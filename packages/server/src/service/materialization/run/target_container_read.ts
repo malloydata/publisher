@@ -98,8 +98,8 @@ export async function readTargetContainerOrUnread(
    } = {},
 ): Promise<TargetContainerReading> {
    try {
-      // Counted for the memory governor until the read itself settles, which
-      // can be after the timeout has answered.
+      // Counted for the memory governor until the read itself settles. At
+      // the timeout, its statement on a brokered session is cancelled.
       return await withTimeout(
          () =>
             trackBackgroundWork(async () =>

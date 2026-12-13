@@ -28,6 +28,7 @@ import {
    SessionLoginTimeoutError,
 } from "../../errors";
 import { logger } from "../../logger";
+import { type CancelRecord, currentCancelRecord } from "../statement_cancel";
 import {
    capForLongLivedAttaches,
    buildAttachAdmits,
@@ -271,6 +272,8 @@ interface Waiter<S> {
    grant?: ReservationGrant;
    /** Its scope's own statement timeout (a request's), if any. */
    statementTimeoutMs?: number;
+   /** Its query's cancel record, read where it asked: its abort is dispatched elsewhere. */
+   cancelRecord?: CancelRecord;
    enqueuedAt: number;
    /** Whether its own login is running now: a deadline then answers it as the database's slowness, not a full pool. */
    loggingIn?: boolean;
@@ -872,6 +875,7 @@ export class SessionBroker {
                ? { grant: scope.reservations.get(db.key)! }
                : {}),
             signal,
+            cancelRecord: currentCancelRecord(),
             observer: scope?.observer,
             settle: (outcome) => {
                if (settled) return false;
@@ -973,11 +977,27 @@ export class SessionBroker {
       this.closeOverCap(db);
       for (const lane of LANES) {
          const queue = db.queues[lane];
+         // Set once a waiter with no grant is blocked: the waiters with no
+         // grant behind it keep their place behind it.
+         let ungrantedBlocked = false;
          for (let i = 0; i < queue.length; ) {
             const waiter = queue[i];
+            if (ungrantedBlocked && waiter.grant === undefined) {
+               i++;
+               continue;
+            }
             const outcome = this.tryServe(waiter);
             if (outcome === "served") continue; // it left the queue
             waiter.blockedOn = outcome;
+            if (waiter.grant === undefined && outcome === "lane") {
+               // A statement of a build that holds a reservation runs inside
+               // it, so it passes the waiters without one (another build's
+               // attach, say): it takes none of their room, and waiting
+               // behind them could outlast its own build.
+               ungrantedBlocked = true;
+               i++;
+               continue;
+            }
             // The lane is full for every waiter in it: the rest wait too.
             // Not when the waiter is held by its own build's reservation,
             // full with that build's statements: the waiters behind it are
@@ -1412,6 +1432,9 @@ export class SessionBroker {
       const onAbort = () => {
          if (released) return;
          cancelled = true;
+         // For publisher_query_cancelled_total's cancelled_at_driver.
+         if (waiter.cancelRecord)
+            waiter.cancelRecord.interruptedAtDriver = true;
          // Cancel on the database, then destroy the session, whether the
          // cancel landed or not: its state is no longer known.
          void driver.cancel(entry.session).finally(() => {

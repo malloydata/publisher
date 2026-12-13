@@ -469,6 +469,22 @@ export function errorBreaksSession(error: unknown): boolean {
 }
 
 /**
+ * The SQL a `client.query` argument carries, in each shape pg accepts: a
+ * string, a config or `Query` (`text`), a `pg-cursor` (`text`), or a
+ * `pg-query-stream` row stream, which keeps its text on its cursor.
+ */
+export function statementTextOf(first: unknown): string | undefined {
+   if (typeof first === "string") return first;
+   if (typeof first !== "object" || first === null) return undefined;
+   const { text, cursor } = first as { text?: unknown; cursor?: unknown };
+   if (typeof text === "string") return text;
+   if (typeof cursor === "object" && cursor !== null) {
+      const inner = (cursor as { text?: unknown }).text;
+      if (typeof inner === "string") return inner;
+   }
+   return undefined;
+}
+/**
  * A `pg.Pool` as Malloy's `PooledPostgresConnection` uses one (`query`,
  * `connect` and a client's `release`, `end`), over a broker member: every
  * statement takes a lease from the broker in its scope's lane.
@@ -497,7 +513,8 @@ export class BrokeredPgPool {
       const lease = await this.member.acquire(lane, path);
       let destroy = false;
       const client = lease.session.client;
-      if (typeof text === "string" && setsCustomSetting(text)) {
+      const sql = statementTextOf(text);
+      if (sql !== undefined && setsCustomSetting(sql)) {
          lease.session.customSet = true;
       }
       try {
@@ -559,13 +576,7 @@ export class BrokeredPgPool {
                );
             };
             const query = (...args: unknown[]) => {
-               const first = args[0] as { text?: unknown } | string | undefined;
-               const sql =
-                  typeof first === "string"
-                     ? first
-                     : typeof first?.text === "string"
-                       ? first.text
-                       : undefined;
+               const sql = statementTextOf(args[0]);
                if (sql !== undefined && setsCustomSetting(sql)) {
                   lease.session.customSet = true;
                }

@@ -12,8 +12,9 @@ This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, materialization values and response fields.
-3. [Operators](#3-operators): configuration that fails at load, the admin listener, Postgres and
-   SQL Server sessions, materialization metrics and rebuilds, the memory governor, and input contracts.
+3. [Operators](#3-operators): configuration that fails at load, the admin listener, materialization
+   metrics and rebuilds, the memory governor, input contracts, and Postgres and SQL Server
+   sessions.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 Each row cites the pull request that made the change. The release notes on the
@@ -24,7 +25,7 @@ Each row cites the pull request that made the change. The release notes on the
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2461, #2468, #2482, #2485; and, since 0.24.0, #2472
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2461, #2468, #2482, #2485, #2486, #2493; and, since 0.24.0, #2472
 (released in 0.24.1).
 
 ## 1. Package authors (models)
@@ -57,6 +58,18 @@ has the detail.
 | A query-shaped source whose own statement refines `#@ persist` sources inline (`pc is pb extend { join_one: pa … } -> { … }`) | Built over the `#@ persist` sources' tables | Recomputed from the warehouse, one rule with `#(materialize)`: it does not read the `#@ persist` sources' tables. That costs more compute, and its stored rows can differ from those tables' snapshot when the warehouse has changed since they were built. A query reads a `#@ persist` source's table only through a named source | Name the extension (`source: pbx is pb extend { join_one: pa … }`), then `pc is pbx -> { … }`: the query then reads `pb`'s table |
 | A persisted view, named query or rollup over a query-shaped stored source, a join of two or more stored sources, or a stored base in another file | Refused under `#(materialize)` | Built over those tables, under either spelling, when the downstream's model imports each stored base's declaring file itself. A base reached only through another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is planned as on 0.24.x: over a `#@ persist` base the downstream reads its table through the files between, when there are at most seven of them (with more, it is refused, `upstream_table_unusable`, and answered live); over a `#(materialize)` base it is refused (`upstream_table_unusable`) and answered live however many files are between, never recomputed from the warehouse (a rollup there is built from its base's definition, as on 0.24.x) | For a `#(materialize)` base, have the downstream read the stored base through its own model's import of the base's file: declare the refinement the downstream reads in that model (`import { orders } from "a.malloy"`, then `source: s is orders extend { … }`). Adding a direct import beside a refinement that another file defines does not rebind it: that downstream is still refused |
 
+### An incremental extension on a computed watermark of its parent's name (#2486)
+
+An incremental `#(materialize)` extension whose watermark has the name of its incremental parent's
+was refreshed by a delta coordinated with the parent's. For a computed watermark that was decided by
+name only, so an extension that computes the field another way could miss a late row. It now follows
+the parent by delta only when it defines the watermark as the parent does.
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| An incremental extension whose computed watermark has its incremental parent's name, but which the extension defines differently: it declares the field again with another expression (`loaded_at is event_time` over the parent's `loaded_at is ingest_time`), or redefines a field, join or join key the watermark reads | Refreshed by delta from the parent's start, a value of the parent's column: the rows the parent restated were not re-read, and a late row below the extension's own start was missed | **Builds differently:** rebuilt in full over the parent's table whenever that table changed, with the package warning `materialize-extension-full-refresh` ("has the name of the parent's watermark but not its definition"). Its address is unchanged | Rows a delta already missed stay missing from its table until its next full rebuild, which runs the next time the parent's table changes. To recover them at once, rebuild it once with `reseed`. On a server that builds its own tables, run `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`: it also rebuilds in full the incremental sources the extension is built over, its parent among them (without `--source`, every incremental source in the package). A host that builds the package's tables sets `BuildInstruction.reseed` on that source alone; the CLI's local run is refused for a package bound to a host manifest. To refresh it by delta again, make its watermark read as the parent's does: inherit the watermark, and the fields and joins it reads, as the parent defines them, keeping any other computation under another name |
+| An extension that inherits the parent's computed watermark unchanged, or declares it again with the same definition, or a watermark that is a plain column of the same name | Delta | Delta, unchanged | Nothing |
+
 ### A BigQuery build that reads two dataset locations (#2452)
 
 | Written | 0.24.x | 0.25.0 | What to do |
@@ -72,6 +85,9 @@ has the detail.
 | An admin API request (`PUBLISHER_ADMIN_PORT`) whose `Host` is not `localhost`, an address in `127.0.0.0/8`, `[::1]` or a name in `admin.allowedHosts` (an empty `Host` and `0.0.0.0` included; the name is matched without its port, in any case, and with or without one trailing dot) | Answered | `403 HOST_NOT_ALLOWED`. One exception: a request to `/health*` (or `/metrics` on an admin-only process) with neither `Origin` nor `Sec-Fetch-Site` is answered when its `Host` is an IP literal, `0.0.0.0` included, as a probe or scrape by pod IP sends | #2459 |
 | An admin API request whose `Host` passes the check above, carrying an `Origin` other than the listener's own, or a `Sec-Fetch-Site` other than `same-origin` or `none` (a browser page from another origin, such as a dev server on `localhost:3000`, or a browser request that carries an `Origin` from behind a TLS-terminating proxy) | Answered | `403 CROSS_ORIGIN_REFUSED`. A request with neither header, as `curl`, a script or a control plane sends, passes this check, but the `Host` check in the row above still applies to it | #2459 |
 | An admin table `PUT` that replaces a table, or a load into one, when a materialization build marked the table as its own | Wrote the table, and the package then served what was written | `409 TABLE_OWNED_ELSEWHERE`, nothing written; the message names the package that built it. Write another table. To remove the build's table, follow [Dropping a run's tables](materialization.md#dropping-a-runs-tables) on the serving API, not the admin API's table `DELETE`: its drop route refuses while a run still uses the table, but it sees only this server, so rule out other servers and readers first | #2459 |
+| A query whose timeout (`PUBLISHER_QUERY_TIMEOUT_MS`) fires and whose driver finishes the statement anyway (DuckDB, Postgres, MySQL, Trino) | `200` with the rows, after the deadline | `504`, at the deadline on DuckDB (its statement is now interrupted) and when the statement ends elsewhere. Applies to the model query route, MCP `execute_query`, the report panel, and raw `sqlQuery` on a connection that does not stream (MySQL, Trino); a streaming one (DuckDB, Postgres) already answered `504` there, after the statement ended. On Postgres, MySQL and Trino the statement may have completed: a raw write that answers `504` may have been applied, so check before resending it | #2493 |
+| A query whose client went away (a disconnect, a cancelled MCP call) before it answered | Ran to its end; its access record said `ok` when it finished | Cancelled where the driver allows ([which dialects](configuration.md#cancelling-a-running-query)); the access record says `cancelled`, `499`, even when the statement finished anyway. The raw SQL routes `sqlQuery`, `sqlSource` and `sqlTemporaryTable` now cancel on a disconnect too | #2493 |
+| `sqlSource` whose describe outlasts `PUBLISHER_QUERY_TIMEOUT_MS` | Waited for it | `504`, like the other query routes | #2493 |
 | A Postgres statement that finds no free session | Waited up to 30 s, then `503 CONNECTION_POOL_EXHAUSTED` | Waits up to 10 s (`sessions.waitMs`), then `503 CONNECTION_POOL_EXHAUSTED` with a `Retry-After` and a `pool` body field saying why | #2461 |
 | A package load whose schema read waits out every session this server may open on its database | `503 DATABASE_BUSY` | `503 CONNECTION_POOL_EXHAUSTED`; `DATABASE_BUSY` stays for the database's own refusals | #2461 |
 | A Postgres statement whose own login is still running when `sessions.waitMs` runs out | — | `502 CONNECTION_FAILED`, "Connection '…' did not finish logging in to its database within 10 s (sessions.waitMs)" | #2461 |
@@ -112,6 +128,14 @@ has the detail.
 | A DuckDB connection whose `setupSQL` leaves a transaction open (a `BEGIN` without a matching `COMMIT` or `ROLLBACK`); only where `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set | 0.24.0: opened, and held the transaction for the connection's whole life. 0.24.1 already refuses it, as 0.25.0 does | The connection fails to open: `The setupSQL of DuckDB connection "<name>" leaves a transaction open` | End every transaction the `setupSQL` begins | #2472 (already in 0.24.1) |
 | A `publisher.db` DuckDB cannot read (not a database file, cut short, or a block or log entry that fails its check) | Startup failed: up and not ready, `PUBLISHER_INIT_FAILED` with DuckDB's text | Startup fails the same way, with the new code `PUBLISHER_STORE_UNREADABLE`; `PUBLISHER_INIT_FAILED` and `initError` say why and list the ways to recover | Match on the code, not DuckDB's text. Restore the whole backup set, or set the new `store.onUnusable: recreate` where the store is a projection an orchestrator rebuilds ([migrations.md](migrations.md)) | #2363 |
 
+### Query cancellation metric
+
+- **New counter.** `publisher_query_cancelled_total{reason,surface,dialect,cancelled_at_driver}`
+  counts every query cancelled by a timeout or a client that went away, and whether the database
+  was told to stop the statement ([cancelling a running query](configuration.md#cancelling-a-running-query)).
+  `publisher_query_timeout_total` still counts every 504, now including a timed-out query whose
+  driver finished late, which 0.24.x answered `200` (#2493).
+
 ### The admin listener
 
 | Configured | 0.24.x | 0.25.0 | What to do | PR |
@@ -129,7 +153,7 @@ environment that reaches it ([connections.md](connections.md#sizing-the-session-
 | `postgres.poolMax` (`PUBLISHER_POSTGRES_POOL_MAX`, `--postgres-pool-max`) | The most sessions each Postgres connection opened | A deprecated alias of `sessions.perDatabase` (default 5): the most sessions this server opens on one database, shared by every connection and environment that reaches it. Three connections to one database at 5 each used to open up to 15; now they share 5 | Size each database: the cap times the servers that reach it, plus build runners and headroom, under `max_connections` and the role's `CONNECTION LIMIT`. Raise `sessions.perDatabase`, or set a connection's `sessionLimit` | #2461 |
 | The wait for a free session | 30 s | 10 s (`sessions.waitMs`) | Raise `sessions.waitMs` if callers relied on the longer wait | #2461 |
 | A statement's timeout on the database | The connection's own `statementTimeoutMilliseconds`, if any | A query's is 30 s under its timeout (270 s at the default), a catalog read's 30 s, a build statement's 60 min (`sessions.buildStatementTimeoutMs`, or a connection's `buildStatementTimeoutMs`); a connection's own still wins when lower | Raise `query.timeoutMs`, `query.maxTimeoutMs` or `sessions.queryStatementTimeoutMs` if long queries now time out | #2461 |
-| A DuckDB connection's attached Postgres database | Opened sessions outside any cap | Holds one query session of its database, above the query floor and leaving room for one federated build (one fits from a cap of 5); one past that room is refused at load (`sessions-cap-too-small`, naming the cap that would hold it) | Raise `sessions.perDatabase` to the cap the warning names | #2461 |
+| A DuckDB connection's attached Postgres database | Opened sessions outside any cap | Holds one query session of its database, above the query floor and leaving room for one federated build (one fits from a cap of 5); one past that room is refused at load (`sessions-cap-too-small`, naming the cap that would hold it). The room does not grow with every cap: one attach fits at a cap of 2, none at 3 or 4, so raising a cap from 2 to 3 or 4 refuses an attach that loaded before | Raise `sessions.perDatabase` to the cap the warning names | #2461 |
 | A federated build (an extract or materialization over a Postgres source, read through DuckDB) on a database whose cap is below 4 | Ran | Refused at once, `sessions-cap-too-small` naming the connection and the cap of 4 it needs: the build holds its attach and its own statement beside the floors | Raise `sessions.perDatabase` (or the connections' `sessionLimit`) to at least 4 | #2461 |
 | A connection with `pooler: "transaction"` | — (new field) | Session reuse and every per-session setting off, the connection's own `setupSQL` and statement timeout included; the log says so once | Put what the setup did into the pooler's or the role's settings | #2461 |
 | A statement that sets a custom (dotted) setting (`set_config`, `SET app.x`) | — | Its session is closed instead of reused, so the next caller never reads `''` for an unset setting | Nothing | #2461 |
@@ -162,6 +186,14 @@ of the driver's own pool per connection ([connections.md](connections.md#sql-ser
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the
   shapes listed in section 1) is built for the first time on the next run. Moving a line to
   `#(materialize)` rebuilds that source once.
+- **Full refreshes of a redefined watermark.** An incremental extension whose computed watermark has
+  its parent's name but another definition is rebuilt in full over the parent's table whenever that
+  table changed, in place of a delta, and warns `materialize-extension-full-refresh` (#2486). Expect
+  more compute for such a source, until its watermark is the parent's. Rows its deltas missed before
+  the upgrade stay missing until that first full rebuild; `reseed` it once to recover them at once
+  (section 1 says how). With the CLI's `--source <name> --reseed`, the incremental sources it is built
+  over, its parent among them, rebuild in full too; a host's `BuildInstruction.reseed` on the one
+  source rebuilds it alone.
 
 ### The memory governor
 
@@ -224,19 +256,27 @@ file); with it unset or `0` nothing here changes.
    ([section 3](#the-admin-listener)).
 7. **Find DuckDB connections whose `setupSQL` begins a transaction** it does not end, where
    `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set, and end it ([section 3](#configuration-that-fails-at-load)).
-7. **Find whether the memory governor is on**: `--memory-max-bytes` on the command line,
+8. **Find whether the memory governor is on**: `--memory-max-bytes` on the command line,
    `PUBLISHER_MEMORY_MAX_BYTES` (or the older `PUBLISHER_MAX_MEMORY_BYTES`) in the server's
    environment, or `memory.maxBytes` in `publisher.config.json`, nonzero. If it is, confirm the
    process runs under a restart policy, or set `memory.stuckExitAfterMs` to `0` there too, and give
    the container a `readinessProbe` on `/health/readiness`.
-8. **Find Postgres databases several connections or environments reach.** Each now shares one cap
-   of `sessions.perDatabase` (default 5), where each connection had its own `postgres.poolMax`;
-   raise it, or set a connection's `sessionLimit`, so the sum over your servers stays under the
-   database's `max_connections`. At the default cap of 5, one attached Postgres database fits per
-   database ([section 3](#postgres-sessions-2461)).
-9. **Update clients** that read `503 DATABASE_BUSY` from a package load, `400` for a statement
-   timeout, or retried after 30 s ([section 2](#2-api-clients-and-hosts)).
-10. **Find SQL Server databases several connections or environments reach.** They now share one
+9. **Look for `materialize-extension-full-refresh` warnings that say "has the name of the parent's
+   watermark but not its definition"** in a dry-run publish against a 0.25.0 server
+   ([section 1](#an-incremental-extension-on-a-computed-watermark-of-its-parents-name-2486)); each names an
+   extension that now rebuilds in full when its parent changes. Reseed each once after the upgrade:
+   rows its deltas missed are not restored until a full rebuild. On a server that builds its own
+   tables, `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`
+   (which also rebuilds in full the incremental sources it is built over); a host sets
+   `BuildInstruction.reseed` on that source alone.
+10. **Find Postgres databases several connections or environments reach.** Each now shares one cap
+    of `sessions.perDatabase` (default 5), where each connection had its own `postgres.poolMax`;
+    raise it, or set a connection's `sessionLimit`, so the sum over your servers stays under the
+    database's `max_connections`. At the default cap of 5, one attached Postgres database fits per
+    database ([section 3](#postgres-sessions-2461)).
+11. **Update clients** that read `503 DATABASE_BUSY` from a package load, `400` for a statement
+    timeout, or retried after 30 s ([section 2](#2-api-clients-and-hosts)).
+12. **Find SQL Server databases several connections or environments reach.** They now share one
     cap of `sessions.perDatabase` (default 5), where each connection had the driver's pool of up to
     4; raise it, or set a connection's `sessionLimit`, so the sum over your servers stays under the
     database's `user connections` ([section 3](#sql-server-sessions-2468)).

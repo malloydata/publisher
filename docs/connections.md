@@ -850,15 +850,15 @@ catalog's database), and each admin catalog read running at once (one session ea
   above the query floor only, and leaving room for one federated build beside catalog reads' floor
   and a direct query's slot, so direct queries keep their floor and builds never starve: at a cap
   of 5 one such attach fits per database (at 4 none: the room is the build's), at 6 or 7 two, and
-  in general the lower of the cap less one less the query floor and the cap less four (at caps 1
-  and 2, the cap less one). An attach past that room is refused at load, and the
+  in general floor(cap/2) − 1 from a cap of 5, so n attaches need a cap of max(5, 2n + 2) (at
+  caps 1 and 2, the cap less one). An attach past that room is refused at load, and the
   environment's packages, `/status` and the log carry a `sessions-cap-too-small` warning naming the
   connection and the cap that would hold every attach (raise `sessions.perDatabase`, or the
   connections' `sessionLimit`). A package's warning comes from the refusal itself, for its own
   environment's connection, never another environment's of the same name, including one refused
   because another environment's attaches hold the room; the log also names, at load, each attach
   a database's configured connections declare past its room. A build is never starved beside them: where the floors and the attaches leave the build
-  lane no room (a cap of 3; a cap of 4 or 5 with an attached database), a running build borrows the
+  lane no room (a cap of 3 or 4; a cap of 5 with an attached database), a running build borrows the
   top slot of the query floor, and direct queries keep at least one slot of their floor whenever it
   is more than one. A build's own statements under its reservation never take the slot held for
   catalog reads' floor. The lanes serve their waiters strictly first in, first out.
