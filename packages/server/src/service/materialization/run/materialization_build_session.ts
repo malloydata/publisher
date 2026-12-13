@@ -1363,6 +1363,7 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
    bigqueryConnection?: components["schemas"]["BigqueryConnection"];
    snowflakeConnection?: components["schemas"]["SnowflakeConnection"];
    postgresConnection?: components["schemas"]["PostgresConnection"];
+   mysqlConnection?: components["schemas"]["MysqlConnection"];
    proxy?: components["schemas"]["ConnectionProxy"];
    sessionLimit?: number;
 } {
@@ -1376,6 +1377,7 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
       bigqueryConnection: sourceConnection.bigqueryConnection,
       snowflakeConnection: sourceConnection.snowflakeConnection,
       postgresConnection: sourceConnection.postgresConnection,
+      mysqlConnection: sourceConnection.mysqlConnection,
       // federatePostgres opens the tunnel; buildGeneration closes it.
       proxy: sourceConnection.proxy,
    };
