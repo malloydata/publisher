@@ -46,6 +46,7 @@ import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
    managedSchemas,
    managedSchemasOf,
+   publisherSchemasOf,
    extractScopeOf,
    recordConnectionType,
 } from "./connection_type";
@@ -3748,6 +3749,22 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * The tables of `destination`'s schema this package's extracts serve now,
+    * by the snapshot each is read at: what a package that lists this one in
+    * publisher.json `reads` may read by name. Read outside the asking
+    * query's pin, which holds the asking package's generations, never this
+    * one's.
+    */
+   public async servedExtractTables(destination: {
+      name: string;
+      schema: string;
+   }): Promise<ReadonlyMap<string, number | undefined>> {
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder) return new Map();
+      return outsideQueryPin(() => binder.servedTables(destination));
+   }
+
+   /**
     * Author SQL in this package's models that would not run read-only on a
     * DuckDB connection, one line per refusal (duckdb_lockdown.ts).
     */
@@ -3784,11 +3801,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             (connection) => extractScopeOf(connection),
             () => undefined,
          );
+      // The schemas destinations write into, which model text on a managed
+      // connection never reads; one that no longer resolves names none, and
+      // is held to the narrowest scope above.
+      const publisherSchemas = (connectionName: string) =>
+         connectionOf(connectionName).then(
+            (connection) => publisherSchemasOf(connection),
+            () => new Set<string>(),
+         );
       for (const [modelPath, sql] of authorSql) {
          lines.push(
             ...(await authorSqlRefusals(modelPath, sql, {
                managedSchemas: schemasOf,
                extractScope,
+               publisherSchemas,
             })),
          );
       }

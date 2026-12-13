@@ -186,10 +186,52 @@ export interface BoundReads {
    /** The package's own extract tables. */
    extracts: string[];
    /**
-    * Other tables of the extract schema, read by name: Publisher's own
-    * (another package's extract, a generation no binding names).
+    * Tables of the extract schema another package serves, read by name:
+    * only those the scope's `declared` admits (publisher.json `reads`).
     */
    published: string[];
+}
+
+/** The refusal code of a model-text read past what its package binds or declares. */
+export const EXTRACT_READ_OUT_OF_SCOPE = "extract-read-out-of-scope";
+
+/**
+ * The author-facing refusal of a read by model text (a `.table()` path, a
+ * `.sql()` source, a `sql_*` expression) of `refused`, a table of a storage
+ * destination's schema, or any table at a version, that its package neither
+ * binds nor declares.
+ */
+export function extractReadOutOfScopeMessage(
+   what: string,
+   connection: string,
+   refused: string,
+): string {
+   return (
+      `${EXTRACT_READ_OUT_OF_SCOPE}: ${what} on '${connection}' reads ` +
+      `${refused}, which it may not. Model text reads a table Publisher ` +
+      `wrote in a storage destination's schema only as the package's own ` +
+      `extract readers do, or, for a package its publisher.json lists in ` +
+      `"reads", the generation that package's binding serves, at its bound ` +
+      `snapshot. It reads no stored table there, and no table at a version ` +
+      `(AT (VERSION ...)) its package does not bind. Read another package's ` +
+      `data through that package's model, or list it in "reads".`
+   );
+}
+
+/**
+ * Whether `declared` ({@link BoundCatalogScope}) admits a read of `table`,
+ * at `version` when the read names one.
+ */
+function declaredRead(
+   declared: BoundCatalogScope["declared"],
+   table: string,
+   version: number | undefined,
+): boolean {
+   if (declared === undefined) return false;
+   if (declared === "deferred") return true;
+   if (!declared.has(table)) return false;
+   const snapshot = declared.get(table);
+   return snapshot === undefined ? version === undefined : version === snapshot;
 }
 
 /** What a node's own `WITH` declares (its `cte_map`), in order: each name, lower case, and its body. */
@@ -271,14 +313,18 @@ export const SESSION_DISCLOSING_FUNCTIONS: ReadonlySet<string> = new Set([
 
 /**
  * Why a statement on a package's extract-bound connection may not run (the
- * first reference it may not make, described as written), or what it reads.
+ * first reference it may not make, described as written, and whether it is
+ * a read past what the package binds or declares, {@link
+ * EXTRACT_READ_OUT_OF_SCOPE}), or what it reads.
  * Held to what the managed connection reads, plus the destination's extract
  * schema: the statement runs on a destination's session, which reads the
  * whole catalog with a credential no scope narrows, so every table must be
  * named in full, in `scope.catalog`, and be in a schema the managed
  * connection may read or in the extract schema, where Publisher writes its
  * extracts (this package's own, read at the snapshot its binding names, and
- * any other, read by name); an unqualified name only as a CTE in scope where
+ * another package's only as `scope.declared` admits: a package its
+ * publisher.json lists in `reads`, at that package's bound snapshot; never a
+ * stored table, nor any table at another version); an unqualified name only as a CTE in scope where
  * it is named (one its own `SELECT` or an enclosing one declares), since
  * DuckDB reads any other unqualified name as a table of the session's own.
  * Functions and table functions are held as on a managed connection, and a
@@ -288,9 +334,10 @@ export const SESSION_DISCLOSING_FUNCTIONS: ReadonlySet<string> = new Set([
 export function boundCatalogReadsInParse(
    statements: unknown,
    scope: BoundCatalogScope,
-): { refused: string } | { reads: BoundReads } {
+): { refused: string; outOfScope?: true } | { reads: BoundReads } {
    const reads: BoundReads = { moved: [], extracts: [], published: [] };
    let refused: string | undefined;
+   let outOfScope = false;
    walkScoped(statements, (record, inScope) => {
       if (record.type === "BASE_TABLE") {
          const [c, s, t] = [
@@ -302,9 +349,10 @@ export function boundCatalogReadsInParse(
          // A generation this package's readers compile to is read at
          // exactly the snapshot its binding names (as the rename writes it),
          // or with none bound, at no version; any other read of a table of
-         // the extract schema is a read of it by name, at any version. A
-         // table of the managed connection's is read at no version, since
-         // the destination's credential reaches files its scope does not.
+         // the extract schema is a read of it by name, admitted only as
+         // `scope.declared` admits it. A table of the managed connection's
+         // is read at no version, since the destination's credential reaches
+         // files its scope does not.
          const at = record.at_clause as
             | { unit?: unknown; expr?: { value?: { value?: unknown } } }
             | null
@@ -318,14 +366,22 @@ export function boundCatalogReadsInParse(
             inExtractSchema &&
             scope.extracts.has(t) &&
             (bound === undefined ? !at : version === bound);
-         if (at && !inExtractSchema) refused = `${shown} at another version`;
-         else if (!isPlainTableName(t)) refused = shown;
+         if (at && !inExtractSchema) {
+            refused = `${shown} at another version`;
+            outOfScope = true;
+         } else if (!isPlainTableName(t)) refused = shown;
          else if (!c && !s) {
             if (!inScope.has(t)) refused = shown;
          } else if (c !== scope.catalog) refused = shown;
          else if (isExtract) reads.extracts.push(t);
-         else if (inExtractSchema) reads.published.push(t);
-         else if (scope.schemas.has(s)) reads.moved.push([s, t]);
+         else if (inExtractSchema) {
+            if (declaredRead(scope.declared, t, at ? version : undefined)) {
+               reads.published.push(t);
+            } else {
+               refused = at ? `${shown} at another version` : shown;
+               outOfScope = true;
+            }
+         } else if (scope.schemas.has(s)) reads.moved.push([s, t]);
          else refused = shown;
       } else if (
          record.class === "FUNCTION" &&
@@ -345,7 +401,59 @@ export function boundCatalogReadsInParse(
       }
       return refused !== undefined;
    });
-   return refused !== undefined ? { refused } : { reads };
+   return refused === undefined
+      ? { reads }
+      : outOfScope
+        ? { refused, outOfScope: true }
+        : { refused };
+}
+
+/**
+ * The first table model text on the managed connection `alias` names past
+ * what it may read beyond {@link managedCatalogRefusalInParse}'s scope: a
+ * table of one of `publisherSchemas` (the schemas storage destinations over
+ * its catalog write into, which only an extract-bound connection's checked
+ * statements read), or any table at a version (`AT (...)`), since model text
+ * binds no version of a managed connection's tables. Described as written;
+ * undefined when it names neither. Raw SQL routes are not held to this.
+ */
+export function modelTextOutOfScopeInParse(
+   statements: unknown,
+   alias: string,
+   publisherSchemas: ReadonlySet<string>,
+): string | undefined {
+   const catalog = alias.toLowerCase();
+   let refused: string | undefined;
+   walkScoped(statements, (record) => {
+      if (record.type !== "BASE_TABLE") return false;
+      const [c, s, t] = [
+         str(record.catalog_name),
+         str(record.schema_name),
+         str(record.table_name),
+      ];
+      const shown = `'${[c, s, t].filter(Boolean).join(".")}'`;
+      if (record.at_clause) refused = `${shown} at another version`;
+      else if (s && publisherSchemas.has(s) && (!c || c === catalog)) {
+         refused = shown;
+      }
+      return refused !== undefined;
+   });
+   return refused;
+}
+
+/** {@link modelTextOutOfScopeInParse} of `sql`; SQL that does not parse is left to the scope check, which refuses it. */
+export async function modelTextOutOfScope(
+   sql: string,
+   alias: string,
+   publisherSchemas: ReadonlySet<string>,
+): Promise<string | undefined> {
+   const parsed = await serializeSQL(sql);
+   if (parsed.error || !Array.isArray(parsed.statements)) return undefined;
+   return modelTextOutOfScopeInParse(
+      parsed.statements,
+      alias,
+      publisherSchemas,
+   );
 }
 
 /**
@@ -355,7 +463,7 @@ export function boundCatalogReadsInParse(
 export async function boundCatalogReads(
    sql: string,
    scope: BoundCatalogScope,
-): Promise<{ refused: string } | { reads: BoundReads }> {
+): Promise<{ refused: string; outOfScope?: true } | { reads: BoundReads }> {
    const parsed = await serializeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
       return { refused: "SQL it cannot read as a SELECT" };

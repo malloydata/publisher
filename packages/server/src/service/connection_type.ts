@@ -257,6 +257,23 @@ export function connectionConfigOf(
    return connection ? configs.get(connection) : undefined;
 }
 
+/**
+ * The schemas of `connection`, a managed connection, that storage
+ * destinations over its catalog write into (`HeldConnection.extractSchemas`),
+ * lower case: Publisher's own schemas, which model text reads only as
+ * {@link BoundCatalogScope} `declared` allows. Empty for any other connection.
+ */
+export function publisherSchemasOf(
+   connection: object | null | undefined,
+): ReadonlySet<string> {
+   const config = connectionConfigOf(connection) as HeldConnection | undefined;
+   return new Set(
+      (config?.extractSchemas ?? [])
+         .filter((s): s is string => typeof s === "string")
+         .map((s) => s.toLowerCase()),
+   );
+}
+
 /** Whether `connection` was recorded as configured `managed`. */
 export function isManagedConnection(
    connection: object | null | undefined,
@@ -308,6 +325,16 @@ export interface BoundCatalogScope {
     * and no other table may be read at a version at all.
     */
    snapshots?: ReadonlyMap<string, number>;
+   /**
+    * Tables of the extract schema the packages this one lists in its
+    * publisher.json `reads` serve, each by the snapshot it is read at
+    * (undefined: at no version), so a read of one is admitted only at that
+    * snapshot. `"deferred"` where those tables are not known yet (a load's or
+    * a compile's check, where the package lists some): each statement checks
+    * them. Absent, the package declares none, and model text reads no table
+    * of the extract schema but its own bound generations.
+    */
+   declared?: ReadonlyMap<string, number | undefined> | "deferred";
 }
 
 /** Each extract-bound connection's scope ({@link extractScopeOf}). */

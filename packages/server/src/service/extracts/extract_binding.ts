@@ -111,6 +111,7 @@ import {
    managedSchemas,
    managedSchemasOf,
    MAIN_ONLY,
+   publisherSchemasOf,
    recordExtractBoundConnection,
    type BoundCatalogScope,
 } from "../connection_type";
@@ -118,6 +119,7 @@ import { runInternalSQL } from "../duckdb_lockdown";
 import {
    type BoundReads,
    boundCatalogReads,
+   extractReadOutOfScopeMessage,
    isPlainTableName,
    managedCatalogMessage,
    managedTablePathRefusal,
@@ -132,6 +134,7 @@ import {
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
 import { freshnessWindowSeconds } from "../materialization/domain/freshness";
+import { declaredPackageReads } from "../package_manifest";
 import { extractKeepsGate } from "../materialization/domain/gate_policy";
 import { EXTRACT_GATE_REFUSAL } from "../materialization/domain/gate_refusal";
 import { entryDestination } from "../materialization/domain/types";
@@ -280,6 +283,18 @@ export interface ExtractEnvironment {
    ): Promise<GeneratedDescription>;
    /** The current generation of destination connections. */
    destinationConfig(): MalloyConfig;
+   /**
+    * The tables of `destination`'s schema the packages named serve now
+    * (their extracts' bound generations, as their own readers read them),
+    * each by the snapshot it is read at (undefined: at no version): what a
+    * package that lists them in publisher.json `reads` may read by name.
+    * A package that is not loaded, or serves nothing there, adds none.
+    * Absent, none is.
+    */
+   servedExtractTables?(
+      packages: readonly string[],
+      destination: { name: string; schema: string },
+   ): Promise<ReadonlyMap<string, number | undefined>>;
    /** The environment's root, which an identity names local paths relative to. */
    root?: string;
    /**
@@ -1348,6 +1363,11 @@ export class ExtractBoundConnection implements Connection {
           * the build plan refused, whatever generation is bound.
           */
          upstreamRefusal: (address: string) => ExtractRefusal | undefined;
+         /**
+          * The packages this one's publisher.json lists in `reads`, whose
+          * served extract tables its statements may read by name.
+          */
+         reads?: () => readonly string[];
       },
    ) {
       recordExtractBoundConnection(this, args.managed, () => this.scope());
@@ -1606,15 +1626,80 @@ export class ExtractBoundConnection implements Connection {
       });
    }
 
-   /** The schemas the managed connection may read, lower case, the extract schema never among them. */
+   /**
+    * The schemas the managed connection may read, lower case, never a schema
+    * a storage destination writes into: this destination's extract schema is
+    * read only as {@link boundCatalogReads} admits, and another
+    * destination's not at all.
+    */
    private readable(): ReadonlySet<string> {
       const schemas = managedSchemasOf(this.args.managed) ?? MAIN_ONLY;
+      const publisher = publisherSchemasOf(this.args.managed);
       const extractSchema = this.args.destination?.schema.toLowerCase();
       return new Set(
          [...schemas]
             .map((s) => s.toLowerCase())
-            .filter((s) => s !== extractSchema),
+            .filter((s) => s !== extractSchema && !publisher.has(s)),
       );
+   }
+
+   /** The packages this one lists in publisher.json `reads`. */
+   private declaredPackages(): readonly string[] {
+      return this.args.reads?.() ?? [];
+   }
+
+   /**
+    * The tables of this destination's schema the packages listed in
+    * `reads` serve now, by the snapshot each is read at.
+    */
+   private async declaredTables(): Promise<
+      ReadonlyMap<string, number | undefined>
+   > {
+      const packages = this.declaredPackages();
+      const d = this.args.destination;
+      if (packages.length === 0 || !d) return new Map();
+      return (
+         (await this.args.env.servedExtractTables?.(packages, {
+            name: d.name,
+            schema: d.schema,
+         })) ?? new Map()
+      );
+   }
+
+   /**
+    * The table each target serves now, by the snapshot it is read at
+    * (undefined: at no version): what its own readers read, and what a
+    * package that lists this one in publisher.json `reads` may read by
+    * name. A target refused, not built, or expired past its
+    * `freshness.max=` serves none.
+    */
+   async servedTables(): Promise<Map<string, number | undefined>> {
+      const out = new Map<string, number | undefined>();
+      if (!this.args.destination) return out;
+      const destination = await this.destinationConnection();
+      const targets = [...this.args.targets.values()].filter(
+         (t) => !this.args.upstreamRefusal(t.address),
+      );
+      const states = await this.targetStates(targets, destination);
+      const now = Date.now();
+      for (const target of targets) {
+         const state = states.get(target.address);
+         if (state?.state !== "bound") continue;
+         const max = target.declaration.freshnessMax;
+         if (max !== undefined) {
+            const asOf = dateOf(state.served.dataAsOf)?.getTime();
+            const limit = freshnessWindowSeconds(max);
+            if (
+               asOf === undefined ||
+               limit === undefined ||
+               Math.floor((now - asOf) / 1000) > limit
+            ) {
+               continue;
+            }
+         }
+         out.set(state.served.table, state.served.snapshot);
+      }
+      return out;
    }
 
    /**
@@ -1633,6 +1718,11 @@ export class ExtractBoundConnection implements Connection {
          schemas: this.readable(),
          extractSchema: destination.schema.toLowerCase(),
          extracts,
+         // Which tables the listed packages serve changes with each of their
+         // builds, so each statement checks them.
+         ...(this.declaredPackages().length > 0
+            ? { declared: "deferred" as const }
+            : {}),
       };
    }
 
@@ -1691,6 +1781,14 @@ export class ExtractBoundConnection implements Connection {
       const destination = await this.destinationConnection();
       for (const [key, path] of Object.entries(pending)) {
          const published = this.publishedPath(path.split("."));
+         if (published && this.declaredPackages().length === 0) {
+            errors[key] = extractReadOutOfScopeMessage(
+               "A .table() source",
+               this.args.name,
+               `'${path}'`,
+            );
+            continue;
+         }
          if (published) {
             const read = await this.publishedSchema(
                key,
@@ -2065,6 +2163,15 @@ export class ExtractBoundConnection implements Connection {
          });
          if (placed) return { to: placed };
          const published = this.publishedPath(parts);
+         if (published && this.declaredPackages().length === 0) {
+            return {
+               refused: extractReadOutOfScopeMessage(
+                  what,
+                  this.args.name,
+                  shown,
+               ),
+            };
+         }
          if (published) return { to: published };
          return {
             refused: managedCatalogMessage(what, this.args.name, shown),
@@ -2137,14 +2244,30 @@ export class ExtractBoundConnection implements Connection {
             snapshot: state.served.snapshot,
          });
       }
+      // A table a package listed in `reads` serves, read at the snapshot
+      // its binding reads it at, as that package's own readers are. Only a
+      // statement naming some extract's generation can read one, so no
+      // other statement asks the listed packages.
+      const declared = /__x[0-9a-f]{16}__g[1-9]/i.test(sql)
+         ? await this.declaredTables()
+         : new Map<string, number | undefined>();
+      const lowered = sql.toLowerCase();
+      const declaredRenames = new Map(
+         [...declared]
+            .filter(([table]) => lowered.includes(table))
+            .map(([table, snapshot]) => [
+               table,
+               { table, ...(snapshot !== undefined ? { snapshot } : {}) },
+            ]),
+      );
       // Each generation read at its snapshot: its table holds every later
       // generation built on it too (extract_snapshots.ts).
       const renamed = renameIdentifiers(
          sql,
-         renames,
+         new Map([...declaredRenames, ...renames]),
          this.args.destination!.schema.toLowerCase(),
       );
-      const scope = {
+      const scope: BoundCatalogScope = {
          ...this.scope(new Set([...renames.values()].map((r) => r.table)))!,
          snapshots: new Map(
             [...renames.values()].flatMap((r) =>
@@ -2152,11 +2275,18 @@ export class ExtractBoundConnection implements Connection {
             ),
          ),
       };
+      if (this.declaredPackages().length > 0) scope.declared = declared;
       const read = await boundCatalogReads(renamed, scope);
       if ("refused" in read) {
          const name = this.args.name;
          throw new BadRequestError(
-            `A statement on '${name}' reads ${this.asWritten(read.refused)}, which it may not: SQL on '${name}' reads one SELECT over tables named in full, in ${name}'s main schema or one its readableSchemas lists, or in the storage destination's extract schema`,
+            read.outOfScope
+               ? extractReadOutOfScopeMessage(
+                    "A statement",
+                    name,
+                    this.asWritten(read.refused),
+                 )
+               : `A statement on '${name}' reads ${this.asWritten(read.refused)}, which it may not: SQL on '${name}' reads one SELECT over tables named in full, in ${name}'s main schema or one its readableSchemas lists, or in the storage destination's extract schema`,
          );
       }
       // A declared target's name in `main` is never read in its place.
@@ -3142,6 +3272,51 @@ export class ExtractBinder {
 
    /** The package's bound extract entries, once it sets them. */
    private boundEntries: (() => readonly ExtractManifestEntry[]) | undefined;
+
+   /** The packages its publisher.json lists in `reads`, once read. */
+   private readsNow: readonly string[] = [];
+   private readsRead: Promise<void> | undefined;
+
+   /**
+    * Read publisher.json `reads` once. A manifest that cannot be read, or a
+    * `reads` that is not a list of package names, lists none here: the
+    * package's load refuses it (package_load_worker.ts).
+    */
+   private readDeclaredReads(): Promise<void> {
+      this.readsRead ??= declaredPackageReads(this.pkg.packagePath).then(
+         (reads) => {
+            this.readsNow = reads.filter((r) => r !== this.pkg.packageName);
+         },
+      );
+      return this.readsRead;
+   }
+
+   /**
+    * The tables of `destination`'s schema this package's extracts serve now,
+    * by the snapshot each is read at: what a package that lists this one in
+    * publisher.json `reads` may read by name.
+    */
+   async servedTables(destination: {
+      name: string;
+      schema: string;
+   }): Promise<Map<string, number | undefined>> {
+      const out = new Map<string, number | undefined>();
+      const scan = await this.current();
+      for (const bound of (await this.boundConnections(scan)).values()) {
+         const d = bound.destination;
+         if (
+            !d ||
+            d.name.toLowerCase() !== destination.name.toLowerCase() ||
+            d.schema.toLowerCase() !== destination.schema.toLowerCase()
+         ) {
+            continue;
+         }
+         for (const [table, snapshot] of await bound.servedTables()) {
+            out.set(table, snapshot);
+         }
+      }
+      return out;
+   }
 
    /**
     * Connection `name`, unbound. Inside a compile check, each is opened once
@@ -4851,6 +5026,7 @@ export class ExtractBinder {
          (await this.current());
       const declared = s.declarations.filter((d) => d.connection === name);
       if (declared.length === 0) return undefined;
+      await this.readDeclaredReads();
       const placement = await this.placement(name);
       // A scan refuses a declaration with no placement, so one is missing
       // here only when the environment changed since: its readers fail.
@@ -5169,6 +5345,7 @@ export class ExtractBinder {
          notices: (d, notices) => this.notice(d, notices),
          outlasted: (d, finding) => this.outlast(d, finding),
          upstreamRefusal: (address) => this.upstreamRefusals(address),
+         reads: () => this.readsNow,
       });
       byKey.set(key, bound);
       // Addresses are computable from the model, so naming them leaks

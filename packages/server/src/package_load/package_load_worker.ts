@@ -80,6 +80,7 @@ import {
    PackageScope,
    materializationWithQueryMetadata,
    parsePackageMaterialization,
+   parsePackageReads,
    queryBoundaryActive,
    assertQueryMetadataStrings,
    resolveExplores,
@@ -1164,6 +1165,7 @@ async function readPackageMetadata(
       scope?: unknown;
       queryMetadata?: unknown;
       retrieval?: unknown;
+      reads?: unknown;
       agents?: unknown;
       skillSets?: unknown;
       workflows?: unknown;
@@ -1190,6 +1192,9 @@ async function readPackageMetadata(
    // Scope has two homes (canonical `materialization.scope`, deprecated root);
    // an invalid value or a conflict throws.
    const scope = resolvePackageScope(parsed.scope, parsed.materialization);
+   // `reads` is read where it is used (extracts/extract_binding.ts); an
+   // invalid value fails the load here, by name.
+   parsePackageReads(parsed.reads);
    // Query metadata migrates the other way (canonical root, deprecated
    // `materialization.queryMetadata`); a conflict only warns.
    const queryMetadata = resolvePackageQueryMetadata(

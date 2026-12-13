@@ -1501,6 +1501,8 @@ export class Environment {
          connections: () => this.apiConnections,
          describe: describeExtractColumns,
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
+         servedExtractTables: (packages, destination) =>
+            this.servedExtractTables(packages, destination),
          root: this.environmentPath,
          snapshotsChangingTables,
          gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
@@ -1510,6 +1512,36 @@ export class Environment {
                namedMeasures: true,
             }),
       };
+   }
+
+   /**
+    * The tables of `destination`'s schema the packages named serve now, by
+    * the snapshot each is read at (`ExtractEnvironment.servedExtractTables`).
+    * A package that does not resolve, or whose extracts cannot be read now,
+    * serves none: a read of its tables is refused, never admitted.
+    */
+   private async servedExtractTables(
+      packages: readonly string[],
+      destination: { name: string; schema: string },
+   ): Promise<ReadonlyMap<string, number | undefined>> {
+      const out = new Map<string, number | undefined>();
+      for (const name of packages) {
+         try {
+            const pkg = await this.getPackage(parsePackageName(name));
+            for (const [table, snapshot] of await pkg.servedExtractTables(
+               destination,
+            )) {
+               out.set(table, snapshot);
+            }
+         } catch (error) {
+            logger.warn("A package listed in reads serves no extract tables", {
+               environmentName: this.environmentName,
+               package: name,
+               error: error instanceof Error ? error.message : String(error),
+            });
+         }
+      }
+      return out;
    }
 
    /** The stored destinations could not be read; see {@link destinationsAuthoritative}. */

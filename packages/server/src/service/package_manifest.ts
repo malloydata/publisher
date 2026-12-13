@@ -112,6 +112,45 @@ export async function declaredPackageScope(
 }
 
 /**
+ * Read publisher.json `reads`: the packages, in the same environment, whose
+ * served extract tables this package's model text may read by name
+ * (docs/packages.md). Absent or null lists none. Anything but a list of
+ * non-empty strings throws, failing the load: a typo must not silently read
+ * nothing, nor widen what the package reads.
+ */
+export function parsePackageReads(raw: unknown): string[] {
+   if (raw === undefined || raw === null) return [];
+   if (
+      !Array.isArray(raw) ||
+      !raw.every((name) => typeof name === "string" && name.trim() !== "")
+   ) {
+      throw new PackageManifestError(
+         `Invalid "reads" in the package manifest: ${JSON.stringify(raw)}. ` +
+            `Expected a list of package names in this environment, such as ` +
+            `["orders"].`,
+      );
+   }
+   return [...new Set(raw as string[])];
+}
+
+/**
+ * The packages the package at `packagePath` lists in publisher.json `reads`;
+ * none when the manifest cannot be read or `reads` is invalid, which its load
+ * reports.
+ */
+export async function declaredPackageReads(
+   packagePath: string,
+): Promise<string[]> {
+   try {
+      const read = await readPackageManifest(packagePath);
+      if (!("manifest" in read)) return [];
+      return parsePackageReads(read.manifest.reads);
+   } catch {
+      return [];
+   }
+}
+
+/**
  * Package-level Malloy Persistence scope, applied to every persist source and
  * index. `package` (default): artifacts are reused across versions when fresh;
  * `version`: each artifact is owned by one published version (the only mode a
