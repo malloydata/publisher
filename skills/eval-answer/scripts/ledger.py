@@ -230,7 +230,7 @@ EVENTS: dict[str, dict[str, set[str]]] = {
 }
 
 ISSUE_STATUSES = {"open", "batched", "fixed", "rejected", "deferred"}
-VERDICTS = {"match", "near_match", "no_match", "needs_human", None}
+VERDICTS = {"match", "no_match", "needs_human", None}
 
 # run.json. Required is the run's identity -- the oldest runs on disk carry
 # these. Recommended are the pins two runs must share (or differ in exactly

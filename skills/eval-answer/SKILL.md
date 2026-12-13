@@ -76,7 +76,7 @@ re-executed rows, the canonical query when present, and the relevant source
 and field definitions. The judge is never the answerer, and its verdict never
 reaches an answerer.
 
-- `needs_human` and `near_match` are neither pass nor fail. How outcomes and
+- `needs_human` is neither pass nor fail, and there is no near match: close is wrong. How outcomes and
   the pass rate are counted is in eval-loop `workflows/concepts.md` "What
   counts as scored"; the keep rule is in eval-loop `reference/keep-rule.md`.
 - When a person overrules a verdict, append the case to

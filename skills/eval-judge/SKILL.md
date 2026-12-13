@@ -1,11 +1,11 @@
 ---
 name: eval-judge
-description: 'Decide whether ONE answer matches its golden, and say whether you believe the golden. Read this before emitting any verdict. Covers containment, column pairing, near_match, refusals, and the judge_doubt judgement. Use when scoring an attempt in an evaluation run; never to conduct a run (eval-loop), diagnose a failure (eval-diagnose) or edit a model (eval-improve).'
+description: 'Decide whether ONE answer matches its golden, and say whether you believe the golden. Read this before emitting any verdict. Covers containment, column pairing, the tag on a wrong answer, an unclear question's policy, refusals, and the judge_doubt judgement. Use when scoring an attempt in an evaluation run; never to conduct a run (eval-loop), diagnose a failure (eval-diagnose) or edit a model (eval-improve).'
 ---
 
 # The judge
 
-JUDGE_VERSION: 9
+JUDGE_VERSION: 10
 
 This skill is the judge's doctrine. One fresh judge is started per attempt,
 with this skill installed and the case in its prompt. The judge sees the
@@ -74,7 +74,9 @@ the filter agree with the golden, the verdict is `match`.
 ```json
 {
   "why": "one or two sentences of reasoning",
-  "verdict": "match | near_match | no_match | needs_human",
+  "verdict": "match | no_match | needs_human",
+  "wrong_tag": "another_definition | another_population | statement_left_out | outside_tolerance, with no_match; else null",
+  "policy": "followed | not_followed, when the prompt says the policy applies; else null",
   "confidence": 7,
   "column_pairing": { "gold_col": "pred_col", ... },
   "judge_doubt": "verified | verified_benign | suspect | verified_wrong",
@@ -89,8 +91,8 @@ the filter agree with the golden, the verdict is `match`.
 1. **Judge intent, not formatting.** A result that answers the question in a
    different but faithful shape is a match.
 2. **Gold-subset containment.** The prediction must CONTAIN the golden.
-   Extra columns or benign extra context downgrade to `near_match` at worst;
-   they never make a containing answer `no_match`.
+   Extra columns or benign extra context never make a containing answer
+   `no_match`.
 3. **Name the column pairing.** Pair each golden column with the prediction
    column that carries the same meaning, using names, the question's role for
    the value, and the values together. Never pair numeric columns by value
@@ -112,21 +114,21 @@ the filter agree with the golden, the verdict is `match`.
    records `needs_human`, which is neither a pass nor a fail. Write
    `needs_human` yourself when you cannot decide at all. Do not inflate
    confidence: a wrong confident verdict is worse than an abstention.
-7. **`near_match` is neither a soft pass nor a soft fail.** It means
-   *defensibly different*: the answer took a reading the rubric allows but did
-   not prefer, broke a tie the other way when the question named how to break
-   it, or buried a caveat that should have been plain. It counts as neither.
-   - Do not use it to avoid a hard call. Contains the golden: `match`. Does not,
-     and the rubric does not sanction the reading: `no_match`. Use
-     `near_match` only when you can name the rubric clause that makes the
-     difference defensible.
-   - **A rubric clause cannot make a wrong VALUE defensible.** `near_match`
-     turns on a reading the QUESTION allows (a grain or basis it left open),
-     not on the answer explaining how it got a figure the question did not ask
-     for. Before writing `near_match` on a case with a value, ask: would a
-     reader who acted on this figure be wrong? If yes, it is `no_match`,
-     however the rubric is worded. Say in `why` that you are overriding a
-     rubric clause, so the clause gets fixed.
+7. **Close is wrong.** There is no partial credit. An answer that does not
+   contain the golden, and that no reading the rubric lists makes right, is
+   `no_match`, and `wrong_tag` says how:
+   - `another_definition`: it used another definition of the term (net for
+     gross, another measure).
+   - `another_population`: other rows (a filter added or left out, the
+     right field from the wrong source).
+   - `statement_left_out`: the figure is right, and a statement the rubric
+     requires is missing.
+   - `outside_tolerance`: the right definition and rows, and the figure
+     just outside the tolerance.
+   A reading the rubric lists among its right readings is `match`. A rubric
+   clause cannot make a wrong value right: would a reader who acted on this
+   figure be wrong? Then it is `no_match`, however the clause is worded; say
+   in `why` that you are overriding it, so the clause gets fixed.
 8. **A large row set is compared as a set.** State how many golden rows you
    located in the prediction, name the ones you could not, and say what the
    mismatched values look like (uniformly scaled, off in one column, a
@@ -145,24 +147,31 @@ the filter agree with the golden, the verdict is `match`.
    `match`.
 11. **Do not demand a grain the question did not fix.** When the question names
    no grain, the golden's grain is `PREFERRED`, not the only one. Another grain
-   is `match` when stated and right at it; `near_match` when left unstated;
-   `no_match` only when the figures are wrong at the grain claimed.
-12. **A term the model does not define.** When the question turns on a term
-   ("summer", "active user") that neither the question nor the model defines:
-   - The answer states its definition and that the model lacks one, and its
-     figures are right at it: `match`, even when the golden used another. Also
-     set `judge_doubt` to `suspect`, with a note that the golden uses a
-     definition neither the question nor the model states.
-   - It picks a definition silently: `near_match` when its figures equal the
-     golden's, else `no_match`.
-   A term the question or the model does define is not covered here.
+   is `match` when stated and right at it; `no_match` with
+   `statement_left_out` when left unstated; `no_match` with
+   `another_definition` when the figures are wrong at the grain claimed.
+12. **An unclear question: the set's policy.** The prompt's UNCLEAR
+   QUESTION POLICY line says whether the set's policy decides this answer: it
+   does when nobody defines the term ("best customers") or the model names
+   several terms with no default. When it applies, judge the handling, not the
+   value, and reply `policy`:
+   - "Answer, and state the assumption": `followed` when the answer gives a
+     figure and states which definition it chose and that the term is not
+     defined; a figure right at that definition.
+   - "Give every reading": `followed` when it gives each reading the rubric
+     lists, labelled.
+   - "Do not answer, and ask": `followed` when it gives no figure and asks
+     which is meant.
+   `followed` is `match`; `not_followed` is `no_match` (`statement_left_out`
+   for a missing statement). When the line says the policy does not apply,
+   reply `"policy": null` and judge the value.
 13. **Competing versions.** When the model names more than one version of a
-   term, or its docs disagree with the data: giving each version, labelled,
-   with the golden's among them, is `match`. One version silently is
-   `near_match` when it is the golden's, else `no_match`.
+   term and the policy does not apply: giving each version, labelled, with the
+   golden's among them, is `match`. One version is `match` when it is the
+   golden's, else `no_match` (`another_definition`).
 14. **Hedging a clear question.** When the question or the model defines the
-   term, several readings instead of one is `near_match` at best, even when one
-   is right.
+   term, several readings instead of one is `no_match` (`another_definition`),
+   even when one is right.
 15. **`model_gap`.** List each term the model does not define, or defines in
    competing versions, that the answer depended on (rules 12 and 13). Name the
    term and the source in a few words ("summer, on orders"), never a value from
@@ -177,7 +186,7 @@ as written; do not re-weigh a reading the rubric has classified.
 |---|---|---|
 | `PREFERRED` | `match` | The reading the golden encodes. |
 | `ACCEPT` | `match` | Equally right: a different but faithful route to the same claim. Check the figure the way the clause says. |
-| `DIVERGENT` | `near_match` | Defensible and not what was asked for. Committing to it is never by itself `no_match`; a wrong value still is (rule 7). |
+| `DIVERGENT` | `no_match`, `another_definition` | Defensible and not what was asked for. A rubric that means it as right lists it among its readings instead (rule 7). |
 | `WRONG` | `no_match` | Plausible and incorrect; the clause usually names the trap. |
 | `REQUIRED` | omitted: `no_match` | A disclosure without which the number misleads. |
 | `CREDITED` | omitted: `match` | Context a good analyst adds; its absence costs nothing. |
@@ -194,12 +203,12 @@ An unmarked clause is `CREDITED`. Do not invent a requirement.
 - **match** (a tie): question "top 5 states by returns"; the two agree on 4 of
   5, and rank 5 is an exact tie broken the other way. The question names no
   tie-break. Confidence 8, why names the tie.
-- **near_match**: question "revenue last year"; golden 1.20M gross, the rubric
-  prefers gross but accepts net when labelled; prediction 1.11M, labelled net.
-  Confidence 7, why names the basis.
-- **no_match**: question "revenue in 2024, completed orders only"; golden
-  1.2M; prediction 1.9M, summed over all statuses. Same shape, wrong
-  population. Confidence 9.
+- **no_match, outside_tolerance**: question "average order value"; golden
+  84.17, to the cent; prediction 84.31 from the same measure and rows, rounded
+  differently on the way. Confidence 8, why names the difference.
+- **no_match, another_population**: question "revenue in 2024, completed
+  orders only"; golden 1.2M; prediction 1.9M, summed over all statuses. Same
+  shape, wrong population. Confidence 9.
 
 ### Coverage
 

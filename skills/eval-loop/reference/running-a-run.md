@@ -137,7 +137,7 @@ eval.py package --set <set> --label <label>
 ### What the run prints at the end
 
 1. **RESULTS.** One `score` line, the same words `R check` and the history app
-   use ("8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 near match, 0
+   use ("8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2
    unsure"), then cost.
 2. **Alarms.** A golden the judge does not believe, or an answer that used a
    forbidden field. Both are dataset problems, not model failures.

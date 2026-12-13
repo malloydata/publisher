@@ -72,7 +72,7 @@ The answer judge's verdict for one attempt (protocol in
 
 | Field | Type | Notes |
 |---|---|---|
-| `verdict` | string or null | `match` / `near_match` / `no_match` / `needs_human`; null when the attempt is not scorable. Which is a pass, a fail or neither, and which count toward a total, is `score_rules.outcome` and `score_rules.counts` (eval-loop scripts/boxes/score_rules.py). |
+| `verdict` | string or null | `match` / `no_match` / `needs_human`; null when the attempt is not scorable. A `no_match` may carry `wrong_tag` (score_rules.WRONG_TAGS), and an unclear question's score `policy` (`followed`, `not_followed`). Which is a pass, a fail or neither, and which count toward a total, is `score_rules.outcome` and `score_rules.counts` (eval-loop scripts/boxes/score_rules.py). |
 | `reason` | string | Why, from the judge; for a null verdict, why not scorable, and it is ALWAYS one of these: `not_submitted`, `answerer_truncated`, `environment_failure: <error>`, `no_answer_captured`, `contaminated`, `judge_unparseable`, `no_saved_verdict`, `judge_error: <text>`, or `golden_<status>` (`golden_missing`, `golden_provisional`, `golden_invalid`, `golden_ambiguous`, `golden_verified_wrong`). A null verdict never arrives without one. The `golden_*` reasons, `answerer_truncated` and `no_answer_captured` are decided before the judge is called. The meanings are below the table. |
 | `confidence` | int or null | 1 to 10. At or below `score_rules.UNSURE_CONFIDENCE` it forces `needs_human` for a single vote; for several, when every vote of the majority is. Null when code or the veto scored it. |
 | `scorer` | string | `llm` (the judge), `code`, or `veto`. `code`: `run_baseline.code_score` found every value of a `scalar` or `rows` golden in the re-executed rows (by the one number comparison, `score_rules.states_value`) and in the answer at the precision the answer states, with no rubric (or the golden's `"scorer": "code"`), and no judge was called. Code only ever says `match`. `veto`: a `must_not_use_hits` hit decided `no_match` before any judge was asked. |
@@ -117,8 +117,9 @@ What the null-verdict reasons mean:
 What a void does to the run (`status: incomplete`, `--recover`, when the rate
 is printed) is in eval-loop `reference/measurement.md` "Voided answers". Which
 verdicts are a pass, a fail or neither is in eval-loop `workflows/concepts.md`
-"What counts as scored". On `retrieval_score` below, `near_match` does count
-toward recall and precision: an overlapping entity is a retrieval success.
+"What counts as scored". On `retrieval_score` below (Publisher's retrieval
+judge, not the answer judge), `near_match` does count toward recall and
+precision: an overlapping entity is a retrieval success.
 
 ### `retrieval_score` (written by `eval-retrieval`, not by a customer run)
 

@@ -300,7 +300,7 @@ class Attribution(unittest.TestCase):
         # undelivered entities sat on passing cases.
         # A near match is neither a pass nor a fail (score_rules.outcome), so
         # it is not attributed, like a null verdict.
-        r = score_case(case(), calls([]), KEY, "near_match")
+        r = score_case(case(), calls([]), KEY, "needs_human")
         self.assertEqual((r["where_to_fix"], r["failed"]), ("", False))
         for verdict in ("match",):
             r = score_case(case(), calls([]), KEY, verdict)

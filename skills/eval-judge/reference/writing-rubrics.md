@@ -14,7 +14,7 @@ Mark each one:
 |---|---|---|
 | `PREFERRED` | `match` | The reading the golden encodes. Exactly one. |
 | `ACCEPT` | `match` | Equally right. A different but faithful route to the same claim. |
-| `DIVERGENT` | `near_match` | Defensible, and not what was asked for. Usually a population or grain the model does not distinguish. |
+| `DIVERGENT` | `no_match`, tagged `another_definition` | Defensible, and not what was asked for. Usually a population or grain the model does not distinguish. A reading that is right belongs among the rubric's readings instead. |
 | `WRONG` | `no_match` | Plausible and incorrect. Name the trap value so the judge can recognise it. |
 
 **A disclosure** is something the answer must SAY, beyond the number:
@@ -41,7 +41,7 @@ Rules:
   computational error.
 - **An unmarked clause is `CREDITED`.** A rubric that meant to require
   something must say `REQUIRED`.
-- A `near_match` that is stable across two runs is a finding for
+- A wrong answer with the same tag across two runs is a finding for
   `eval-diagnose`, not something to fix in the rubric.
 
 ## Writing `mustNotUse`

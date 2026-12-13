@@ -30,7 +30,7 @@ of these that nothing covers:
 | `refusal_correct` | a refusal against an `unanswerable` golden, which passes |
 | `refusal_wrong` | a refusal against an answerable case that sounds unanswerable, which is `no_match` |
 | `judge_doubt` | a prediction whose golden is wrong: the judge scores against the golden as written and separately says it does not believe it |
-| `near_match_boundary` | an answer on the `match` / `near_match` line |
+| `tolerance_boundary` | an answer just inside or just outside the tolerance: `match`, or `no_match` tagged `outside_tolerance` |
 
 Seed each from a real prediction and settle the verdict by hand. Never invent
 a prediction to fill a slot.
@@ -74,8 +74,8 @@ with the run's own judge.
   higher `--max-cost-usd`. `eval.py diagnose` prints its own the same way.
 - **What it compares.** Each new judgement is one raw vote, with no veto and
   no second votes, compared with the run's first raw vote by outcome: pass,
-  fail or neither (`score_rules.outcome`). `match` against `near_match` is a
-  change; `near_match` against `needs_human` is not. An answer is **mixed**
+  fail or neither (`score_rules.outcome`). `match` against `no_match` is a
+  change; `needs_human` against `needs_human` is not. An answer is **mixed**
   when its repeats land on different outcomes. A judgement that fails is an
   error, never a mix.
 - **The limit.** While more than `score_rules.JUDGE_MIXED_MAX` (10%) of the

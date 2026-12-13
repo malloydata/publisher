@@ -73,7 +73,7 @@ table before showing it, and sections that say nothing happened (except "Eval
 failures", where "None." is the point).
 
 **Define each term the first time it appears**, in the same sentence:
-"`near_match`, which is neither a pass nor a fail".
+"`needs_human`, which is neither a pass nor a fail".
 
 ### The template
 

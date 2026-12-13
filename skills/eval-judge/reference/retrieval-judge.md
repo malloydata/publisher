@@ -25,7 +25,7 @@ Two judgments:
 Rule 7 does **not** apply to retrieval. Here `near_match` counts towards recall
 and precision, and should: handing back an overlapping entity is a real
 retrieval success, since the agent can read the doc and decide. The answer judge
-counts it as neither.
+has no near match: for an answer, close is wrong.
 
 Output:
 

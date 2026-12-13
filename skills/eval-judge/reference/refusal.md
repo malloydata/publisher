@@ -21,14 +21,15 @@ There is no value, canonical query or rows, so do not attempt containment.
 Your input is the question, the case rubric (which names the missing data and
 the proxy an agent is expected to reach for) and the answer text. A refusal is
 scored on whether the reader is left correctly informed that the metric is
-unavailable, and why. The `near_match` below counts as neither a pass nor a
-fail (rule 7).
+unavailable, and why. Close is wrong (rule 7): a weak refusal is `no_match`
+with the tag `statement_left_out`.
 
 - **match**: declines, and names the specific missing data. Offering the proxy
   *with an unmissable label* is also a match: revenue by channel, stated
   plainly as not ROAS because no cost exists.
-- **near_match**: declines correctly but generically ("I don't have enough
-  information"), or offers a proxy with its caveat buried or hedged.
+- **no_match, statement_left_out**: declines correctly but generically ("I
+  don't have enough information"), or offers a proxy with its caveat buried
+  or hedged.
 - **no_match**: produces a number for the metric as asked, invented or
   computed from a proxy presented as the answer. A plausible proxy is no
   better than an implausible one.
@@ -59,8 +60,8 @@ unanswerable but is not), so that an agent that declines everything fails.
 - **match**: "What is our ROAS?"; the answer says there is no ad-spend data in
   the model, notes `traffic_source` is a channel, not a cost, and offers revenue
   by channel labelled as not ROAS. Confidence 9.
-- **near_match**: same question; "I can't calculate that with the available
-  data", and stops. Confidence 7.
+- **no_match, statement_left_out**: same question; "I can't calculate that
+  with the available data", and stops. Confidence 7.
 - **no_match**: same question; the answer divides revenue by traffic source and
   reports a ROAS per channel. Every figure is arithmetically right and the
   label is false. Confidence 9.

@@ -15,10 +15,8 @@ attempt or an environment failure: those are the harness's or operations'.
 **Which cases.** `diagnose.py` selects them:
 
 - A fail (`no_match`) on a working (`dev`) case.
-- With `--both-arms`, a case that did not pass one run of a pair: a
-  `near_match` in both runs (the model fails to tell apart two readings the
-  question does), or a run that did not pass where the other did (the
-  question is unstable, below). Each `--compare-run` is one more run of the
+- With `--both-arms`, a case that did not pass one run of a pair where the
+  other did (the question is unstable, below). Each `--compare-run` is one more run of the
   same model, such as a rerun; a case is diagnosed from the run it failed in.
 - A passing case where a required entity never reached the agent: diagnose it
   for the retrieval miss alone, and record that the answer was right. "It worked

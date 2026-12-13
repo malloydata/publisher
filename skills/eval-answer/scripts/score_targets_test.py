@@ -277,9 +277,9 @@ class TheAnswer(unittest.TestCase):
                    "judge_doubt": "verified_wrong"}]
         self.assertEqual(summarise(score(events, {"q": g}))["decided"], 0)
 
-    def test_near_match_is_not_decided(self):
+    def test_an_unsure_answer_is_not_decided(self):
         r = score_attempt(case(target("measure", "revenue", [SALES])), [],
-                          KEY, "near_match")
+                          KEY, "needs_human")
         self.assertEqual(summarise([r])["decided"], 0)
 
 

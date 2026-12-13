@@ -53,7 +53,9 @@ open finding, and the improver probes it first (eval-improve, boundary 1).
   search;
 - every package a call named;
 - what the agent did after each error, empty or thin result;
-- names a query used that no search result held, and names only a file showed;
+- the fields a query read, as the served model reports them, that no search
+  result held, and those only a file showed (unknown when no record of what the
+  queries read sits beside the transcript: the eval loop's Measure writes one);
 - figures in the answer that no tool result holds.
 
 The last two lists are leads, not findings: the reviewer checks each.

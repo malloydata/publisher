@@ -13,7 +13,7 @@ a full one. Pin, Compare, Decide and the record are the same for all four.
 
 | Instrument | Loop | Measure | Score | Keep rule | Reuses |
 | --- | --- | --- | --- | --- | --- |
-| search check | quality, quick | one `get_context` per item (`measure_search.py`) | needs found, by rule (`score_search.py`) | `decide.SEARCH_RULE` | `retrieval_replay.py`'s request and scoring |
+| search check | quality, quick | one `get_context` per item (`measure_search.py`) | a route's needs found, by rule (`score_search.py`) | `decide.SEARCH_RULE` | `retrieval_replay.py`'s request |
 | answer run | quality, full | reads a run `run_baseline.py` finished (`measure_answer.py`) | the judge's saved replies (`score_answer.py`) | `decide.answer_rule()`, accept.py's | `run_baseline`'s rebuild and judge code, `accept.py`'s rule |
 | simulation | latency, quick | none: reads the base replay's Measurement | `simulate.score` over a Candidate's tables (`score_simulation.py`) | `decide.simulation_rule()` | `simulate.py`'s forecast |
 | replay | latency, full | times each query (`measure_replay.py`) | each answer against the base's rows (`score_replay.py`) | `decide.replay_rule()`, `confirm_outcome`'s | `query_replay.py`'s timing and answer check |
@@ -51,8 +51,8 @@ back by id.
   Workload and every Measurement of it. `version` is still the set's content
   hash (`ledger.dataset_sha`). An item may carry `context.priorQuestions`, the
   earlier questions a follow-up depends on; it is not a golden.
-- **Golden**: the answer for each item. For the search check, each target's
-  `expectedEntities`, the case's own, and its `coverage`.
+- **Golden**: the answer for each item. The search check reads no golden field: its needs are the
+  Routes'.
 - **Routes**: Golden's routes and needs for the Workload's questions on one Subject's model version
   (`scripts/golden_routes.py`; `reference/framework.md`, "A golden's two parts"). Pin builds it from the
   set's routes files; the record keeps it in `route` rows.
@@ -70,8 +70,7 @@ back by id.
   kept and row-hash digits. A Measurement that finishes an unfinished one
   names it in `finishes`.
 - **Scorer**: how a Scorecard's verdicts were made. The search check's status
-  rule and the delivery routes it credits (`exact`, `alias` for a sibling
-  source, `in_docs` for a name in a description). The answer run's judge
+  rule, and that its needs are the routes'. The answer run's judge
   model, version and prompt hashes as the run pinned them, its votes, how
   saved votes are tallied (`majority` or `first`), whether the `mustNotUse`
   veto applies, and that a saved code-scorer verdict is read. The replay's
@@ -81,7 +80,8 @@ back by id.
 - **Scorecard**: a verdict per item and the totals. It also carries its
   statuses in order, best first, so Compare can rank them without knowing
   the instrument. It names its Scorer, which is part of its id, so one
-  Measurement scored two ways gives two Scorecards. It records the
+  Measurement scored two ways gives two Scorecards. It names the Routes it read (`routes_id`), also a
+  parent. It records the
   workload's items and goldens versions as Score read them, and each verdict
   carries its item's two hashes. A Scorecard with no Measurement of its own (the
   simulation's) names the Candidate it scores in `candidate_id`.
@@ -124,14 +124,13 @@ Measure sends one `get_context` per item, as `retrieval_replay.py` does: the
 request, the call and its event were moved into `boxes/measure_search.py`,
 and that script now calls them there. It refuses an item that carries a golden.
 
-Score uses the skill's own scoring (`retrieval_replay.score`,
-`search_rows.needs`) and gives each item a status: `ready` (every needed
-field returned under its exact id, and every target's first hit is needed),
-`shaky` (all returned, but some only under a sibling source or in a
-description, or a first hit was wrong), `miss` (a needed field did not come
-back), or `undecided` (the request failed, or there is no golden). An
-undecided item still counts in `items`. The total `recall_exact` is the
-search-only run's own number.
+Score reads each item's routes for the Subject's model version (`pin.routes_for`) and gives it a status
+(`score_rules.route_search`): `ready` (every need of one route returned on that route's source, and every
+target's first hit one of them), `shaky` (the same, but a first hit was not), `nothing_to_find` (the routes
+say the model lacks a definition the question rests on), `miss` (a need of every route did not come back),
+or `undecided` (the request failed, or this model version has no routes: the golden agent writes them).
+The same name on another source, or a name only in a description, is not found. An undecided item still
+counts in `items`. `recall_exact` is the share of the closest route's needs returned.
 
 The keep rule is `decide.SEARCH_RULE`, written as data: every item is judged on
 both sides or neither (else the decision is undecided); no aimed item got
@@ -151,9 +150,8 @@ python3 box.py pin       --set <set> --record <dir> --check <workload id>
 python3 box.py diagnose  --record <dir> --scorecard <id>
 python3 box.py loop      --record <dir> --base <scorecard>
 python3 box.py report    --record <dir> --base <scorecard> --json recommendations.json
-python3 box.py score     --set <set> --record <dir> --measurement <id> --credits exact
 python3 box.py agree     --record <dir> --a <scorecard> --b <scorecard>
-python3 box.py redo      --record <dir> --scorecard <id> --credits exact
+python3 box.py redo      --record <dir> --scorecard <id> --tally first
 python3 box.py subject   --record <dir> --subject <id> --diff-out change.diff
 python3 box.py measure   --instrument search --record <dir> --workload <id> --subject <id> --finish <id>
 ```
@@ -169,10 +167,8 @@ field and a cause into one Finding:
 | --- | --- | --- |
 | not returned | NOT-RETURNED | model |
 | never asked (the workload sends no search of its kind) | NEVER-ASKED | agent-skill when the searches are an answer run's; dataset when the set's |
-| only under a sibling source | AMBIGUOUS | model |
-| only named in a description | NOT-RETURNED | model |
+| only under a sibling source | SCOPE | model |
 | first hit not needed (the field came back, with no other cause) | LOW-RANK | model |
-| a not-found target returned something | none fits | model |
 
 Per item it gives the searches that could return the field, the first three
 hits of each, and the same field on another source. About the field itself:
@@ -235,8 +231,9 @@ Score (`boxes/score_answer.py`) settles each verdict with the answer run's
 own code: `run_judge` (its gates, the rule-based scorer, the saved judge
 replies) and `settle_verdict` (the `mustNotUse` veto, the golden status the case
 declares, the void of a contaminated attempt). It reads saved replies only.
-The status is `record.answer_outcome`'s: `pass`, `near`, `fail`, or
-`undecided` when there is no verdict. A doubted golden is flagged on the verdict
+Each verdict also carries the try's outcome (`score_rules.try_outcome`: the judge's value and policy reply,
+a script's route check against the Routes) and a wrong one's tag. The status is `pass` (any right outcome),
+`unsure` (left for a person), `fail`, or `undecided` when there is no verdict. A doubted golden is flagged on the verdict
 (`doubted`) and still counted. Totals: the pass rate over the judged working
 items and over the judged held-out items.
 
@@ -311,10 +308,8 @@ python3 box.py score     --instrument simulation --record <dir> --measurement <b
 
 A Measurement carries its `settings`, and a Scorecard names its Scorer
 (both in "The words"). Scorers are stored in the `scorer` table. Two
-settings can be chosen at score time: `--credits` for the search check (a
-route left out reads as not returned, so a need delivered only that way is
-a miss), and `--tally` and `--no-veto` for the answer run, which only re-read
-the judge replies stored with each verdict. The defaults score as before.
+settings can be chosen at score time, both for the answer run: `--tally` and
+`--no-veto`, which only re-read the judge replies stored with each verdict.
 
 ## Items and goldens
 
@@ -345,7 +340,7 @@ side to pass, fail or undecided by a reading its instrument declares:
 | Instrument | Reading | Pass | Fail |
 | --- | --- | --- | --- |
 | search | `found` (default) | ready, shaky | miss |
-| answer | `passed` (default) | pass | near, fail |
+| answer | `passed` (default) | pass | unsure, fail |
 | replay | `answer_held` (default) | same | changed, failed, missing |
 | replay | `stored` | a stored table answered it | it ran live |
 | simulation | `stored` (default) | stored | live, fails |
@@ -361,8 +356,8 @@ Scorecards of different items.
 The store's `lineage(id)` lists every value made from a value, read from the
 columns each row names its parents in.
 
-`box.py redo --scorecard <id>` takes a changed Scorer setting (`--credits`,
-`--tally`, `--no-veto`, or any `--scorer-setting key=<json>`) or a changed
+`box.py redo --scorecard <id>` takes a changed Scorer setting (`--tally`, `--no-veto`, or any
+`--scorer-setting key=<json>`) or a changed
 keep rule (the decide flags), and:
 
 1. scores again, from the stored Measurements, every Scorecard of each
@@ -474,4 +469,5 @@ nothing else. It takes:
   stay in `run_baseline.py`.
 - `R measure` (an answer run, a replay, `--search`) and `R decide` run on the boxes; `R check` and the latency
   confirm do not yet. `query_replay.py` and `simulate.py` call the boxes' code for their timing and forecast.
-- Diagnose exists for the search check only.
+- Diagnose: the search check's, and the answer run's stale routes (`diagnose_answer.py`); an answer's
+  causes are eval-diagnose's agent. The model reader is `read_model.py`.

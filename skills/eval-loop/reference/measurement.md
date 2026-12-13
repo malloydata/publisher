@@ -43,8 +43,7 @@ by sorting and diagnosing the flip (below), not by the flip itself.
 `flip_table.py` prints the two final queries side by side for every flipped
 case, and `diagnose.py --compare-run <other run>` hands the pair to the
 diagnosing agent. Add `--both-arms` when both runs are of the same model: it
-also diagnoses the working cases that did not pass in only one run, a
-`near_match` beside a pass included, and those that were `near_match` in both.
+also diagnoses the working cases that did not pass in only one run.
 Each is a finding: these are the **unstable cases**.
 
 ## A question that changes result between tries

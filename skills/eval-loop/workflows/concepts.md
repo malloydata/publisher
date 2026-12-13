@@ -195,12 +195,15 @@ this column.
 
 ## What counts as scored
 
-Each answer has one **outcome** (`answer.outcome`): `pass` (match), `fail`
-(no match), `near` (near match), `unsure` (the judges were not sure; a person
-decides), `not_counted` (the judge says the golden is wrong) or `none` (no
-verdict). Near and unsure are **neither**. The pass rate is passes over
-passes plus fails; near and unsure are counted beside it everywhere a rate is
-shown. The rule is `scripts/boxes/score_rules.py`.
+Each try has one **outcome** of the framework's (`reference/framework.md`,
+"What is scored"): right, right by another route, followed the set's policy
+for an unclear question, or wrong, with a tag for how. Close is wrong: there
+is no near match. In the record (`verdict.outcome`) any right outcome is
+`pass` and wrong is `fail`; `unsure` (the judges were not sure; a person
+decides) is **neither**, `not_counted` (the judge says the golden is wrong)
+and `none` (no verdict) are in no total. The pass rate is passes over passes
+plus fails; unsure is counted beside it everywhere a rate is shown. The rule
+is `scripts/boxes/score_rules.py`.
 
 ## Which questions are stable
 
