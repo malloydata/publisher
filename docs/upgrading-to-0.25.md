@@ -27,11 +27,11 @@ the full note for each change.
 ## What 0.25.0 includes
 
 Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
-made it: #2285, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482, #2483, #2485,
-#2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2507 and #2528. One row, #2472, was
-already released in 0.24.1 and matters only when upgrading from 0.24.0. Until the release, the
-[Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
-change, including those that need no action.
+made it: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482,
+#2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506,
+#2507 and #2528. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
+0.24.0. Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
+issue lists every merged change, including those that need no action.
 
 ## 1. Package authors (models)
 
@@ -309,12 +309,24 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 | v1 `VersionStatus` (draft spec, `api-doc.v1.yaml`) | `extracts`, one `ExtractStatus` per extract target | `serveVerdicts`, one `ServeVerdict` per planned table of every kind (`address`, `kind`, `mechanism`, `target`, `state`, `reason`, `problem`, `physicalTableName`, `generation`, `manifestGeneration`), each extract's row carrying its `ExtractStatus` as `extract`; `extracts` is gone | A v1 client reads an extract's state from its `serveVerdicts` row (`mechanism` `extract`), and its full status from that row's `extract`. v0 is unchanged | #2505 |
 | A standalone run's `sourceNames` (`POST …/materializations`) on a package whose only tables are extracts | Any name was accepted, and a name it does not declare built nothing | A name the package does not declare is refused 400, as on a package with stored tables: the run checks names against the one build plan, extracts included | Name an extract by its query, as `GET …/build-plan` lists it | #2505 |
 | The `extract-refused` package warning, in a publish's answer, its dry run, a reload and the package's `warnings` | Absent: an extract refused at load (a column whose type no DuckDB type holds, such as `GEOGRAPHY`, `extract-type-unmapped`) showed only on `/status` and its build plan entry's `refusal` | One per refused extract, `warn`, `model` its file, `subject` its query, `reason` the refusal's code in snake_case (`extract_type_unmapped`), the message naming the code and the refusal's message, with the column and its type | Nothing required. A client that lists a publish's problems can show it | #2494 |
+| `generation` on `BuildInstruction` and `ManifestEntry` (v0 and v1) | Absent: an extract's generation was `extract.generation` (`ExtractInstruction`, `ExtractManifestFields`), required on both | Additive, for every kind built in generations (today an extract): an instruction names its generation as `generation`. In v0, `extract.generation` is read as its deprecated alias for one release (counted as `publisher_deprecated_usage_total{feature="extract_generation"}`, with a warning); an instruction whose two differ answers 400, as does `generation` on an instruction that is not an extract's. A v0 manifest entry carries `generation` and, for one release, the same value in `extract.generation`; Publisher reads `generation` first, and an entry whose two differ is not bound (its extract reports `awaiting_build` with the reason as `problem`). Neither v0 `extract.generation` is required by the schema any more. **v1 has no alias:** its `ExtractInstruction` and `ExtractManifestFields` carry no `generation`, and `BuildInstruction.generation` and `ManifestEntry.generation` are the only place it names one | A host sends `generation` on an extract's instruction, and reads `ManifestEntry.generation` first. A v1 client never sends or reads `extract.generation`. It keeps echoing entries unchanged: an entry stored from 0.24.x, with `extract.generation` alone, still binds | #2506 |
 | `GET /api/v0/status` `databases` | — | New: one entry per configured Postgres database, from load, with its sessions, `cap`, the cap in force (`capEffective`, which folds in `sessions.total`), `connections: [{ environment, connection }]`, and `findings` for a refused attach | Read it to size each database ([connections.md](connections.md#sizing-the-session-budget)) | #2461 |
 | A build's `SourceFailure` (and an extract's) that the session broker refused | `code` absent | `code: "connection_pool_exhausted"`, `retryAfterSeconds` and `pool`, `retryable: true` (v1 `reason` `CONNECTION_POOL_EXHAUSTED`) | Retry the build after `retryAfterSeconds` | #2461 |
 | A connection's `sessionLimit`, `pooler` and `buildStatementTimeoutMs` | — | New, optional connection fields | Nothing, unless you need them | #2461 |
 | **[breaking]** `ManifestEntry.error` | A failed or refused source was also written into `entries`, carrying `error` and naming a table its build never created | Removed from the API: a source that failed or was refused has no entry, and is reported only in `BuildManifest.failures`. An entry with `error` that a run before 0.25.0 stored in `publisher.db` is dropped when the run is read back, so it is never served. A standalone `manifestLocation` file hand-exported from a run before 0.25.0 that still carries `error` entries is no longer filtered when it is bound: export it again from a 0.25.0 run | Read a source's failure from `failures` | #2528 |
 | **[breaking]** `storageDestinationName` on an extract's `ManifestEntry` | Read as `destination` (renamed in 0.19.0) | Not read: an extract's entry that names its place only there is not bound, and its readers answer `409 SOURCE_REFUSED` with `load-table-unbuilt` | Send `destination` | #2528 |
 | `serveVerdicts` and `materializationSummary` for an extract past its bound when it declares a window and no `freshness.max=`, or when its host tightened the max | `serves` and `bound`, while its readers answered `409 SOURCE_REFUSED` (`load-table-expired`) | `awaiting_build`, as its readers are answered | Nothing | #2528 |
+
+### Run outcomes (#2506)
+
+A run builds every table in one walk of its build graph, each after the tables it reads, whatever
+their kind. The tables it builds and their answers are unchanged; these outcomes are not:
+
+| A run | 0.24.x | 0.25.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| Every stored source failed or was refused, and an `#(extract)` reads none of them | `FAILED` before any extract was attempted: no extract was built | The extract is built, and the run commits (`MANIFEST_FILE_READY`) with each stored source's failure in its `failures`, as a run where one stored source of several fails always did | A host that read a `FAILED` run as "nothing was written" reads `failures` on a committed run, as it already does for a partial failure. Nothing otherwise | #2506 |
+| Cancelled while its extracts build | Each extract not yet built failed on the stopped run, and the run committed the tables built before the stop, with those failures | `CANCELLED`, as a run cancelled while its stored tables build always was: the walk stops before its next table of any kind, and nothing is committed. A generation written before the stop is in no manifest: in `auto` mode it is kept with the version's other generations ([retention](extracts.md#building-a-generation)), and the next run builds the generation after it. Under a host, generations are write-once, so that generation's number is used up: a host that instructs it again is refused (`extract-build-conflict` or the generation-recorded check) | A host that resumes after a cancel starts a new run, as it does after a cancel during the stored tables, and instructs every extract of the cancelled run at its NEXT generation, never the one it instructed before the stop | #2506 |
+| Every stored source failed or was refused, and every extract failed too | `FAILED`; its failed-run `failures` named the stored sources only (the extracts were never attempted) | `FAILED`; its `failures` name every stored source and every extract | Nothing | #2506 |
 
 ## 3. Operators
 

@@ -524,9 +524,16 @@ export class MaterializationController {
          ...(typeof instruction.reseed === "boolean"
             ? { reseed: instruction.reseed }
             : {}),
-         // An extract's generation, mode and starting entries
-         // (`ExtractInstruction`), checked against the extract's plan by
-         // the run's create (domain/extract_generation.ts).
+         // The generation a table built in generations writes (today an
+         // extract's), checked by the run's create
+         // (domain/extract_instructions.ts), which reads
+         // `extract.generation` as its deprecated alias.
+         ...(instruction.generation !== undefined
+            ? { generation: instruction.generation as number }
+            : {}),
+         // An extract's mode and starting entries (`ExtractInstruction`),
+         // checked against the extract's plan by the run's create
+         // (domain/extract_generation.ts).
          ...(instruction.extract !== undefined
             ? { extract: this.extractInstructionShape(instruction.extract) }
             : {}),

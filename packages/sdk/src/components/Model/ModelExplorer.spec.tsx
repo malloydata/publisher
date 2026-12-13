@@ -484,3 +484,35 @@ describe("Model's page", () => {
       expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
    });
 });
+
+// A host passes the flag only for a reader who can edit the package (the
+// Console: a package with no versions, in the watched environment).
+describe("a file the package's index.malloy hides", () => {
+   it("is read and run with the hidden-files flag when the host asks", async () => {
+      render(<Model resourceUri={URI} includeHiddenFilesAndSources={true} />, {
+         wrapper: serverWrapper,
+      });
+
+      await screen.findByRole("button", { name: "Run" });
+      expect(getModel.mock.calls[0]).toEqual([
+         "env",
+         "pkg",
+         "orders.malloy",
+         undefined,
+         true,
+      ] as never);
+      run();
+      await waitFor(() => expect(executeQueryModel).toHaveBeenCalled());
+      expect((executeQueryModel.mock.calls[0] as unknown[])[4]).toBe(true);
+   });
+
+   it("is read and run without it otherwise", async () => {
+      render(<Model resourceUri={URI} />, { wrapper: serverWrapper });
+
+      await screen.findByRole("button", { name: "Run" });
+      expect((getModel.mock.calls[0] as unknown[])[4]).toBeUndefined();
+      run();
+      await waitFor(() => expect(executeQueryModel).toHaveBeenCalled());
+      expect((executeQueryModel.mock.calls[0] as unknown[])[4]).toBeUndefined();
+   });
+});
