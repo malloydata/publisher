@@ -135,7 +135,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       - When it asks for an explanation: read what diagnose wrote about the
         lost questions and their verdicts in `R show` (never a run's answer
         files: the golden audit counts them), then `R decide --explain "<what changed, and why
-        the gains outweigh the losses>"`, or `R reject --reason trade`. A
+        the gains outweigh the losses>"` (for a ton of movement, naming each lost question by its
+        id), or `R reject --reason trade`. A
         golden or dropped edit only the finished edit holds needs `R decide
         --why "..."`.
       - **kept**: the next candidate builds on it. **dropped**: write what

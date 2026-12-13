@@ -127,7 +127,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Propose | Write the stored-table annotation into the model | Agent, which then loads the package without building (`eval.py simulate --candidate`) and fixes what it names; `R candidate --option` checks only that the option exists. `propose_rules.option_mismatch` compares the tables the edit declares with the option's kind, source and grain; R does not call it yet | An edit to model code. |
 | Compare | Pair, pool, set aside, stable pass, regression | Script (`compare.py`, `compare_rules`) | Rules. |
 | Decide | Keep, drop or undecided | Script (`keep_answer.py`, `decide_rules`) | Rules. |
-| Decide | The written reason the keep rule sometimes asks for | Agent or person (`R decide --explain`); script checks only its length | A judgement on a trade. |
+| Decide | The written reason the keep rule sometimes asks for | Agent or person (`R decide --explain`); script checks its length, and for a ton of movement that it names each lost question | A judgement on a trade. |
 | The loop | Which finding to act on next | Agent (the conductor) | Judgement. |
 | The loop | When to stop | Script (`loop_rules`, the budget in `optimize.py`); the conductor may also stop | Rules. |
 | The report | Tables, case matrix, recall numbers, history app | Script (`eval.py package`, `eval.py history`) | Computed. |
