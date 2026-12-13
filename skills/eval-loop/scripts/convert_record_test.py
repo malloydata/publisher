@@ -344,6 +344,19 @@ class NearMatch(unittest.TestCase):
                          "another_population")
         self.assertEqual(cr.near_match_tag("It reported net sales instead of gross"), "another_definition")
         self.assertEqual(cr.near_match_tag("Right figure, but it did not state the assumption"), "statement_left_out")
+        run = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, run, True)
+        (run / "artifacts" / "q1").mkdir(parents=True)
+        (run / "artifacts" / "q1" / "judge.md").write_text(
+            'thinking\n{"why": "It filtered out the cancelled orders.", "verdict": "near_match", "confidence": 8}')
+        (run / "events.jsonl").write_text(json.dumps({"kind": "score", "qid": "q1", "verdict": "near_match",
+                                                      "reason": "close"}) + "\n")
+        cr.convert_run(run, dry=False)
+        from boxes import score_answer
+        v = score_answer.parse_verdict((run / "artifacts" / "q1" / "judge.md").read_text())
+        self.assertEqual((v["verdict"], v["wrong_tag"]), ("no_match", "another_population"))
+        (e,) = [json.loads(x) for x in (run / "events.jsonl").read_text().splitlines()]
+        self.assertEqual((e["verdict"], e["wrong_tag"]), ("no_match", "outside_tolerance"))
         d = cr.from_near_match({"verdict": "near_match", "status": "near", "outcome": "near", "reason": "close"})
         self.assertEqual((d["verdict"], d["status"], d["outcome"], d["try_outcome"], d["wrong_tag"]),
                          ("no_match", "fail", "fail", "wrong", "outside_tolerance"))

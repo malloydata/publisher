@@ -81,8 +81,9 @@ trap only these sources have.
 **A missing or silent doc counts against the model.** If a doc line or a named
 field would have prevented the wrong query, the owner is `model`, even when the
 agent also built the query badly. A field the model lacks is `MISSING` when no
-query over the model could produce it, and `RULE_UNWRITTEN` when the parts are
-there and only the rule is not: name the missing field or line.
+query over the model could produce it or it is a business definition nobody
+could derive, and `RULE_UNWRITTEN` when the parts are there and the data forces
+the rule: name the missing field or line.
 
 Do not make `model` the default. Assign it only for a fact about the data:
 grain, units, what a metric means, which of two metrics a phrase could denote,
@@ -124,18 +125,27 @@ eligibility as `eligible / total`.
 
 ## Step 1: Extract facts from traces, not from memory
 
-For each `get_context` call, write down, before you interpret anything:
+Read the evidence in this order, cheapest and most telling first (the
+eval-loop skill's `reference/framework.md`, "Where to look for a failure").
+Write down what each shows before you interpret anything.
 
-- **Asked:** every search text, target type, scope and result count, in order.
-- **Returned:** for each needed entity, whether it appeared, its rank, and under
-  which search. Read it off the `rankedSummary` on the attempt's `tool_call`
-  events: `hits[].matched_targets` names the search texts that matched each
-  entity, and `search_targets` is what the call sent. Where the case has golden
-  `searchTargets`, `score_targets.py` has already paired them (eval-answer
-  SKILL.md, step 4). The full trace is behind your host's trace lookup, by the
-  `traceId` on the `tool_call` event.
-- **Used:** sources and fields the final query referenced, and needed entities
-  returned and then unused.
+1. **The queries that were run.** `queryRecords`: each query in order, the
+   source it entered, the join path, every field it read (a field the query
+   defines is recorded as the fields it reads), whether it failed, and which
+   is final. This shows going around a definition, the right field from the
+   wrong source, tries that split between two fields, the same error again
+   and again, and a rule left out. With no records, read `queriesRun`.
+2. **The searches.** For each `get_context` call: every search text, target
+   type, scope and result count, in order; and for each field the answer
+   needed, whether it came back, on which source, at which rank. Read it off
+   the `rankedSummary` on the attempt's `tool_call` events:
+   `hits[].matched_targets` names the search texts that matched each entity,
+   and `search_targets` is what the call sent. Where the case has golden
+   `searchTargets`, `score_targets.py` has already paired them (eval-answer
+   SKILL.md, step 4). The full trace is behind your host's trace lookup, by
+   the `traceId` on the `tool_call` event.
+3. **The answer**, against the golden, last.
+
 - **A matched pair.** When the evidence has `passedInAnotherArm`, another run
   of the same model answered right: start there. Compare its `finalQuery` and
   `finalGivens` with this one's; the same text under other givens is another
@@ -143,11 +153,11 @@ For each `get_context` call, write down, before you interpret anything:
   then pick the owner as for any case. When both arms ran the same query, the
   cause is downstream of it (the judge, the rubric, or the data): say so.
 
-How an entity was delivered is eval-answer's (SKILL.md, Step 4): `exact`,
-`alias` (same name on a sibling source) or `in_docs` (named only in a returned
-source's doc). Code a needed entity that came back only as `alias` as
-`AMBIGUOUS`, and one named only `in_docs` as `NOT-RETURNED`: the field itself
-did not come back. The search check's Diagnose uses the same mapping.
+Search delivered a field only when it returned that field on its own source
+(eval-answer's `delivered`). The same name on another source is the right
+field from the wrong source: code it `SCOPE`. A name only in a returned
+source's description is `NOT-RETURNED`: the field itself did not come back.
+The search check's Diagnose uses the same mapping.
 
 Resolve aliases to the real source (`join_one: bldg is fac_building` uses
 `fac_building`). Count from the trace, never from recollection. The needed set
@@ -164,10 +174,11 @@ skipped is `get_context/retrieval` once the request was on target.
 Use these codes verbatim.
 
 Each code belongs to one failure group, or is named as outside the groups with
-a reason: the eval-loop skill's `reference/framework.md`, "The failure groups",
-which also says where to look first (the queries that were run, before the
-transcript). The group names the usual owner and kind of edit; the code you
-pick still carries its own owner.
+a reason: the eval-loop skill's `reference/framework.md`, "The failure groups".
+The group names the usual owner and kind of edit; the code you pick still
+carries its own owner, and the record stores the group with it. When no group
+fits what you found, say "none of these" in the diagnosis and pick the nearest
+code: do not stretch a group to fit.
 
 ### Dataset first
 
@@ -178,6 +189,7 @@ pick still carries its own owner.
 | `BAD-QUESTION` | the question has no single answer even with every term defined: ties, a rank with no order, a figure the data does not hold | dataset |
 | `UNDERSPECIFIED` | a term in the question has no agreed meaning yet, because the business has not decided it: "adjusted sales" that never says what the adjustment is, or whether revenue includes tax. Not a model gap: once someone decides, a model that lacks the meaning is `UNDEFINED-TERM` | dataset: the asker, or whoever owns the definition, decides. Never scored against the model |
 | `CORRECT-SUPERSET` | every expected row present, plus extra context, and the judge failed it | dataset: the rubric should accept it |
+| `STALE-ROUTES` | the answer was right and search returned every field its final query read, yet the golden's routes for this model version say search missed: the routes are stale, never a search miss. Score finds these and the record writes them itself; the fix is the golden agent writing the routes again (`golden_routes.py ask`) | dataset |
 
 A cheap tell for a bad golden: an impossible magnitude; identical values across
 entities that should differ; `SUM` or `COUNT(*)` over a join that duplicates on
@@ -197,7 +209,7 @@ events are not rewritten; they keep the old `golden_revision`.
 | `NEVER-ASKED` | no utterance targeted a needed concept | agent-skill, and model if nothing would have prompted the ask |
 | `VAGUE` | compound or generic utterances, so nothing could rank | agent-skill: decomposition is a general skill. package-skill only if this package's concepts are what defeated it |
 | `QUESTION-VOCAB` | utterances parroted the question where the data uses other words | package-skill: map this business's words to the model's. model if the vocabulary belongs on the entity itself |
-| `RULE_UNWRITTEN` | the data is present and the model does not encode the rule for combining or filtering it, so whoever answers invents one. Qualified `(guessable)` when the data forces the rule (list price minus sale price), and `(arbitrary)` when it is a business decision nobody could derive, such as a season window or whether revenue is net of tax. Only the stated conventions tell those apart: from the model alone the two look identical, and an unqualified reading defaults to the harmless one | model. package-skill when no measure or doc can carry the rule, e.g. which population to default to |
+| `RULE_UNWRITTEN` | the data is present and forces the rule for combining or filtering it (list price minus sale price), and the model does not encode it, so whoever answers writes it by hand. A rule that is a business decision nobody could derive from the data (a season window, whether revenue is net of tax) is a missing business definition: `MISSING` | model. package-skill when no measure or doc can carry the rule, e.g. which population to default to |
 | `ASSUMED` | assumed a scope or convention instead of checking | model if nothing warned; agent-skill otherwise |
 | `WRONG-TYPE-OR-SCOPE` | asked, but with the wrong target type or an empty/wrong scope | agent-skill |
 
@@ -211,13 +223,13 @@ population, what this business calls things.
 
 | Code | When | Owner |
 |---|---|---|
-| `MISSING` | no query over this model could produce the concept. Not merely "no named measure": if the parts are present and only the formula is absent, that is `RULE_UNWRITTEN` | model |
+| `MISSING` | no query over this model could produce the concept, or a business definition the question rests on is not in the model (a season window, "a customer is someone we delivered to"): the data may be there, and nobody could derive the definition from it. Not merely "no named measure": when the parts are present and the data forces the formula, that is `RULE_UNWRITTEN` | model |
 | `NOT-RETURNED` | it exists, the ask was on target, it never came back | model |
 | `LOW-RANK` | returned, buried under noise the agent reasonably skipped | model |
 | `AMBIGUOUS` | the model defines several entities the term could mean, and nothing says which this question means. Judged over the entities AND their docs: a `#(doc)` that resolves the choice means it is not ambiguous | model |
 | `GUIDANCE-NOT-RETRIEVED` | entities came back, governing guidance did not | model. package-skill when the guidance governs several sources and belongs on none |
 | `GUIDANCE-DECLINED` | guidance was retrieved and judged inapplicable | model. package-skill if the default is a house rule rather than a property of one field |
-| `UNDEFINED-TERM` | the judge named a term in `model_gap`: the answer depended on a term the model does not define as one thing, whatever the verdict. `diagnose.py` writes these itself, one issue per term, with no agent and no probe, so their sufficiency is `unknown`. Never yours to choose: a diagnosis that probes the term writes `AMBIGUOUS` when the model defines several candidates, and `MISSING` or `RULE_UNWRITTEN` when it defines none | model |
+| `UNDEFINED-TERM` | the judge named a term in `model_gap`: the answer depended on a term the model does not define as one thing, whatever the verdict. `diagnose.py` writes these itself, one issue per term, with no agent and no probe, so their sufficiency is `unknown`. Never yours to choose: a diagnosis that probes the term writes `AMBIGUOUS` when the model defines several candidates, and `MISSING` when it defines none | model |
 | `CONFLICTING-DEFINITIONS` | two fields define one thing, or two descriptions disagree (one says sales include tax, another says they never do), so tries split between them | model |
 | `REACHABLE-WRONG-ROUTE` | a field or source that is always wrong to query directly is public (`created_at_raw` beside the time-zone-adjusted `created_at`), and the agent used it | model |
 

@@ -282,7 +282,7 @@ FAILURE_GROUPS = {
             "owner": "The set", "fix": "Repair, signed off by a person when it favours an edit", "kinds": [],
             "example": "The golden for orders per customer counts every customer; the question list says a customer "
                        "is someone we delivered to.",
-            "codes": ["BAD-GOLDEN", "AMBIGUOUS-GOLDEN", "BAD-QUESTION", "UNDERSPECIFIED"]},
+            "codes": ["BAD-GOLDEN", "AMBIGUOUS-GOLDEN", "BAD-QUESTION", "UNDERSPECIFIED", "STALE-ROUTES"]},
     "X14": {"name": "judge_inconsistent", "words": "The judge is inconsistent",
             "evidence": [], "shows": "Same answer, different verdicts",
             "owner": "The set (the rubric) or the judge", "fix": "Repair the rubric", "kinds": [],
@@ -306,6 +306,11 @@ CODES_OUTSIDE_GROUPS = {
 }
 
 
+# The codes the model reader may report (read_model.py, DI2): what reading the
+# model alone can show (framework.md, V1): two definitions or descriptions of
+# one thing, a default that is not stated, a wrong route left reachable, an
+# example that does not compile.
+MODEL_READER_CODES = ("CONFLICTING-DEFINITIONS", "AMBIGUOUS", "REACHABLE-WRONG-ROUTE", "MISLED")
 # What a Finding stores as its group when no failure group fits its code: the
 # diagnoser says "none of these" rather than forcing one.
 NONE_OF_THESE = "none"

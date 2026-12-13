@@ -1806,6 +1806,7 @@ def show_report(a, st: State) -> dict:
         rep["unstable"] = [unstable_row(f) for f in unstable_findings(a, st, labels_now)]
     issues: dict[str, dict] = {}
     rep["diagnose"] = base_check(st)[0] if base else None
+    rep["model_reading"] = model_reading(a, st) if base else None
     runs = set(base_check(st)[1]) if base else set()
     for r in stored_rows(a, "issue"):
         if r.get("workflow_run_id") != st.get("workflow") or (runs and r.get("run_id") not in runs):
@@ -1901,6 +1902,12 @@ def cmd_show(a) -> int:
         for q, by in sorted(rep["working"].items()):
             if any(o != "pass" for outs in by.values() for o in outs):
                 out.append(f"  {q}: " + "; ".join(f"{k} {' '.join(v)}" for k, v in by.items()))
+    if rep.get("model_reading"):
+        mr = rep["model_reading"]
+        out.append(f"the model reader on the base model ({mr['subject']}): " + (
+            f"{len(mr['findings'])} finding(s)" if mr["read"] else
+            f"not read yet ({mr['how']}: one agent call, before the answer runs)"))
+        out += [f"  {x}" for x in mr["findings"]]
     if rep["standing"]:
         sd = rep["standing"]
         out.append(f"where the base model stands, {standing_of(sd)}: {sd['line']}")
@@ -3010,6 +3017,21 @@ def standing_now(a, st: State) -> dict | None:
     return {"check": n, "reruns": sd["reruns"], "tries": sd["tries"], "line": sd["line"], "all_right": sd["all_right"],
             "unstable": [{"qid": u["qid"], "finding": u["finding"], "right": u["right"], "tries": u["tries"]}
                          for u in un]}
+
+
+def model_reading(a, st: State) -> dict | None:
+    """What the model reader (read_model.py, DI2) found on the base model: its stored Findings, whose
+    parent is the base check's Subject. None when the base run is not here."""
+    import read_model
+    from boxes import pin, store as box_store
+    try:
+        s = pin.subject_of_run(json.loads((run_dir(a, base_check(st)[1][0]) / "run.json").read_text()))
+    except (Refused, OSError, ValueError, IndexError, KeyError, pin.PinRefused):
+        return None
+    fs = box_store.Store(a.out, st["target"]).model_findings(s.id) if pathlib.Path(a.out).is_dir() else []
+    return {"subject": s.id, "read": bool(fs) or read_model.reading_file(a.out, s.id).is_file(),
+            "findings": read_model.lines(fs),
+            "how": f"R exec -- SCRIPT read_model.py ask --set {a.set_dir} --record {a.out}"}
 
 
 def standing_of(sd: dict) -> str:

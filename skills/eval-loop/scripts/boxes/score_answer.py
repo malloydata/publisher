@@ -417,7 +417,7 @@ def _spec():
         # A failure is any try that is not a pass, an unsure one included, as accept.py counts it.
         readings={"passed": by_status(("pass",), ("unsure", "fail"))}, redo_refusal=redo_refusal,
         # Each need search had to deliver, keyed by the Scorecard, as the search check's are.
-        extra_rows=need_rows, columns=verdict_columns)
+        extra_rows=need_rows, columns=verdict_columns, diagnose="boxes.diagnose_answer")
 
 
 SPEC = _spec()

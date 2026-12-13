@@ -33,7 +33,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
 
 1. **Baseline.** `R begin --task improve-quality --target <target>`. On a
    laptop it refuses unless the model server watches the target
-   (`../reference/optimizing-locally.md`). Then check the published model:
+   (`../reference/optimizing-locally.md`). Then read the model, once, before
+   any answer run: `R exec -- SCRIPT read_model.py ask --set <set>
+   --record <out>` (one agent call, about $1 on a small model; `R show` lists
+   what it found, `../reference/roles.md`, "Model reader"). Then check the published model:
    `R measure`, `R measure`, `R check` (no `--select`). If the check is
    INVALID only because answers were voided, run `R check --recover`
    (`../reference/measurement.md`, "Voided answers"). Otherwise find and

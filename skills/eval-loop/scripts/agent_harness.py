@@ -130,6 +130,7 @@ ROLE_FILES: dict[str, tuple[str, ...]] = {
                  "malloy-materialization"),
     "deriver": ("eval-import/reference/deriving-a-golden.md", "eval-loop/reference/framework.md", "malloy-queries"),
     "reviewer": ("eval-transcript-review/SKILL.md", "malloy-analysis"),
+    "model_reader": ("malloy-review", "eval-loop/reference/framework.md", "malloy-queries"),
     "conductor-edit": ("eval-loop/workflows/improve-quality.md", "eval-loop/workflows/concepts.md",
                        "eval-improve/SKILL.md", "eval-loop/reference/latency-concepts.md",
                        "malloy-model/reference/same-answer-every-time.md",

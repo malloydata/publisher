@@ -55,7 +55,7 @@ HOMES = {
                        "UNSTABLE_HALVES", "UNSTABLE_CODE", "UNSTABLE_OWNER", "UNSTABLE_COMPONENT", "UNSTABLE_CAUSE",
                        "UNSTABLE_FIX", "UNSTABLE_FROM_FLIP", "SAME_ANSWER_SHARE", "KEY_FIGURE_MIN", "unstable_tries", "same_answer",
                        "unstable_half", "EVIDENCE", "FAILURE_GROUPS", "GROUP_ORDER", "CODES_OUTSIDE_GROUPS", "group_of",
-                       "NONE_OF_THESE", "finding_group"],
+                       "NONE_OF_THESE", "finding_group", "MODEL_READER_CODES"],
     "propose_rules": ["ACTIONABLE_OWNERS", "NO_EDIT_CODES", "WORKING_SPLITS", "is_open", "open_findings",
                       "golden_keys", "sealed_leaks", "HELD_OUT_LEAK", "golden_reads", "not_working", "check_candidate",
                       "latency_repeat", "KINDS_OF_EDIT", "NEEDS_ATTESTED_SOURCE"],

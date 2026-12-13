@@ -129,7 +129,8 @@ def set_denied(set_dir: pathlib.Path | None) -> tuple[str, ...]:
 def evidence_for(qid: str, case: dict[str, Any],
                  events: list[dict[str, Any]],
                  passed_elsewhere: dict[str, Any] | None = None,
-                 set_dir: pathlib.Path | None = None) -> dict[str, Any]:
+                 set_dir: pathlib.Path | None = None,
+                 run_dir: pathlib.Path | None = None) -> dict[str, Any]:
     """Everything the ladder's Step 1 asks for: asked, returned, used.
 
     Assembled here rather than letting the agent read the ledger, for two
@@ -180,6 +181,9 @@ def evidence_for(qid: str, case: dict[str, Any],
         "judgeReasoning": score.get("reason"),
         "judgeConfidence": score.get("confidence"),
         "answerText": (attempt.get("answer_text") or "")[:4000],
+        # Each query that was run, with the source it entered, the fields it read, and whether it failed
+        # (Measure's records, boxes/measure_rules.query_record): the evidence to read first.
+        "queryRecords": query_records(run_dir, qid),
         "queriesRun": attempt.get("queries") or
         ([attempt["final_query"]] if attempt.get("final_query") else []),
         # The runtime parameters the final query ran under. The text alone
@@ -198,6 +202,17 @@ def evidence_for(qid: str, case: dict[str, Any],
         "runError": attempt.get("run_error"),
         "retrievalMode": attempt.get("retrieval_mode"),
     }
+
+
+def query_records(run_dir: pathlib.Path | None, qid: str) -> list[dict[str, Any]] | None:
+    """The records Measure kept for this attempt's queries (boxes/measure_answer.QUERIES_FILE, beside its
+    transcript), each without its query text, which `queriesRun` holds. None when Measure kept none."""
+    try:
+        recs = json.loads((pathlib.Path(run_dir) / "artifacts" / qid / "queries.json").read_text()).get("records")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    return [{k: v for k, v in r.items() if k != "query"} for r in recs if isinstance(r, dict)] \
+        if isinstance(recs, list) else None
 
 
 def golden_case(case: dict[str, Any], set_dir: pathlib.Path | None) -> tuple[Any, str]:
@@ -316,7 +331,7 @@ def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
             tools_name="the hosted platform" if platform else "Publisher",
             scope_line=scope_line + correct_line,
             evidence=json.dumps(evidence_for(qid, case, events,
-                                             passed_elsewhere, a.set_dir),
+                                             passed_elsewhere, a.set_dir, getattr(a, "run", None)),
                                 indent=2)[:14000]),
         skills=[], files=role_files("diagnoser", a.role_skills, getattr(a, "no_role_skills", False)), skills_root=a.roots,
         model=a.model,

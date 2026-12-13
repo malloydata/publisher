@@ -899,6 +899,18 @@ class RouteAndSearch(unittest.TestCase):
         got, _ = sa.retrieval({"qid": "q"}, self.att(), gap, None, "right")
         self.assertEqual(got["retrieval"], "nothing_to_find")
 
+    def test_a_stale_route_is_a_finding_in_the_stale_golden_group_never_a_miss(self):
+        from boxes import diagnose_answer, fixtures
+        sc = fixtures.scorecard([("q", "pass", 1.0), ("r", "pass", 1.0)], instrument="answer")
+        import dataclasses
+        sc = dataclasses.replace(sc, items=[{**sc.items[0], "try_outcome": "right_other_route",
+                                              "search": {"stale_routes": True, "retrieval": "complete"}},
+                                             {**sc.items[1], "search": {"stale_routes": False}}])
+        m = type("M", (), {"id": "ms-1"})()
+        (f,) = diagnose_answer.diagnose(sc, m)
+        self.assertEqual((f.code, f.owner, f.failure_group, [i["qid"] for i in f.items]),
+                         ("STALE-ROUTES", "dataset", "X13", ["q"]))
+
     def test_the_policy_line_the_judge_reads(self):
         from boxes import score_answer as sa
         self.assertFalse(sa.policy_for_judge({"authority": "data"}, None)[0])

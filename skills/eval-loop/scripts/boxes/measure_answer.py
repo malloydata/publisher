@@ -158,7 +158,10 @@ def query_records(att: dict[str, Any], subject: values.Subject, d: pathlib.Path,
             asked = True
         out.append(measure_rules.query_record(report, query=c["query"], seq=i + 1, model_path=mp,
                                               givens=c.get("givens"), error=c.get("error"), final=i == final_at))
-    if asked:
+    # The records beside the reports, so a reader of the run folder (eval-diagnose's evidence) reads the
+    # queries that were run without asking the server.
+    if asked or cache.get("records") != out:
+        cache["records"] = out
         try:
             cache_f.write_text(json.dumps(cache, indent=1))
         except OSError:

@@ -1363,6 +1363,13 @@ def convert_run(run: pathlib.Path, dry: bool) -> list[str]:
             findings.append(e)
         else:
             keep.append(e)
+    for e in keep:
+        if e.get("kind") == "score" and e.get("verdict") == "near_match":
+            e.update(verdict="no_match", wrong_tag=near_match_tag(e.get("reason")))
+            said.append("a near_match score became no_match with a wrong-answer tag")
+    replies = near_match_replies(run)
+    if replies:
+        said.append(f"{len(replies)} saved judge repl(ies) said near_match: now no_match with a wrong-answer tag")
     meta_p = run / "run.json"
     meta = json.loads(meta_p.read_text()) if meta_p.is_file() else {}
     diag = {k: meta.pop(k) for k in ("diagnoserModel", "diagnoserManifest", "diagnoseCostUsd") if k in meta}
@@ -1392,7 +1399,33 @@ def convert_run(run: pathlib.Path, dry: bool) -> list[str]:
             meta_p.write_text(json.dumps(meta, indent=2))
         if report is not None and "judge_check.json: stable read as mixed" in said:
             jc.write_text(json.dumps(report, indent=1) + "\n")
+        for f, text in replies.items():
+            f.write_text(text)
     return sorted(set(said))
+
+
+NEAR_MATCH_REPLY = re.compile(r'("verdict"\s*:\s*)"near_match"')
+
+
+def near_match_replies(run: pathlib.Path) -> dict[pathlib.Path, str]:
+    """{saved judge reply: its text rewritten} for each reply under the run's artifacts whose verdict was
+    near_match: the verdict becomes no_match and the reply gains the wrong-answer tag its reason names
+    (near_match_tag), so Score reads it as a judge of today would have written it."""
+    from boxes import score_answer
+    out = {}
+    art = run / "artifacts"
+    for d in sorted(p for p in art.iterdir() if p.is_dir()) if art.is_dir() else []:
+        for n in range(1, score_answer.JUDGE_VOTES + 1):
+            f = d / score_answer.vote_file(n)
+            if not f.is_file():
+                break
+            text = f.read_text()
+            if not NEAR_MATCH_REPLY.search(text):
+                continue
+            v = score_answer.verdict_object(text.replace('"near_match"', '"no_match"')) or {}
+            tag = near_match_tag(v.get("why"))
+            out[f] = NEAR_MATCH_REPLY.sub(lambda m: f'{m.group(1)}"no_match", "wrong_tag": "{tag}"', text)
+    return out
 
 
 def convert_set(set_dir: pathlib.Path, shas: dict[str, str], target: str, dry: bool) -> list[str]:
