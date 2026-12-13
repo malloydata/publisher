@@ -28,7 +28,7 @@ the full note for each change.
 
 Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
 made it: #2285, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482, #2483, #2485,
-#2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506 and #2507. One row, #2472, was
+#2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506, #2507 and #2534. One row, #2472, was
 already released in 0.24.1 and matters only when upgrading from 0.24.0. Until the release, the
 [Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
 change, including those that need no action.
@@ -294,6 +294,7 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 | `PersistSourcePlan.neverLive` | Only on an extract's entry | Also on every entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`): derived from the fallback, not the kind | A host must not plan or serve such an entry with a live fallback | #2503 |
 | `freshness.fallback` (plan, manifest entry, `publisher.json`, `#(index)` policy) | `live`, `stale_ok` | `live`, `refuse`; `stale_ok` still accepted and read as `refuse` | Send `refuse` | #2503 |
 | Serve verdicts and path-report skips `upstream_unread`, and the `incompatible` verdict's `upstream_altered` code | Produced for a table built over a changed or unread upstream | No longer produced: such a table keeps serving within its bound. The `*_upstream_unread` leg declines are removed | Stop matching on them | #2503 |
+| **[breaking]** A `/status` `loadErrors` entry with `stale: true, transient: true` and `sources`, for a serving package whose stored tables' upstream could not be read; the upstream sentences in the failed-reload stale message and the `model-recompile-failed` warning | Reported, and the upstream re-read in the background until a read succeeded | Not reported: such a table keeps serving within its bound, and nothing re-reads its upstream. `loadErrors[].sources` is removed. The `/status` stale message for a failed reload of an unversioned package no longer names changed or unread upstream tables; the compile error stands alone. The `model-recompile-failed` warning names the file, its sources and the compile error. The log lines a failed publish and the background re-read wrote about changed or unread upstreams are gone | Read a version's upstream drift from `/status` `inputFindings` | #2534 |
 | `/status` `appliedGeneration` | Absent | On each version's entry under `environments`, and on each `degraded` entry: the generation of the binding record this server applied to the version; absent when none was. A host routes to a replica once it reports the generation the host sent | A host gates routing on it | #2503 |
 | `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-contract-large`, `load-contract-unreadable`, `load-check-incomplete`, `load-nothing-servable`); an error refuses its input's sources. `degraded`: each version serving with refused sources, those a caller may query named, hidden ones counted | Watch both; alert on `degraded` | #2452, #2501 |
 | `PackageInput` | Absent | `reason` (`runtime-default`, `refused`, `healed`) and `verdict` (`bound`, `refused`) | Nothing | #2501 |
@@ -584,3 +585,6 @@ file); with it unset or `0` nothing here changes.
     4; raise it (a connection's `sessionLimit` can only lower it), so the sum over every database on
     the instance and every server stays under the instance's `user connections`
     ([section 3](#sql-server-sessions-2468)).
+20. **Find clients and alerts that read a `/status` `loadErrors` entry's `transient` with `sources`**,
+    or match upstream-table sentences in a stale message or a `model-recompile-failed` warning, and
+    read upstream drift from `/status` `inputFindings` instead ([section 2](#response-fields)).
