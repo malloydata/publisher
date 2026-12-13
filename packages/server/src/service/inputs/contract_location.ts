@@ -128,8 +128,29 @@ async function realPath(p: string): Promise<string> {
    }
 }
 
-/** Whether `child` is `root` or inside it. */
-function within(root: string, child: string): boolean {
+/**
+ * Whether `child` is `root` or inside it. On Windows by whole segments and
+ * matching case (the drive letter aside): path.win32.relative ignores case,
+ * which would put `C:\Contracts\x` inside `C:\contracts` on a directory that
+ * tells them apart. Both are realpath'd, so each holds its case on disk.
+ */
+export function within(
+   root: string,
+   child: string,
+   p: path.PlatformPath = path,
+): boolean {
+   if (p.sep === "\\") {
+      // Normalized, the drive letter upper-case, no trailing separator but
+      // a drive root's own (`C:\`).
+      const norm = (x: string) =>
+         p
+            .normalize(x)
+            .replace(/^[a-z]:/, (d) => d.toUpperCase())
+            .replace(/(?<!^[A-Z]:)\\+$/, "");
+      const r = norm(root);
+      const c = norm(child);
+      return c === r || c.startsWith(r.endsWith("\\") ? r : `${r}\\`);
+   }
    const rel = path.relative(root, child);
    // A parent segment, not any name that begins with two dots
    // (`..report.json` is inside `root`).

@@ -15,6 +15,7 @@ import {
    hasDotSegment,
    localPathRefusal,
    localRootsOf,
+   within,
 } from "./contract_location";
 
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "roots-")));
@@ -187,6 +188,40 @@ describe("a local contractLocation, as POSIX and Windows read it", () => {
       ).toBeUndefined();
       // POSIX keeps such names as written.
       expect(localPathRefusal("/data/x./c.json ", path.posix)).toBeUndefined();
+   });
+
+   it("on Windows, is inside a root by whole segments and matching case", () => {
+      const inside: [string, string][] = [
+         ["C:\\contracts", "C:\\contracts\\v1\\c.json"],
+         ["C:\\contracts\\", "C:\\contracts\\c.json"],
+         ["C:\\contracts", "c:\\contracts\\c.json"],
+         ["C:\\contracts", "C:/contracts/c.json"],
+         ["C:\\contracts", "C:\\contracts"],
+         ["C:\\", "C:\\contracts\\c.json"],
+         ["\\\\host\\share", "\\\\host\\share\\c.json"],
+      ];
+      for (const [root, child] of inside) {
+         expect([root, child, within(root, child, path.win32)]).toEqual([
+            root,
+            child,
+            true,
+         ]);
+      }
+      const outside: [string, string][] = [
+         // A case-sensitive directory tells these apart; path.win32.relative does not.
+         ["C:\\contracts", "C:\\Contracts\\c.json"],
+         ["C:\\contracts", "C:\\contracts2\\c.json"],
+         ["C:\\contracts", "D:\\contracts\\c.json"],
+         ["C:\\contracts\\v1", "C:\\contracts"],
+         ["\\\\host\\share", "\\\\host\\share2\\c.json"],
+      ];
+      for (const [root, child] of outside) {
+         expect([root, child, within(root, child, path.win32)]).toEqual([
+            root,
+            child,
+            false,
+         ]);
+      }
    });
 
    it("refuses a control character a file:// URL decoded to", () => {
