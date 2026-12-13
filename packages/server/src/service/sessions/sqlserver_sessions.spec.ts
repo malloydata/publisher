@@ -931,6 +931,31 @@ describe("Malloy's SQL Server connection over the broker", () => {
       }
    });
 
+   it("closes for good only once a drain already under way has its lease back", async () => {
+      const pool = new BrokeredSqlServerPool({
+         connectionName: "mssql_drain_close",
+         config: { server: "drainclose.example.com", database: "d" },
+         connect: async () => new FakeTds(),
+      });
+      const acquire = (
+         pool as unknown as {
+            acquire: (r: unknown) => Promise<TdsConnection>;
+         }
+      ).acquire.bind(pool);
+      const lent = await acquire(undefined);
+      let drained = false;
+      let closed = false;
+      const draining = pool.end().then(() => (drained = true));
+      const closing = pool.retire().then(() => (closed = true));
+      await tick(20);
+      // The lease is still out: neither the drain nor the close is done.
+      expect(drained).toBe(false);
+      expect(closed).toBe(false);
+      pool.release(lent);
+      await Promise.all([draining, closing]);
+      expect(closed).toBe(true);
+   });
+
    it("shares sessions only with a connection that sets the same request timeout", async () => {
       const original = BrokeredSqlServerPool.prototype as unknown as {
          _poolCreate: () => Promise<TdsConnection>;
@@ -1097,7 +1122,8 @@ describe("Malloy's SQL Server connection over the broker", () => {
  *   docker run -d --platform linux/amd64 -e ACCEPT_EULA=Y \
  *     -e 'MSSQL_SA_PASSWORD=Publisher_Sessions1!' -p 127.0.0.1:55833:1433 \
  *     mcr.microsoft.com/mssql/server:2022-latest
- *   PUBLISHER_TEST_SQLSERVER_URL='sqlserver://sa:Publisher_Sessions1!@127.0.0.1:55833'
+ *   export PUBLISHER_TEST_SQLSERVER_URL='sqlserver://sa:Publisher_Sessions1!@127.0.0.1:55833'
+ *   bun test ./src/service/sessions/sqlserver_sessions.spec.ts
  */
 const sqlserverUrl = process.env.PUBLISHER_TEST_SQLSERVER_URL;
 
@@ -1317,25 +1343,38 @@ describe.skipIf(!sqlserverUrl)(
                   const iterator = connection.runSQLStream(
                      "SELECT a.object_id FROM sys.all_objects a CROSS JOIN sys.all_objects b",
                   );
-                  const first = await iterator.next();
-                  expect(first.done).toBe(false);
-                  // The reader stops; the deadline still ends the statement.
-                  await tick(3_500);
-                  const status = sessionBroker()
-                     .status()
-                     .find((d) =>
-                        d.connections.some(
-                           (c) => c.connection === "mssql_real_deadline_paused",
-                        ),
-                     );
-                  expect(status?.inUse ?? 0).toBe(0);
+                  let drained = false;
                   try {
-                     for (;;) {
-                        const r = await iterator.next();
-                        if (r.done) return undefined;
+                     const first = await iterator.next();
+                     expect(first.done).toBe(false);
+                     // The reader stops; the deadline still ends the statement.
+                     await tick(3_500);
+                     const status = sessionBroker()
+                        .status()
+                        .find((d) =>
+                           d.connections.some(
+                              (c) =>
+                                 c.connection === "mssql_real_deadline_paused",
+                           ),
+                        );
+                     // Before any cleanup, so the cleanup cannot pass it.
+                     expect(status?.inUse ?? 0).toBe(0);
+                     try {
+                        for (;;) {
+                           const r = await iterator.next();
+                           if (r.done) {
+                              drained = true;
+                              return undefined;
+                           }
+                        }
+                     } catch (e) {
+                        drained = true;
+                        return e;
                      }
-                  } catch (e) {
-                     return e;
+                  } finally {
+                     // An assertion that failed leaves the stream paused on
+                     // its lease; give it back, or the close below waits.
+                     if (!drained) await iterator.return?.(undefined);
                   }
                },
             );

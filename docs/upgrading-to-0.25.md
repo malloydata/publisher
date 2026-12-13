@@ -220,7 +220,7 @@ of the driver's own pool per connection ([connections.md](connections.md#sql-ser
 
 | Configured | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| Several SQL Server connections or environments that reach one database | Each connection had the driver's own pool, up to 4 sessions (`poolMax`) | They share `sessions.perDatabase` (default 5), lowered by any of their `sessionLimit`s; the connector's `poolMin` and `poolMax` no longer apply. Three connections that could hold 12 sessions now share 5 | Size each database under its `user connections` (or Azure SQL's session limit): raise `sessions.perDatabase`, or set a connection's `sessionLimit` | #2468 |
+| Several SQL Server connections or environments that reach one database | Each connection had the driver's own pool, up to 4 sessions (`poolMax`) | They share `sessions.perDatabase` (default 5), lowered by any of their `sessionLimit`s; the connector's `poolMin` and `poolMax` no longer apply. Three connections that could hold 12 sessions now share 5 | Size the instance: the caps of every database on it, summed over every Publisher process, plus headroom, under its `user connections` (Azure SQL: under the database's or elastic pool's session limit). Raise `sessions.perDatabase` if a database needs more; a connection's `sessionLimit` only lowers it. Name the database in every connection: one that omits it is counted apart | #2468 |
 | A SQL Server statement's timeout | The connector's `requestTimeoutMs` (10 min unset), which bounds only the wait for the first row | A wall-clock deadline on the whole statement: a query's is 30 s under its timeout (270 s at the default), a catalog read's 30 s, an extract read's 60 min; a connection's own `requestTimeoutMs` still wins when it is lower. A query past it answers `504` as a timeout | Raise `query.timeoutMs`, `query.maxTimeoutMs` or `sessions.queryStatementTimeoutMs` if long queries now time out | #2468 |
 | A login refused for lack of room (17809, or Azure SQL's 10928, 10929 or 10936) | 424 `CONNECTION_AUTH_FAILED`, or 502 where the server hung up | Opens the database's breaker; a statement that cannot get a session answers `503 CONNECTION_POOL_EXHAUSTED` with a `Retry-After` | Back off on the 503 | #2468 |
 | A login Azure SQL could not serve (40197, 40501, 40613: a database being moved, throttled, or a serverless one paused) | 424 `CONNECTION_AUTH_FAILED` | 502 `CONNECTION_FAILED`, as unreachable | Retry; do not rotate credentials for it | #2468 |
@@ -337,5 +337,6 @@ file); with it unset or `0` nothing here changes.
     timeout, or retried after 30 s ([section 2](#2-api-clients-and-hosts)).
 13. **Find SQL Server databases several connections or environments reach.** They now share one
     cap of `sessions.perDatabase` (default 5), where each connection had the driver's pool of up to
-    4; raise it (a connection's `sessionLimit` can only lower it), so the sum over your servers stays
-    under the database's `user connections` ([section 3](#sql-server-sessions-2468)).
+    4; raise it (a connection's `sessionLimit` can only lower it), so the sum over every database on
+    the instance and every server stays under the instance's `user connections`
+    ([section 3](#sql-server-sessions-2468)).

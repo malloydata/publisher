@@ -1,12 +1,20 @@
 ---
-"@malloy-publisher/server": patch
+"@malloy-publisher/server": minor
 ---
 
 SQL Server sessions: one budget per database, reset between callers, with lanes and a login rate
 
 Every session Publisher opens on a SQL Server database now comes from the session broker that
 Postgres connections use, instead of the SQL Server driver's own pool. See
-[docs/connections.md](docs/connections.md#sql-server-type-sqlserver).
+[docs/connections.md](docs/connections.md#sql-server-type-sqlserver) and the
+[0.25 upgrading guide](docs/upgrading-to-0.25.md#sql-server-sessions-2468).
+
+**Before upgrading:** find SQL Server databases that several connections or environments reach,
+which now share `sessions.perDatabase` (default 5) where each connection had up to 4. Raise it if a
+database needs more, keeping the caps of every database on an instance, summed over every
+Publisher process, under the instance's `user connections`. Name the database in every connection
+(one that omits it is counted apart), and update any Resource Governor classifier, logon trigger or
+monitoring that matches the program name `node-mssql`.
 
 What changes for an operator:
 

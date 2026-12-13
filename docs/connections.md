@@ -85,7 +85,13 @@ connections to one database that could hold 12 sessions now share 5.
 - **The database** is the server, then the instance name when one is set (it is found through SQL
   Browser and the port is not used) or else the port, then the database name, folded to lower case.
   A named instance and the port it listens on count as two databases, so name it one way in every
-  connection that reaches it.
+  connection that reaches it. Likewise a connection that names no `database` (its login's default,
+  which Publisher cannot know before it logs in) and one that names that database count as two:
+  name the database in every connection.
+- **Size it against the instance.** SQL Server's `user connections` limit is the instance's, not a
+  database's: sum the caps of every database on the instance, over every Publisher process that
+  reaches it, and leave headroom for its other clients. Azure SQL's session limits are per database
+  or per elastic pool instead.
 - **Reuse.** A session is reused and reset between callers with `sp_reset_connection`, which rolls
   back an open transaction and drops temporary tables and session settings, `SESSION_CONTEXT` and
   `CONTEXT_INFO` included, so nothing a statement sets reaches the next caller and no session is

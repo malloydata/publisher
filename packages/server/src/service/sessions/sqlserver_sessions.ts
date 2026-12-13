@@ -716,6 +716,8 @@ export class BrokeredSqlServerPool extends MssqlPool {
    /** Closed for good: a request now is refused rather than joining again. */
    private retired = false;
    private readonly leases = new Map<TdsConnection, Lease<SqlServerSession>>();
+   /** Members left and still closing (their leases not all back). */
+   private readonly closing = new Set<Promise<void>>();
    private readonly databaseKey: string;
 
    constructor(private readonly args: BrokeredSqlServerPoolArgs) {
@@ -904,7 +906,16 @@ export class BrokeredSqlServerPool extends MssqlPool {
    async end(): Promise<void> {
       const member = this.member;
       this.member = undefined;
-      await member?.close();
+      if (member) {
+         const closing = member.close();
+         this.closing.add(closing);
+         void closing
+            .catch(() => undefined)
+            .finally(() => this.closing.delete(closing));
+      }
+      // Every close begun, a drain's already under way included, so a
+      // terminal close confirms that every lease it lent is back.
+      await Promise.all([...this.closing]);
    }
 
    /**
