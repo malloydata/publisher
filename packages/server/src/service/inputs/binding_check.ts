@@ -395,7 +395,9 @@ export function checkInferred(
    if (live.schema === undefined) {
       const code = affirmativeUnreadCode(live.error);
       // A failure that says nothing of the table is unknown, never a refusal.
-      if (!code) return checkIncomplete(input, ["structure"], sources);
+      if (!code) {
+         return checkIncomplete(input, ["structure"], sources, live.error);
+      }
       return drafts(input, sources, code, "error", {
          // The driver's text, with any credential or storage URL in it redacted.
          why: `${wording(code, sources[0] ?? "").why}${postgresUnreadNote(live.error)} The read failed: ${redactSecrets(live.error ?? "no schema")}`,
@@ -614,11 +616,15 @@ export function checkIncomplete(
    input: InputContract,
    unread: readonly ("structure" | "native")[],
    sources: readonly string[],
+   /** The read's own failure, when one said why: redacted into `why`. */
+   error?: string,
 ): FindingDraft[] {
    return drafts(input, sources, "load-check-incomplete", "warn", {
       why: `${wording("load-check-incomplete", sources[0] ?? "").why} Not read: ${unread
          .map((u) => (u === "structure" ? "its columns" : "its native types"))
-         .join(" and ")}.`,
+         .join(
+            " and ",
+         )}.${error ? ` The read failed: ${redactSecrets(error)}` : ""}`,
    }).map((d) => ({ ...d, cause: "origin" }));
 }
 
@@ -657,7 +663,7 @@ export function checkReadInput(
    untypedSources: readonly string[],
 ): { findings: FindingDraft[]; declared: boolean } {
    const incomplete = relation.incomplete?.length
-      ? checkIncomplete(input, relation.incomplete, sources)
+      ? checkIncomplete(input, relation.incomplete, sources, relation.error)
       : [];
    if (relation.incomplete?.includes("structure")) {
       return { findings: incomplete, declared: false };

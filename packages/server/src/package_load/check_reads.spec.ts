@@ -7,6 +7,7 @@
 import { describe, expect, it } from "bun:test";
 import {
    affirmativeUnreadCode,
+   checkReadInput,
    type LiveRelation,
 } from "../service/inputs/binding_check";
 import {
@@ -87,7 +88,10 @@ describe("a check read the database turned away", () => {
          "canceling statement due to statement timeout",
          "Error fetching schema for public.t: sorry, too many clients already",
       ]) {
-         expect(unreadForNow({ error })).toEqual({ incomplete: ["structure"] });
+         expect(unreadForNow({ error })).toEqual({
+            incomplete: ["structure"],
+            error,
+         });
       }
    });
 
@@ -162,8 +166,30 @@ describe("a check read the database turned away", () => {
          "Warehouse 'W' is resuming",
          "something this check has never seen",
       ]) {
-         expect(unreadForNow({ error })).toEqual({ incomplete: ["structure"] });
+         expect(unreadForNow({ error })).toEqual({
+            incomplete: ["structure"],
+            error,
+         });
       }
+      // An input stuck as incomplete says why, redacted.
+      const input = {
+         connectionName: "pg",
+         handle: "public.t",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [],
+      };
+      const [finding] = checkReadInput(
+         input,
+         unreadForNow({
+            error: "getaddrinfo ENOTFOUND db.example.com (postgres://u:hunter2@db.example.com/x)",
+         }),
+         ["s"],
+         ["s"],
+      ).findings;
+      expect(finding.code).toBe("load-check-incomplete");
+      expect(finding.why).toContain("getaddrinfo ENOTFOUND db.example.com");
+      expect(finding.why).not.toContain("hunter2");
       // A read that answered neither a schema nor an error is unknown too.
       expect(unreadForNow({})).toEqual({ incomplete: ["structure"] });
    });

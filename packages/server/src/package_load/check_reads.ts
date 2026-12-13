@@ -100,7 +100,10 @@ export function unreadForNow(relation: LiveRelation): LiveRelation {
    ) {
       return relation;
    }
-   return { incomplete: ["structure"] };
+   return {
+      incomplete: ["structure"],
+      ...(relation.error !== undefined ? { error: relation.error } : {}),
+   };
 }
 
 /**
@@ -137,7 +140,7 @@ export function declaredFindings(
    );
    if (affirmative.length === 0) {
       return problems.length > 0
-         ? checkIncomplete(input, ["structure"], sources)
+         ? checkIncomplete(input, ["structure"], sources, problems[0]?.message)
          : [];
    }
    return declaredDrafts(input, affirmative, sources);
