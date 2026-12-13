@@ -1018,6 +1018,63 @@ describe("a version's input contract, behind a host", () => {
       );
    });
 
+   it("refuses a capture load over a stored contract captured from other content, answering none of it", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      const kept = (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!;
+      // A row left for other content, as in "is not read for content other
+      // than the one it was captured from".
+      await db.run(
+         `UPDATE version_contracts SET content_hash = 'other-content'
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [ENV_ID, PKG, "1.0.0"],
+      );
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      const refused = await env.captureVersionContract(PKG, row).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(refused).toBeInstanceOf(BadRequestError);
+      expect((refused as Error).message).toContain("other content");
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contentHash,
+      ).toBe("other-content");
+      // The recovery it names: a load captures this content's contract in
+      // its place, and the capture load then answers that one.
+      const loaded = await version(env, "1.0.0");
+      const answer = await env.captureVersionContract(PKG, row);
+      expect(answer.contract?.schema).toEqual({ ...loaded.getInputContract() });
+      expect(kept.contentHash).toBe(row.contentHash);
+   });
+
+   it("captures once for a copy loaded from a recorded location that then cannot be read, with no stored capture", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const hosted = path.join(envPath, "hosted-resident.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      // Placed with a location: read in place of a capture, none stored.
+      await publish(await newEnvironment(), source("1.1.0"), hosted);
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.1.0"))!;
+      expect(row.hostOwned).toBe(false);
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.1.0"))?.contract ??
+            null,
+      ).toBeNull();
+      // A resident copy, loaded from the location while it read.
+      const env = await newEnvironment();
+      const resident = await version(env, "1.1.0");
+      expect(resident.getInputContract()).toBeDefined();
+      expect(resident.capturedInputContract()).toBe(false);
+      fs.writeFileSync(hosted, "not a contract");
+      const writes = spyOn(store, "putCapturedVersionContract");
+      try {
+         const answer = await env.captureVersionContract(PKG, row);
+         expect(answer.contract?.contractsMalloy).toContain("answer :: number");
+         expect(writes).toHaveBeenCalledTimes(1);
+      } finally {
+         writes.mockRestore();
+      }
+   });
+
    it("answers a capture its findings refused 424 INPUTS_REFUSED, with those findings, never as a server failure", async () => {
       await publish(await newEnvironment(), source("1.0.0"));
       await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");

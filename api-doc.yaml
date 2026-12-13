@@ -2119,8 +2119,11 @@ paths:
             compile problems, as any load does.
 
             Refused with 400 ("already has a contract") for a version whose
-            recorded `contractLocation` reads, and for a version this server
-            owns whose stored contract is for other content; a recorded
+            recorded `contractLocation` reads. Refused with 400 too for a
+            version this server owns whose stored contract was captured from
+            other content: load the version once (any read of it captures this
+            content's contract in its place) and send the capture load again,
+            or name the version's contract with `contractLocation`. A recorded
             location that cannot be read is no contract, so its capture load
             runs, answering a stored capture as above when there is one. Refused with 400 too
             for a package with no published versions, and without

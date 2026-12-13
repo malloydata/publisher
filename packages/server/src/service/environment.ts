@@ -4532,6 +4532,18 @@ export class Environment {
          (!version.hostOwned &&
             !stored?.contractLocation &&
             (storedReadable || resident?.getInputContract() !== undefined));
+      // A stored contract captured from other content is not this
+      // version's, and is never captured over (item 26).
+      if (
+         !locationReadable &&
+         !version.hostOwned &&
+         storedReadable &&
+         stored!.contentHash !== version.contentHash
+      ) {
+         throw new BadRequestError(
+            `Version ${versionId} of package ${packageName} has a stored contract captured from other content, which is not this version's. Load the version once (any read of it captures this content's contract in its place) and send the capture load again, or name the version's contract with contractLocation.`,
+         );
+      }
       if (hasContract) {
          throw new BadRequestError(
             `Version ${versionId} of package ${packageName} already has a contract; strict=true reloads only a version with none.`,
@@ -4597,14 +4609,19 @@ export class Environment {
          // A capture its findings refused (a declared type the check cannot
          // declare): the author's to fix, answered with them, never as a
          // server failure.
-         const findings = capture.getInputFindings();
+         const findings = capture
+            .getInputFindings()
+            .filter((f) => f.code === "load-input-type-unchecked");
          if (!answer.contract && findings.length > 0) {
-            throw new InputsRefusedError(
-               findings.map(statusFinding),
-               `Version ${versionId} of package ${packageName} loaded, but no contract could be captured: ${findings
+            throw new InputsRefusedError(findings.map(statusFinding), {
+               message: `Version ${versionId} of package ${packageName} loaded, but no contract could be captured: ${findings
                   .map((f) => `${f.message} ${f.why}`)
                   .join(" ")}`,
-            );
+               suggestions: [
+                  "The model declares a type for an input that the binding check cannot verify, so no contract could be captured. The findings name the input and its columns.",
+                  "The package author must change that declaration to types the check can verify, then publish a new version. Sending the capture load again answers the same.",
+               ],
+            });
          }
          if (!answer.contract) {
             throw new Error(

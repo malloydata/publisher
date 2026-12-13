@@ -2804,11 +2804,11 @@ export class InputsRefusedError extends Error {
       /** Every finding of the load, in the caller's form. */
       readonly findings: readonly LoadFinding[],
       /** A capture load's own wording: its findings refused the capture. */
-      message?: string,
+      readonly wording?: { message: string; suggestions: readonly string[] },
    ) {
       const errors = findings.filter((f) => f.severity === "error");
       super(
-         message ??
+         wording?.message ??
             `The version's inputs fail their binding check (${errors.length} ${errors.length === 1 ? "error" : "errors"}): ${errors
                .map((f) => f.message)
                .join(" ")} Fix the tables it reads, or publish without strict.`,
@@ -4628,10 +4628,11 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       inputFindings: (error) => [...error.findings],
       mcp: {
          advice: "fixed",
-         suggestions: [
-            "The package text compiles; the tables it reads do not match what it needs. The findings say which.",
-            "Fix those tables, or publish without strict to accept the version with those sources refused.",
-         ],
+         suggestions: (error) =>
+            error.wording?.suggestions ?? [
+               "The package text compiles; the tables it reads do not match what it needs. The findings say which.",
+               "Fix those tables, or publish without strict to accept the version with those sources refused.",
+            ],
       },
    },
    inputs_generation_stale: {
