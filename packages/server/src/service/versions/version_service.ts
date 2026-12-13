@@ -185,6 +185,16 @@ export interface VersionHost<P> {
     * ({@link RecordedContractLocation.sameContract}).
     */
    adoptContractLocation?(loaded: P, location: string | undefined): void;
+   /**
+    * `loaded`, a copy a bind loaded, will never serve (the bind failed): it
+    * is no longer the version's pending copy, so a binding record pushed
+    * next is checked against the copy served, not this one.
+    */
+   discardUnservedCopy?(
+      packageName: string,
+      versionId: string,
+      loaded: P,
+   ): void;
    /** Forget the contract a publish refused after its load recorded. */
    discardVersionContract?(
       packageName: string,
@@ -1886,6 +1896,7 @@ export class VersionService<P = unknown> {
          // A copy this bind loaded that never served is released; the copy
          // loaded before serves on, as it was.
          if (fresh !== undefined) {
+            host.discardUnservedCopy?.(packageName, versionId, fresh);
             host.releaseVersion(packageName, versionId, fresh);
          }
          // Nothing was bound: the row goes back, so it never names a

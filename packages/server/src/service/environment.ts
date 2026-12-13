@@ -3777,6 +3777,13 @@ export class Environment {
             },
             adoptContractLocation: (loaded, location) =>
                loaded.setLoadedContractLocation(location),
+            discardUnservedCopy: (packageName, versionId, loaded) => {
+               const key = versionInputsKey(packageName, versionId);
+               // Only this copy: a newer load's stands.
+               if (this.compiledCopies.get(key)?.deref() === loaded) {
+                  this.compiledCopies.delete(key);
+               }
+            },
             packageRemoved: (packageName, purgeAttempted) => {
                for (const key of this.hostOwnedVersionKeys) {
                   if (key.startsWith(`${packageName}@`)) {

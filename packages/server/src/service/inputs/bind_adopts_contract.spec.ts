@@ -267,6 +267,36 @@ describe("a manifest bind naming a contract location", () => {
          (await store.getVersionContract(ENV_ID, PKG, V))?.contractLocation,
       ).toBeNull();
    });
+   it("keeps the copy served, and checks a later push against it, when the bind refuses the manifest after its load", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source());
+      const hosted = hostContract(first, "refused.json", otherInputs);
+      const creates = spyOn(Package, "create");
+      try {
+         await expect(
+            env
+               .getVersionService()!
+               .setManifest(
+                  PKG,
+                  V,
+                  path.join(envPath, "absent-manifest.json"),
+                  hosted,
+               ),
+         ).rejects.toThrow();
+         // The new copy loaded, then its manifest was refused.
+         expect(creates).toHaveBeenCalledTimes(1);
+      } finally {
+         creates.mockRestore();
+      }
+      expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(first);
+      // The copy that never served is not the one a push is checked against.
+      const pending = (
+         env as unknown as { compiledCopies: Map<string, WeakRef<Package>> }
+      ).compiledCopies
+         .get(JSON.stringify([PKG, V]))
+         ?.deref();
+      expect(pending === undefined || pending === first).toBe(true);
+   });
 });
 
 describe("a placement naming a contract location", () => {
