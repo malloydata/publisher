@@ -104,16 +104,19 @@ source: search_check_facts is search_check_rows -> {
 } extend {
   #(doc) An answer check measured this change after its search check.
   dimension: answer_checked is answer_runs > 0
-  #(doc) Where the check stands: the base's own (base); a change dropped at the search check, with no answer run paid for it (dropped); kept, then dropped at its answer check (answer_dropped); kept and answer checked (answer_checked); kept and waiting for its answer check (waiting); or undecided.
+  #(doc) Where the check stands: the base's own (base); a check made before a change's answer check, which the search rule never decided (before_answers: it has no comparison, and the change's own outcome is `last_event`); a change dropped at the search check, with no answer run paid for it (dropped); kept, then dropped at its answer check (answer_dropped); kept and answer checked (answer_checked); kept and waiting for its answer check (waiting); or undecided.
   dimension: state is
     pick 'base' when is_base
+    pick 'before_answers' when comparison_id is null
     pick 'dropped' when result = 'dropped'
     pick 'answer_dropped' when result = 'kept' and last_event = 'dropped'
     pick 'answer_checked' when result = 'kept' and answer_checked
     pick 'waiting' when result = 'kept'
     else 'undecided'
-  #(doc) A check of the model in use: the base's, or a change kept at search.
-  dimension: in_use is is_base or result = 'kept'
+  #(doc) The change this check measured was kept, or went further (a pull request, merged, published).
+  dimension: change_kept is (last_event ?? '') = 'kept' | 'pr_opened' | 'merged' | 'published'
+  #(doc) A check of the model in use: the base's, a change kept at search, or a check made before the answer check of a change that check then kept. One made for a change still open, or dropped, is not.
+  dimension: in_use is is_base or (result ?? '') = 'kept' or (comparison_id is null and not is_base and change_kept)
   #(doc) The order checks were measured in, newest last.
   dimension: check_order is concat(started_at::string, '|', run_id)
 }
@@ -139,8 +142,8 @@ source: search_checks is search_check_facts extend {
   measure: waiting is count() { where: state = 'waiting' }
   #(doc) Every search check, oldest first: the points of the found-over-time chart.
   view: over_time is {
-    select: run_id, workflow_run_id, started_at, candidate_id, is_base, state, is_current, scorecard_id,
-      items, ready, shaky, miss, undecided, nothing_to_find, found, working_items, working_found,
+    select: run_id, workflow_run_id, started_at, candidate_id, is_base, state, is_current, in_use, last_event,
+      scorecard_id, items, ready, shaky, miss, undecided, nothing_to_find, found, working_items, working_found,
       working_found_share, recall_exact,
       base_scorecard_id, base_working_found, base_working_items, base_ready, base_shaky, base_miss, base_undecided,
       base_nothing_to_find,
@@ -210,6 +213,13 @@ source: search_items is verdict extend {
     where: is_current
     select: `key`, qid, status, found, searches, searches_sent, first_hits, error, causes, owners, run_id,
       workflow_run_id, started_at, candidate_id, defined_by
+    order_by: found, status, qid
+    limit: 5000
+  }
+  #(doc) Each question at one change's search check (filter by candidate_id), not found first: what a check made before the change's answer check found for the questions the change aimed at.
+  view: of_change is {
+    where: not is_base
+    select: `key`, qid, status, found, searches, first_hits, causes, run_id, candidate_id
     order_by: found, status, qid
     limit: 5000
   }

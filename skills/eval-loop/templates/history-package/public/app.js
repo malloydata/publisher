@@ -44,13 +44,13 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName,
-  LOOPS_LINE, NO_SEARCH_CHECK, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState,
+  LOOPS_LINE, NO_SEARCH_CHECK, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, storyLines, examplesLine, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
-  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, restsOn, settledLines, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
+  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, restsOn, settledLines, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -169,6 +169,8 @@ const Q = {
   searchItems: all('search_items', 'current'),
   runSearchChecks: (id) => one('search_checks', 'over_time', 'workflow_run_id', id),
   candidateSearch: (id) => one('search_checks', 'over_time', 'candidate_id', id),
+  candidateSearchItems: (id) => one('search_items', 'of_change', 'candidate_id', id),
+  candidateRoutes: (id) => one('candidate_routes', 'of_candidate', 'candidate_id', id),
   searchMoves: (id) => one('search_moves', 'of_candidate', 'candidate_id', id),
   // What an agent's read of the model found, and what a script flagged from an answer run (stale routes): every one
   // of the target, and one run's. And the questions a decision set aside with a stored reason (awaiting sign-off).
@@ -768,21 +770,23 @@ function historyBlock(kind, { overview = false } = {}) {
 // Each search check (history.malloy search_checks): the base's, and each change's. A record with none shows none of
 // this: the Overview and Quality hide the chart, a change's page hides its part, and the Search page says so in a line.
 const searchCurrent = (rows) => arr(rows).filter((r) => isTrue(r.is_current)).at(-1) || null
-const searchOnLine = (r) => isTrue(r.is_base) || ['waiting', 'answer_checked'].includes(r.state)
 const searchWhat = (r) => (isTrue(r.is_base) ? 'The model before any change' : candidateName(r.candidate_id))
 const SEARCH_RESULT = { base: 'The base', dropped: 'Dropped, for free', waiting: 'Passed; waiting for its answer check', answer_checked: 'Passed; then its answer check', answer_dropped: 'Passed; then dropped at its answer check', undecided: 'Undecided' }
 const SEARCH_TONE = { base: 'quiet', dropped: 'bad', waiting: 'watch', answer_checked: 'good', answer_dropped: 'bad', undecided: 'watch' }
-const searchResult = (r) => tone(r.state === 'waiting' && isTrue(r.bar_reached) ? 'Passed; the bar is reached: the gain is worth an answer check' : SEARCH_RESULT[r.state] || r.state, SEARCH_TONE[r.state] || 'quiet')
+// A check made before a change's answer check has no result of its own: it reads by what became of the change.
+const searchResult = (r) => (r.state === 'before_answers' ? tone(beforeAnswers(r).label, beforeAnswers(r).tone)
+  : tone(r.state === 'waiting' && isTrue(r.bar_reached) ? 'Passed; the bar is reached: the gain is worth an answer check' : SEARCH_RESULT[r.state] || r.state, SEARCH_TONE[r.state] || 'quiet'))
 const avoidedOf = (runs) => arr(runs).reduce((n, r) => n + Number(r.dropped_free || 0), 0)
 /**
  * "Questions search found" over time, under "Answers right": each search check a point. The base and each change kept
- * at search are on the line, each kept change a marked line; a change dropped at search is a hollow dot off it.
+ * at search are on the line, each kept change a marked line; a change dropped at search is a hollow dot off it. A
+ * check made before a change's answer check is on the line once that answer check kept the change, else off it.
  */
 function searchHistoryBlock({ overview = false } = {}) {
   return block({
     kicker: 'Questions search found', key: 'history-search', span: 12, period: false, allowEmpty: true, reserve: 300, headline: null,
     queries: () => [Q.searchChecks, Q.searchRuns],
-    what: `Before an answer run is paid for, the searches the agent sent in the last answer run go to search again, for free. A question is found when search returns every field it needs (a shaky one counts). Each point is a search check: of the model before any change, or with a change. A change kept at search is a marked line; a change dropped there is a hollow dot off the line, and cost no answer run. ${searchBarLine()}`,
+    what: `Before an answer run is paid for, the searches the agent sent in the last answer run go to search again, for free. A question is found when search returns every field it needs (a shaky one counts). Each point is a search check: of the model before any change, or with a change. A change kept at search is a marked line; a change dropped there is a hollow dot off the line, and cost no answer run. A check made before a change’s answer check decides nothing: it is on the line once that answer check kept the change. ${searchBarLine()}`,
     draw: ([rows, runs], body) => {
       const all = sortAt(rows)
       if (!all.length) return hide(body)
@@ -802,29 +806,51 @@ function searchChart(all) {
   const n = Math.max(...all.map((r) => Number(r.working_items) || 0))
   const series = [{ name: `Questions search found, of ${n}`, values: all.map((r) => (searchOnLine(r) ? Number(r.working_found) : null)), color: '--accent', join: true, gaps: false, r: 4 }]
   const off = all.filter((r) => !searchOnLine(r))
-  if (off.length) series.push({ name: 'With a change dropped at search', values: all.map((r) => (searchOnLine(r) ? null : Number(r.working_found))), color: '--accent', line: false, hollow: true, r: 4 })
-  const refs = all.map((r, i) => ({ r, i })).filter(({ r }) => !isTrue(r.is_base) && searchOnLine(r)).map(({ r, i }) => ({ x: labels[i], label: `${changeShort(candidateName(r.candidate_id))} passed search${isTrue(r.bar_reached) ? ': bar reached' : ''}`,
+  // Off the line: a change dropped at search, and a check of a change that is not kept (dropped later, or still open).
+  const offWords = off.every((r) => r.state === 'dropped') ? 'a change dropped at the search check' : 'a change that is not kept'
+  if (off.length) series.push({ name: `With ${offWords}`, values: all.map((r) => (searchOnLine(r) ? null : Number(r.working_found))), color: '--accent', line: false, hollow: true, r: 4 })
+  const refs = all.map((r, i) => ({ r, i })).filter(({ r }) => !isTrue(r.is_base) && searchOnLine(r)).map(({ r, i }) => ({ x: labels[i], label: `${changeShort(candidateName(r.candidate_id))} ${r.state === 'before_answers' ? 'kept at its answer check' : 'passed search'}${isTrue(r.bar_reached) ? ': bar reached' : ''}`,
     tip: [candidateName(r.candidate_id), searchStateWords(r), 'It opens the change.'], onPick: () => store.open('candidate', r.candidate_id) }))
   if (n) refs.push({ y: n, label: `All ${n} found` })
   const tip = (i) => { const r = all[i]; return [searchWhat(r), `Found ${r.working_found} of ${r.working_items} working questions.`, isTrue(r.is_base) ? 'The searches the agent sent, on the model before any change.' : searchStateWords(r)] }
   const key = h('p', { class: 'trend-key' }, h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--accent' }), h('strong', { text: `Questions search found, of ${n}` }), ': working questions, a shaky one counted as found'),
-    off.length ? h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--hollow' }), h('strong', { text: 'Hollow' }), ': a change dropped at the search check') : null)
+    off.length ? h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--hollow' }), h('strong', { text: 'Hollow' }), `: ${offWords}`) : null)
   const el = h('div', { class: 'trend', 'data-guide': 'search-chart' })
   C.lines(el, labels, series, { format: (v) => String(Math.round(v)), height: 220, endLabels: false, beginAtZero: true, label: 'Questions search found at each search check',
     tip, pickHint: 'Click to open it.', refs, onPick: (l) => { const r = all[labels.indexOf(l)]; if (r) (isTrue(r.is_base) ? store.open('quality-search') : store.open('candidate', r.candidate_id)) } })
   return [key, el]
 }
+/**
+ * A search check made before a change's answer check, on the change's page: what search found with the change in
+ * place, and each question the change aimed at with its status there. No rule decided it, so there is no before and
+ * after: its answer check compares the model before and with the change.
+ */
+function beforeAnswersParts(r, items, c) {
+  const aimed = String(c?.target_qids || '').split(',').filter(Boolean)
+  const mine = arr(items).filter((x) => x.run_id === r.run_id && aimed.includes(x.qid))
+  const unreached = String(c?.gates || '').split(',').includes('search_unreached')
+  return [h('p', { class: 'lead2__say', 'data-search-state': r.state, text: searchCountLine(r) }),
+    mine.length ? part(mine.length === 1 ? 'The question it aimed at, at this check' : `The ${mine.length} questions it aimed at, at this check`,
+      plainTable(mine, [{ label: 'Question', cell: (x) => link('question', x.qid, questionText(x.qid)) },
+        { label: 'Search', cell: (x) => tone(cap(searchStatusLabel(x.status)), searchFound(x.status) ? (x.status === 'ready' ? 'good' : 'watch') : 'bad') },
+        { label: 'What came back first', cell: (x) => String(x.first_hits || '').split(', ').filter(Boolean).map(entityName).join(', ') || 'Nothing' },
+        { label: 'Why it was not found', cell: (x) => (searchFound(x.status) ? '' : x.causes ? cap(x.causes) : cap(searchStatusWords(x.status))) }], { open: (x) => ['question', x.qid] })) : null,
+    // The run went on to the answer check with a field the searches did not reach: its stored reason is under More detail.
+    unreached ? h('p', { class: 'asked', 'data-gate': 'search_unreached', text: `The run went on to the answer check with a reason: ${lower1(gateWords('search_unreached'))}. The reason is under “More detail”.` }) : null,
+    h('p', { class: 'lead2__say' }, link('quality-search', null, 'The Search page: each question, what was sent and what came back'))]
+}
 /** A change's search check, first on its page: where it stands, the counts before and with it, what moved, and the rule. */
 function candidateSearchBlock(id) {
   return block({
     kicker: 'Its search check', span: 12, period: false, allowEmpty: true, reserve: 200,
-    queries: () => [Q.candidateSearch(id), Q.searchMoves(id)],
-    what: `The free check before any answer run: the searches the agent sent in the last answer run, sent to search again with this change in place, against the check it started from. ${searchBarLine()} ${SEARCH_STALE}`,
+    queries: () => [Q.candidateSearch(id), Q.searchMoves(id), Q.candidateSearchItems(id), Q.candidate(id)],
+    what: `The free check before any answer run: the searches the agent sent in the last answer run, sent to search again with this change in place. For a change tried at the search check, it is compared with the check it started from, and the search rule decides it. For a change that goes to an answer check, it decides nothing: it shows whether the searches already sent reach what the change added. ${searchBarLine()} ${SEARCH_STALE}`,
     headline: ([rows]) => { const r = arr(rows).at(-1); return r ? searchStateWords(r) : null },
-    draw: ([rows, moves], body) => {
+    draw: ([rows, moves, items, [c]], body) => {
       const r = arr(rows).at(-1)
       if (!r) return hide(body)
       body.closest('.block').dataset.guide = 'change-search'
+      if (r.state === 'before_answers') return put(body, beforeAnswersParts(r, items, c))
       const count = (side, k) => r[`${side}${k}`] ?? ''
       const table = plainTable(['ready', 'shaky', 'miss', 'nothing_to_find', 'undecided'],
         [{ label: 'Every question', cell: (k) => `${cap(searchStatusLabel(k))}${k === 'shaky' ? ' (counted as found)' : ''}` }, { label: 'Before', cell: (k) => String(count('base_', k)), num: true }, { label: 'With it', cell: (k) => String(count('', k)), num: true }])
@@ -927,10 +953,10 @@ function runSearchBlock(id) {
 function candidateLeadBlock(id) {
   return block({
     kicker: 'What it did', span: 12, period: false, allowEmpty: true, reserve: 260,
-    queries: () => [Q.candidate(id), Q.candidateEdits(id), Q.undoneEdits(id), Q.evidence(id), Q.candidatePairs(id), Q.tabled, Q.timingTags, Q.options, Q.builtTables(id), Q.candidateSetAside(id), Q.questions],
+    queries: () => [Q.candidate(id), Q.candidateEdits(id), Q.undoneEdits(id), Q.evidence(id), Q.candidatePairs(id), Q.tabled, Q.timingTags, Q.options, Q.builtTables(id), Q.candidateSetAside(id), Q.questions, Q.candidateRoutes(id)],
     what: 'This change against the model it started from. A quality change is measured twice with it and twice without (two tries each), and the numbers are the average of the two. A latency change is the workload replayed with its tables built, on the same server as the model without them. Why it was kept or not is written from the keep rule’s evidence.',
     headline: ([[c], mine, , , pairs, tabled, tags, , builds]) => (c ? changeLead(c, { edit: arr(mine)[0], built: c.kind === 'latency' ? confirmBuilds(builds, c).length : null, r: c.kind === 'latency' ? resultOf(c, pairs, tabled, tags) : null }) : 'This change is not in the history.'),
-    draw: ([[c], mine, undone, evidence, pairs, tabled, tags, opts, builds, aside, qs], body) => {
+    draw: ([[c], mine, undone, evidence, pairs, tabled, tags, opts, builds, aside, qs, written], body) => {
       if (!c) return put(body, state('This change is not in the history this version of the app reads.'))
       body.closest('.block').dataset.guide = 'change-lead'
       const st = candidateStory(id, evidence)
@@ -942,7 +968,13 @@ function candidateLeadBlock(id) {
         // flagged for a person; the overfit note the run's end stored; the questions its decision set aside for sign-off.
         const waits = signoffRows(aside)
         const waitsBox = h('div')
-        put(body, unattestedWords(c) ? h('p', { class: 'missing', 'data-unattested': 'yes', text: `${editKindLine(c)}${c.why ? ` The reason given: ${withoutMoney(c.why)}` : ''}` }) : null,
+        // The kind of edit and what attests it are said here, never only under More detail: a person confirms a define edit's source.
+        const wrote = routesByQuestion(written)
+        put(body, unattestedWords(c) ? h('p', { class: 'missing', 'data-unattested': 'yes', text: `${editKindLine(c)}${c.why ? ` The reason given: ${withoutMoney(c.why)}` : ''}` })
+          : editKindLine(c) ? h('p', { class: 'asked', 'data-edit-kind': c.edit_kind, text: editKindLine(c) }) : null,
+          wrote.length ? part(wrote.length === 1 ? 'The route written for it' : 'The routes written for it', h('p', { class: 'lead2__say', text: routesWrittenLine(wrote.length) }),
+            h('ul', { class: 'needs', 'data-routes-written': String(wrote.length) }, wrote.map((q) => h('li', {}, link('question', q.qid, questionText(q.qid)),
+              q.routes.map((x) => [h('div', { text: `Starting from ${x.source}, it reads ${readsLine(x)}.` }), x.stateWords ? tone(`${x.stateWords}${x.why ? ` (${x.why})` : ''}.`, 'bad') : null, more('The query', h('pre', { class: 'text', text: x.query }))]))))) : null,
           overfitLine(c, questionText, heldOutIn(qs)) ? h('p', { class: 'asked', 'data-overfit': c.overfit, text: overfitLine(c, questionText, heldOutIn(qs)) }) : null,
           waits.length ? part(waits.length === 1 ? 'The question waiting for sign-off' : `The ${waits.length} questions waiting for sign-off`, waitsBox) : null)
         if (waits.length) signoffList(waits, waitsBox)
@@ -1328,7 +1360,7 @@ const qualitySearchPage = detailPage('quality-search', 'Each question at the lat
   }),
   block({
     kicker: 'Every search check', span: 12, period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.searchChecks, Q.candidates],
-    what: 'Each search check, oldest first: of the model before any change, or with a change, and what the search rule decided. A change dropped here cost no answer run.',
+    what: 'Each search check, oldest first: of the model before any change, or with a change, and what the search rule decided. A change dropped here cost no answer run. A check made before a change’s answer check decides nothing: the row says what became of the change.',
     draw: ([rows, cands], body) => {
       if (!arr(rows).length) return hide(body)
       // The search phase ended early, with search findings open: the reason stored on the change that went past the gate.
@@ -2075,7 +2107,7 @@ function candidatePage(s) {
                         st.regressions.length ? part(st.regressions.length === 1 ? 'The question that regressed' : `The ${st.regressions.length} questions that regressed`, h('ul', { class: 'story' }, st.regressions.map((r) => h('li', {}, link('question', r.qid, r.question || r.qid), `: passed ${r.base_attempts - r.base_failed} of ${r.base_attempts} tries before, failed ${r.candidate_failed} of ${r.candidate_attempts} with this candidate. `,
               r.failed_answer_key ? link('answer', r.failed_answer_key, 'Open a failing answer') : null, r.failed_judge_reason ? [' The judge said: “', r.failed_judge_reason, '”', wasCut(r.failed_judge_reason) ? ` ${CUT_NOTE}` : ''] : '')))) : null,
             c.why ? part('Why it went past a check', h('p', { class: 'lead2__say', text: `${cap(gateWords(c.gates))}.` }), more('The reason the agent running the loop gave (its own words)', h('p', { class: 'text text--prose', text: withoutMoney(c.why) }))) : null,
-            part('What it changed, and why', editKindLine(c) ? h('p', { class: 'lead2__say', 'data-edit-kind': c.edit_kind, text: editKindLine(c) }) : null, c.summary ? h('p', { class: 'text text--prose', text: c.summary }) : missing(c.titled ? 'No summary was recorded with it. Its pull request describes the candidate.' : 'Its title and summary were not stored: an older run did not record them. The run’s reply or pull request describes the candidate.')),
+            part('What it changed, and why', c.summary ? h('p', { class: 'text text--prose', text: c.summary }) : missing(c.titled ? 'No summary was recorded with it. Its pull request describes the candidate.' : 'Its title and summary were not stored: an older run did not record them. The run’s reply or pull request describes the candidate.')),
             facts([['Kind', c.kind_label], ['Status', status(statusOf(c), candidateStatus(c))], ['Run', link('run', c.workflow_run_id, runName(c.workflow_run_id))],
               ['Built on', c.base_candidate_id ? link('candidate', c.base_candidate_id, `Kept candidate: ${candidateName(c.base_candidate_id)}`) : `The published model${c.base_version ? `, version ${c.base_version}` : ''}`],
               [isTrue(c.screened_on_focus) ? 'Right on its focus questions, try 1 and try 2' : 'Right over the whole set, try 1 and try 2', c.kind === 'quality' ? effectText(c) : null], ['Tokens per answer, before and with it', tokenChangeText(c)], ['Pull request', c.pr_url || c.pr_number ? h('span', {}, prLink(c)) : null], ['Published as', c.version]]),
@@ -2497,7 +2529,7 @@ function answerPage(s) {
           // check, the list is the fields of the nearest route, folded, and one not returned is no failure.
           const missed = !search || search.key === 'short'
           const needList = h('ul', { class: 'needs' }, rows.map((r, i) => h('li', { 'data-need': needs[i].need }, tone(r.found === true ? '✓ ' : r.found === false ? (missed ? '✗ ' : '– ') : '? ', r.found === true ? 'good' : r.found === false && missed ? 'bad' : 'quiet'), h('strong', { text: r.name }), h('span', { class: 'needs__say', text: ` ${r.text}` }))))
-          const check = routeCheckWords(a)
+          const check = routeCheckWords(a, routes)
           put(body,
             part('What the right answer rests on',
               authority ? h('p', { class: 'lead2__say', 'data-rests': 'authority' }, 'Who settles it: ', b2(authority), '.') : null,

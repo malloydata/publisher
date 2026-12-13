@@ -2087,6 +2087,66 @@ test('how often the keep rule asked a change’s targets agrees in number', asyn
   assert.equal(askedAgainLine([]), null)
 })
 
+test('a search check made before a change’s answer check decides nothing, and reads by what became of the change', async () => {
+  const { beforeAnswers, searchStateWords, searchOnLine } = await import('./words.js')
+  // The replay of paid run 7: such a check has no decision, and the page called it "Undecided".
+  const kept = { state: 'before_answers', in_use: true, last_event: 'kept' }
+  assert.equal(beforeAnswers(kept).label, 'Decides nothing; the change was kept at its answer check')
+  assert.equal(beforeAnswers(kept).tone, 'good')
+  assert.match(searchStateWords(kept), /It decides nothing: it shows whether those searches reach what the change added\. The answer check kept the change, so this is a search check of the model in use\.$/)
+  assert.equal(searchOnLine(kept), true)
+  const open = { state: 'before_answers', in_use: false, last_event: 'open' }
+  assert.equal(beforeAnswers(open).label, 'Decides nothing; the answer check is still to come')
+  assert.match(searchStateWords(open), /Its answer check decides whether the change is kept\.$/)
+  assert.equal(searchOnLine(open), false)
+  const dropped = { state: 'before_answers', in_use: 'false', last_event: 'dropped' }
+  assert.equal(beforeAnswers(dropped).label, 'Decides nothing; the change was not kept')
+  assert.equal(beforeAnswers(dropped).tone, 'bad')
+  assert.equal(searchOnLine(dropped), false)
+  for (const r of [kept, open, dropped]) assert.doesNotMatch(searchStateWords(r), /could not decide/)
+  // The other states are on the line as before.
+  assert.equal(searchOnLine({ is_base: true, state: 'base' }), true)
+  assert.equal(searchOnLine({ state: 'answer_checked' }), true)
+  assert.equal(searchOnLine({ state: 'dropped' }), false)
+  assert.equal(searchOnLine({ state: 'undecided' }), false)
+})
+
+test('with no route to check, the answer page names the term the model lacks', async () => {
+  const { routeCheckWords } = await import('./words.js')
+  const routes = [{ query: null, missing_json: JSON.stringify([{ term: 'summer', why: 'no season field' }, { term: 'sales week' }]) }]
+  assert.equal(routeCheckWords({ route_check: 'no_route' }, routes), `${FW.route_checks.no_route}: summer and sales week`)
+  // With no term stored the rule's own words stand; another check never names a term.
+  assert.equal(routeCheckWords({ route_check: 'no_route' }, []), FW.route_checks.no_route)
+  assert.equal(routeCheckWords({ route_check: 'no_route' }), FW.route_checks.no_route)
+  assert.equal(routeCheckWords({ route_check: 'expected' }, routes), FW.route_checks.expected)
+  assert.equal(routeCheckWords({ route_check: '' }, routes), null)
+})
+
+test('a change says each attested source, the routes written for it, and why its overfit note reads so', async () => {
+  const { editKindLine, routesByQuestion, routesWrittenLine, overfitLine, OVERFIT_NOTE_WORDS } = await import('./words.js')
+  // Several sources, stored joined by "; ".
+  assert.equal(editKindLine({ edit_kind: 'define', attested_source: 'the set’s convention summer: the business, 2026-09-21; the set’s convention customer: the business, 2026-09-21' }),
+    'Kind of edit: define. Its sources: the set’s convention summer: the business, 2026-09-21; the set’s convention customer: the business, 2026-09-21.')
+  const rows = [{ qid: 'q2', seq: 1, query: 'run: a', route_source: 'order_items', fields_json: '["is_summer_season","total_sales"]', state: 'reproduces' },
+    { qid: 'q1', seq: 1, query: 'run: b', route_source: 'customers', joins: 'orders', fields_json: '["n"]', state: 'differs', why_state: 'it gives 2' }, { qid: 'q3', seq: 0, query: null }]
+  const by = routesByQuestion(rows)
+  assert.deepEqual(by.map((q) => [q.qid, q.routes.length]), [['q2', 1], ['q1', 1]])
+  assert.deepEqual([by[0].routes[0].source, by[0].routes[0].fields, by[0].routes[0].stateWords], ['order_items', ['is_summer_season', 'total_sales'], null])
+  assert.deepEqual([by[1].routes[0].joins, by[1].routes[0].stateWords, by[1].routes[0].why], [['orders'], FW.route_states.differs, 'it gives 2'])
+  assert.deepEqual(routesByQuestion([]), [])
+  assert.match(routesWrittenLine(1), /route for the question below was written again/)
+  assert.match(routesWrittenLine(2), /routes for the 2 questions below were written again/)
+  // The reason the run's end stored comes after "not checked", as R end says it.
+  const why = 'a describe edit aimed at a question’s answer and kept at its answer check, which is the easiest edit to fit to one question; no question asked at the final check rests on what it changed (the definition summer)'
+  assert.equal(overfitLine({ overfit: 'not_checked', overfit_why: why }), `Overfit note: ${FW.overfit.not_checked}: ${why}.`)
+  assert.equal(overfitLine({ overfit: 'not_checked', overfit_why: `${why}.` }), `Overfit note: ${FW.overfit.not_checked}: ${why}.`)
+  // An edit that gets no check says so in the rule's words, which hold the reason already; a sibling's result needs none.
+  assert.equal(overfitLine({ overfit: 'no_check', overfit_why: 'it was kept for what search gained' }), `Overfit note: ${FW.overfit.no_check}.`)
+  assert.equal(overfitLine({ overfit: 'held', overfit_siblings: 'q1', overfit_why: '' }), `Overfit note: ${FW.overfit.held} (q1).`)
+  // What gets no check: only a change kept for what search gained.
+  assert.match(OVERFIT_NOTE_WORDS, /gets no overfit check when it was kept for what search gained\. One aimed at a question’s answer and kept at its answer check is looked at like the others/)
+})
+
 test('a define edit with no attested source says it is flagged, and a kept change says its overfit note', async () => {
   const { editKindLine, unattestedWords, overfitLine } = await import('./words.js')
   const flagged = { edit_kind: 'define', attested_source: '', gates: `search_first,${FW.unattested.gate}`, why: 'the owner is away' }

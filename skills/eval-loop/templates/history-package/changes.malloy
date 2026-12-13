@@ -844,6 +844,41 @@ source: candidate_listed is candidate_shown extend {
     run_caveat is pick null when trim(w.caveat) = '' else trim(w.caveat)
 }
 
+#(doc) For each change and each question whose routes were written again for its edit (the candidate row's `routes_written`), the newest Routes value stored for a model version the change itself was measured on (never its baseline's).
+source: candidate_routes_newest is measurement extend {
+  where: (candidate_id ?? '') != '' and (role is null or role != 'baseline')
+  join_one: cd is candidate on cd.candidate_id = candidate_id
+  join_many: r is route on r.subject_id = subject_id
+} -> {
+  where: r.qid is not null and (cd.routes_written ?? '') != ''
+    and concat(',', cd.routes_written, ',') ~ concat('%,', r.qid, ',%')
+  group_by: target, candidate_id, qid is r.qid, routes_id is r.routes_id
+  aggregate: stored_at is max(r.`at`)
+  calculate: nth is row_number() { partition_by: candidate_id, qid; order_by: stored_at desc, routes_id asc }
+} -> {
+  where: nth = 1
+  select: target, candidate_id, qid, routes_id
+}
+
+#(doc) The routes the golden agent wrote again for a change's edit: one row per route of each question in the candidate row's `routes_written`, on the change's own model version. A script checked each gives the right answer's value before it was kept (golden_routes.py). `route_source` is the source the route starts from, `fields_json` the fields it reads, `state` whether it gives the value (golden_rules.ROUTE_STATES).
+source: candidate_routes is candidate_routes_newest extend {
+  join_many: r is route on r.routes_id = routes_id and r.qid = qid
+} -> {
+  where: r.routes_id is not null and (r.query ?? '') != ''
+  select: target, candidate_id, qid, seq is r.seq, query is r.query, route_source is r.`source`,
+    route_view is r.`view`, joins is r.joins, fields_json is r.fields_json, state is r.state,
+    why_state is r.why_state
+} extend {
+  primary_key: route_key
+  dimension: route_key is concat(candidate_id, '|', qid, '|', seq::string)
+  #(doc) One change's written routes, filtered by candidate_id, by question.
+  view: of_candidate is {
+    select: qid, seq, query, route_source, route_view, joins, fields_json, state, why_state
+    order_by: qid, seq
+    limit: 500
+  }
+}
+
 #(doc) Each candidate the history shows, with where it got to (candidate_status): what the Changes page and each change's page read.
 source: candidates is candidate_listed extend {
   primary_key: candidate_id
@@ -861,6 +896,7 @@ source: candidates is candidate_listed extend {
   view: candidate_row is {
     group_by: candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
       target_qids, status, summary, gates, why, run_caveat, edit_kind, attested_source, overfit, overfit_siblings,
+      overfit_why, routes_written,
       candidate_status.title, candidate_status.titled, candidate_status.n,
       candidate_status.undecided, candidate_status.stop_reason_label,
       candidate_status.base_a, candidate_status.base_b, candidate_status.cand_a, candidate_status.cand_b,

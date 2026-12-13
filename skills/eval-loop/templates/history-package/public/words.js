@@ -1134,7 +1134,7 @@ export function qualityRules(c) {
 /** What the app says where a holdout check would be, for a set with one group. */
 export const NO_HOLDOUT_WORDS = 'No holdout: this set has one group, which is normal for a set of a few dozen questions. Every question is a working question, and the holdout checks do not apply. Whether a kept change holds beyond the questions it was aimed at is its overfit note, written when its run ends: the notes are listed under these rules.'
 /** What an overfit note is, said once where the notes are listed. */
-export const OVERFIT_NOTE_WORDS = 'A change that adds a definition or builds a field can fit only the question it was aimed at. So when its run ends, the loop looks for a sibling: a question the change did not aim at that shares a pattern with one it did, sits in another family, and rests on a field the change added or on a definition its targets rest on. The note says what the sibling did at the final check, or that no such question was asked. A change that only describes what exists, makes values searchable or hides a wrong way gets no overfit check. It is a note, never a rule: no run is invalid for lacking a sibling.'
+export const OVERFIT_NOTE_WORDS = 'A change that adds a definition or builds a field can fit only the question it was aimed at. So when its run ends, the loop looks for a sibling: a question the change did not aim at that shares a pattern with one it did, sits in another family, and rests on a field the change added or on a definition its targets rest on. The note says what the sibling did at the final check, or that no such question was asked. A change that only describes what exists, makes values searchable or hides a wrong way gets no overfit check when it was kept for what search gained. One aimed at a question’s answer and kept at its answer check is looked at like the others: words written beside the question they fix are the easiest change to fit to one question. It is a note, never a rule: no run is invalid for lacking a sibling.'
 /** How often tables are rebuilt, in words: "once a day", "every hour", "3 times a day". */
 export function cadenceWords(perDay) {
   const n = Number(perDay)
@@ -2067,8 +2067,10 @@ export const setAsideWords = (why) => (why && RULES?.framework?.awaiting_signoff
 export function editKindLine(c) {
   const words = c?.edit_kind ? framework().kinds_of_edit?.[c.edit_kind] : null
   if (!words) return null
+  // A define edit may name several sources, stored joined by "; " (record.py stated_kind).
   const source = String(c.attested_source || '').trim().replace(/[.]$/, '')
-  return `Kind of edit: ${lowerFirst(words)}.${source ? ` Its source: ${source}.` : unattestedWords(c) ? ` ${unattestedWords(c)}.` : ''}`
+  const several = source.split(/;\s+/).filter(Boolean).length > 1
+  return `Kind of edit: ${lowerFirst(words)}.${source ? ` Its ${several ? 'sources' : 'source'}: ${source}.` : unattestedWords(c) ? ` ${unattestedWords(c)}.` : ''}`
 }
 /**
  * What a change that adds business meaning and names no attested source says (propose_rules.UNATTESTED_WORDS): the
@@ -2093,7 +2095,10 @@ export function overfitLine(c, name = (q) => q, heldOut = () => false) {
   const qs = String(c.overfit_siblings || '').split(',').map((q) => q.trim()).filter(Boolean)
   const hidden = qs.filter((q) => heldOut(q)).length
   const said = [...qs.filter((q) => !heldOut(q)).map(name), hidden ? `${hidden} held-out question${hidden === 1 ? '' : 's'}` : ''].filter(Boolean)
-  return `Overfit note: ${words}${said.length ? ` (${said.join('; ')})` : ''}.`
+  // Why it reads so, as the run's end stored it (`overfit_why`, compare_rules.overfit_reason): said after "not
+  // checked", as `R end` says it. The words of an edit that gets no check already hold their reason.
+  const why = c.overfit === 'not_checked' ? String(c.overfit_why || '').trim().replace(/[.]$/, '') : ''
+  return `Overfit note: ${words}${why ? `: ${why}` : ''}${said.length ? ` (${said.join('; ')})` : ''}.`
 }
 /** The splits whose questions the loop never reads while choosing a change. */
 export const HELD_OUT_SPLITS = ['holdout', 'test']
@@ -2130,8 +2135,14 @@ export function signerWords(golden) {
 export const awaitsSignoff = (why) => Boolean(why && RULES?.framework?.awaiting_signoff && String(why).startsWith(RULES.framework.awaiting_signoff))
 /** Who settles a right answer, in the framework's words (golden_rules.AUTHORITIES, by name). Null for a golden that states none. */
 export const authorityWords = (name) => (name ? framework().authorities?.[name] ?? null : null)
-/** Whether the try's final query took one of the right answer's routes, as the script decided it (score_rules.ROUTE_CHECKS). Null with none. */
-export const routeCheckWords = (a) => (a?.route_check ? framework().route_checks?.[a.route_check] ?? null : null)
+/** Whether the try's final query took one of the right answer's routes, as the script decided it (score_rules.ROUTE_CHECKS). Null with none. With no route to check, it names each term the model does not define (`routes`: the answer's route rows). */
+export function routeCheckWords(a, routes = []) {
+  const words = a?.route_check ? framework().route_checks?.[a.route_check] ?? null : null
+  if (!words || a.route_check !== 'no_route') return words
+  // The terms the model does not define, as the question's routes list them (route.missing_json, on every row).
+  const terms = [...new Set((parse(routes?.[0]?.missing_json) || []).map((m) => m && m.term).filter(Boolean).map(String))]
+  return terms.length ? `${words}: ${andList(terms)}` : words
+}
 /**
  * What search did for one answer: { key, label, words } (score_rules.ANSWER_SEARCH_WORDS), by its search status alone. A
  * question the model has nothing to find for is said as such and never as a miss. Null when the answer has no status.
@@ -2212,19 +2223,38 @@ export function restsOn(golden, routes = [], conventions = []) {
  * (golden_rules.ROUTE_STATES); null for one that does. A row with no query (a question with no route) is left out.
  */
 export function routesBySource(rows) {
-  const states = framework().route_states || {}
-  // The first state in the order is the one that gives the value (golden_rules.ROUTE_STATE_ORDER): it needs no remark.
-  const good = (framework().route_state_order || [])[0]
   const by = new Map()
   for (const r of rows || []) {
     if (!r.query) continue
     const src = r.route_source || ''
     if (!by.has(src)) by.set(src, [])
-    by.get(src).push({ fields: parse(r.fields_json) || [], joins: String(r.joins || '').split(',').filter(Boolean), view: r.route_view || '', query: r.query,
-      state: r.state || '', stateWords: r.state && r.state !== good ? states[r.state] ?? r.state : null, why: r.why_state || '' })
+    by.get(src).push(routeOf(r))
   }
   return [...by].map(([source, routes]) => ({ source, routes }))
 }
+/** One stored route row as a page reads it: what it reads, its query, and what to say when it no longer gives the value. */
+function routeOf(r) {
+  const states = framework().route_states || {}
+  // The first state in the order is the one that gives the value (golden_rules.ROUTE_STATE_ORDER): it needs no remark.
+  const good = (framework().route_state_order || [])[0]
+  return { source: r.route_source || '', fields: parse(r.fields_json) || [], joins: String(r.joins || '').split(',').filter(Boolean), view: r.route_view || '', query: r.query,
+    state: r.state || '', stateWords: r.state && r.state !== good ? states[r.state] ?? r.state : null, why: r.why_state || '' }
+}
+/**
+ * The routes written again for a change's edit (`candidate_routes` rows), by question, in the order stored:
+ * [{ qid, routes: [{ source, fields, joins, view, query, state, stateWords, why }] }]. A row with no query is left out.
+ */
+export function routesByQuestion(rows) {
+  const by = new Map()
+  for (const r of rows || []) {
+    if (!r.query || !r.qid) continue
+    if (!by.has(r.qid)) by.set(r.qid, [])
+    by.get(r.qid).push(routeOf(r))
+  }
+  return [...by].map(([qid, routes]) => ({ qid, routes }))
+}
+/** Above a change's written routes: why they were written, and that a script checked each. `n` is how many questions. */
+export const routesWrittenLine = (n) => `The edit changed the model’s fields, so the right answer’s ${n === 1 ? 'route for the question below was' : `routes for the ${n} questions below were`} written again on the model with it. A script ran each and kept it only when it gives the right answer’s value.`
 /** What one route or query reads, after its source is named: "category and total_sales, through customers, in the view by_category". */
 export function readsLine(x) {
   const fields = x.fields?.length ? andList(x.fields) : 'no field of the model'
@@ -2910,10 +2940,25 @@ export function avoidedLine(n) {
   const one = Number(n) === 1
   return `${plural(n, 'change')} ${one ? 'was' : 'were'} dropped at the search check, so ${plural(n, 'answer check')} ${one ? 'was' : 'were'} not paid for.`
 }
+/**
+ * A search check made before a change's answer check (a search_checks row whose `state` is before_answers): the
+ * searches the agent had already sent, sent again with the change in place. No search rule decides it, so it reads by
+ * what became of the change: { label, tone, words }. It is a check of the model in use (`in_use`) once the change's
+ * answer check kept it; one for a change that was not kept, or is still open, is not.
+ */
+export function beforeAnswers(r) {
+  const what = 'This search check was made before the change’s answer check, with the searches the agent had already sent. It decides nothing: it shows whether those searches reach what the change added.'
+  if (isTrueish(r?.in_use)) return { label: 'Decides nothing; the change was kept at its answer check', tone: 'good', words: `${what} The answer check kept the change, so this is a search check of the model in use.` }
+  if (r?.last_event === 'dropped') return { label: 'Decides nothing; the change was not kept', tone: 'bad', words: `${what} The change was not kept, so the model in use is not the one this check read.` }
+  return { label: 'Decides nothing; the answer check is still to come', tone: 'watch', words: `${what} Its answer check decides whether the change is kept.` }
+}
+/** Whether a search check is a point on the line of the model in use: the base's, a change kept at search, or a check made before the answer check that then kept its change. */
+export const searchOnLine = (r) => isTrueish(r?.is_base) || ['waiting', 'answer_checked'].includes(r?.state) || (r?.state === 'before_answers' && isTrueish(r?.in_use))
 /** Where a change stands after its search check (a search_checks row's `state`), in a sentence or two. Why it was
  * dropped or undecided is its decision's reason code in the rules' words (`reasonWords`). */
 export function searchStateWords(r) {
   const why = reasonWords(r?.reason_code) || ''
+  if (r?.state === 'before_answers') return beforeAnswers(r).words
   if (r?.state === 'dropped') return `Dropped at the search check, for free${why ? `: ${why}` : ''}. No answer run was paid for it.`
   if (r?.state === 'waiting') return 'Passed the search check. Waiting for its answer check: it is not kept for good until the answer check keeps it.'
   if (r?.state === 'answer_checked') return 'Passed the search check, so it went on to its answer check, which decides whether it is kept.'
