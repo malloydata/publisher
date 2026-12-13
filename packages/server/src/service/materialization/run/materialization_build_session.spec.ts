@@ -140,7 +140,7 @@ describe("passthroughSourceType", () => {
       ).toBe(type);
    });
 
-   it.each(["duckdb", "ducklake", "mysql", "trino"])(
+   it.each(["duckdb", "ducklake", "sqlserver", "trino"])(
       "refuses %s with a clean 422",
       (type) => {
          expect(() =>

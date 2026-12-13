@@ -78,6 +78,7 @@ const DECIDED: Record<Flag, DialectName[]> = {
    utcSessions: ["duckdb"],
    naiveWatermarkExact: [
       "duckdb",
+      "mysql",
       "postgres",
       "snowflake",
       "sqlserver",

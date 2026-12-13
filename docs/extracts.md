@@ -431,10 +431,10 @@ reports for it.
 
 ## Origins
 
-An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, a `publisher` proxy
+An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, a `publisher` proxy
 (resolved to its remote origin, whose describe answers, unless that origin is DuckDB, DuckLake or
 MotherDuck: below), and DuckLake for a chained extract. Any other connection type is refused
-(`extract-origin-unsupported`): MySQL, Trino and Databricks have no describer in this release, and
+(`extract-origin-unsupported`): Trino and Databricks have no describer in this release, and
 MotherDuck cannot be an origin yet (below). Each origin's types and collations are
 described from the origin itself. A DuckLake catalog read outside a chain is refused too: a DuckLake
 connection the package does not extract into, or a table of the managed database that is no
@@ -484,6 +484,37 @@ Origin rules the type mapping and the collation reads carry:
   as exact text at the origin. SQL Server has no session time zone, so a `datetime2` watermark's
   naive bound compares as written.
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
+- **MySQL.** The extract query is described by one prepared statement on a session of its own
+  (`multipleStatements: false`, `NO_BACKSLASH_ESCAPES` cleared as on Malloy's own MySQL sessions,
+  `time_zone` `+00:00`, `character_set_results` unset so each column names its own collation), in a `READ ONLY` transaction rolled back, and never run. Integers keep
+  their width and sign (`BIGINT UNSIGNED` is `UBIGINT`, `TINYINT(1)` is `TINYINT`), `DECIMAL(p,s)`
+  is `DECIMAL(p,s)` up to 38 digits, `YEAR` is `INTEGER`, `BIT(1)` is `BOOLEAN`, and `DATETIME`
+  and `TIMESTAMP` are `TIMESTAMP` (a `TIMESTAMP` read in UTC). A `DECIMAL` past 38 digits is
+  `extract-type-unmapped`, its fix `::"DECIMAL(38,s)"` keeping the integer digits and one more for
+  a carry (`DECIMAL(39,1)`'s 38 nines and `.9` rounds to 10^38), rounding the scale, or `::"CHAR"`
+  when the integer digits alone reach 38 (MySQL's `CAST` clamps a value past its precision rather
+  than fail). `TIME` (which spans ±838 hours), `JSON`, `BIT(n)` past 1, `GEOMETRY` and binary
+  strings (`BINARY`, `VARBINARY`, `BLOB`: no Malloy type declares a DuckDB `BLOB`) are
+  `extract-type-unmapped`, the first two with `::"CHAR"`. Text
+  compares by its collation: `binary`, and a `NO PAD` `_bin` collation of a UTF-8 character set,
+  compare bytewise; a `_ci` or `_ai` collation (the `utf8mb4_0900_ai_ci` default included) or a
+  `PAD SPACE` one (`utf8mb4_bin`, `utf8mb4_general_ci`) changes equality, and so does any other
+  Unicode collation (`utf8mb4_0900_as_cs`), which equates a precomposed character with its
+  decomposed spelling, so the column is `extract-collation-unacknowledged` until it is declared
+  `compare="exact"`; any other (another character set's `_bin` or `_cs`) gets
+  `extract-collation-order`, as does an
+  `ENUM` under a bytewise collation (it orders by its declared order; under a collation that changes
+  equality it is `extract-collation-unacknowledged` like any text). The build reads through DuckDB's `mysql` extension
+  with its session pinned to UTC, `TINYINT(1)` read as its integer, `BIT(1)` as a boolean, no
+  time limit of the extension's own, and `group_concat_max_len` set as on Malloy's own sessions, so a
+  `string_agg` is never cut at MySQL's default 1024 bytes. It describes the query again at build, as the load did, and reads each text
+  column converted to `utf8mb4` (the extension reads `_bin` text as bytes; every character valid in
+  the column's character set converts unchanged) and each `DECIMAL` at its own precision. A build that meets MySQL's zero date (`0000-00-00`), which the extension would
+  store as NULL, fails, writing nothing. So does a build whose read session reads `\` in a string
+  literal as itself (`NO_BACKSLASH_ESCAPES` in the server's global `sql_mode`, which the extension's
+  sessions take), as Malloy's SQL does not: it is asked before the read, so a read that would
+  return no rows fails too. A naive `timestamp` watermark is bounded in
+  that UTC session; a string watermark is refused (no bytewise comparison is forced on MySQL).
 - **Nested results.** A `nest:` in the target's output is refused (`extract-type-unmapped`).
   An origin column that is an array or a record is copied as a list or a struct, under the rules
   above.
@@ -571,9 +602,9 @@ It takes a query slot (503 when none is free).
   - **Closed cast set.** A `set_query_column` edit's `expression` must be exactly
     `<head>::"<type>"`. The head is the requested column's `code`, or its name when it has no
     code, written as it is when it is a name or a call (`^[A-Za-z_][\w.]*(\([^()]*\))?$`) and as
-    `(<code>)` otherwise; never the output name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR` and `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers). The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
-  - **Cast families.** Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`),
-    numeric (`NUMERIC`, `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers) or float
+    `(<code>)` otherwise; never the output name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`, `CHAR`, `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers); `CHAR` and `DECIMAL(p,s)` are MySQL's, whose `CAST` takes neither `text` nor `numeric`. The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
+  - **Cast families.** Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`, `CHAR`),
+    numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers) or float
     (`float8` only). A finding may relay a cast only of a family its code admits, as the client's
     own describe would offer one: `extract-type-unmapped` a text or numeric cast, and `float8`
     only when the relayed column's `originType` is `real` or `float4`;
@@ -585,7 +616,7 @@ It takes a query slot (503 when none is free).
   - **Edits and notes.** A `set_column_compare` edit is relayed only under
     `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time check of
     the annotation, which no describe produces, so it never crosses the proxy), and a cast in the
-    same fix must be a text cast: `text`, `STRING` or `VARCHAR`. Every edit's `column` is an asked
+    same fix must be a text cast: `text`, `STRING`, `VARCHAR` or `CHAR`. Every edit's `column` is an asked
     name and the root of the finding's `location.column`, and a fix holds at most one
     `set_query_column`. Every relayed fix's `note`
     is the client's own, and the remote's note is never shown: for a cast with
@@ -1589,7 +1620,7 @@ never on the message.
 
 ### Not in this release
 
-- **More origins.** MySQL, Trino and Databricks have no describer, so each is refused as
+- **More origins.** Trino and Databricks have no describer, so each is refused as
   `extract-origin-unsupported`. A `publisher` proxy's remote cannot describe a DuckDB-family origin:
   that needs a per-describe DuckDB instance that replays the connection's attachments with external
   access off, and for URL files a per-connection allowlist (scheme, host and path prefix), with
