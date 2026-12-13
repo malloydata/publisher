@@ -29,7 +29,7 @@ the full note for each change.
 Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
 made it: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482,
 #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506,
-#2507 and #2528. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
+#2507, #2518 and #2528. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
 0.24.0. Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
 issue lists every merged change, including those that need no action.
 
@@ -268,6 +268,7 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 | `GET …/versions/{v}/inputs` and `POST …/versions/{v}/checks` answers | `{inputs}` (0.25.0's first build) | Also `appliedGeneration`: the generation of the binding record applied, or null when none was | Nothing | #2503 |
 | A `PATCH` of a versioned package that echoes a non-empty `storageServeBindings` (a client generated before 0.19) | Ignored | `400`, as for any other field the `PATCH` would change; an empty list is still ignored | Regenerate the client, or leave the field out | #2528 |
 | A `BuildInstructions.ledger` entry whose `storageDestinationName` is empty or not a string | Dropped as malformed; its source seeded | `400 BUILD_INSTRUCTIONS_INVALID`, as for any value of the retired field | Leave the field out | #2528 |
+| `/compile` with `includeSql` in a package that serves no model yet | Returned the `sql`, with no model's gates decided for it | No `sql`, and a `warn` problem with code `compile-sql-withheld`: the SQL is made only from what governance admitted, and there is no model to govern with. A package that serves a model is unchanged | Publish or reload a model in the package, then compile again | #2518 |
 
 ### Materialization values (#2395)
 
@@ -316,6 +317,7 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 | **[breaking]** `ManifestEntry.error` | A failed or refused source was also written into `entries`, carrying `error` and naming a table its build never created | Removed from the API: a source that failed or was refused has no entry, and is reported only in `BuildManifest.failures`. An entry with `error` that a run before 0.25.0 stored in `publisher.db` is dropped when the run is read back, so it is never served. A standalone `manifestLocation` file hand-exported from a run before 0.25.0 that still carries `error` entries is no longer filtered when it is bound: export it again from a 0.25.0 run | Read a source's failure from `failures` | #2528 |
 | **[breaking]** `storageDestinationName` on an extract's `ManifestEntry` | Read as `destination` (renamed in 0.19.0) | Not read: an extract's entry that names its place only there is not bound, and its readers answer `409 SOURCE_REFUSED` with `load-table-unbuilt` | Send `destination` | #2528 |
 | `serveVerdicts` and `materializationSummary` for an extract past its bound when it declares a window and no `freshness.max=`, or when its host tightened the max | `serves` and `bound`, while its readers answered `409 SOURCE_REFUSED` (`load-table-expired`) | `awaiting_build`, as its readers are answered | Nothing | #2528 |
+| **[breaking]** `rowCount` on a package's data file (`GET …/packages/{packageName}/databases`, and a package's `databases`) | Always present for a file that could be read | Omitted, for every file of the package, when any model of the package carries an `#(access_filter)` or `#(authorize)` gate, or did not compile: the count is read from the raw file with no model, so no gate. The columns are still listed. The field was always optional | Read `rowCount` as optional; show nothing when it is absent | #2518 |
 
 ### Run outcomes (#2506)
 
@@ -598,3 +600,5 @@ file); with it unset or `0` nothing here changes.
 20. **Find hosts and clients that read `ManifestEntry.error`, or send `storageDestinationName` in
     place of `destination` on an extract's manifest entry** ([section 2](#response-fields)): read
     failures from `BuildManifest.failures`, and send `destination`.
+21. **Find clients that show a package data file's `rowCount`** ([section 2](#response-fields)): it is
+    absent in a package with a gated model, so read it as optional.
