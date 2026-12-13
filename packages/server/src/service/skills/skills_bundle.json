@@ -658,8 +658,8 @@
                "size": 224742
             },
             "scripts/history_server.py": {
-               "digest": "sha256:d5e6e4c3d5a4395d10079445bf35ea52e967ad224217547b515528d23e62cf9f",
-               "size": 4977
+               "digest": "sha256:65a444bb044287885489869638663ae8d5081ec3c4d4a2db00d914b25ddc51c1",
+               "size": 5343
             },
             "scripts/host_build_rows.py": {
                "digest": "sha256:1d6a80b39dc623a82ef52c495e0a2e348381f4e30ae80561b5caa48ddc3b144a",
@@ -866,12 +866,12 @@
                "size": 10250
             },
             "templates/history-package/public/words.js": {
-               "digest": "sha256:368ad9bec1e4be3656318efe6a836799af13e6a0d08cfb68a8103376b551fccb",
-               "size": 178418
+               "digest": "sha256:2030b2f0cb9b295094512c29f0c858e8b92247c1ad3262317c40e860eefdecd5",
+               "size": 178852
             },
             "templates/history-package/public/words.test.mjs": {
-               "digest": "sha256:c76a8183ed72dbae2189ecc0a9bad23853fc304d239ff304f6f314eca2670a25",
-               "size": 148417
+               "digest": "sha256:1a67b8df6e4b876d3e85d35ce5b01e8ba69617337a1b1dc70afa5cdc9ce8f274",
+               "size": 148775
             },
             "templates/history-package/search.malloy": {
                "digest": "sha256:7f9989ab4bda99404df56689d871a8cf44c4f5e73c84b7651ff92753eb38d93f",
