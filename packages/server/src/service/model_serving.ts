@@ -21,6 +21,8 @@
  * 6. **report**: the caps, the metrics, the access record and the path report.
  */
 
+import { refusalOf, type InputVerdict } from "./inputs/refusal";
+import { recordSourceRefused } from "./inputs/inputs_metrics";
 import { errorCodeOf } from "../error_code";
 import {
    restoreTargetOutputMetadata,
@@ -75,6 +77,7 @@ import {
    IndexSourceUnbuiltError,
    ModelCompilationError,
    PayloadTooLargeError,
+   SourceRefusedError,
 } from "../errors";
 import { logger } from "../logger";
 import {
@@ -106,6 +109,7 @@ import {
    type ServedFrom,
    servedFromOf,
 } from "./materialization/serve/leg";
+import { isMissingRelation } from "../relation_errors";
 import {
    liveRoundsBigIntegersAsPostgres,
    type ResultRows,
@@ -354,6 +358,18 @@ export function countingExclusions(pinned: Pinned): Pinned {
 
 /** What the pipeline reads from the model that owns the query. */
 export interface ModelServingHost {
+   /**
+    * The package copy's input verdicts (docs/inputs.md, §5): a query that
+    * reaches a refused handle answers 409 `SOURCE_REFUSED`. Absent, or
+    * undefined, when nothing is refused.
+    */
+   inputVerdicts?(): ReadonlyMap<string, InputVerdict> | undefined;
+   /**
+    * A query the warehouse rejected because what it read does not exist:
+    * the version's inputs are checked again, in the background, when the
+    * version enforces a contract (the package decides).
+    */
+   onWarehouseRejection?(): void;
    /**
     * The package's extract targets, as a query's checks read them
     * (extracts/extract_query_checks.ts); empty, or absent, with none.
@@ -705,6 +721,10 @@ export class ModelServing {
          if (ctx.viewCall && "refused" in ctx.viewCall) {
             throw ctx.viewCall.refused;
          }
+         // After the gates, and before any statement runs: a source whose
+         // input fails its binding check answers 409, and nothing reaches the
+         // warehouse (docs/inputs.md, §5).
+         await this.assertNotRefused(ctx, prepared);
          await this.assertExtractReads(prepared);
          await this.refuseUnbuiltIndexSource(ctx, {
             pinned,
@@ -859,15 +879,46 @@ export class ModelServing {
     * stored zone-dependent truncation (`EXTRACT_TIMEZONE_REFUSED`). Read
     * from the caller's own compile, before any gate is grafted onto it.
     */
+   /**
+    * 409 `SOURCE_REFUSED` when the query reaches an input bound to the
+    * refusal provider: through its source, any source that source extends or
+    * joins, or any source it names (docs/inputs.md, §5). Refusal is
+    * whole-source: a query that reads none of the refused input's columns is
+    * refused too.
+    */
+   private async assertNotRefused(
+      ctx: QueryContext,
+      prepared: Prepared,
+   ): Promise<void> {
+      const verdicts = this.host.inputVerdicts?.();
+      if (!verdicts) return;
+      if (![...verdicts.values()].some((v) => v.verdict === "refused")) return;
+      const compiled = await compiledQueryOf(prepared);
+      const refusal = refusalOf(
+         compiled.query,
+         compiled.modelDef?.contents as Record<string, unknown> | undefined,
+         verdicts,
+      );
+      if (!refusal) return;
+      recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
+      const ref = (compiled.query as { structRef?: unknown } | undefined)
+         ?.structRef;
+      const sourceName =
+         typeof ref === "string"
+            ? ref
+            : ((ref as { as?: unknown; name?: unknown } | undefined)?.as ??
+              (ref as { name?: unknown } | undefined)?.name ??
+              ctx.request.sourceName ??
+              "query");
+      throw new SourceRefusedError(String(sourceName), refusal.finding);
+   }
+
    private async assertExtractReads(prepared: Prepared): Promise<void> {
       const targets = this.host.extractQueryTargets?.() ?? [];
       if (targets.length === 0) return;
-      const compiled = (await prepared.liveRunnable.getPreparedQuery()) as {
-         _query?: unknown;
-         _modelDef?: ModelDef;
-      };
-      assertRefinementWhere(compiled._query, compiled._modelDef, targets);
-      assertTimezoneReads(compiled._query, compiled._modelDef, targets);
+      const compiled = await compiledQueryOf(prepared);
+      assertRefinementWhere(compiled.query, compiled.modelDef, targets);
+      assertTimezoneReads(compiled.query, compiled.modelDef, targets);
    }
 
    /**
@@ -1696,6 +1747,13 @@ export class ModelServing {
    ): never {
       const { sourceName, queryName, query, givens, queryMetadataInput } =
          ctx.request;
+      // A column or table the version reads is gone at the warehouse:
+      // check its inputs again, so the source is refused rather than
+      // failing query by query (docs/inputs.md, §4, "At query time"). Read
+      // from the driver's own error, before it is mapped to a 400.
+      if (!isPublisherError(err) && isMissingRelationError(err)) {
+         this.host.onWarehouseRejection?.();
+      }
       const errorEndTime = performance.now();
       const errorExecutionTime = errorEndTime - ctx.startTime;
       queryExecutionHistogram().record(
@@ -2226,4 +2284,47 @@ async function roundStoredAnswerAsLive(
       return;
    }
    roundFloat4AsLive(result as unknown as Float4ResultRows, shape);
+}
+
+/**
+ * Whether `error` is the warehouse saying something a query read does not
+ * exist (a dropped column or table). Read only to start a re-check, never
+ * to refuse: the check decides.
+ */
+export function isMissingRelationError(error: unknown): boolean {
+   return isMissingRelation(error);
+}
+
+/**
+ * Whether `error` is one Publisher raised itself (a refusal, a 404, a bad
+ * request, a compile error), not the warehouse's: never a reason to
+ * re-check.
+ */
+function isPublisherError(error: unknown): boolean {
+   return (
+      error instanceof SourceRefusedError ||
+      error instanceof ModelCompilationError ||
+      error instanceof BadRequestError ||
+      error instanceof AccessDeniedError ||
+      error instanceof ExtractUnavailableError ||
+      error instanceof MalloyError
+   );
+}
+
+/**
+ * The compiled query and model of `prepared`'s live runnable: what the
+ * query-time checks walk (an extract's refinement and timezone reads, the
+ * refusal provider's reach).
+ *
+ * MALLOY-GAP(unfiled): the prepared query's compiled form is internal; a
+ * public read of a query's struct and its model would replace this.
+ */
+async function compiledQueryOf(
+   prepared: Prepared,
+): Promise<{ query: unknown; modelDef: ModelDef | undefined }> {
+   const compiled = (await prepared.liveRunnable.getPreparedQuery()) as {
+      _query?: unknown;
+      _modelDef?: ModelDef;
+   };
+   return { query: compiled._query, modelDef: compiled._modelDef };
 }

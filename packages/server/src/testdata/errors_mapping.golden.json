@@ -4002,6 +4002,142 @@
       ]
     }
   },
+  "InputsRefusedError": {
+    "class": "InputsRefusedError",
+    "http": {
+      "status": 424,
+      "json": {
+        "code": 424,
+        "message": "The version's inputs fail their binding check (1 error): The input of source a source does not exist. Fix the tables it reads, or publish without strict.",
+        "reason": "INPUTS_REFUSED",
+        "inputFindings": [
+          {
+            "id": "3f8966d3fcfcbad3",
+            "scope": "source",
+            "cause": "origin",
+            "code": "load-table-missing",
+            "severity": "error",
+            "message": "The input of source a source does not exist.",
+            "why": "The table the version's contract is bound to was not found.",
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The version's inputs fail their binding check (1 error): The input of source a source does not exist. Fix the tables it reads, or publish without strict.",
+      "suggestions": [
+        "The package text compiles; the tables it reads do not match what it needs. The findings say which.",
+        "Fix those tables, or publish without strict to accept the version with those sources refused."
+      ],
+      "reason": "INPUTS_REFUSED",
+      "details": {
+        "inputFindings": [
+          {
+            "id": "3f8966d3fcfcbad3",
+            "scope": "source",
+            "cause": "origin",
+            "code": "load-table-missing",
+            "severity": "error",
+            "message": "The input of source a source does not exist.",
+            "why": "The table the version's contract is bound to was not found.",
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The version's inputs fail their binding check (1 error): The input of source a source does not exist. Fix the tables it reads, or publish without strict.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "SourceRefusedError": {
+    "class": "SourceRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Source orders is refused: Source a source reads a column its input no longer has. A column in the version's contract is absent from the table it is bound to.",
+        "reason": "SOURCE_REFUSED",
+        "finding": {
+          "id": "3f8966d3fcfcbad3",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-type-field-missing",
+          "severity": "error",
+          "message": "Source a source reads a column its input no longer has.",
+          "why": "A column in the version's contract is absent from the table it is bound to.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source orders is refused: Source a source reads a column its input no longer has. A column in the version's contract is absent from the table it is bound to.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+        "It answers again once the table is restored and the version's inputs are checked again (`POST …/versions/{v}/checks` with `{\"mode\":\"refused\"}`), with no republish; or republish the package to adopt the change. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "3f8966d3fcfcbad3",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-type-field-missing",
+          "severity": "error",
+          "message": "Source a source reads a column its input no longer has.",
+          "why": "A column in the version's contract is absent from the table it is bound to.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Source orders is refused: Source a source reads a column its input no longer has. A column in the version's contract is absent from the table it is bound to.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+        "It answers again once the table is restored and the version's inputs are checked again (`POST …/versions/{v}/checks` with `{\"mode\":\"refused\"}`), with no republish; or republish the package to adopt the change. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "3f8966d3fcfcbad3",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-type-field-missing",
+          "severity": "error",
+          "message": "Source a source reads a column its input no longer has.",
+          "why": "A column in the version's contract is absent from the table it is bound to.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractRefinementRefusedError": {
     "class": "ExtractRefinementRefusedError",
     "http": {

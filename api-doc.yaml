@@ -2006,6 +2006,18 @@ paths:
             nothing. See "Dry run" above.
           schema:
             type: boolean
+        - name: strict
+          in: query
+          required: false
+          description: >-
+            Publish strictly (docs/inputs.md, §4): a version whose inputs
+            fail their binding check (a version published with a host's
+            `contractLocation`) is refused 424 `INPUTS_REFUSED` with every
+            finding; a warning never refuses. A dry run (`dryRun=true`)
+            answers the same 424. The `strictPublish` setting (on by default)
+            when absent.
+          schema:
+            type: boolean
       requestBody:
         required: true
         content:
@@ -2087,8 +2099,9 @@ paths:
             forms), with `inferredContracts` and `inputs`, for a host to keep
             and name as `contractLocation` from then on. The version being
             served is left as it is. Refused with 400 for a version that has a
-            contract, for a package with no published versions, and without
-            `reload=true`. `true` and `false` only, as `reload`.
+            contract it can read (a recorded `contractLocation` that cannot be
+            read is no contract), for a package with no published versions, and
+            without `reload=true`. `true` and `false` only, as `reload`.
           required: false
           schema:
             type: boolean
@@ -2103,10 +2116,12 @@ paths:
             `.` or `..` segment, percent-encoding, or a symlink leading out, is
             refused with 400. It is read now, so one that holds no contract is refused with 400, and
             read in place of a capture at the version's next load
-            (docs/inputs.md, §2).
+            (docs/inputs.md, §2). Only an absent parameter names none: an
+            empty value is refused with 400.
           required: false
           schema:
             type: string
+            minLength: 1
       responses:
         "200":
           description: Package details and metadata
@@ -2485,6 +2500,95 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
+  /environments/{environmentName}/packages/{packageName}/versions/{versionId}/inputs:
+    get:
+      tags:
+        - versions
+      operationId: get-package-version-inputs
+      summary: A published version's inputs
+      description: |
+        One row per `{connection, handle}` the version reads (docs/inputs.md, §7): the relation
+        it resolved to, why, its contract's origin, its verdict (`bound`, or `refused` when its
+        binding check fails, which refuses the sources that read it with 409 `SOURCE_REFUSED`),
+        and the binding check's findings. Empty for a version with no contract yet. Loads the
+        version when it is not loaded.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionPath"
+      responses:
+        "200":
+          description: The version's inputs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [inputs]
+                properties:
+                  inputs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PackageInput"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+  /environments/{environmentName}/packages/{packageName}/versions/{versionId}/checks:
+    post:
+      tags:
+        - versions
+      operationId: check-package-version-inputs
+      summary: Check a published version's inputs again
+      description: |
+        Runs the binding check (docs/inputs.md, §4) on every input the version reads, reading
+        each fresh: a refused input whose check passes is bound again (`healed`) and its sources
+        answer with no reload; an input whose check now fails is refused. An input the check
+        cannot fully read by its deadline keeps its verdict. Publisher has no timer of its own:
+        a host's sweep, or a cron job standalone, calls this. Answers the version's inputs as
+        they now stand. `mode: gates` (read the collations gates compare) is refused with 400 in
+        this release. Unauthenticated like every route: keep it behind the gateway.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode:
+                  type: string
+                  enum: [refused, gates]
+      responses:
+        "200":
+          description: The version's inputs after the check.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [inputs]
+                properties:
+                  inputs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PackageInput"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}/manifest:
     put:
       tags:
@@ -5034,6 +5138,12 @@ components:
             answers once the package or its origin is fixed.
           * EXTRACT_EXPIRED: a query read an extract whose table is older than
             its `freshness.max=`. It answers once a refresh succeeds.
+          * SOURCE_REFUSED: a query read a source of a published version whose
+            input (a table it reads, or one a source it extends or joins
+            reads) fails its binding check (docs/inputs.md, §5): `finding`
+            says which, and why. Checked after the gates and before anything
+            runs. It answers again, with no reload, once the check passes;
+            the rest of the version serves meanwhile.
           * SIMULATION_ACTIVE: the server runs simulated materialization, and
             the request is a materialization write (see `SimulationActive`).
       content:
@@ -5640,14 +5750,59 @@ components:
             before it answers at all. A package or
             environment that fails to load is reported under loadErrors
             instead. Fix the cause and restart.
+        degraded:
+          type: array
+          description: >-
+            Each loaded published version serving with refused sources
+            (docs/inputs.md, §5 and §6): an input it reads fails its binding
+            check, so the sources that read it, and everything that depends
+            on them, answer 409 SOURCE_REFUSED while the rest of the version
+            serves. A source is named only when a caller may query it; one a
+            curated package hides is counted in `hiddenRefused`. Absent when
+            nothing is refused. Behind a host, the host records a replica's
+            refusal and sends it to every replica.
+          items:
+            type: object
+            required: [environment, package, versionId, refused, hiddenRefused, refusedInputs]
+            properties:
+              environment:
+                type: string
+              package:
+                type: string
+              versionId:
+                type: string
+              refused:
+                type: array
+                items:
+                  type: object
+                  required: [source, code, findingId]
+                  properties:
+                    source:
+                      type: string
+                      description: The refused source or named query, as the model names it.
+                    code:
+                      type: string
+                      description: >-
+                        The refusing finding's code; `load-dependency-refused`
+                        for a source refused only through one it depends on.
+                    findingId:
+                      type: string
+                      description: The `id` of the finding in `inputFindings` that refused it.
+              hiddenRefused:
+                type: integer
+                description: Refused sources off the published surface, counted only.
+              refusedInputs:
+                type: integer
+                description: The version's inputs bound to the refusal provider.
         inputFindings:
           type: array
           description: >-
             The binding check's findings (docs/inputs.md, §4) for each loaded
             published version whose inputs do not match their contract: a
             table or column gone, a type changed or widened, a declared number
-            over a column wider than it reads exactly. Reported only, in this
-            release: nothing is refused and nothing changes what is served.
+            over a column wider than it reads exactly. An error refuses the
+            sources that read the input (see `degraded`); a warning refuses
+            nothing.
             Each finding is the caller's form: no operator `detail`, no
             `location`, and no model or table names in `message` or `why`
             (the operator's detail is in the server log). Absent when every
@@ -6521,30 +6676,46 @@ components:
           description: What the finding is about. An open set.
         cause:
           type: string
-          enum: [model_text, origin, connection]
+          enum: [model_text, origin, connection, contract]
           description: >-
             `origin`: a table or column the version reads is gone or changed.
             `connection`: a connection cannot be opened, or refuses to read
             what the version reads. `model_text`: the package's own text.
+            `contract`: the version's input contract could not be read.
         code:
           type: string
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
             `load-type-field-widened`, `load-type-field-precision`,
-            `load-table-missing`, `load-table-unreadable`,
-            `load-connection-unavailable`, `load-contract-large` or
-            `load-input-columns-added`. An open set.
+            `load-table-missing`, `load-table-unreadable` (the read was
+            denied), `load-connection-unavailable` (not reported by the
+            binding check in this release), `load-contract-large`,
+            `load-contract-unreadable` (warn: the contract could not be read,
+            so the version compiles live and is not checked),
+            `load-input-type-unchecked` (warn: the contract was refused because
+            a declared input's type holds a column the binding check cannot
+            declare, such as `json`; the version runs with no input checks),
+            `load-check-incomplete` (warn: the check could not read all of
+            an input by the load's deadline, or its read failed without
+            saying the table is gone or not permitted, such as an
+            unreachable connection; the source keeps the verdict it had), `load-virtual-type-conflict` (warn: two declarations of one
+            `virtual()` handle type a column differently, and only the first
+            type is checked) or `load-input-columns-added`. An open set.
         severity:
           type: string
           enum: [error, warn, info]
           description: >-
-            `error` for a finding that would refuse what it breaks once
-            refusal ships; `warn` refuses nothing (`load-type-field-widened`,
+            `error` refuses what it breaks: the sources that read the input
+            answer 409 `SOURCE_REFUSED`, except in observe mode
+            (`refuseOnDrift` off), where a served version only reports it.
+            Separately, a strict publish (`strict=true`, or the
+            `strictPublish` setting) answers 424 `INPUTS_REFUSED` on any
+            `error` finding, whatever `refuseOnDrift` says: the two settings
+            are independent. `warn` refuses nothing (`load-type-field-widened`,
             `load-type-field-precision`, `load-contract-large`); `info`
             refuses nothing and reports no fault
             (`load-input-columns-added`: the table or query gained columns
-            since the version's contract was captured). In this release no finding
-            refuses anything.
+            since the version's contract was captured).
         message:
           type: string
           description: What is wrong, for a person, in model names only.
@@ -6653,8 +6824,20 @@ components:
             resolves by the runtime default.
         reason:
           type: string
-          enum: [runtime-default]
-          description: Why the handle is bound as it is. An open set.
+          enum: [runtime-default, refused, healed]
+          description: >-
+            Why the handle is bound as it is (docs/inputs.md, §3): the runtime
+            default; `refused`, bound to the refusal provider because its
+            binding check fails; `healed`, bound again after a refusal. An
+            open set.
+        verdict:
+          type: string
+          enum: [bound, refused]
+          description: >-
+            Whether the handle is bound (its sources serve) or bound to the
+            refusal provider (its sources, and what depends on them, answer
+            409 SOURCE_REFUSED). Absent where nothing is enforced: a load that
+            captured the contract, or `refuseOnDrift` off.
         contractOrigin:
           type: string
           enum: [declared, inferred]
@@ -6666,8 +6849,8 @@ components:
           description: >-
             What the binding check found when this load held the input to its
             contract (docs/inputs.md, §4); absent when the load checked
-            nothing (a load that captured the contract). Reported only, in this
-            release: nothing is refused.
+            nothing (a load that captured the contract). An error refuses the
+            input (`verdict: refused`); a warning refuses nothing.
           items:
             $ref: "#/components/schemas/LoadFinding"
     ServeVerdict:
@@ -7751,8 +7934,11 @@ components:
             **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         contractLocation:
           type: string
+          minLength: 1
           writeOnly: true
           description: >-
+            Only an absent field names none: an empty string or a null is
+            refused with 400, as the manifest bind refuses them.
             On a publish (`POST …/packages` with a `location`): where the
             version's host keeps its input contract (docs/inputs.md, §2),
             holding the `contract` an earlier publish of the version returned:
@@ -12647,6 +12833,19 @@ components:
             On a 400 refusing a package whose `#(extract)` declarations cannot
             be bound (a publish, its dry run, a reload): each finding the
             message lists, in its order. Absent otherwise.
+        inputFindings:
+          type: array
+          description: >-
+            With `reason: INPUTS_REFUSED` (a 424): every finding of the strict
+            load, in the caller's form. Absent otherwise.
+          items:
+            $ref: "#/components/schemas/LoadFinding"
+        finding:
+          $ref: "#/components/schemas/LoadFinding"
+          description: >-
+            With `reason: SOURCE_REFUSED` (a 409): the binding-check finding
+            that refused the source, in the caller's form (no operator
+            `detail`). Absent otherwise.
         extract:
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
@@ -13050,7 +13249,7 @@ components:
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
+            SOURCE_REFUSED, INPUTS_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,

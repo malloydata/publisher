@@ -22,13 +22,17 @@ const URL = "/api/v0/environments/env/packages/pkg/versions/1.0.0/manifest";
 function serverRecordingBinds() {
    /** Each location the version service was asked to bind (null: clear). */
    const bound: (string | null)[] = [];
+   /** Each contract location a bind named (undefined: none). */
+   const contracts: (string | undefined)[] = [];
    const versions = {
       setManifest: async (
          _pkg: string,
          _version: string,
          location: string | null,
+         contractLocation?: string,
       ) => {
          bound.push(location);
+         contracts.push(contractLocation);
          return { name: "pkg" };
       },
    };
@@ -47,7 +51,7 @@ function serverRecordingBinds() {
       "/api/v0/environments/:environmentName/packages/:packageName",
       new VersionController(environmentStore),
    );
-   return { app, bound };
+   return { app, bound, contracts };
 }
 
 describe("PUT …/versions/{v}/manifest body", () => {
@@ -65,8 +69,23 @@ describe("PUT …/versions/{v}/manifest body", () => {
       for (const contractLocation of ["", null]) {
          const res = await request(app).put(URL).send({ contractLocation });
          expect(res.status).toBe(400);
+         // Refused as a value, not as an unknown field.
+         expect(JSON.stringify(res.body)).toContain(
+            "`contractLocation` must be a non-empty string",
+         );
       }
       expect(bound).toEqual([]);
+   });
+
+   it("hands a valid contractLocation to the bind, beside the manifest", async () => {
+      const { app, bound, contracts } = serverRecordingBinds();
+      const res = await request(app).put(URL).send({
+         manifestLocation: "gs://bucket/pkg.manifest.json",
+         contractLocation: "gs://bucket/pkg.contract.json",
+      });
+      expect(res.status).toBe(200);
+      expect(bound).toEqual(["gs://bucket/pkg.manifest.json"]);
+      expect(contracts).toEqual(["gs://bucket/pkg.contract.json"]);
    });
 
    it("refuses a body not sent as JSON, and binds nothing", async () => {

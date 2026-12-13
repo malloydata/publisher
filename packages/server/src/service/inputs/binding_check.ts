@@ -18,11 +18,12 @@
  * reported too, as `info`: the version keeps the columns it was published
  * with. Each finding (Appendix A) names the source that reads the input.
  *
- * **Observe mode.** {@link INPUT_CHECK_MODE} is `observe`: findings are
- * reported (on `/status` and on the load's answer) and nothing is refused,
- * nothing changes what is served. The refusal provider flips it.
+ * **Enforce and observe.** Under `enforce` (the `refuseOnDrift` setting,
+ * on by default), an error finding binds its input to the refusal provider
+ * (refusal.ts). Under `observe` findings are only reported.
  */
 
+import { settings } from "../../settings";
 import { createHash } from "crypto";
 import type { components } from "../../api";
 import type {
@@ -35,22 +36,37 @@ import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { redactSecrets } from "../../redaction";
 import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
+import {
+   isConnectionLevelFailure,
+   isPostgresSchemaUnread,
+   isTableNotFound,
+} from "../../relation_errors";
 
 /**
  * Whether a failed binding check refuses what it breaks (`enforce`) or is
- * only reported (`observe`). `observe` in this release: the switch the
- * refusal provider (inputs.md, I7) flips. Not a setting.
+ * only reported (`observe`, 0.25's behaviour): the `refuseOnDrift` setting,
+ * on by default (docs/inputs.md, §8).
  */
-export const INPUT_CHECK_MODE: "observe" | "enforce" = "observe";
+export function inputCheckModeSetting(): "observe" | "enforce" {
+   return settings.get("refuseOnDrift") ? "enforce" : "observe";
+}
+
+/**
+ * Whether a publish loads strictly, refusing on an error finding (the
+ * `strictPublish` setting, on by default); a request's `strict` overrides it.
+ */
+export function strictPublishDefault(): boolean {
+   return settings.get("strictPublish");
+}
 
 let modeForTests: "observe" | "enforce" | undefined;
 
-/** The mode a load runs the check in: {@link INPUT_CHECK_MODE}, unless a spec set another. */
+/** The mode a load runs the check in: `refuseOnDrift`'s, unless a spec set another. */
 export function inputCheckMode(): "observe" | "enforce" {
-   return modeForTests ?? INPUT_CHECK_MODE;
+   return modeForTests ?? inputCheckModeSetting();
 }
 
-/** For specs: run loads under `mode` (undefined restores {@link INPUT_CHECK_MODE}). */
+/** For specs: run loads under `mode` (undefined restores the setting's). */
 export function setInputCheckModeForTests(
    mode: "observe" | "enforce" | undefined,
 ): void {
@@ -70,6 +86,12 @@ export interface LiveRelation {
    error?: string;
    /** A column's native type, by lower-cased name, when the catalog was read. */
    nativeTypes?: ReadonlyMap<string, string>;
+   /**
+    * What the check could not read by the load's deadline: the relation's
+    * structure, or its columns' native types. What was not read is unknown,
+    * never taken as unchanged ({@link checkIncomplete}).
+    */
+   incomplete?: ("structure" | "native")[];
 }
 
 function normalizeNative(t: string): string {
@@ -102,10 +124,52 @@ export function nativeChange(
    from: string,
    to: string,
 ): "same" | "widened" | "changed" {
+   from = withNullAsInteger(from);
+   to = withNullAsInteger(to);
    if (spelledType(from, undefined) === spelledType(to, undefined)) {
       return "same";
    }
    return losslessWidening(from, to) ? "widened" : "changed";
+}
+
+/**
+ * `t` with DuckDB 2.0's spelling of an untyped `NULL` column, `"NULL"`
+ * (alone, in an array or a struct), read as the `INTEGER` DuckDB 1.x
+ * reported for it, as an extract's describe reads it (`NARROWED_TYPES`), so
+ * a contract captured on one release holds on the other.
+ */
+export function withNullAsInteger(t: string): string {
+   const bare = t.trim();
+   if (bare === "NULL" || bare === '"NULL"') return "INTEGER";
+   // Only where a type stands: before the end, `)`, `,` or `[`; never inside
+   // a quoted enum label, nor a member named "NULL", which a type follows.
+   return t.replace(/'(?:[^']|'')*'|"NULL"(?=\s*(?:$|[),[]))/g, (m) =>
+      m.startsWith("'") ? m : "INTEGER",
+   );
+}
+
+/**
+ * `column` as a contract column of DuckDB 1.x's reading: an untyped `NULL`
+ * column DuckDB 2.0 reports as `sql native` `"NULL"` is an `integer` number,
+ * as 1.x reported it (see {@link withNullAsInteger}).
+ */
+export function withNullColumnAsInteger(
+   column: ContractColumn,
+): ContractColumn {
+   if (
+      column.type === "sql native" &&
+      column.nativeType !== undefined &&
+      /NULL/.test(column.nativeType) &&
+      withNullAsInteger(column.nativeType) === "INTEGER"
+   ) {
+      return {
+         name: column.name,
+         type: "number",
+         numberKind: "integer",
+         nativeType: "INTEGER",
+      };
+   }
+   return column;
 }
 
 /** The finding text for one code, in model names. */
@@ -144,6 +208,32 @@ function wording(
             message: `The input of source ${source} does not exist.`,
             why: "The table the version's contract is bound to was not found. Restore it, or republish the version against the table that replaced it.",
          };
+      case "load-virtual-type-conflict":
+         return {
+            message: `Source ${source} declares a column of its input with another type than a source before it.`,
+            why: "Two declarations of one virtual() handle type a column differently. The input's contract holds the first type, so only that type is checked against the table; the other declaration is not. Declare the column with one type in every source that reads the handle.",
+         };
+      case "load-check-incomplete":
+         return {
+            message: `The input of source ${source} was not fully checked.`,
+            why: "The binding check could not read all of the input: the load's deadline passed, or the read failed for now without saying the table is gone or not permitted (the database or its connection was unreachable, busy, out of sessions, rate-limited, resuming, or hit its statement timeout). What it did not read is unknown: the source keeps the verdict it had (a refused source stays refused), and the next check reads it again.",
+         };
+      case "load-input-type-unchecked":
+         return {
+            message:
+               "A declared input type holds a column the binding check cannot declare.",
+            why: "The version's contract is refused, so the version runs with no input checks: it compiles against its tables as they are, and nothing is refused for drift. Remove the column from the declared type, or cast it to a type a `type:` can declare (string, number, boolean, date, timestamp), and publish again.",
+         };
+      case "load-contract-unreadable":
+         return {
+            message: "The version's input contract could not be read.",
+            why: "The contract stored for the version, or kept by its host, could not be read. The version compiles against its tables as they are, and its inputs are not checked. Send the version's contract again, or capture it with a reload that sets strict=true.",
+         };
+      case "load-nothing-servable":
+         return {
+            message: "Every source of the version is refused.",
+            why: "Each source reads an input that fails its binding check, or depends on one that does. The version stays loaded and serves again, with no reload, as its inputs pass their check.",
+         };
       case "load-connection-unavailable":
          return {
             message: `The input of source ${source} could not be read: its connection is unavailable.`,
@@ -152,7 +242,7 @@ function wording(
       default:
          return {
             message: `The input of source ${source} could not be read.`,
-            why: "The table the version's contract is bound to could not be read: a grant was revoked, or it is no longer visible to the connection.",
+            why: "The database refused to read the table the version's contract is bound to: a grant was revoked, or it is no longer visible to the connection.",
          };
    }
 }
@@ -176,9 +266,13 @@ function liveField(live: LiveRelation, name: string): unknown {
    );
 }
 
-/** A record's or array's nested fields, by name, type and kind, as text. */
+/**
+ * A record's or array's nested fields, by name, type and kind, as text. The
+ * field's own name is left out: the column was matched by name already (a
+ * case-only rename matches), and only its members' names are its shape.
+ */
 function nestedShape(field: unknown): string {
-   const shape = (f: unknown): unknown => {
+   const shape = (f: unknown, top = false): unknown => {
       const x = f as {
          name?: unknown;
          type?: unknown;
@@ -187,38 +281,66 @@ function nestedShape(field: unknown): string {
          fields?: unknown;
          elementTypeDef?: unknown;
       };
+      // DuckDB 2.0's untyped `"NULL"` member is 1.x's integer.
+      const nullMember =
+         x?.type === "sql native" &&
+         typeof x.rawType === "string" &&
+         /NULL/.test(x.rawType) &&
+         withNullAsInteger(x.rawType) === "INTEGER";
       return {
-         name: x?.name,
-         type: x?.type,
-         numberType: x?.numberType,
-         rawType: x?.rawType,
+         ...(top ? {} : { name: x?.name }),
+         type: nullMember ? "number" : x?.type,
+         numberType: nullMember ? "integer" : x?.numberType,
+         rawType: nullMember ? undefined : x?.rawType,
          ...(x?.type === "array" ? { element: shape(x.elementTypeDef) } : {}),
          // An array of records keeps its members on its own `fields`.
          ...(Array.isArray(x?.fields)
-            ? { fields: (x.fields as unknown[]).map(shape) }
+            ? { fields: (x.fields as unknown[]).map((m) => shape(m)) }
             : {}),
       };
    };
-   return JSON.stringify(shape(field));
+   return JSON.stringify(shape(field, true));
 }
 
-/** Which code a failed read of a bound relation is. */
-function unreadCode(error: string): string {
+/**
+ * What a `load-table-missing` from db-postgres's empty schema read adds to
+ * its `why`: Postgres answers a missing table and a missing grant alike.
+ */
+function postgresUnreadNote(error: string | undefined): string {
+   return error !== undefined && isPostgresSchemaUnread(error)
+      ? " Postgres reports a table that does not exist and one the connection may not read the same way, so either may be the cause."
+      : "";
+}
+
+/**
+ * The code of a failed read of a bound relation that says something of the
+ * relation itself: `load-table-missing` when the database says it is not
+ * there, `load-table-unreadable` when it says the read is not permitted.
+ * Undefined for any other failure (unreachable, timed out, rate-limited,
+ * resuming, or a message this does not know): the read says nothing of the
+ * table, so it is incomplete and refuses nothing (decided item 24).
+ */
+export function affirmativeUnreadCode(
+   error: string | undefined,
+): "load-table-missing" | "load-table-unreadable" | undefined {
+   if (!error) return undefined;
+   // A login refused says nothing of the table: every input would refuse.
+   if (isConnectionLevelFailure(error)) return undefined;
    if (
-      /\b(does not exist|doesn't exist|not found|no files found|no such (table|file)|catalog error)\b/i.test(
-         error,
-      )
+      isTableNotFound(error) ||
+      isPostgresSchemaUnread(error) ||
+      /\b(no files found|no such file|catalog error)\b/i.test(error)
    ) {
       return "load-table-missing";
    }
    if (
-      /\b(ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|connection (refused|reset|closed)|could not connect|unreachable)\b/i.test(
+      /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS/i.test(
          error,
       )
    ) {
-      return "load-connection-unavailable";
+      return "load-table-unreadable";
    }
-   return "load-table-unreadable";
+   return undefined;
 }
 
 /** A draft per `sources` reading the input, one per code. */
@@ -277,21 +399,39 @@ export function checkInferred(
    addedSources: readonly string[] = sources,
 ): FindingDraft[] {
    if (live.schema === undefined) {
-      const code = unreadCode(live.error ?? "");
+      const code = affirmativeUnreadCode(live.error);
+      // A failure that says nothing of the table is unknown, never a refusal.
+      if (!code) {
+         return checkIncomplete(input, ["structure"], sources, live.error);
+      }
       return drafts(input, sources, code, "error", {
          // The driver's text, with any credential or storage URL in it redacted.
-         why: `${wording(code, sources[0] ?? "").why} The read failed: ${redactSecrets(live.error ?? "no schema")}`,
+         why: `${wording(code, sources[0] ?? "").why}${postgresUnreadNote(live.error)} The read failed: ${redactSecrets(live.error ?? "no schema")}`,
       });
    }
    const liveColumns: ContractColumn[] = [];
+   // Each live column's native type as read, compared as text only: one a
+   // contract could not hold (not a type name, or too long) is dropped from
+   // the column, never from the comparison, so it never reads as unchanged.
+   const liveNative = new Map<string, string>();
    for (const f of fieldsOf(live.schema)) {
-      const column = contractColumnOf(
-         f as Parameters<typeof contractColumnOf>[0],
+      const said =
          typeof f.name === "string"
             ? nativeTypeOf(live.nativeTypes, f.name)
-            : undefined,
+            : undefined;
+      const column = contractColumnOf(
+         f as Parameters<typeof contractColumnOf>[0],
+         said,
       );
-      if (column) liveColumns.push(column);
+      if (!column) continue;
+      liveColumns.push(withNullColumnAsInteger(column));
+      const field = f as { type?: unknown; rawType?: unknown };
+      const raw =
+         said ??
+         (field.type === "sql native" && typeof field.rawType === "string"
+            ? field.rawType
+            : undefined);
+      if (raw !== undefined) liveNative.set(column.name, raw);
    }
    const contractNames = new Set(input.columns.map((c) => c.name));
    const liveNames = new Set(liveColumns.map((c) => c.name));
@@ -306,7 +446,8 @@ export function checkInferred(
    const missing: string[] = [];
    const mismatched: string[] = [];
    const widened: string[] = [];
-   for (const want of input.columns) {
+   for (const captured of input.columns) {
+      const want = withNullColumnAsInteger(captured);
       // A live column another contract column names exactly is that
       // column's, never a case-folded stand-in for this one.
       const got =
@@ -342,8 +483,9 @@ export function checkInferred(
                ? "widened"
                : "changed";
       }
-      if (change !== "changed" && want.nativeType && got.nativeType) {
-         const native = nativeChange(want.nativeType, got.nativeType);
+      const gotNative = liveNative.get(got.name) ?? got.nativeType;
+      if (change !== "changed" && want.nativeType && gotNative) {
+         const native = nativeChange(want.nativeType, gotNative);
          if (native === "changed") change = "changed";
          else if (native === "widened") change = "widened";
       }
@@ -374,6 +516,178 @@ export function checkInferred(
            })
          : []),
    ];
+}
+
+/**
+ * `load-virtual-type-conflict` (name pending): sources that declare a
+ * `virtual()` handle's column with another type than the first declaration.
+ * Only the first type is in the contract, so the others are not checked. A
+ * warning: it refuses nothing.
+ */
+export function virtualTypeConflict(read: {
+   connectionName: string;
+   handle: string;
+   sources: Iterable<string>;
+   typeConflicts?: readonly string[];
+}): FindingDraft[] {
+   if (!read.typeConflicts?.length) return [];
+   return [...read.sources].sort().map((source) => {
+      const words = wording("load-virtual-type-conflict", source);
+      return {
+         scope: "source",
+         cause: "model_text",
+         code: "load-virtual-type-conflict",
+         severity: "warn",
+         message: words.message,
+         why: `${words.why} Columns: ${read.typeConflicts!.join(", ")}.`,
+         location: { sourceName: source },
+         detail: {
+            provider: "runtime-default",
+            virtualName: read.handle,
+            connection: read.connectionName,
+            tableColumns: [...read.typeConflicts!],
+         },
+      } as FindingDraft;
+   });
+}
+
+/**
+ * `load-contract-unreadable` (docs/inputs.md, decided 2026-12-12): the
+ * version's contract could not be read, so it compiles live and nothing is
+ * checked. A warning: it refuses nothing.
+ */
+export function contractUnreadable(why: string): FindingDraft {
+   const words = wording("load-contract-unreadable", "");
+   return {
+      scope: "package",
+      cause: "contract",
+      code: "load-contract-unreadable",
+      severity: "warn",
+      message: words.message,
+      why: words.why,
+      detail: { reason: why },
+   } as FindingDraft;
+}
+
+/**
+ * `load-input-type-unchecked` for a declared input whose type holds columns
+ * the check cannot declare (docs/inputs.md, decided 2026-12-12): its contract
+ * is refused, so the version runs unchecked. A warning, naming the input and
+ * the columns in the operator's detail.
+ */
+export function inputTypeUnchecked(unchecked: {
+   connectionName: string;
+   handle: string;
+   fields: readonly string[];
+}): FindingDraft {
+   const words = wording("load-input-type-unchecked", "");
+   return {
+      scope: "package",
+      cause: "contract",
+      code: "load-input-type-unchecked",
+      severity: "warn",
+      message: `${words.message} Input ${unchecked.handle}: ${unchecked.fields.join(", ")}.`,
+      why: words.why,
+      detail: {
+         virtualName: unchecked.handle,
+         connection: unchecked.connectionName,
+         contractOrigin: "declared",
+         tableColumns: [...unchecked.fields],
+      },
+   } as FindingDraft;
+}
+
+/**
+ * `load-nothing-servable` (Appendix A): every source of the version is
+ * refused. The version stays loaded, serving nothing, and serves again as
+ * its inputs heal.
+ */
+export function nothingServable(): FindingDraft {
+   return {
+      scope: "package",
+      cause: "origin",
+      code: "load-nothing-servable",
+      severity: "error",
+      ...wording("load-nothing-servable", ""),
+   } as FindingDraft;
+}
+
+/**
+ * `load-check-incomplete` for an input the check could not fully read by the
+ * load's deadline (inputs.md, decided 2026-12-12): a warning naming what was
+ * not read. It refuses nothing and heals nothing: the handle keeps the
+ * verdict it had.
+ */
+export function checkIncomplete(
+   input: InputContract,
+   unread: readonly ("structure" | "native")[],
+   sources: readonly string[],
+   /** The read's own failure, when one said why: redacted into `why`. */
+   error?: string,
+): FindingDraft[] {
+   return drafts(input, sources, "load-check-incomplete", "warn", {
+      why: `${wording("load-check-incomplete", sources[0] ?? "").why} Not read: ${unread
+         .map((u) => (u === "structure" ? "its columns" : "its native types"))
+         .join(
+            " and ",
+         )}.${error ? ` The read failed: ${redactSecrets(error)}` : ""}`,
+   }).map((d) => ({ ...d, cause: "origin" }));
+}
+
+/**
+ * How many inputs `findings` report incomplete: each input once, however
+ * many of its sources a `load-check-incomplete` names. A `table('t')` and a
+ * `virtual('t')::T` of one handle are two inputs (decided item 25).
+ */
+export function incompleteInputCount(findings: readonly LoadFinding[]): number {
+   return new Set(
+      findings
+         .filter((f) => f.code === "load-check-incomplete")
+         .map((f) =>
+            JSON.stringify([
+               f.detail?.connection,
+               f.detail?.virtualName,
+               f.detail?.contractOrigin,
+            ]),
+         ),
+   ).size;
+}
+
+/**
+ * One input held to what the check read of its bound relation. What the
+ * check could not read is not compared (decided item 24): an input whose
+ * columns were not read reports only `load-check-incomplete`, and so does an
+ * inferred one whose native types were not read, since its comparison reads
+ * them, so either keeps the verdict it had. A declared input is checked by
+ * its check file, which reads the table itself: `declared` is true when that
+ * check runs next.
+ */
+export function checkReadInput(
+   input: InputContract,
+   relation: LiveRelation,
+   sources: readonly string[],
+   untypedSources: readonly string[],
+): { findings: FindingDraft[]; declared: boolean } {
+   const incomplete = relation.incomplete?.length
+      ? checkIncomplete(input, relation.incomplete, sources, relation.error)
+      : [];
+   if (relation.incomplete?.includes("structure")) {
+      return { findings: incomplete, declared: false };
+   }
+   if (input.origin === "declared") {
+      return {
+         findings: [
+            ...incomplete,
+            ...checkDeclaredPrecision(input, relation, sources),
+         ],
+         declared: true,
+      };
+   }
+   if (incomplete.length) return { findings: incomplete, declared: false };
+   return {
+      findings: checkInferred(input, relation, sources, untypedSources),
+      declared: false,
+   };
 }
 
 /**
@@ -474,9 +788,9 @@ export function declaredDrafts(
    sources: readonly string[],
 ): FindingDraft[] {
    return problems.flatMap((p) => {
-      const code = /not found|does not exist|catalog error/i.test(p.message)
-         ? "load-table-missing"
-         : declaredProblemCode(p.code);
+      const code = p.code?.startsWith("user-type-")
+         ? declaredProblemCode(p.code)
+         : (affirmativeUnreadCode(p.message) ?? declaredProblemCode(p.code));
       // Malloy's message, redacted (it may quote a driver's text); never
       // parsed for a field name.
       return drafts(input, sources, code, "error", {
@@ -552,11 +866,16 @@ export function loadFindingId(identity: {
       .slice(0, 16);
 }
 
-/** `draft` as the finding a load reports, for one version of one package. */
+/**
+ * `draft` as the finding a load reports, for one version of one package.
+ * `phase` is `query` for a re-check a query's warehouse rejection started
+ * (docs/inputs.md, §4, "At query time").
+ */
 export function finishFinding(
    draft: FindingDraft,
    where: { environment: string; package: string; versionId?: string },
    detectedAt: Date,
+   phase: "load" | "query" = "load",
 ): LoadFinding {
    const subject = draft.location?.sourceName ?? where.package;
    return {
@@ -572,7 +891,7 @@ export function finishFinding(
             : {}),
       }),
       ...draft,
-      phase: "load",
+      phase,
       detectedAt: detectedAt.toISOString(),
    };
 }

@@ -90,3 +90,63 @@ describe("a manifest bind's contractLocation", () => {
       ]);
    });
 });
+
+describe("a version's inputs and its re-check", () => {
+   it("serves GET .../versions/{v}/inputs and POST .../versions/{v}/checks", async () => {
+      const calls: unknown[][] = [];
+      const app = buildRouteApp({
+         versionController: {
+            getInputs: async (...args: unknown[]) => {
+               calls.push(["inputs", ...args]);
+               return { inputs: [] } as never;
+            },
+            checkInputs: async (...args: unknown[]) => {
+               calls.push(["checks", ...args]);
+               return { inputs: [] } as never;
+            },
+         },
+      });
+      await request(app)
+         .get(`${ENV}/packages/sales/versions/1.0.0/inputs`)
+         .expect(200, { inputs: [] });
+      await request(app)
+         .post(`${ENV}/packages/sales/versions/1.0.0/checks`)
+         .send({ mode: "refused" })
+         .expect(200, { inputs: [] });
+      expect(calls).toEqual([
+         ["inputs", "acme", "sales", "1.0.0"],
+         ["checks", "acme", "sales", "1.0.0", { mode: "refused" }],
+      ]);
+   });
+
+   it("passes a publish's strict to the controller", async () => {
+      const calls: unknown[][] = [];
+      const app = buildRouteApp({
+         packageController: {
+            addPackage: async (...args: unknown[]) => {
+               calls.push(args);
+               return undefined as never;
+            },
+         },
+      });
+      await request(app)
+         .post(`${ENV}/packages?strict=false`)
+         .send({ name: "sales", location: "/tmp/sales" });
+      await request(app)
+         .post(`${ENV}/packages`)
+         .send({ name: "sales", location: "/tmp/sales" });
+      // The legacy alias mirrors it.
+      await request(app)
+         .post(`${API_PREFIX}/projects/acme/packages?strict=false`)
+         .send({ name: "sales", location: "/tmp/sales" });
+      await request(app)
+         .post(`${API_PREFIX}/projects/acme/packages`)
+         .send({ name: "sales", location: "/tmp/sales" });
+      expect(calls.map((c) => c[2])).toEqual([
+         false,
+         undefined,
+         false,
+         undefined,
+      ]);
+   });
+});

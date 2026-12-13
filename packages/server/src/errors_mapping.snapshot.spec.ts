@@ -59,6 +59,8 @@ import {
    ExtractTargetRefusedError,
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
+   SourceRefusedError,
+   InputsRefusedError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
@@ -685,6 +687,38 @@ const CASES: Array<[string, () => unknown]> = [
             "extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly",
             { findingCode: "extract-type-unmapped" },
          ),
+   ],
+   [
+      "InputsRefusedError",
+      () =>
+         new InputsRefusedError([
+            {
+               id: "3f8966d3fcfcbad3",
+               scope: "source",
+               cause: "origin",
+               code: "load-table-missing",
+               severity: "error",
+               message: "The input of source a source does not exist.",
+               why: "The table the version's contract is bound to was not found.",
+               phase: "load",
+               detectedAt: "2026-12-12T00:00:00.000Z",
+            },
+         ]),
+   ],
+   [
+      "SourceRefusedError",
+      () =>
+         new SourceRefusedError("orders", {
+            id: "3f8966d3fcfcbad3",
+            scope: "source",
+            cause: "origin",
+            code: "load-type-field-missing",
+            severity: "error",
+            message: "Source a source reads a column its input no longer has.",
+            why: "A column in the version's contract is absent from the table it is bound to.",
+            phase: "load",
+            detectedAt: "2026-12-12T00:00:00.000Z",
+         }),
    ],
    [
       "ExtractRefinementRefusedError",

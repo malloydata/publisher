@@ -9,9 +9,10 @@ SPDX-License-Identifier: MIT
 materialization values change, a few package shapes build, refuse or fail the load differently,
 `#(dbt)` and `#(ingest)` are retired for `#(pipeline)`, a timed-out query answers `504` where it
 answered a late `200`, the admin listener refuses `Host`s it does not list and cross-origin
-browsers, a memory governor stuck on native memory now restarts the process, Postgres sessions
-are budgeted per database, with new statuses and settings, and every DuckDB instance has a memory
-limit by default. This guide lists every change by who has to act:
+browsers, a memory governor stuck on native memory now restarts the process, a published version's inputs
+are held to its contract (a drifted input refuses its sources), and Postgres sessions
+are budgeted per database, with new statuses and settings. This guide lists every change by who has
+to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, materialization values and response fields.
@@ -25,12 +26,11 @@ the full note for each change.
 
 ## What 0.25.0 includes
 
-Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
-made it: #2285, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2479, #2480, #2482, #2483, #2485,
-#2486, #2492, #2493, #2494, #2495, #2498, #2499, #2505 and #2507. One row, #2472, was already
-released in 0.24.1 and matters only when upgrading from 0.24.0. Until the release, the
-[Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
-change, including those that need no action.
+Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
+merge, so a section with no rows is not yet a statement that nothing changed there: until the
+release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2461, #2482, #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2501; and, since 0.24.0, #2472
+(released in 0.24.1).
 
 ## 1. Package authors (models)
 
@@ -142,6 +142,23 @@ the parent by delta only when it defines the watermark as the parent does.
 | An incremental extension whose computed watermark has its incremental parent's name, but which the extension defines differently: it declares the field again with another expression (`loaded_at is event_time` over the parent's `loaded_at is ingest_time`), or redefines a field, join or join key the watermark reads | Refreshed by delta from the parent's start, a value of the parent's column: the rows the parent restated were not re-read, and a late row below the extension's own start was missed | **Builds differently:** rebuilt in full over the parent's table whenever that table changed, with the package warning `materialize-extension-full-refresh` ("has the name of the parent's watermark but not its definition"). Its address is unchanged | Rows a delta already missed stay missing from its table until its next full rebuild, which runs the next time the parent's table changes. To recover them at once, rebuild it once with `reseed`. On a server that builds its own tables, run `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`: it also rebuilds in full the incremental sources the extension is built over, its parent among them (without `--source`, every incremental source in the package). A host that builds the package's tables sets `BuildInstruction.reseed` on that source alone; the CLI's local run is refused for a package bound to a host manifest. To refresh it by delta again, make its watermark read as the parent's does: inherit the watermark, and the fields and joins it reads, as the parent defines them, keeping any other computation under another name |
 | An extension that inherits the parent's computed watermark unchanged, or declares it again with the same definition, or a watermark that is a plain column of the same name | Delta | Delta, unchanged | Nothing |
 
+### A drifted input refuses its sources (#2452, #2501)
+
+A published version compiles against its stored contract, and every load and re-check holds each
+table it reads to it ([inputs](inputs.md#5-serving-and-refusal)).
+
+| Change after publish | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A column a model reads is dropped or retyped | The file that reads it failed to compile on the next load (424), or compiled the new type | The version compiles from its contract; the sources that read the input, and everything that extends, joins or queries them, answer `409 SOURCE_REFUSED` with the finding, and the rest of the version serves | Restore the column (the source answers again on the next check, with no reload), or republish to adopt the change |
+| A table a model reads is dropped | As above | `409 SOURCE_REFUSED` with `load-table-missing`, for every source on it | As above |
+| A column widens (`INT` to `BIGINT`) | Compiled the new type | Served, with the warning `load-type-field-widened` | Nothing; republish to adopt it |
+| The origin of an `#(extract)` cannot be described (its table is dropped) | Its file failed to compile on a restart, taking its other sources with it | With a generation bound, the extract keeps serving it, with a package warning naming the finding. With none bound, only the extract's readers are refused (`409 EXTRACT_REFUSED`). Either way the file compiles from the version's contract, even a definition that names one of the extract's columns, and its other sources serve | Restore the origin, or republish |
+| A query reads none of the changed columns of a refused source (`count()`) | Answered | Refused: refusal is whole-source, never per field | Nothing |
+
+A standalone version published before 0.25.0 has its contract captured on its first load, from the
+tables as they are then. A host-owned version compiles live, unchecked, until its host runs the
+one-time capture load and names the contract it returns as `contractLocation` (below).
+
 ### A BigQuery build that reads two dataset locations (#2452)
 
 | Written | 0.24.x | 0.25.0 | What to do |
@@ -184,6 +201,10 @@ the parent by delta only when it defines the watermark as the parent does.
 | A Postgres statement whose own login is still running when `sessions.waitMs` runs out | — | `502 CONNECTION_FAILED`, "Connection '…' did not finish logging in to its database within 10 s (sessions.waitMs)" | Nothing | #2461 |
 | A query Postgres cancelled for its statement timeout (57014) | `400` | `504`, as every other timeout. A query's statement timeout is now 30 s under its timeout, so the database cancels first. A statement timeout that reaches Publisher through a DuckDB attach (`postgres_scanner`) carries no SQLSTATE and still answers `400` | A client that read a statement timeout as `400` handles `504` | #2461 |
 | A query request (REST body, legacy `/projects/…/query`, or MCP `execute_query`) with `timeoutMs` | — | New, optional: the query's own timeout, a whole number of milliseconds from 1 up to `query.maxTimeoutMs` (and never over 2147483647). Below 1, over the cap, `null`, or not a whole number: `400` (MCP `InvalidParams`) | Nothing; send it to ask for a longer timeout | #2461 |
+| A query that reaches a refused source (section 1) | Answered, or a compile error (424) | `409`, `reason: SOURCE_REFUSED`, with `finding` (the caller's form, no operator `detail`). Checked after the access boundary and the gates: a caller a gate denies still gets the gate's 403 | Do not rewrite the query or retry it on another replica; restore the table, or republish the version | #2501 |
+| `POST …/packages` with `strict` (default: the `strictPublish` setting, on) | No `strict` | A strict publish whose inputs fail their binding check answers `424`, `reason: INPUTS_REFUSED`, with every finding in `inputFindings`; a warning never refuses. `strict=false` publishes anyway, with those sources refused | Send `strict=false` to publish anyway, with those sources refused | #2501 |
+| `GET …/versions/{v}/inputs` | Not served | One row per input, with `verdict` (`bound` or `refused`) and the check's findings | Nothing | #2501 |
+| `POST …/versions/{v}/checks` with `{"mode": "refused"}` | Not served | Checks the version's inputs again, reading each fresh; a refused input that passes heals with no reload. `mode: gates` answers 400 in this release | Call it from a host's sweep or a cron job | #2501 |
 
 ### Materialization values (#2395)
 
@@ -205,7 +226,11 @@ the parent by delta only when it defines the watermark as the parent does.
 | `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory (for a `memory` from a spill that outgrew its temp space, the spill space); otherwise narrow the query or ask the operator to raise the limit the message names | #2485 |
 | `RefusedSource.reason` | No `cross_connection_location` | `cross_connection_location`: a BigQuery build whose reads span two dataset locations (section 1) | A client that switches over the reason handles the new value | #2452 |
 | A publish's answer and its dry run (`POST …/packages`) | No input contract | Additive: `inferredContracts`, `inputs` (each with `findings`) and, from a load that captured one, `contract` (`contractsMalloy` and `schema`, the machine form). See [inputs.md](inputs.md) | Nothing | #2452 |
-| `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-connection-unavailable`, `load-contract-large`, and `load-input-columns-added`, below), reported only: in this release nothing is refused | Nothing; watch it for a version whose inputs drifted | #2452 |
+| `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-contract-large`, `load-contract-unreadable`, `load-check-incomplete`, `load-nothing-servable`); an error refuses its input's sources. `degraded`: each version serving with refused sources, those a caller may query named, hidden ones counted | Watch both; alert on `degraded` | #2452, #2501 |
+| `PackageInput` | Absent | `reason` (`runtime-default`, `refused`, `healed`) and `verdict` (`bound`, `refused`) | Nothing | #2501 |
+| `LoadFinding.cause` | Absent | `model_text`, `origin`, `connection`, `contract` | Nothing | #2501 |
+| A declared input type (`virtual('h')::T`) holding a column the binding check cannot declare, such as `json` | The contract was captured and that column went unchecked | The contract is refused whole: the version compiles live with no input checks and reports the warning `load-input-type-unchecked`, naming the input and the columns, on the load and on `/status`. A host's placement naming such a contract answers 400 | Remove the column from the declared type, or cast it to a type a `type:` can declare, and publish again | #2501 |
+| An empty `contractLocation` (`""` or `null`) on a publish body, or an empty `?contractLocation=` on a reload | Read as absent | **Stricter:** `400`, "`contractLocation` must be a non-empty string; omit it to name none", as the manifest bind already answered | Omit the field to name no location | #2501 |
 | `LoadFinding.severity`, and the finding `load-input-columns-added` (on `/status` `inputFindings`, and on each input's `findings` in a publish answer that loads against a kept contract) | `error` or `warn`; a column added to a table or query after publish is reported nowhere | A new third value, `info`, carried by `load-input-columns-added`: a table or `.sql()` query an inferred contract reads gained columns since the contract was captured; never for a declared contract (`virtual('h')::T` or `table('t')::T`). It refuses nothing. On the publish answer `detail.columnsAdded` names the columns; `/status` carries the code without `detail`, as for every finding. A reload of a published version answers it unchanged, with no findings | A client that switches over `severity` handles `info`. A host that sees the finding publishes a new version that captures its own contract, which takes the columns in: a publish naming the old version's `contractLocation` reuses that contract and keeps reporting them. In this release a load compiles live, so a source that exposes every column may already answer for one | #2499 |
 | `contractLocation` on a publish body, a manifest bind (`PUT …/versions/{v}/manifest`) and a reload (`GET …/packages/{pkg}?reload=true`); `strict=true` on a reload | Not accepted | Accepted: where a host keeps a version's contract, read in place of a capture; `?reload=true&strict=true` is the one-time capture load of a version with no contract. A location must be under the environment's package storage or a `contractLocationRoots` root, or the request is a 400. A local location is a path as the server's platform reads it (on Windows, `C:\contracts\v1.json`), refused through a `.` or `..` segment or a symlink that leads out of its root. On Windows a segment that ends in a dot or a space is refused too, and a location is inside its root only with the root's case; on Linux and macOS a local path may hold a literal `%` or `\`, which name a file of that name. A `gs://` or `s3://` location still refuses percent-encoding, a backslash and an empty segment | A host that keeps contracts stores the `contract` a capturing load returns and names it as `contractLocation`; nothing otherwise | #2452, #2507 |
 | `materializationSummary` (a dry run, a reload, `GET …/packages/{packageName}/status` and its `/status` digest), a dry run's `buildPlan` and `serveVerdicts`, for a package's `#(extract)`s | No extract item; a package whose only stored sources are extracts had a null summary and no `buildPlan` on its dry run | Each extract is an item, `kind` `extract` and `tier` `extract` (new enum values on `MaterializationItem` and the digest's `notServed`); the dry run answers the served build plan, its extracts' entries included (but no `buildPlan` at all when the persist plan could not be derived, even with extracts planned), and a serve verdict, `tier` and `origin` `extract`, per extract its load did not refuse | A client with a closed enum for `MaterializationItem.kind` or `tier` accepts `extract`. **A package with stored sources and extracts:** `materializationSummary.counts`, and the `/status` digest's `counts`, `notServed` and `hiddenNotServed`, now count its extracts too (an extract awaiting its build, or refused, is in `notServed`), so a host that gates on those counts or on `notServed` being empty sees them change on upgrade: filter `notServed` on `kind` `extract` to keep its old view. `counts` (one number per state) and `hiddenNotServed` (a number) carry no breakdown by kind, so they cannot be filtered: a gate on them must allow for the package's extracts (a hidden extract awaiting its build raises `hiddenNotServed`). No existing field changes shape | #2494 |
@@ -319,7 +344,7 @@ file); with it unset or `0` nothing here changes.
   migration is compatible with 0.24.x, which ignores the table.
 - **More catalog reads per load.** A version's first load reads each table's native types from
   its catalog to capture its contract; each later load reads its inputs again, fresh, for the
-  binding check. Those reads are the check's own: they never change what a load compiles or plans.
+  binding check. Those reads are the check's own: they never change what a load plans.
 - **A package over 5000 columns warns.** A version whose inferred contract holds more columns than
   `contractLargeColumns` (5000 by default) now carries the `load-contract-large` warning, which
   fails `check` under `--check-fail-on-warnings`. Raise the setting, or narrow what the package
@@ -327,6 +352,28 @@ file); with it unset or `0` nothing here changes.
 - **A host-owned version with no contract compiles live** and is not checked until the host runs
   its one-time capture load (`GET …/packages/{pkg}?reload=true&strict=true`) and names the
   contract it returns as `contractLocation`.
+- **Refusal is on by default: `refuseOnDrift`** (`PUBLISHER_REFUSE_ON_DRIFT`,
+  `--refuse-on-drift`, default on). Off is observe mode: every load compiles against the live
+  tables, as on 0.24.x, and the check only reports. It is the switch to turn refusal off if it
+  misbehaves. **`strictPublish`** (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`, default on): a
+  publish, and its dry run, refuse on an error finding; a request's `strict` overrides it.
+- **A contract that cannot be read is never captured again on its own.** It reports
+  `load-contract-unreadable` and the version compiles live, unchecked; a reload with `strict=true`
+  captures it again, a recorded `contractLocation` that cannot be read included.
+- **A check that cannot finish by the load's deadline, or whose read fails without saying the table
+  is gone or not permitted** (an unreachable connection, a busy or rate-limited database, a timeout,
+  an error Publisher does not know), reports `load-check-incomplete` and keeps the input's verdict: a
+  refused source stays refused until a check completes. A failed read refuses only when the table is
+  missing (`load-table-missing`) or the read is denied (`load-table-unreadable`).
+- **A query the warehouse rejects** because a column or table it read is gone starts a re-check of
+  the version in the background, at most once a minute per version.
+- **New metrics:** `publisher_source_refused_total` (label `queryClass`),
+  `publisher_input_refused_handles`, `publisher_input_check_duration_seconds` (label `trigger`) and
+  `publisher_input_check_incomplete_total`. Alert on `publisher_input_refused_handles` above 0.
+- **A capture load** (`GET …?reload=true&strict=true`) is admitted like any load: under memory
+  pressure it answers 503.
+- **DuckDB 2.0.** An untyped `NULL` column, which DuckDB 2.0 reports as `"NULL"` and 1.x as
+  `INTEGER`, compares as `INTEGER`, so a contract captured on 1.x holds on 2.0.
 - **New settings.** `contractLargeColumns` (`PUBLISHER_CONTRACT_LARGE_COLUMNS`,
   `--contract-large-columns`, default 5000): the column count above which a contract warns
   `load-contract-large`. `contractLocationRoots` (`PUBLISHER_CONTRACT_LOCATION_ROOTS`,
@@ -421,3 +468,8 @@ file); with it unset or `0` nothing here changes.
     or `duckdb.memoryLimit` in `publisher.config.json`): those servers now derive a limit from the
     memory ceiling ([section 3](#defaults-that-changed)). After the upgrade, read the boot log and
     `/status` for `duckdbMemoryOvercommit`, set or derived.
+17. **Read `/status` `inputFindings` before the upgrade, on a 0.25.0 preview** of each published
+    package: every error finding there refuses its sources once 0.25.0 serves it. Restore the
+    tables, or republish the versions, first; or start 0.25.0 with `refuseOnDrift=false` and turn
+    it on once the list is empty. Make clients treat `409 SOURCE_REFUSED` as not retryable on
+    another replica, as `EXTRACT_REFUSED` is not.

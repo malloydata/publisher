@@ -1,6 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   statusFinding,
+   strictPublishDefault,
+} from "../service/inputs/binding_check";
 import { requestContractLocation } from "../service/inputs/contract_location";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
@@ -15,6 +19,7 @@ import {
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
 import {
+   InputsRefusedError,
    BadRequestError,
    internalErrorToHttpError,
    DryRunCapacityError,
@@ -139,6 +144,29 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
       "Link",
       '<https://github.com/malloydata/publisher/blob/main/docs/package-versions.md>; rel="deprecation"; type="text/markdown"',
    );
+}
+
+/**
+ * A versioned publish's checks of its loaded tree, which its dry run runs
+ * too: the publish rejections (400), then, when `strict` (else the
+ * `strictPublish` setting), inputs that fail their binding check, with every
+ * finding (424). A warning never refuses.
+ */
+function versionedPublishValidator(
+   strict: boolean | undefined,
+): (pkg: Package) => string | undefined {
+   return (pkg) => {
+      const rejected = formatPublishRejections(pkg);
+      if (rejected) return rejected;
+      const findings = pkg.getInputFindings();
+      if (
+         findings.some((f) => f.severity === "error") &&
+         (strict ?? strictPublishDefault())
+      ) {
+         throw new InputsRefusedError(findings.map(statusFinding));
+      }
+      return undefined;
+   };
 }
 
 export class PackageController {
@@ -624,6 +652,8 @@ export class PackageController {
    async dryRunPackage(
       environmentName: string,
       body: ApiPackage,
+      /** As a publish's `strict`; the `strictPublish` setting when absent. */
+      strict?: boolean,
    ): Promise<ApiPackage> {
       await assertEnvironmentWritable(
          this.environmentStore,
@@ -666,7 +696,8 @@ export class PackageController {
                   stagingPath,
                ),
             {
-               validate: (loaded) => formatPublishRejections(loaded),
+               // The publish's own checks, a strict one's included.
+               validate: versionedPublishValidator(strict),
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
                ...(contract ? { inputs: { contract } } : {}),
@@ -718,7 +749,12 @@ export class PackageController {
       }
    }
 
-   async addPackage(environmentName: string, body: ApiPackage) {
+   async addPackage(
+      environmentName: string,
+      body: ApiPackage,
+      /** A strict load (docs/inputs.md, §4); the `strictPublish` setting when absent. */
+      strict?: boolean,
+   ) {
       await assertEnvironmentWritable(
          this.environmentStore,
          environmentName,
@@ -788,6 +824,7 @@ export class PackageController {
                download,
                bodyLocation,
                body,
+               strict,
             );
          } else {
             result = await environment.addPackage(packageName, {
@@ -840,6 +877,8 @@ export class PackageController {
       download: (stagingPath: string) => Promise<void>,
       location: string,
       body: ApiPackage,
+      /** The request's `strict`; the `strictPublish` setting when absent, read only when it matters. */
+      strict: boolean | undefined,
    ): Promise<Package> {
       const { manifestLocation, contractLocation } =
          versionedPublishFields(body);
@@ -849,7 +888,7 @@ export class PackageController {
          ...(contractLocation ? { contractLocation } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
-         validate: (pkg) => formatPublishRejections(pkg),
+         validate: versionedPublishValidator(strict),
          refreshSchemas: true,
       });
       return published.loaded;

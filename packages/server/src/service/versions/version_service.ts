@@ -157,6 +157,19 @@ export interface VersionHost<P> {
     * does. Runs in the background; must not throw.
     */
    onVersionDeleted?(packageName: string, versionId: string): void;
+   /**
+    * Keep what a publish's load settled about the version's contract (the
+    * location the publish named, or the contract it captured), once its row
+    * exists: a contract is written only for a version that has a row.
+    */
+   keepCommittedContract?(
+      packageName: string,
+      version: { versionId: string; contentHash: string },
+      loaded: P,
+      contractLocation: string | undefined,
+   ): Promise<void>;
+   /** The contract location `loaded` compiled against, if it read one. */
+   loadedContractLocationOf?(loaded: P): string | undefined;
    /** Forget the contract a publish refused after its load recorded. */
    discardVersionContract?(
       packageName: string,
@@ -825,6 +838,11 @@ export class VersionService<P = unknown> {
                promoteOnPublish(versionId, options.promotion),
                {
                   createPackage: holdingPackageLock,
+                  // The location the placement names, with the row: a
+                  // placement never commits without it (docs/inputs.md, §2).
+                  ...(options.contractLocation !== undefined
+                     ? { contractLocation: options.contractLocation }
+                     : {}),
                   // The package's own description is one a request set. A
                   // package that was unversioned may carry one synced from
                   // its old tree's publisher.json: its first version clears
@@ -856,6 +874,15 @@ export class VersionService<P = unknown> {
             throw err;
          }
 
+         // A location was recorded by the commit; a capture is kept now.
+         if (options.contractLocation === undefined) {
+            await host.keepCommittedContract?.(
+               packageName,
+               { versionId, contentHash: staged.contentHash },
+               loaded,
+               undefined,
+            );
+         }
          this.adopt(packageName, versionId, loaded);
          if (committed.promoted) {
             this.latestSeen.set(packageName, versionId);
@@ -929,6 +956,19 @@ export class VersionService<P = unknown> {
                { packageName, versionId, error: restoreError },
             ),
          );
+         // A read while the placement ran may have loaded the version
+         // against the location it named: that copy, or such a load still
+         // in flight, leaves the cache, so the next load reads the location
+         // restored.
+         const now = this.cache.peek(packageName, versionId);
+         if (
+            options.contractLocation !== undefined &&
+            (now === undefined ||
+               host.loadedContractLocationOf?.(now) ===
+                  options.contractLocation)
+         ) {
+            this.cache.evict(packageName, versionId);
+         }
          throw error;
       }
    }
@@ -948,6 +988,22 @@ export class VersionService<P = unknown> {
             await store.place(staged);
          }
       });
+
+      // A copy served now that was not checked against the contract this
+      // placement names is not what the placement answers: it leaves the
+      // cache, and the load below checks the version against that contract
+      // (docs/inputs.md, §2), as a cold replica's would. With no copy served,
+      // a load in flight may have read the location before this one: it is
+      // overtaken, so the load below never joins it.
+      const resident = this.cache.peek(packageName, versionId);
+      if (
+         options.contractLocation !== undefined &&
+         (resident === undefined ||
+            host.loadedContractLocationOf?.(resident) !==
+               options.contractLocation)
+      ) {
+         this.cache.evict(packageName, versionId);
+      }
 
       let version = existing;
       const newManifest =
@@ -985,37 +1041,51 @@ export class VersionService<P = unknown> {
          }
          return loaded;
       });
-      if (options.description !== undefined) {
-         // Never creates the row, as after a commit.
-         await this.registry.setPackageDescription(
-            this.environmentId,
-            packageName,
-            options.description,
-         );
-      }
-      if (options.promotion === "on-publish") {
-         const moved = await this.registry.setLatestVersion(
-            this.environmentId,
-            packageName,
-            versionId,
-            (current) => current === null,
-         );
-         if (moved) {
-            this.latestSeen.set(packageName, versionId);
-            this.noteLatestWritten(packageName, versionId);
-            host.onVersionLoaded?.(packageName, loaded, true);
+      try {
+         if (options.description !== undefined) {
+            // Never creates the row, as after a commit.
+            await this.registry.setPackageDescription(
+               this.environmentId,
+               packageName,
+               options.description,
+            );
          }
-      }
-      return {
-         loaded,
-         version:
-            (await this.registry.getVersion(
+         if (options.promotion === "on-publish") {
+            const moved = await this.registry.setLatestVersion(
                this.environmentId,
                packageName,
                versionId,
-            )) ?? version,
-         created: false,
-      };
+               (current) => current === null,
+            );
+            if (moved) {
+               this.latestSeen.set(packageName, versionId);
+               this.noteLatestWritten(packageName, versionId);
+               host.onVersionLoaded?.(packageName, loaded, true);
+            }
+         }
+         return {
+            loaded,
+            version:
+               (await this.registry.getVersion(
+                  this.environmentId,
+                  packageName,
+                  versionId,
+               )) ?? version,
+            created: false,
+         };
+      } catch (error) {
+         // The placement failed, and its contract location is put back: a
+         // copy it loaded against that location leaves the cache, so the
+         // next load checks against the location restored.
+         if (
+            options.contractLocation !== undefined &&
+            loaded !== resident &&
+            this.cache.peek(packageName, versionId) === loaded
+         ) {
+            this.cache.evict(packageName, versionId);
+         }
+         throw error;
+      }
    }
 
    /**
@@ -1551,7 +1621,12 @@ export class VersionService<P = unknown> {
          );
          // Not loaded: load it (through memory admission, like any load).
          // A load already running read the row before this write and binds
-         // the previous manifest, so it is brought up to the row after.
+         // the previous manifest, so it is brought up to the row after; one
+         // that may have read the contract location before this bind's is
+         // overtaken instead, so this load reads the new one.
+         if (resident === undefined && contractLocation !== undefined) {
+            this.cache.evict(packageName, versionId);
+         }
          loaded ??= await this.loadOrRefuse(packageName, versionId);
          if (
             resident !== undefined ||
@@ -1562,6 +1637,16 @@ export class VersionService<P = unknown> {
             await host.bindVersionManifest(loaded, manifestLocation, {
                refuseOnFailure: true,
             });
+         }
+         // A copy already loaded compiled against the contract location it
+         // loaded with; one this bind names in its place reaches it only by
+         // a load, so the copy leaves the cache and the next read loads it.
+         if (
+            resident !== undefined &&
+            contractLocation !== undefined &&
+            host.loadedContractLocationOf?.(resident) !== contractLocation
+         ) {
+            this.cache.evict(packageName, versionId);
          }
          return loaded;
       } catch (error) {
@@ -1591,7 +1676,19 @@ export class VersionService<P = unknown> {
          // that joined the load, or read it since), so it is not evicted
          // from under their queries: it is bound, in place, to what the row
          // names again, as a load of that row binds it.
-         if (resident === undefined && loaded !== undefined) {
+         //
+         // Unless this request also named a contract location: that copy
+         // compiled against the location just put back, so it leaves the
+         // cache (its connections drain before release) and the next read
+         // loads against the restored one (docs/inputs.md, decided
+         // 2026-12-12).
+         if (
+            resident === undefined &&
+            loaded !== undefined &&
+            restoreContractLocation !== undefined
+         ) {
+            this.cache.evict(packageName, versionId);
+         } else if (resident === undefined && loaded !== undefined) {
             await host
                .bindVersionManifest(loaded, current.manifestPath, {
                   withoutFetch: true,

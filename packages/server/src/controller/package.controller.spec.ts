@@ -8,6 +8,7 @@ import type { components } from "../api";
 import {
    BadRequestError,
    FrozenConfigError,
+   InputsRefusedError,
    PackageAdmissionRefusedError,
    PackageVersionError,
    BuildPlanRefreshingError,
@@ -1006,6 +1007,7 @@ describe("PackageController.addPackage manifestLocation", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      getInputFindings: () => [],
    };
 
    function addPackageController(environment: object) {
@@ -1184,6 +1186,7 @@ describe("PackageController.addPackage from a location", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      getInputFindings: () => [],
    };
 
    afterEach(() => {
@@ -1687,6 +1690,36 @@ describe("PackageController.dryRunPackage", () => {
       await expect(controller.dryRunPackage("env", body)).rejects.toBe(
          refreshing,
       );
+   });
+
+   it("refuses inputs that fail their binding check 424, as a strict publish does, unless strict=false", async () => {
+      versioningOn();
+      const { controller, seen } = controllerWith(
+         async (options) => options.describe(loadedPackage, "1.2.0"),
+         { versioned: true },
+      );
+      const drifted = {
+         formatInvalidExplores: () => "",
+         formatInvalidPersistencePolicy: () => "",
+         formatLoadGateText: () => "",
+         getInputFindings: () => [
+            {
+               id: "f",
+               scope: "source",
+               cause: "origin",
+               code: "load-type-field-missing",
+               severity: "error",
+               message: "m",
+               why: "w",
+               phase: "load",
+               detectedAt: "t",
+            },
+         ],
+      };
+      await controller.dryRunPackage("env", body);
+      expect(() => seen[0].validate!(drifted)).toThrow(InputsRefusedError);
+      await controller.dryRunPackage("env", body, false);
+      expect(seen[1].validate!(drifted)).toBeUndefined();
    });
 
    it("with versioning on, reads the tree's version and names it in the answer", async () => {
