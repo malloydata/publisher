@@ -9,20 +9,42 @@ import "measurements.malloy"
 import "candidates.malloy"
 import "checks.malloy"
 
-#(doc) The Scorecard the workflow made of each Measurement it named: its first. A Scorecard box.py made of it later is its own.
+#(doc) Each stored Routes value: the routes of a workload's questions on one Subject (a model version), and when it was stored.
+source: routes_stored is route -> {
+  group_by: routes_id, subject_id
+  aggregate: stored_at is max(`at`)
+} extend {
+  primary_key: routes_id
+}
+
+#(doc) The newest Routes value stored for each Subject: the routes of that model version as the record last holds them.
+source: subject_routes is routes_stored -> {
+  group_by: subject_id, routes_id, stored_at
+  calculate: nth is row_number() { partition_by: subject_id; order_by: stored_at desc, routes_id asc }
+} -> {
+  where: nth = 1
+  select: subject_id, routes_id
+} extend {
+  primary_key: subject_id
+}
+
+#(doc) The Scorecard the workflow made of each Measurement it named: its first. A Scorecard box.py made of it later is its own. `routes_id` is the Routes value Score read when the record holds its rows. When it does not (an answer run scored from the set's routes files, whose Routes value was never stored), it is the newest Routes value stored for the same Subject: the same model version's routes, so a page never says a question has no route when the record holds one.
 source: answer_scorecard is scorecard extend {
   where: instrument = 'answer'
   join_one: m is measurement on m.measurement_id = measurement_id
+  join_one: rs is routes_stored on rs.routes_id = routes_id
+  join_one: sr is subject_routes on sr.subject_id = subject_id
 } -> {
   where: m.run_id != m.measurement_id
-  group_by: scorecard_id, measurement_id, `at`, named_run is m.run_id, routes_id
+  group_by: scorecard_id, measurement_id, `at`, named_run is m.run_id,
+    routes_id is pick routes_id when rs.routes_id is not null else sr.routes_id ?? routes_id
   calculate: nth is row_number() { partition_by: measurement_id; order_by: `at` asc, scorecard_id asc }
 } -> {
   where: nth = 1
   select: scorecard_id, measurement_id, named_run, routes_id
 }
 
-#(doc) One row per answer of a measurement the workflow named: its verdict, as a person's override corrected it (record.py answer_override: the person's outcome replaces the judge's, and its scorer reads `person`; the judge's own outcome stays beside it), and what the answerer did. The tries are separate runs, so `attempt` is 0. `try_outcome` is the try's outcome (score_rules.TRY_OUTCOMES, by name: the person's when the override states one), `wrong_tag` how a wrong one was wrong, `route_check` whether its final query took one of the golden's routes, `stale_routes` that it was right and search returned what its query read while the routes said search missed, and `routes_id` the routes Score read.
+#(doc) One row per answer of a measurement the workflow named: its verdict, as a person's override corrected it (record.py answer_override: the person's outcome replaces the judge's, and its scorer reads `person`; the judge's own outcome stays beside it), and what the answerer did. The tries are separate runs, so `attempt` is 0. `try_outcome` is the try's outcome (score_rules.TRY_OUTCOMES, by name: the person's when the override states one), `wrong_tag` how a wrong one was wrong, `route_check` whether its final query took one of the golden's routes, `stale_routes` that it was right and search returned what its query read while the routes said search missed, and `routes_id` the routes Score read, or the same model version's stored routes when the record does not hold those (answer_scorecard).
 source: answer is verdict extend {
   join_one: s is answer_scorecard on s.scorecard_id = scorecard_id
   join_one: m is measurement on m.run_id = s.named_run

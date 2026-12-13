@@ -729,7 +729,57 @@ def page_more(d: pathlib.Path) -> None:
                      "golden_json": json.dumps({"repair": {"act": "repair", "signs": "review_agent"}})}])
 
 
-FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
+
+# A golden as the storefront set stores it since its rubric became structured: the readings it accepts, a
+# tolerance and the named wrong answers. The record says the two ways agreed, and holds no second query.
+LATER_RUBRIC = {"notes": "The sales calendar defines summer.",
+                "readings": [{"reading": "25 May to 15 September", "value": {"summer_sales": 267422.53}}],
+                "tolerance": {"absolute": 1400, "words": "accept 266,000 to 268,800"},
+                "traps": [{"name": "June to August", "value": 213939.34, "why": "the meteorological summer"}]}
+
+
+def page_later(d: pathlib.Path) -> None:
+    """page_more, as paid run 7 left its record: a second change kept after the first and measured on the same
+    model version, whose answer run's Scorecard names a Routes value the record never stored; and a newer
+    revision of q3's golden with a structured rubric, both ways said to agree and no second query stored."""
+    from boxes import fixtures, values
+    from boxes.store import Store
+    page_more(d)
+    w, s, st = history_model_test.write, fixtures.SUBJECT, Store(d, "t")
+    w(d, "candidate", [{"candidate_id": "w1_c2", "workflow_run_id": "w1", "kind": "quality", "n": 2,
+                        "edit_kind": "describe", "title": "Lead a question about summer to the season field"}])
+    w(d, "candidate_event", [
+        {"candidate_id": "w1_c2", "workflow_run_id": "w1", "at": "2026-12-11T06:00:00+00:00", "event": "open"},
+        {"candidate_id": "w1_c2", "workflow_run_id": "w1", "at": "2026-12-11T08:00:00+00:00", "event": "kept",
+         "reason": "keep_rule_held"}])
+    work = values.Workload(set_name="q", version="v1", items=[{"qid": "q2", "question": "question q2"}])
+    m = values.Measurement(instrument="answer", workload_id=work.id, subject_id=s.id, search_mode=s.search_mode,
+                           started_at="2026-12-11T07:00:00+00:00", ended_at="2026-12-11T07:10:00+00:00", finished=True,
+                           items=[{"qid": "q2", "request": {"question": "question q2", "settings": {}},
+                                   "latency_s": 1.0, "error": None, "event": {"qid": "q2", "answer_text": "an answer"}}])
+    sc = values.Scorecard(instrument="answer", measurement_id=m.id, golden_id="ky-1", workload_id=work.id,
+                          workload_version=work.version, subject_id=s.id, search_mode=s.search_mode,
+                          statuses=["pass", "unsure", "fail"], totals={"items": 1}, at="2026-12-11T07:10:00+00:00",
+                          items=[{"qid": "q2", "status": "pass", "score": 1.0, "verdict": "match", "outcome": "pass",
+                                  "counts": True, "split": "dev", "judge_doubt": None, "doubted": False,
+                                  "try_outcome": "right", "wrong_tag": None, "route": {"check": "expected"},
+                                  "search": {"retrieval": "complete", "stale_routes": False}}],
+                          routes_id="rt-never-stored")
+    st.write_workload(work)
+    st.write_measurement(m, s, work, run_id="r_d", bookkeeping={
+        "workflow_run_id": "w1", "check_n": 3, "side": "a", "role": "candidate", "candidate_id": "w1_c2",
+        "base_version": "0.1.0"})
+    st.write_scorecard(sc)
+    w(d, "golden", [{"qid": "q3", "revision": 3, "workflow_run_id": "w1", "at": "2026-12-13T00:00:00+00:00",
+                     "kind": "scalar", "status": "verified", "authority": "business_definition",
+                     "value_json": json.dumps({"summer_sales": 267422.53}), "agree": True,
+                     "agreement_note": "window and complement agree",
+                     "canonical_query": "run: t_order_items -> { aggregate: summer_sales is sale_price.sum() }",
+                     "golden_json": json.dumps({"rubric": LATER_RUBRIC, "definitions": [
+                         {"term": "summer", "source": "attested", "convention": "summer"}]})}])
+
+
+FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,), "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
             "split": (record_test.retrieval_split,), "latency": (latency_run,), "latency_band": (latency_band,),
             "latency_kept3": (latency_kept_unreplayed,), "latency_last": (latency_rejected_last,),
@@ -1058,6 +1108,30 @@ class PageMore(Served):
         # With no kept change measured on the model version, nothing is named.
         self.assertEqual(SERVER.rows("answer_page", "run: defined_by_kept -> { select: qid }"), [])
 
+    def test_the_change_that_defined_a_term_is_the_first_kept_one_not_the_newest(self):
+        # Paid run 7: change 3 stood on change 2, so its model version had the routes too, and the Search page
+        # said change 3 defined what change 2 had.
+        got = SERVER.rows("page_later", "run: defined_by_kept -> { select: qid, defined_by; order_by: qid }")
+        self.assertEqual([(r["qid"], r["defined_by"]) for r in got],
+                         [("q1", "w1_c1"), ("q2", "w1_c1"), ("q4", "w1_c1")])
+
+    def test_an_answer_whose_routes_value_was_never_stored_reads_its_model_version_s_routes(self):
+        # Paid run 7: the base answers' Scorecards named a Routes value with no row in the record, and the page
+        # said "No route is written for this question on this model version yet" above a route check that
+        # found one.
+        self.assertEqual(SERVER.rows("page_later", "run: route -> { where: routes_id = 'rt-never-stored'; "
+                                                   "aggregate: n is count() }", "record.malloy")[0]["n"], 0)
+        rows = self.run_view("page_later", "answer_routes", "of_answer", "answer_key = 'r_d|q2|0'", "t")
+        self.assertEqual([(r["seq"], r["route_source"], r["state"]) for r in rows],
+                         [(1, "order_items", "reproduces"), (2, "customers", "differs")])
+        # An answer whose Routes value is stored reads that one, as before.
+        ids = {r["run_id"]: r["routes_id"] for r in SERVER.rows(
+            "page_later", "run: answer -> { where: qid = 'q2'; select: run_id, routes_id }")}
+        self.assertEqual(ids["r_a"], ids["r_d"])
+        self.assertNotIn("rt-never-stored", ids.values())
+        # A question with no route on the model version still has none.
+        self.assertEqual(self.run_view("page_later", "answer_routes", "of_answer", "answer_key = 'r_c|q6|0'", "t"), [])
+
     def test_a_need_read_off_a_query_takes_its_kind_from_the_model_s_fields(self):
         got = {r["entity"]: (r["kind"], r["kind_label"], r["source_name"], r["field"])
                for r in self.run_view("page_more", "needs", "by_entity", "", "t")}
@@ -1091,6 +1165,111 @@ class PageMore(Served):
     def test_each_revision_of_a_golden_says_who_settles_it(self):
         got = self.run_view("answer_page", "golden_history", "revisions", "qid = 'q3'", "t")
         self.assertEqual([(r["revision"], r["authority"]) for r in got], [(2, "business_definition"), (1, "data")])
+
+
+# Every page of one fixture, drawn in a headless browser and read as text with each folded section opened. The
+# app's own check (?check=1, the data app kit's) reads only what is drawn, so a fault inside a folded section
+# passed it: paid run 7's question pages printed "[object Object]" under "What the judge accepts" and said
+# "Check passed". argv: the Playwright module, the browser to run ("" for Playwright's own), the app's address,
+# the app's words.js, and the entity pages as JSON. Each page is read once the app's own check has finished (the
+# page is drawn). It prints {page: {text, errors}} as JSON.
+READ_PAGES = r"""
+const [playwright, exe, base, words, entities] = process.argv.slice(2)
+const { chromium } = await import(playwright)
+const { DETAIL_PAGES } = await import(words)
+const pages = ['', 'overview', 'quality', 'quality-search', 'latency', 'runs', 'candidates', 'glossary',
+  'life-of-a-question', 'life-of-a-stored-table', ...DETAIL_PAGES.map((d) => d.id), ...JSON.parse(entities)]
+const browser = await chromium.launch(exe ? { executablePath: exe } : {})
+const out = {}
+async function read(hash) {
+  const page = await browser.newPage({ viewport: { width: 1400, height: 2000 } })
+  const errors = []
+  page.on('pageerror', (e) => errors.push(`page error: ${e.message}`))
+  try {
+    await page.goto(`${base}#/${hash}`, { waitUntil: 'load', timeout: 60000 })
+    await page.waitForFunction(() => document.body.dataset.check, null, { timeout: 120000 })
+    await page.evaluate(() => document.querySelectorAll('details').forEach((d) => { d.open = true }))
+    out[hash || '(how it works)'] = { text: await page.evaluate(() => document.querySelector('#main').innerText), errors }
+  } catch (e) {
+    out[hash || '(how it works)'] = { text: '', errors: [...errors, `not read: ${String(e.message).split('\n')[0]}`] }
+  }
+  await page.close()
+}
+const todo = [...pages]
+await Promise.all([0, 1, 2, 3].map(async () => { while (todo.length) await read(todo.shift()) }))
+await browser.close()
+console.log(JSON.stringify(out))
+"""
+
+
+def page_browser() -> tuple[str, str]:
+    """(the Playwright module, the browser to run or "" for Playwright's own) for the tests that draw pages.
+    HISTORY_PLAYWRIGHT names the module (default: this repository's node_modules); HISTORY_BROWSER names the
+    browser, else the newest headless shell in Playwright's own cache is run. Skips with no node, no module or
+    no browser, unless HISTORY_BROWSER_REQUIRED=1."""
+    def missing(what: str):
+        if os.environ.get("HISTORY_BROWSER_REQUIRED") == "1":
+            raise AssertionError(f"{what}. Fix: bun install, then `bunx playwright install chromium-headless-shell`, "
+                                 f"or set HISTORY_PLAYWRIGHT and HISTORY_BROWSER.")
+        raise unittest.SkipTest(what)
+    if not shutil.which("node"):
+        missing("no node to drive a browser with")
+    module = pathlib.Path(os.environ.get("HISTORY_PLAYWRIGHT")
+                          or history_server.REPO / "node_modules" / "playwright" / "index.mjs")
+    if not module.is_file():
+        missing(f"Playwright is not at {module}")
+    exe = os.environ.get("HISTORY_BROWSER") or ""
+    if not exe:
+        homes = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH"), pathlib.Path.home() / "Library/Caches/ms-playwright",
+                 pathlib.Path.home() / ".cache/ms-playwright"]
+        found = sorted((f for h in homes if h for name in ("chrome-headless-shell", "headless_shell")
+                        for f in pathlib.Path(h).glob(f"chromium_headless_shell-*/*/{name}")),
+                       key=lambda f: int(re.sub(r"\D", "", f.parent.parent.name) or 0))
+        if not found:
+            missing("no headless browser in Playwright's cache")
+        exe = str(found[-1])
+    return str(module), exe
+
+
+class EveryPage(Served):
+    """Each page of the app, drawn on the page_later fixture, with its folded sections opened."""
+
+    def test_no_page_prints_an_object_where_its_words_belong(self):
+        module, exe = page_browser()
+        SERVER.use("page_later")
+        def ids(query: str, col: str, model: str = "history.malloy") -> list[str]:
+            return [r[col] for r in SERVER.rows("page_later", query, model) if r[col]]
+        entities = ([f"run/{x}" for x in ids("run: measurement -> { group_by: workflow_run_id }", "workflow_run_id",
+                                             "record.malloy")]
+                    + [f"measurement/{x}" for x in ids("run: answers -> { group_by: run_id }", "run_id")]
+                    + [f"answer/{x}" for x in ids("run: answers -> { select: `key` }", "key")]
+                    + [f"question/{x}" for x in ids("run: answers -> { group_by: qid }", "qid")]
+                    + [f"candidate/{x}" for x in ids("run: candidate -> { group_by: candidate_id }", "candidate_id",
+                                                     "record.malloy")])
+        self.assertIn("question/q3", entities)
+        self.assertIn("candidate/w1_c2", entities)
+        js = TMP / "read_pages.mjs"
+        js.write_text(READ_PAGES)
+        base = f"http://127.0.0.1:{SERVER.port}/environments/default/packages/history/index.html?target=t&check=1"
+        got = subprocess.run(["node", str(js), module, exe, base, str(history_model.TEMPLATE / "words.js"),
+                              json.dumps(entities)], capture_output=True, text=True, timeout=900)
+        self.assertEqual(got.returncode, 0, got.stderr[-2000:])
+        pages = json.loads(got.stdout)
+        self.assertGreater(len(pages), 30)
+        bad = {name: (p["errors"] or re.findall(r".{0,60}\[object .{0,30}", p["text"]))
+               for name, p in pages.items() if p["errors"] or "[object " in p["text"]}
+        self.assertEqual(bad, {}, "a page printed an object's default text, or did not draw")
+        # The pages that hold what paid run 7 got wrong were read, folded sections and all.
+        q3 = pages["question/q3"]["text"]
+        self.assertIn("What the judge accepts", q3)
+        self.assertIn("25 May to 15 September: summer_sales: 267,422.53", q3)
+        self.assertIn("June to August (213,939.34): the meteorological summer", q3)
+        # The record says the two ways agreed and holds no second query: the page does not say two ways agree.
+        self.assertNotIn("Both agree", q3)
+        self.assertIn("its text is not stored", q3)
+        # The answer whose Routes value was never stored shows its model version's routes.
+        self.assertNotIn("No route is written", pages["answer/r_d|q2|0"]["text"])
+        self.assertIn("Starting from order_items", pages["answer/r_d|q2|0"]["text"])
 
 
 class StabilityFamily(Served):

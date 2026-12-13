@@ -168,7 +168,7 @@ source: search_finding_causes is finding_item extend {
     owners is string_agg_distinct(f.owner, ',') { order_by: f.owner }
 }
 
-#(doc) For each question, the newest kept change whose model version has routes that lack no term: the change that defined what the question rests on. The routes are those written for the model version the change was measured on (never its baseline's), so a question whose term a kept change defined is listed here once its routes were written again.
+#(doc) For each question, the first kept change whose model version has routes that lack no term: the change that defined what the question rests on. A kept change made after it stands on it, so its model version has those routes too, and is not the one that defined the term. The routes are those written for the model version the change was measured on (never its baseline's), so a question whose term a kept change defined is listed here once its routes were written again.
 source: defined_by_kept is measurement extend {
   where: (candidate_id ?? '') != '' and (role is null or role != 'baseline')
   join_one: le is candidate_last_event on le.candidate_id = candidate_id
@@ -177,8 +177,12 @@ source: defined_by_kept is measurement extend {
   where: (le.last_event = 'kept' | 'pr_opened' | 'merged' | 'published')
     and r.qid is not null and (r.query ?? '') != ''
     and (r.missing_json is null or r.missing_json = '' or r.missing_json = '[]')
-  group_by: target, qid is r.qid
-  aggregate: defined_by is max(candidate_id)
+  group_by: target, qid is r.qid, candidate_id
+  aggregate: first_measured is min(started_at)
+  calculate: nth is row_number() { partition_by: target, qid; order_by: first_measured asc, candidate_id asc }
+} -> {
+  where: nth = 1
+  select: target, qid, defined_by is candidate_id
 } extend {
   primary_key: defined_key
   dimension: defined_key is concat(target, '|', qid)
