@@ -3918,6 +3918,22 @@ class RepairBaseTest(Base):
         return ["repair", "--qid", qid, "--golden", str(g), "--reason", RepairTest.REASON, "--needs-unchanged",
                 "--reading", "net revenue, labelled", "--still-wrong", "none"]
 
+    def test_the_repairs_before_count_reads_the_base_runs_stored_verdicts(self):
+        self.baseline()
+        base = self.state()["checks"][str(self.state()["baseline_check"])]
+        stored = sum(next(r["passed"] for r in record.stored_answers(self.out, lab) if r["qid"] == "q1") is True
+                     for lab in base["a"] + base["b"])
+        # The run folders say otherwise now: the record's verdicts are what the before count reads.
+        for lab in base["a"] + base["b"]:
+            f = self.work / "runs" / lab / "events.jsonl"
+            evs = [json.loads(x) for x in f.read_text().splitlines() if x.strip()]
+            for e in evs:
+                if e.get("kind") == "score" and e.get("qid") == "q1":
+                    e["verdict"] = "no_match" if e.get("verdict") == "match" else "match"
+            f.write_text("".join(json.dumps(e) + "\n" for e in evs))
+        self.R(*self.repair_argv())
+        self.assertEqual(self.state()["repairs"][0]["base_before"], stored)
+
     def test_a_repair_waits_for_the_open_candidate(self):
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")

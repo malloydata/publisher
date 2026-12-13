@@ -8273,7 +8273,10 @@ def rejudge_runs(a, st: State, labels: list[str], qids: list[str], suffix: str) 
                 shutil.rmtree(dst, ignore_errors=True)
                 missing.append(lab)
                 continue
-        v0, v1 = flip_table.verdicts(src), flip_table.verdicts(dst)
+        # Before: the run's stored verdicts. A judged copy (<run>-rp<k>) is never a stored
+        # measurement, so it, and the copy judged now, are read from their folders.
+        v0 = {r["qid"]: r for r in stored_answers(a.out, lab)} or flip_table.verdicts(src)
+        v1 = flip_table.verdicts(dst)
         if not any((v1.get(q) or {}).get("verdict") is not None for q in qids):
             missing.append(lab)
             continue
