@@ -33,6 +33,7 @@ import {
    collationOf,
    type TableCollations,
 } from "./collation";
+import { columnNamed, diffColumns, namesOf } from "./column_diff";
 import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
 
 /** The contract shape this release writes and reads. */
@@ -382,19 +383,6 @@ export function servableContract(raw: unknown): ColumnContract | undefined {
    return contract && contract.columns.length > 0 ? contract : undefined;
 }
 
-/** The column named `name`: exactly, else the one that matches it case-blind. */
-function columnNamed<C extends { name: string }>(
-   columns: readonly C[],
-   name: string,
-): C | undefined {
-   const exact = columns.find((c) => c.name === name);
-   if (exact) return exact;
-   const folded = columns.filter(
-      (c) => c.name.toLowerCase() === name.toLowerCase(),
-   );
-   return folded.length === 1 ? folded[0] : undefined;
-}
-
 /** A DuckDB GEOMETRY's CRS parameter: `GEOMETRY('OGC:CRS84')`, any case and spacing. */
 const DUCKDB_GEOMETRY_CRS = /\bGEOMETRY\s*\(\s*'(?:[^']|'')*'\s*\)/gi;
 
@@ -612,39 +600,28 @@ export function compatible(
    contract: ColumnContract,
    observed: ObservedTable,
 ): Compatibility {
-   const gone: string[] = [];
-   const retyped: string[] = [];
-   const recollated: string[] = [];
-   for (const c of contract.columns) {
-      const now = columnNamed(observed.columns, c.name);
-      if (!now) {
-         gone.push(c.name);
-         continue;
-      }
+   const diff = diffColumns(contract.columns, observed.columns, (c, now) => {
       const type = now.nativeType ?? now.type;
       if (
          type === undefined ||
          spelledType(type, contract.dialect) !==
             spelledType(c.nativeType, contract.dialect)
       ) {
-         retyped.push(c.name);
-         continue;
+         return "column_retyped";
       }
-      if (
-         c.collation !== null &&
+      return c.collation !== null &&
          observed.collations !== undefined &&
          collationOf(observed.collations, now.name) !== c.collation
-      ) {
-         recollated.push(c.name);
-      }
-   }
-   if (gone.length > 0)
-      return { ok: false, code: "column_gone", columns: gone };
-   if (retyped.length > 0) {
-      return { ok: false, code: "column_retyped", columns: retyped };
-   }
-   if (recollated.length > 0) {
-      return { ok: false, code: "collation_changed", columns: recollated };
+         ? "collation_changed"
+         : undefined;
+   });
+   for (const [kind, code] of [
+      ["gone", "column_gone"],
+      ["column_retyped", "column_retyped"],
+      ["collation_changed", "collation_changed"],
+   ] as const) {
+      const columns = namesOf(diff, kind);
+      if (columns.length > 0) return { ok: false, code, columns };
    }
    const defaultNow = observed.collations?.defaultCollation;
    if (

@@ -35,7 +35,12 @@ import type {
 import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { redactSecrets } from "../../redaction";
-import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
+import {
+   columnNamed,
+   diffColumns,
+   namesOf,
+} from "../materialization/domain/column_diff";
+import { contractColumnOf, nativeTypeOf } from "./contract";
 import {
    isConnectionLevelFailure,
    isPostgresSchemaUnread,
@@ -293,14 +298,14 @@ function fieldsOf(schema: unknown): { name?: unknown }[] {
 
 /** The captured schema field named `name` of `input`. */
 function capturedField(input: InputContract, name: string): unknown {
-   return byColumnName(fieldsOf(input.schema), name, (f) =>
+   return columnNamed(fieldsOf(input.schema), name, (f) =>
       typeof f.name === "string" ? f.name : undefined,
    );
 }
 
 /** The live schema field named `name`. */
 function liveField(live: LiveRelation, name: string): unknown {
-   return byColumnName(fieldsOf(live.schema), name, (f) =>
+   return columnNamed(fieldsOf(live.schema), name, (f) =>
       typeof f.name === "string" ? f.name : undefined,
    );
 }
@@ -472,65 +477,39 @@ export function checkInferred(
             : undefined);
       if (raw !== undefined) liveNative.set(column.name, raw);
    }
-   const contractNames = new Set(input.columns.map((c) => c.name));
-   const liveNames = new Set(liveColumns.map((c) => c.name));
-   // Contract columns that have no exact live match, by folded name: a fold
-   // is taken only when one of them folds to that name.
-   const unmatchedFolds = new Map<string, number>();
-   for (const c of input.columns) {
-      if (liveNames.has(c.name)) continue;
-      const k = c.name.toLowerCase();
-      unmatchedFolds.set(k, (unmatchedFolds.get(k) ?? 0) + 1);
-   }
-   const missing: string[] = [];
-   const mismatched: string[] = [];
-   const widened: string[] = [];
-   for (const captured of input.columns) {
-      const want = withNullColumnAsInteger(captured);
-      // A live column another contract column names exactly is that
-      // column's, never a case-folded stand-in for this one.
-      const got =
-         liveColumns.find((c) => c.name === want.name) ??
-         ((unmatchedFolds.get(want.name.toLowerCase()) ?? 0) === 1
-            ? byColumnName(
-                 liveColumns.filter((c) => !contractNames.has(c.name)),
-                 want.name,
-                 (c) => c.name,
-              )
-            : undefined);
-      if (!got) {
-         missing.push(want.name);
-         continue;
-      }
-      if (got.type !== want.type) {
-         mismatched.push(want.name);
-         continue;
-      }
-      // A record's or an array's own fields, compared by name and type.
-      if (
-         (want.type === "record" || want.type === "array") &&
-         nestedShape(capturedField(input, want.name)) !==
-            nestedShape(liveField(live, want.name))
-      ) {
-         mismatched.push(want.name);
-         continue;
-      }
-      let change: "same" | "widened" | "changed" = "same";
-      if (want.numberKind !== got.numberKind) {
-         change =
-            want.numberKind === "integer" && got.numberKind === "bigint"
-               ? "widened"
-               : "changed";
-      }
-      const gotNative = liveNative.get(got.name) ?? got.nativeType;
-      if (change !== "changed" && want.nativeType && gotNative) {
-         const native = nativeChange(want.nativeType, gotNative);
-         if (native === "changed") change = "changed";
-         else if (native === "widened") change = "widened";
-      }
-      if (change === "changed") mismatched.push(want.name);
-      else if (change === "widened") widened.push(want.name);
-   }
+   const diff = diffColumns(
+      input.columns.map(withNullColumnAsInteger),
+      liveColumns,
+      (want, got) => {
+         // A record's or an array's own fields, compared by name and type.
+         const nested = want.type === "record" || want.type === "array";
+         if (
+            got.type !== want.type ||
+            (nested &&
+               nestedShape(capturedField(input, want.name)) !==
+                  nestedShape(liveField(live, want.name)))
+         ) {
+            return "changed";
+         }
+         let change: "widened" | "changed" | undefined;
+         if (want.numberKind !== got.numberKind) {
+            change =
+               want.numberKind === "integer" && got.numberKind === "bigint"
+                  ? "widened"
+                  : "changed";
+         }
+         const gotNative = liveNative.get(got.name) ?? got.nativeType;
+         if (change !== "changed" && want.nativeType && gotNative) {
+            const native = nativeChange(want.nativeType, gotNative);
+            if (native !== "same") change = native;
+         }
+         return change;
+      },
+      "unmatched",
+   );
+   const missing = namesOf(diff, "gone");
+   const mismatched = namesOf(diff, "changed");
+   const widened = namesOf(diff, "widened");
    const added = columnsAdded(input, liveColumns);
    return [
       ...(missing.length

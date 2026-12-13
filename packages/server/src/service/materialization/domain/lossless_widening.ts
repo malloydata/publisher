@@ -13,6 +13,8 @@
  * the number spellings Postgres and DuckDB report ({@link deltaNumberType}).
  */
 
+import { diffColumns } from "./column_diff";
+
 /** A stored type, parsed as far as {@link losslessWidening} compares one. */
 type ParsedType =
    | { kind: "int"; rank: number; unsigned: boolean }
@@ -234,17 +236,11 @@ export function widenedColumns(
    stored: ReadonlyMap<string, string>,
    delta: ReadonlyMap<string, string>,
 ): string[] {
-   const widened: string[] = [];
-   for (const [column, deltaType] of delta) {
-      const storedType = stored.get(column);
-      if (storedType === undefined) continue;
-      if (sameSpelling(storedType, deltaType)) continue;
+   return movedColumns(stored, delta, (storedType, deltaType) => {
       const s = deltaNumberType(storedType);
       const d = deltaNumberType(deltaType);
-      if (!isNumber(s) || !isNumber(d) || widens(d, s)) continue;
-      widened.push(`"${column}" (${storedType} → ${deltaType})`);
-   }
-   return widened;
+      return isNumber(s) && isNumber(d) && !widens(d, s);
+   });
 }
 
 /**
@@ -263,18 +259,39 @@ export function changedColumns(
    stored: ReadonlyMap<string, string>,
    delta: ReadonlyMap<string, string>,
 ): string[] {
-   const changed: string[] = [];
-   for (const [column, deltaType] of delta) {
-      const storedType = stored.get(column);
-      if (storedType === undefined) continue;
-      if (sameSpelling(storedType, deltaType)) continue;
-      if ([storedType, deltaType].some((t) => UNJUDGED.has(t.trim()))) continue;
+   return movedColumns(stored, delta, (storedType, deltaType) => {
+      if ([storedType, deltaType].some((t) => UNJUDGED.has(t.trim()))) {
+         return false;
+      }
       const s = deltaNumberType(storedType);
       const d = deltaNumberType(deltaType);
-      if (isNumber(s) && isNumber(d) && widens(d, s) && widens(s, d)) continue;
-      changed.push(`"${column}" (${storedType} → ${deltaType})`);
-   }
-   return changed;
+      return !(isNumber(s) && isNumber(d) && widens(d, s) && widens(s, d));
+   });
+}
+
+/**
+ * Each column of `delta` the stored table has, spelled otherwise, that
+ * `moved` judges, as `"<column>" (<stored> → <delta>)`, in delta order.
+ */
+function movedColumns(
+   stored: ReadonlyMap<string, string>,
+   delta: ReadonlyMap<string, string>,
+   moved: (storedType: string, deltaType: string) => boolean,
+): string[] {
+   const typed = (m: ReadonlyMap<string, string>) =>
+      [...m].map(([name, type]) => ({ name, type }));
+   const judge = (d: { type: string }, s: { type: string }) =>
+      sameSpelling(s.type, d.type) || !moved(s.type, d.type)
+         ? undefined
+         : "moved";
+   return diffColumns(typed(delta), typed(stored), judge, "exact").flatMap(
+      (e) =>
+         e.kind === "gone"
+            ? []
+            : [
+                 `"${e.captured.name}" (${e.observed.type} → ${e.captured.type})`,
+              ],
+   );
 }
 
 /** Catalog spellings that name no one type. */

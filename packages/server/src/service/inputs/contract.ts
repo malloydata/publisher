@@ -35,6 +35,7 @@ import {
    type InputRead,
 } from "../governance/ir/column_reads";
 import type { InputVerdict } from "./verdict";
+import { columnNamed } from "../materialization/domain/column_diff";
 
 /** The machine form's format; a stored contract in another is not read. */
 export const CONTRACT_FORMAT_VERSION = 1;
@@ -150,32 +151,7 @@ export interface CapturedSchemas {
    ): string | undefined;
 }
 
-/**
- * The entry of `entries` named `name`: by its exact name first, else by a
- * case-insensitive match when exactly one entry has it (a catalog may hold
- * `id` and a quoted `ID` as two columns, which a fold would collide).
- */
-export function byColumnName<T>(
-   entries: Iterable<T>,
-   name: string,
-   nameOf: (entry: T) => string | undefined,
-): T | undefined {
-   let folded: T | undefined;
-   let foldedCount = 0;
-   const lower = name.toLowerCase();
-   for (const entry of entries) {
-      const n = nameOf(entry);
-      if (n === undefined) continue;
-      if (n === name) return entry;
-      if (n.toLowerCase() === lower) {
-         folded = entry;
-         foldedCount++;
-      }
-   }
-   return foldedCount === 1 ? folded : undefined;
-}
-
-/** {@link byColumnName} over a map keyed by exact column name. */
+/** {@link columnNamed} over a map keyed by exact column name. */
 export function nativeTypeOf(
    nativeTypes: ReadonlyMap<string, string> | undefined,
    name: string,
@@ -183,7 +159,7 @@ export function nativeTypeOf(
    if (!nativeTypes) return undefined;
    const exact = nativeTypes.get(name);
    if (exact !== undefined) return exact;
-   return byColumnName(nativeTypes, name, ([n]) => n)?.[1];
+   return columnNamed(nativeTypes, name, ([n]) => n)?.[1];
 }
 
 /**
@@ -242,7 +218,7 @@ export function buildContract(
             : new Set(
                  [...read.columns]
                     .map((c) =>
-                       byColumnName(physical, c, (f) =>
+                       columnNamed(physical, c, (f) =>
                           typeof f.name === "string" ? f.name : undefined,
                        ),
                     )

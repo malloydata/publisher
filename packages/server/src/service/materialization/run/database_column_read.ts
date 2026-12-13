@@ -35,6 +35,7 @@ import {
 } from "../stored_column_types";
 import type { FreshnessManifest, ObservedColumns } from "../domain/types";
 import { dialectReadsCollations, spelledType } from "../domain/column_contract";
+import { diffColumns } from "../domain/column_diff";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
@@ -451,45 +452,35 @@ function movedColumns(
          reason: `its columns could not be read (${read.unread})`,
       };
    }
-   for (const column of built.nativeSchema ?? []) {
-      const name = column.name ?? "";
-      const type = column.type ?? "";
-      const now = columnNamed(read.columns, name);
-      if (!now)
-         return { kind: "moved", reason: `its column '${name}' is gone` };
-      const nowType = now.nativeType ?? now.type ?? "";
-      if (
-         now.storedAsDouble ||
-         spelledType(nowType, read.dialect) !== spelledType(type, read.dialect)
-      ) {
-         return {
-            kind: "moved",
-            reason:
-               `its column '${name}' was built as ${type} and is now ` +
-               `${nowType || "of no readable type"}`,
-         };
-      }
+   const recorded = (built.nativeSchema ?? []).map((c) => ({
+      name: c.name ?? "",
+      type: c.type ?? "",
+   }));
+   const [first] = diffColumns(recorded, read.columns, (column, now) =>
+      now.storedAsDouble ||
+      spelledType(now.nativeType ?? now.type ?? "", read.dialect) !==
+         spelledType(column.type, read.dialect)
+         ? "retyped"
+         : undefined,
+   );
+   if (first === undefined) return undefined;
+   const { name, type } = first.captured;
+   if (first.kind === "gone") {
+      return { kind: "moved", reason: `its column '${name}' is gone` };
    }
-   return undefined;
+   const nowType = first.observed.nativeType ?? first.observed.type ?? "";
+   return {
+      kind: "moved",
+      reason:
+         `its column '${name}' was built as ${type} and is now ` +
+         `${nowType || "of no readable type"}`,
+   };
 }
 
 /** A table {@link movedSinceBuild} checks, as its manifest entry names it. */
 interface MovedTable {
    physicalTableName: string;
    nativeSchema?: readonly { name?: string; type?: string }[];
-}
-
-/** The column named `name`: exactly, else the one that matches it case-blind. */
-function columnNamed<C extends { name: string }>(
-   columns: readonly C[],
-   name: string,
-): C | undefined {
-   const exact = columns.find((c) => c.name === name);
-   if (exact) return exact;
-   const folded = columns.filter(
-      (c) => c.name.toLowerCase() === name.toLowerCase(),
-   );
-   return folded.length === 1 ? folded[0] : undefined;
 }
 
 /**

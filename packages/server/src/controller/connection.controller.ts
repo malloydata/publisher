@@ -143,6 +143,7 @@ import {
    VersionRef,
 } from "../service/identity";
 import { withPackageSandboxUse } from "../service/package_sandbox_use";
+import { columnNamed } from "../service/materialization/domain/column_diff";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
@@ -606,19 +607,6 @@ function metadataTablePath(
 /** The extra parts a table read may include (its `include` query parameter). */
 export const TABLE_INCLUDES = ["collations"] as const;
 export type TableInclude = (typeof TABLE_INCLUDES)[number];
-
-/** The column of `columns` named `name`: exactly, else the one that matches it case-blind. */
-function columnNamed<C extends { name: string }>(
-   columns: readonly C[],
-   name: string,
-): C | undefined {
-   const exact = columns.find((c) => c.name === name);
-   if (exact) return exact;
-   const folded = columns.filter(
-      (c) => c.name.toLowerCase() === name.toLowerCase(),
-   );
-   return folded.length === 1 ? folded[0] : undefined;
-}
 
 /**
  * `table` with a collation read merged in: each column the read names gains
