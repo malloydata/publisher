@@ -2705,8 +2705,12 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       expect(await errorFor("trino", '"my.schema".orders')).toContain(
          `src.table('<catalog>."my.schema".orders')`,
       );
-      // A name that looks like a file is still a table, named in full.
-      expect(await errorFor("trino", "hive.raw.orders.csv")).not.toContain(
+      // A name that looks like a file is still a table: four parts are
+      // refused (Trino names at most three), its dotted part quoted reads.
+      expect(await errorFor("trino", "hive.raw.orders.csv")).toContain(
+         `[extract-table-unqualified] q_extract reads hive.raw.orders.csv on src, a name of 4 parts: a Trino table is named catalog.schema.table, so quote a part that holds a dot, as src.table('hive.raw."orders.csv"')`,
+      );
+      expect(await errorFor("trino", 'hive.raw."orders.csv"')).not.toContain(
          "extract-",
       );
       expect(await errorFor("trino", "/data/orders.csv")).toContain(

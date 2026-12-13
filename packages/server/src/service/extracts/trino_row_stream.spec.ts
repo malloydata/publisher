@@ -26,6 +26,45 @@ describe("the Trino row stream's statement", () => {
       );
    });
 
+   it("refuses a row with fewer values than its columns", async () => {
+      const connection = recordConnectionType(
+         new TrinoConnection("tr", undefined, {
+            server: "http://coord:8080",
+            catalog: "memory",
+         }),
+         "trino",
+         {
+            config: {
+               name: "tr",
+               type: "trino",
+               trinoConnection: {
+                  server: "http://coord:8080",
+                  catalog: "memory",
+               },
+            },
+         },
+      );
+      const sig = '{"rawType":"bigint","arguments":[]}';
+      const fetchImpl = (async () =>
+         new Response(
+            `{"columns":[{"name":"a","type":"bigint","typeSignature":${sig}},{"name":"b","type":"bigint","typeSignature":${sig}}],"data":[[1]],"stats":{"state":"FINISHED"}}`,
+         )) as unknown as typeof fetch;
+      const read = async () => {
+         for await (const _ of trinoRowStream(
+            connection,
+            "SELECT 1",
+            undefined,
+            undefined,
+            fetchImpl,
+         )) {
+            // drained
+         }
+      };
+      await expect(read()).rejects.toThrow(
+         "Trino answered a row of 1 values for 2 columns",
+      );
+   });
+
    it("is sent on the extract's own session, tagged, and answers rows by column name, numbers exact", async () => {
       const config = {
          name: "tr",
@@ -69,6 +108,23 @@ describe("the Trino row stream's statement", () => {
 });
 
 describe("the Trino row stream's values", () => {
+   it("refuses a row whose values do not match its fields, never reading a missing one as NULL", () => {
+      const sig = {
+         rawType: "row",
+         arguments: ["a", "b"].map((name) => ({
+            kind: "NAMED_TYPE",
+            value: {
+               fieldName: { name },
+               typeSignature: { rawType: "bigint", arguments: [] },
+            },
+         })),
+      };
+      expect(() => namedValue(["1"], sig)).toThrow(
+         "Trino answered a row of 1 fields for a type of 2",
+      );
+      expect(namedValue(["1", null], sig)).toEqual({ a: "1", b: null });
+   });
+
    it("keeps a field named __proto__ as its own", () => {
       const value = namedValue([1], {
          rawType: "row",

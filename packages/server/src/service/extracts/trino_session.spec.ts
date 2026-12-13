@@ -57,6 +57,12 @@ describe("a Trino extract's session reaches the coordinator as the driver does",
             trino({ server: "https://peaka:443", user: "u", peakaKey: "k-91" }),
          ).headers["X-Trino-Extra-Credential"],
       ).toBe("peakaKey=k-91");
+      // Never over plain HTTP, where an on-path reader would see it.
+      expect(() =>
+         trinoSessionOf(
+            trino({ server: "http://peaka:8080", user: "u", peakaKey: "k-91" }),
+         ),
+      ).toThrow("only over https");
    });
 
    it("refuses a server that is not an http(s) URL, or that carries a user and password", () => {
@@ -317,6 +323,75 @@ describe("trinoPages", () => {
             "Trino ended the statement with no state, not FINISHED",
          );
       }
+   });
+
+   it("never sends a secret to a next page on another origin", async () => {
+      const page = (nextUri: string) =>
+         (async (url: string, init: RequestInit) => {
+            calls.push(`${init.method} ${url}`);
+            return new Response(JSON.stringify({ nextUri }));
+         }) as unknown as typeof fetch;
+      let calls: string[] = [];
+      const secure = trinoSessionOf(
+         trino({ server: "https://coord:8443", user: "etl", password: "pw" }),
+      );
+      await expect(
+         trinoQuery(secure, "SELECT 1", {
+            fetchImpl: page("https://elsewhere:8443/v1/statement/q/1"),
+         }),
+      ).rejects.toThrow("on another origin (https://elsewhere:8443)");
+      await Promise.resolve();
+      expect(calls).toEqual(["POST https://coord:8443/v1/statement"]);
+      // With no secret to hand over, the page is followed.
+      calls = [];
+      const plain = trinoSessionOf(
+         trino({ server: "http://coord:8080", user: "etl" }),
+      );
+      const answers = [
+         JSON.stringify({ nextUri: "http://other:8080/v1/statement/q/1" }),
+         FINISHED,
+      ];
+      await trinoQuery(plain, "SELECT 1", {
+         fetchImpl: (async (url: string, init: RequestInit) => {
+            calls.push(`${init.method} ${url}`);
+            return new Response(answers.shift());
+         }) as unknown as typeof fetch,
+      });
+      expect(calls).toEqual([
+         "POST http://coord:8080/v1/statement",
+         "GET http://other:8080/v1/statement/q/1",
+      ]);
+   });
+
+   it("waits as a 429's Retry-After asks before asking for the page again, and lets go of each refused body", async () => {
+      let cancelled = 0;
+      const refused = (status: number, headers: Record<string, string> = {}) =>
+         new Response(
+            new ReadableStream({
+               cancel() {
+                  cancelled++;
+               },
+            }),
+            { status, headers },
+         );
+      const at: number[] = [];
+      const answers = [
+         () =>
+            new Response(JSON.stringify({ nextUri: "http://coord:8080/q/1" })),
+         () => refused(429, { "Retry-After": "1" }),
+         () => refused(503),
+         () => new Response(FINISHED),
+      ];
+      const started = Date.now();
+      await trinoQuery(session, "SELECT 1", {
+         fetchImpl: (async () => {
+            at.push(Date.now() - started);
+            return answers.shift()!();
+         }) as unknown as typeof fetch,
+      });
+      expect(at).toHaveLength(4);
+      expect(at[2] - at[1]).toBeGreaterThanOrEqual(950);
+      expect(cancelled).toBe(2);
    });
 
    it("never follows a redirect", async () => {

@@ -35,6 +35,12 @@ export function namedValue(value: unknown, sig: TrinoTypeSignature): unknown {
       }
       case "row": {
          if (!Array.isArray(value)) return value;
+         // A missing slot would read as a NULL the origin never had.
+         if (value.length !== args.length) {
+            throw new Error(
+               `Trino answered a row of ${value.length} fields for a type of ${args.length}`,
+            );
+         }
          const out: Record<string, unknown> = Object.create(null);
          args.forEach((a, i) => {
             const field = a.value as {
@@ -107,6 +113,11 @@ export async function* trinoRowStream(
       for (const row of page.rows) {
          if (columns === undefined) {
             throw new Error("Trino answered rows before their columns");
+         }
+         if (row.length !== columns.length) {
+            throw new Error(
+               `Trino answered a row of ${row.length} values for ${columns.length} columns`,
+            );
          }
          const out: Record<string, unknown> = Object.create(null);
          columns.forEach((c, i) => {

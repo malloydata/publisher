@@ -41,7 +41,8 @@ describe("the Trino staged read", () => {
          'SELECT __o."id" AS "id", (__o."at" AT TIME ZONE \'UTC\') AS "at", ' +
             'transform(__o."ats", __e0 -> (__e0 AT TIME ZONE \'UTC\')) AS "ats", ' +
             'CAST(CASE WHEN __o."r" IS NULL THEN NULL ELSE CAST(ROW(__o."r"."k", (__o."r"."at" AT TIME ZONE \'UTC\')) AS row("k" varchar, "at" timestamp(3) with time zone)) END AS row("k" varchar, "at" timestamp(3) with time zone)) AS "r", ' +
-            'CAST(__o."plain" AS row("k" varchar)) AS "plain" FROM (\nSELECT * FROM tpch.tiny.orders\n) AS __o',
+            // A row is rebuilt by field name, never relabelled by position.
+            'CAST(CASE WHEN __o."plain" IS NULL THEN NULL ELSE CAST(ROW(__o."plain"."k") AS row("k" varchar)) END AS row("k" varchar)) AS "plain" FROM (\nSELECT * FROM tpch.tiny.orders\n) AS __o',
       );
    });
 

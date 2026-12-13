@@ -97,7 +97,10 @@ const isRow = (t: TrinoType) => t.kind === "row";
 
 /** `x`, of type `t`, with every `timestamp with time zone` in it moved to UTC; the type is unchanged. */
 function inUtc(x: string, t: TrinoType, v: () => string): string {
-   if (!holds(t, zoned)) return x;
+   // A row is rebuilt from its fields by name, at any depth, so a field the
+   // origin moved since the describe is read as itself, never relabelled by
+   // the positional cast; a field it renamed fails the read.
+   if (!holds(t, zoned) && !holds(t, isRow)) return x;
    switch (t.kind) {
       case "array": {
          const e = v();

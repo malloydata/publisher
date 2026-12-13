@@ -533,6 +533,10 @@ Origin rules the type mapping and the collation reads carry:
   column is read as Trino compares it, never as the system behind its catalog does. The build
   reads the rows through the same session, every number as its exact text and every timestamp at
   its full precision (`PARAMETRIC_DATETIME`; Trino otherwise writes them to the millisecond).
+  A table is named in at most three parts, `catalog.schema.table`; a fourth is refused
+  (`extract-table-unqualified`), its dotted part to be quoted. A Peaka key (an extra credential)
+  is sent only over https, and a session that carries a secret never follows a next page to
+  another origin.
 - **Nested results.** A `nest:` in the target's output is refused (`extract-type-unmapped`).
   An origin column that is an array or a record is copied as a list or a struct, under the rules
   above.

@@ -841,6 +841,14 @@ function unqualifiedRead(
          message: `${queryName} reads ${path} on ${connection} through the linked server ${named[0]}: an extract's table name hashes the dataset ${connection} reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('${named.slice(1).join(".")}')`,
       };
    }
+   // Trino names a table in at most three parts: a fourth is a dot that
+   // belongs in a quoted name.
+   if (type === "trino" && named.length > parts) {
+      return {
+         code: "extract-table-unqualified",
+         message: `${queryName} reads ${path} on ${connection}, a name of ${named.length} parts: a Trino table is named catalog.schema.table, so quote a part that holds a dot, as ${connection}.table('${named.slice(0, parts - 1).join(".")}."${named.slice(parts - 1).join(".")}"')`,
+      };
+   }
    if (path !== undefined && named.length >= parts) return undefined;
    const shown = path ?? "<table>";
    const qualified = [

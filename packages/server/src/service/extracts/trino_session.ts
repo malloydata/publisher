@@ -56,6 +56,8 @@ type ApiConnection = components["schemas"]["Connection"];
 export interface TrinoSession {
    readonly base: URL;
    readonly headers: Readonly<Record<string, string>>;
+   /** Whether the headers carry a secret: a password or an extra credential. */
+   readonly secret?: boolean;
 }
 
 /** The core entry keys this session applies; any other is refused. */
@@ -136,12 +138,22 @@ export function trinoSessionOf(config: ApiConnection): TrinoSession {
    const credential = entry.extraCredential as
       | Record<string, string>
       | undefined;
-   if (credential && Object.keys(credential).length > 0) {
+   const extra = credential !== undefined && Object.keys(credential).length > 0;
+   if (extra && base.protocol !== "https:") {
+      throw new Error(
+         "an extract sends a Trino extra credential only over https: set an https server",
+      );
+   }
+   if (extra) {
       headers["X-Trino-Extra-Credential"] = Object.entries(credential)
          .map(([k, v]) => `${k}=${v}`)
          .join(",");
    }
-   return { base, headers };
+   return {
+      base,
+      headers,
+      ...(extra || (str("password") ?? "") !== "" ? { secret: true } : {}),
+   };
 }
 
 /** One page of a statement's results: its columns, once known, and rows. */
@@ -180,7 +192,16 @@ interface StatementResponse {
    readonly stats?: { readonly state?: string };
 }
 
-/** How many times a next page answered 502, 503 or 504 is asked again. */
+/** The longest wait before a next page is asked again, Retry-After included. */
+const MAX_RETRY_WAIT_MS = 5_000;
+
+/** A Retry-After header's wait in ms (its seconds form), or undefined. */
+function retryAfterMs(header: string | null): number | undefined {
+   if (header === null || !/^\d+$/.test(header.trim())) return undefined;
+   return Number(header.trim()) * 1000;
+}
+
+/** How many times a next page answered 429, 502, 503 or 504 is asked again. */
 const NEXT_PAGE_RETRIES = 3;
 
 /** The wait before the `attempt`th retry of a next page: 100, 200, 400 ms. */
@@ -259,14 +280,19 @@ const SOCKET_CODES: Readonly<Record<string, string>> = {
 export class TrinoUnreachableError extends Error {
    /** The HTTP status a gateway answered with, when one answered. */
    readonly status?: number;
+   /** The wait its Retry-After asked for, in ms. */
+   readonly retryAfter?: number;
 
    constructor(
       message: string,
       readonly code: string,
-      options?: { cause?: unknown; status?: number },
+      options?: { cause?: unknown; status?: number; retryAfter?: number },
    ) {
       super(message, { cause: options?.cause });
       if (options?.status !== undefined) this.status = options.status;
+      if (options?.retryAfter !== undefined) {
+         this.retryAfter = options.retryAfter;
+      }
    }
 
    /** A fetch's rejection, its socket code kept or mapped from Bun's. */
@@ -325,17 +351,25 @@ export async function* trinoPages(
          if (options.signal?.aborted) throw error;
          throw TrinoUnreachableError.of(error);
       }
-      if (UNREACHABLE_STATUSES.has(response.status)) {
+      if (
+         UNREACHABLE_STATUSES.has(response.status) ||
+         response.status === 429
+      ) {
+         await response.body?.cancel().catch(() => undefined);
          throw new TrinoUnreachableError(
             `Trino answered ${response.status}`,
             "ECONNRESET",
-            { status: response.status },
+            {
+               status: response.status,
+               retryAfter: retryAfterMs(response.headers.get("retry-after")),
+            },
          );
       }
       return response;
    };
-   // Trino's protocol asks a client to retry a next page that a gateway
-   // answered 502, 503 or 504, after a short wait: the page is still there.
+   // Trino's protocol asks a client to retry a next page answered 429, 502,
+   // 503 or 504, after a short wait (429's Retry-After): the page is still
+   // there.
    const nextPage = async (url: string): Promise<Response> => {
       for (let attempt = 0; ; attempt++) {
          try {
@@ -348,7 +382,13 @@ export async function* trinoPages(
             ) {
                throw error;
             }
-            await sleep(retryWait(attempt), options.signal);
+            await sleep(
+               Math.min(
+                  error.retryAfter ?? retryWait(attempt),
+                  MAX_RETRY_WAIT_MS,
+               ),
+               options.signal,
+            );
          }
       }
    };
@@ -365,7 +405,10 @@ export async function* trinoPages(
          sql,
       );
       for (;;) {
-         if (!response.ok) throw new Error(`Trino answered ${response.status}`);
+         if (!response.ok) {
+            await response.body?.cancel().catch(() => undefined);
+            throw new Error(`Trino answered ${response.status}`);
+         }
          const addedPrepare =
             response.headers.get("x-trino-added-prepare") ?? undefined;
          const body = exactJson(await response.text()) as StatementResponse;
@@ -379,17 +422,23 @@ export async function* trinoPages(
          }
          next = body.nextUri;
          // A next page over plain HTTP from an HTTPS session would send its
-         // credentials in the clear: refused, and the statement left to
-         // Trino's own timeout rather than cancelled over that hop.
-         if (
-            next !== undefined &&
-            session.base.protocol === "https:" &&
-            new URL(next, session.base).protocol !== "https:"
-         ) {
-            next = undefined;
-            throw new Error(
-               "Trino answered a next page over plain HTTP from an HTTPS session; its credentials are never sent there",
-            );
+         // credentials in the clear, and one on another origin would hand a
+         // secret to it: both refused, and the statement left to Trino's own
+         // timeout rather than cancelled there.
+         if (next !== undefined) {
+            const url = new URL(next, session.base);
+            const refusal =
+               session.base.protocol === "https:" && url.protocol !== "https:"
+                  ? "over plain HTTP from an HTTPS session"
+                  : session.secret && url.origin !== session.base.origin
+                    ? `on another origin (${url.origin})`
+                    : undefined;
+            if (refusal !== undefined) {
+               next = undefined;
+               throw new Error(
+                  `Trino answered a next page ${refusal}; its credentials are never sent there`,
+               );
+            }
          }
          yield {
             ...(body.columns ? { columns: body.columns } : {}),
@@ -418,7 +467,9 @@ export async function* trinoPages(
             method: "DELETE",
             headers: session.headers,
             redirect: "error",
-         }).catch(() => undefined);
+         })
+            .then((response) => response.body?.cancel())
+            .catch(() => undefined);
       }
    }
 }
