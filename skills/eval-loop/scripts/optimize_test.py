@@ -201,6 +201,9 @@ class SearchOptimizeBase(OptimizeBase):
         (self.set / "cases.jsonl").write_text("".join(json.dumps({
             "qid": q, "question": f"question {q}?", "split": "dev", "golden": GOLD,
             "expectedEntities": {"required": need.get(q, [self.TOTAL])}}) + "\n" for q in QIDS))
+        # Golden's routes on every model the fake serves: one route per question, reading what it needs.
+        record_test.write_routes(self.set, {q: need.get(q, [self.TOTAL]) for q in QIDS},
+                                 ["baseline", "bad", "region", "good", "candidate", "held"])
         # The answerer asks for each field it needs: what search misses, search can test.
         self.fake.searches = lambda q: [{"target_type": "measure", "search_text": f"total {q}"}] + [
             {"target_type": "dimension", "search_text": f"{e.rsplit(':', 1)[1]} {q}"} for e in need.get(q, [])]
@@ -410,7 +413,7 @@ class OptimizeTest(OptimizeBase):
         (u,) = first["show"]["unstable"]
         self.assertEqual((u["qid"], u["right"], u["tries"]), ("q2", 1, 2))
         self.assertTrue(u["finding"].startswith("fd-"))
-        self.assertEqual(first["show"]["standing"]["questions"]["q2"]["standing"], "unstable")
+        self.assertEqual(first["show"]["standing"]["questions"]["q2"]["reading"], "some_tries")
         self.assertFalse(first["show"]["standing"]["all_right"])
         # The closing summary counts whole questions on the newest check of the model the run ends with.
         summary = json.loads((self.out / "optimize.json").read_text())

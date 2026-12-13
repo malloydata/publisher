@@ -172,7 +172,7 @@ def needs(case: dict[str, Any], events: list[dict[str, Any]], key: tuple) -> lis
     for g in req_groups:
         routes = [route.get(e, "missing") for e in g]
         found = any(r != "missing" for r in routes)
-        best = score_rules.best_route(routes)
+        best = "exact" if found else "missing"
         kinds = sorted({sr.split_entity(e)[0] for e in g})
         if found:
             reason, f = "", True

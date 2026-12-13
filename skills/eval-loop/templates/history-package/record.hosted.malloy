@@ -284,6 +284,11 @@ source: subject_field is eval_data.table('opt.subject_field') extend {
   primary_key: `key`
 }
 
+#(doc) Every stored query_run row: one per run_id, qid and seq.
+source: query_run is eval_data.table('opt.query_run') extend {
+  primary_key: `key`
+}
+
 #(doc) Every stored route row: one per routes_id, qid and seq.
 source: route is eval_data.table('opt.route') extend {
   primary_key: `key`

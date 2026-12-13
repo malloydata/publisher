@@ -163,32 +163,26 @@ def series_reading(outcomes: Iterable[str | None]) -> str | None:
     return "changing_routes" if len(other) > 1 else "steady_right"
 
 
-# Where a question stands on the newest check of the current model: the loop's
-# "all right" stop and every summary count these. They read SERIES_READINGS
-# over today's verdicts (pass, fail, neither): a pass is right, and a fail or
-# a neither is not. A question is "right" only when every try was; an unstable
-# one is never rounded into a half. Round F3 counts the readings themselves.
-QUESTION_STANDINGS = ("right", "unstable", "wrong", "unscored")
-QUESTION_STANDING_WORDS = {"right": "right on every try", "unstable": "unstable", "wrong": "right on no try",
-                           "unscored": "with no verdict"}
-_STANDING_OF_READING = {None: "unscored", "steady_right": "right", "steady_other_route": "right",
-                        "changing_routes": "right", "some_tries": "unstable", "steady_wrong": "wrong"}
+# Where each question stands on the newest check of the current model: its
+# SERIES_READINGS reading over the check's tries, counted whole. The loop's
+# "all right" stop and every summary read these. A question with no outcome
+# on any try has no reading (None) and is counted as having no verdict.
+NO_READING_WORDS = "with no verdict"
 
 
-def question_standing(outcomes: Iterable[str | None]) -> str:
-    """One question's standing from its tries' outcomes (pass, fail, neither;
-    None, a try with no verdict, is not a try)."""
-    tries = [None if o is None else "right" if o == "pass" else "wrong" for o in outcomes]
-    return _STANDING_OF_READING[series_reading(tries)]
-
-
-def standings_line(standings: dict[str, str]) -> str:
-    """"9 of 15 right on every try; 3 unstable; 3 right on no try": every
-    question counted whole, in QUESTION_STANDINGS order, a standing no
-    question holds left out (right always said)."""
-    n = list(standings.values())
-    parts = [f"{n.count('right')} of {len(n)} {QUESTION_STANDING_WORDS['right']}"]
-    parts += [f"{n.count(s)} {QUESTION_STANDING_WORDS[s]}" for s in QUESTION_STANDINGS[1:] if n.count(s)]
+def series_line(readings: dict[str, str | None]) -> str:
+    """"9 of 15 right on every try (8 steady right, 1 steady right by another
+    route); 3 right on some tries; 3 steady wrong": every question counted
+    whole, a reading no question holds left out (right always said)."""
+    n = list(readings.values())
+    right = [r for r in n if r is not None and not SERIES_READINGS[r]["failure"]]
+    kinds = [f"{n.count(r)} {SERIES_READINGS[r]['words'].lower()}" for r in SERIES_READINGS
+             if not SERIES_READINGS[r]["failure"] and n.count(r)]
+    parts = [f"{len(right)} of {len(n)} right on every try" + (f" ({', '.join(kinds)})" if kinds else "")]
+    parts += [f"{n.count(r)} {SERIES_READINGS[r]['words'].lower()}" for r in SERIES_READINGS
+              if SERIES_READINGS[r]["failure"] and n.count(r)]
+    if n.count(None):
+        parts.append(f"{n.count(None)} {NO_READING_WORDS}")
     return "; ".join(parts)
 
 
@@ -217,3 +211,8 @@ def question_change(role: str | None, base: Tally | None, cand: Tally | None) ->
     if (known(bp, bf) and bf > 0 and bp > 0) or (known(cp, cf) and cf > 0 and cp > 0):
         return "unstable"
     return "same"
+
+
+def right_every_try(reading: str | None) -> bool:
+    """Is this reading right on every try (a reading that is no failure)?"""
+    return reading is not None and not SERIES_READINGS[reading]["failure"]

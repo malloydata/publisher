@@ -98,6 +98,74 @@ def namespace(run: dict[str, Any], set_dir: pathlib.Path, package: str) -> argpa
                               rebuild=True)
 
 
+# How a query is run again for the server's report of what it reads:
+# publisher_rest.timed_query, replaced in tests.
+SEND = None
+# Where each item's query records are kept beside its transcript, so reading
+# the run again asks the server nothing.
+QUERIES_FILE = "queries.json"
+
+
+def _send():
+    global SEND
+    if SEND is None:
+        import publisher_rest  # noqa: E402
+        SEND = publisher_rest.timed_query
+    return SEND
+
+
+def serves(subject: values.Subject) -> str | None:
+    """None when the subject's server serves the subject's model version, else why not."""
+    try:
+        import publisher_rest  # noqa: E402
+        got = publisher_rest.package_identity(subject.publisher, subject.environment, subject.package)
+    except Exception as e:  # noqa: BLE001 -- a server that is down says nothing about any query
+        return f"the server did not answer: {e}"[:200]
+    have = got.get("sourceContentSha")
+    if have != subject.content_hash:
+        return f"the server serves model version {str(have)[:12]}, not the subject's {subject.content_hash[:12]}"
+    return None
+
+
+def query_records(att: dict[str, Any], subject: values.Subject, d: pathlib.Path,
+                  unserved: str | None) -> list[dict[str, Any]]:
+    """Every query the answerer ran, in order, as a record (measure_rules.query_record).
+
+    The MCP result carries no report of what a query reads, so each query is
+    run again over REST on the subject's model, read from QUERIES_FILE when an
+    earlier reading kept it. `unserved` says why the server cannot be asked
+    (`serves`); each record is then kept with `known` False. The record's
+    failure is the agent's own call's, not the run again's."""
+    cache_f = d / QUERIES_FILE
+    try:
+        cache = json.loads(cache_f.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    if cache.get("content_hash") != subject.content_hash:
+        cache = {"content_hash": subject.content_hash, "reports": {}}
+    runs = [c for c in att.get("calls") or [] if c.get("tool") == "execute_query" and c.get("query")]
+    final_at = max((i for i, c in enumerate(runs) if c["query"] == att.get("final_query")), default=None)
+    out, asked = [], False
+    for i, c in enumerate(runs):
+        mp = c.get("modelPath") or att.get("final_model_path") or subject.model_path
+        key = json.dumps([c["query"], mp, c.get("givens") or None], sort_keys=True)
+        report = cache["reports"].get(key)
+        if report is None and unserved is None:
+            got = _send()(subject.publisher, subject.environment, subject.package, mp, c["query"],
+                          givens=c.get("givens") or None)
+            report = {"path": got.get("path")} if got.get("path") else {}
+            cache["reports"][key] = report
+            asked = True
+        out.append(measure_rules.query_record(report, query=c["query"], seq=i + 1, model_path=mp,
+                                              givens=c.get("givens"), error=c.get("error"), final=i == final_at))
+    if asked:
+        try:
+            cache_f.write_text(json.dumps(cache, indent=1))
+        except OSError:
+            pass
+    return out
+
+
 def recorded_attempts(run_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
     """Each item's attempt event as the run recorded it. A transcript read
     back has no wall time and no hash of the question the run asked, so the
@@ -137,6 +205,7 @@ def measure_run(run_dir: pathlib.Path, items: list[dict[str, Any]], subject: val
     recorded = recorded_attempts(run_dir)
     art = run_dir / "artifacts"
     out = []
+    unserved: str | None = "not asked yet"
     for it in items:
         qid = it["qid"]
         request = {"question": it.get("question"), "settings": settings}
@@ -155,6 +224,11 @@ def measure_run(run_dir: pathlib.Path, items: list[dict[str, Any]], subject: val
         if was.get("question_sha"):
             att["question_sha"] = was["question_sha"]
         att["rows"] = predicted_rows(case, att, art)
+        # Each query it ran, with what it read (ME1). The server is asked once whether it serves this model.
+        if unserved == "not asked yet":
+            unserved = serves(subject) if any(c.get("tool") == "execute_query" for c in att.get("calls") or []) \
+                else "not asked yet"
+        att["query_records"] = query_records(att, subject, d, None if unserved == "not asked yet" else unserved)
         # Where the transcript was read from: the judge's saved replies sit beside it.
         att["artifacts"] = str(art)
         out.append({"qid": qid, "request": request, "event": att, "latency_s": att["wall_seconds"],

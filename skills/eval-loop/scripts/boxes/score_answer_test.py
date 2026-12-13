@@ -869,5 +869,54 @@ class VetoBeforeTheJudge(unittest.TestCase):
         self.assertEqual(v["judge_doubt_unknown"], "dubious")
 
 
+class RouteAndSearch(unittest.TestCase):
+    """SC2 and SC3 on an answer: search is read off the routes, and a right answer whose fields came back is found."""
+    ROUTES = {"qid": "q", "missing": [], "routes": [{"source": "order_items", "fields": ["customers.customer_id"],
+                                                     "needs": ["dimension:order_items:customers.customer_id",
+                                                               "dimension:order_items:status"],
+                                                     "state": "reproduces"}]}
+
+    def att(self, *ids):
+        return {"calls": [{"tool": "get_context", "rankedSummary": {"entityIds": list(ids)}}]}
+
+    def test_a_right_answer_whose_fields_came_back_is_found_and_the_routes_are_stale(self):
+        from boxes import score_answer as sa
+        final = {"source": "order_items", "fields": ["delivered_customer_count"]}
+        got, rows = sa.retrieval({"qid": "q"}, self.att("measure:order_items:delivered_customer_count"),
+                                 self.ROUTES, final, "right_other_route")
+        self.assertEqual((got["retrieval"], got["stale_routes"]), ("complete", True))
+        self.assertEqual([r["need"] for r in rows], ["field:order_items:delivered_customer_count"])
+        # Wrong, the same search is a miss of the routes' needs, never stale.
+        got, _ = sa.retrieval({"qid": "q"}, self.att("measure:order_items:delivered_customer_count"),
+                              self.ROUTES, final, "wrong")
+        self.assertEqual((got["retrieval"], got["stale_routes"]), ("short", False))
+
+    def test_no_routes_is_not_checkable_and_a_missing_definition_has_nothing_to_find(self):
+        from boxes import score_answer as sa
+        got, rows = sa.retrieval({"qid": "q"}, self.att(), None, None, "right")
+        self.assertEqual((got["retrieval"], got["route_search"], rows), ("not_checkable", "no_routes", []))
+        gap = {**self.ROUTES, "missing": [{"term": "customer", "why": "x"}]}
+        got, _ = sa.retrieval({"qid": "q"}, self.att(), gap, None, "right")
+        self.assertEqual(got["retrieval"], "nothing_to_find")
+
+    def test_the_policy_line_the_judge_reads(self):
+        from boxes import score_answer as sa
+        self.assertFalse(sa.policy_for_judge({"authority": "data"}, None)[0])
+        applies, said = sa.policy_for_judge({"authority": "nobody"}, None)
+        self.assertTrue(applies)
+        self.assertIn("Answer, and state the assumption", said)
+        self.assertTrue(sa.policy_for_judge({"authority": "business_definition", "unclearPolicy": "ask"}, None)[0])
+        self.assertFalse(sa.policy_for_judge({"authority": "business_definition"}, None)[0])
+
+    def test_the_judge_reply_carries_a_tag_and_a_policy_and_no_near_match(self):
+        from boxes import score_answer as sa
+        v = sa.parse_verdict('{"why": "x", "verdict": "no_match", "wrong_tag": "outside_tolerance", '
+                             '"policy": null, "confidence": 9}')
+        self.assertEqual((v["verdict"], v["wrong_tag"], v.get("policy")), ("no_match", "outside_tolerance", None))
+        self.assertEqual(sa.parse_verdict('{"why": "x", "verdict": "near_match", "confidence": 9}')["reason"],
+                         "judge_unparseable")
+        self.assertIn('"wrong_tag"', sa.JUDGE_PROMPT)
+
+
 if __name__ == "__main__":
     unittest.main()

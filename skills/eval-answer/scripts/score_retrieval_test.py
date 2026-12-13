@@ -59,19 +59,18 @@ class Routes(unittest.TestCase):
     """How an entity may reach the answerer. Only `missing` is a retrieval miss;
     the route is recorded so the strict (ranked-only) count stays recoverable."""
 
-    def test_same_name_under_a_sibling_source_is_delivered_as_alias(self):
+    def test_same_name_under_a_sibling_source_is_not_delivered(self):
+        # SC2: the same name on another source hides the wrong population; it is a miss.
         r = score_case(case(required=[M_SALES]), calls([M_SALES_ALIAS]), KEY, "match")
-        self.assertEqual(r["recall"], 1.0)
-        self.assertEqual(r["delivery"][M_SALES], "alias")
-        self.assertEqual(r["n_ranked"], 1)
+        self.assertEqual(r["recall"], 0.0)
+        self.assertEqual(r["delivery"][M_SALES], "missing")
 
-    def test_named_in_a_returned_sources_docs_is_delivered_but_not_ranked(self):
+    def test_named_only_in_a_returned_sources_docs_is_not_delivered(self):
         r = score_case(case(required=[M_SALES]),
                        calls_with_docs([D_STATUS], ["total_sales", "status"]),
                        KEY, "match")
-        self.assertEqual(r["recall"], 1.0)
-        self.assertEqual(r["delivery"][M_SALES], "in_docs")
-        self.assertEqual(r["n_ranked"], 0)
+        self.assertEqual(r["recall"], 0.0)
+        self.assertEqual(r["delivery"][M_SALES], "missing")
 
     def test_a_different_type_with_the_same_name_is_not_an_alias(self):
         r = score_case(case(required=[M_SALES]),

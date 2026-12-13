@@ -11,7 +11,10 @@ runner and every reader asks here instead of keeping a copy:
 - whether a measurement finished (`run_status`);
 - what a query that ran reads: its source, view, join paths and fields, from
   the served model's own report of it (`query_shape`, `query_fields`). Golden
-  reads a route's needs with it, and the latency replay a query's shape.
+  reads a route's needs with it, and the latency replay a query's shape;
+- each query that was run, as one record (`query_record`): the one reader of
+  a query response's path report and of a logged access record alike. The
+  answer run's Measure and Collect's log reader both call it.
 
 It never reads a golden and never says right or wrong.
 """
@@ -343,3 +346,72 @@ def join_paths(shape: dict[str, Any] | None) -> list[str]:
         if head and head not in out:
             out.append(head)
     return out
+
+
+# ---------------------------------------------------------------- each query that was run (ME1)
+
+# One query that was run, as Measure and Collect store it: where it was sent
+# (`model_path`, `givens`), what it entered (`source`, `view`), the joins it
+# read through, every field it read (a field the query defines inline is
+# recorded as the fields it reads), the shape's three parts, whether it
+# failed and its error, and whether it is the answer's final query. `known`
+# is False when the server gave no report of what the query reads, so
+# `source` and `fields` are unknown rather than empty.
+QUERY_RECORD = ("seq", "query", "model_path", "givens", "source", "view", "joins", "fields", "grouped",
+                "filtered", "measures", "failed", "error", "final", "known")
+
+
+def _paths(xs: Any) -> list[str]:
+    """The plain dotted paths of a list; an expression (`count()`) is left out."""
+    out: list[str] = []
+    for x in xs or []:
+        p = x.get("path") if isinstance(x, dict) else x
+        if isinstance(p, list):
+            p = ".".join(str(y) for y in p)
+        if isinstance(p, str) and p and all(part.isidentifier() for part in p.split(".")) and p not in out:
+            out.append(p)
+    return out
+
+
+def report_shape(report: Any) -> dict[str, Any] | None:
+    """The query's shape (`query_shape`'s form) from the server's report of
+    one query: a query response's `path` (or the response whole), or a logged
+    access record (its `shape` and `fieldsRead`). None when it carries none."""
+    r = report if isinstance(report, dict) else {}
+    shape = query_shape(r.get("path")) if "path" in r else query_shape(r)
+    if shape is not None:
+        return shape
+    acc = r.get("shape")
+    if isinstance(acc, dict) and (r.get("source") or acc.get("source")):
+        grouped, filtered = _paths(acc.get("dimensions")), _paths(acc.get("filteredDimensions"))
+        measures = _paths(acc.get("measures"))
+        # fieldsRead lists every field the compiled query read, an inline field's inputs included.
+        for f in _paths(r.get("fieldsRead")):
+            if f not in grouped and f not in filtered and f not in measures:
+                measures.append(f)
+        return {"sourceName": r.get("source") or acc.get("source"),
+                **({"viewName": acc["view"]} if acc.get("view") else {}),
+                "groupedBy": grouped, "filteredBy": filtered, "measures": measures}
+    return None
+
+
+def query_record(report: Any, *, query: str | None = None, seq: int | None = None,
+                 model_path: str | None = None, givens: Any = None, error: str | None = None,
+                 final: bool = False) -> dict[str, Any]:
+    """One query that was run (QUERY_RECORD), from the server's report of it.
+    `error` is the error the query met when it was run (the agent's own
+    call, or the access record's); a query with one failed."""
+    shape = report_shape(report)
+    s = shape or {}
+    return {"seq": seq, "query": query, "model_path": model_path, "givens": givens or None,
+            "source": s.get("sourceName") or None, "view": s.get("viewName") or None,
+            "joins": join_paths(shape), "fields": query_fields(shape),
+            "grouped": list(s.get("groupedBy") or []), "filtered": list(s.get("filteredBy") or []),
+            "measures": list(s.get("measures") or []), "failed": bool(error), "error": error or None,
+            "final": bool(final), "known": shape is not None}
+
+
+def final_record(records: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """The answer's final query's record, or None. Score reads its fields; the
+    earlier records are evidence for Diagnose."""
+    return next((r for r in records if r.get("final")), None)

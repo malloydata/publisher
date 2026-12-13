@@ -143,10 +143,12 @@ def stops(*, tried: int, results: Iterable[str | None] = (), max_candidates: int
     return out
 
 
-# Where a question stands, and the line that counts the standings, are
-# Compare's (compare_rules.question_standing, standings_line).
+# Where a question stands (its series reading), and the line that counts the
+# readings, are Compare's (compare_rules.series_reading, series_line).
 
 
-def all_right(standings: dict[str, str]) -> bool:
-    """Every question right on every try (the `all_right` stop); False with none."""
-    return bool(standings) and all(s == "right" for s in standings.values())
+def all_right(readings: dict[str, str | None]) -> bool:
+    """Every question right on every try (the `all_right` stop): every series
+    reading is one that is no failure (compare_rules.right_every_try). False
+    with none."""
+    return bool(readings) and all(compare_rules.right_every_try(r) for r in readings.values())

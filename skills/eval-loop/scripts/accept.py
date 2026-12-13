@@ -10,7 +10,7 @@ boxes/decide_rules.py, its tallies boxes/compare_rules.py) over the cases the
 candidate runs answered. Evidence is POOLED: every baseline run
 (`--baseline`, repeated, plus `--aa`) is one side, every candidate run
 (`--run`, repeated) the other, and a case counts once per run that scored it.
-A near match or an unsure judge is neither a pass nor a fail.
+An unsure judge is neither a pass nor a fail.
 
 The result's `rules` hold each rule's verdict, `explain` each trigger that
 asks for a written reason (`R decide` adds the flip trigger and refuses to
@@ -204,8 +204,8 @@ from boxes.keep_answer import CRITICAL_TAG, KEEP_RULE_VERSION  # noqa: E402,F401
 
 
 def passed(v: dict[str, Any]) -> bool | None:
-    """A verdict's pass (True), fail (False), or neither (None): a near match,
-    an unsure judge, and an answer that does not count are neither."""
+    """A verdict's pass (True), fail (False), or neither (None): an
+    unsure judge and an answer that does not count are neither."""
     return score_rules.passed(v.get("verdict")) if v.get("counts") else None
 
 

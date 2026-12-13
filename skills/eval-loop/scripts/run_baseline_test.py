@@ -475,7 +475,7 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
 
     def summary(self, **kw):
         base = dict(out=pathlib.Path("r"), set_dir=pathlib.Path("s"),
-                    events_n=0, attempted=10, decided=8, passed=4, near=0,
+                    events_n=0, attempted=10, decided=8, passed=4,
                     human=0, doubted=[], vetoed=[], alt_path=0, unscorable=0,
                     retrieval_mode="semantic",
                     tally={"semantic": 1, "lexical": 0, "unreported": 0},
@@ -505,10 +505,10 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
     def test_the_score_line_says_what_the_app_says(self):
         # Live storefront run: R printed "passed 8 of 10 decided (80%)" and the
         # app "Answers right: 8 of 12"; both now print one line.
-        body = self.summary(attempted=12, decided=10, passed=8, near=2)
-        self.assertIn("  score         8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 near match, 0 unsure\n",
+        body = self.summary(attempted=12, decided=10, passed=8, human=2)
+        self.assertIn("  score         8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 unsure\n",
                       body + "\n")
-        self.assertIn("  score         4 of 10 right; the rate is 4 of 8 (no rate); left out of the rate: 0 near match, "
+        self.assertIn("  score         4 of 10 right; the rate is 4 of 8 (no rate); left out of the rate: "
                       "0 unsure  -- INCOMPLETE: the arm ABORTED; no pass rate until re-run",
                       self.summary(aborted=True))
 
@@ -1064,7 +1064,7 @@ class RunSummary(unittest.TestCase):
     def lines(self, **over):
         args = dict(
             out=pathlib.Path("results/r1"), set_dir=pathlib.Path("evals/e"),
-            events_n=10, attempted=69, decided=49, passed=36, near=10, human=3,
+            events_n=10, attempted=69, decided=49, passed=36, human=3,
             doubted=[], vetoed=[], alt_path=0, unscorable=0,
             retrieval_mode="semantic",
             tally={"semantic": 5, "lexical": 0, "unreported": 2},
@@ -1082,7 +1082,7 @@ class RunSummary(unittest.TestCase):
         cases = [{"qid": "a", "tags": ["join"]}, {"qid": "b", "tags": ["join", "rank"]},
                  {"qid": "c", "tags": ["rank"]}, {"qid": "d", "tags": ["join"]}]
         scored = {"a": {"verdict": "match"}, "b": {"verdict": "no_match"},
-                  "c": {"verdict": "match"}, "d": {"verdict": "near_match"}}
+                  "c": {"verdict": "match"}, "d": {"verdict": "needs_human"}}
         by_tag = rb.tag_breakdown(cases, scored)
         self.assertEqual(by_tag, {"join": (1, 2), "rank": (1, 2)})
         self.assertIn("  by tag        join 1/2, rank 1/2", self.lines(by_tag=by_tag))

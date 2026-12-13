@@ -52,10 +52,12 @@ class KeyRepair(unittest.TestCase):
         self.assertEqual(pin.moved(self.w, now), {"items": [], "keys": []})
 
     def test_compare_sets_aside_the_repaired_item_and_decides_on_the_rest(self):
-        before = score_search.score(self.m, score_search.goldens(self.set, self.w.id), self.w)
+        before = score_search.score(self.m, score_search.goldens(self.set, self.w.id), self.w,
+                                    routes=fixtures.routes(self.w))
         repair_key(self.set, "missed", [fixtures.SALES])
         now = pin.workload(self.set)
-        after = score_search.score(self.m, score_search.goldens(self.set, now.id), now)
+        after = score_search.score(self.m, score_search.goldens(self.set, now.id), now,
+                                   routes=fixtures.routes(now, {**fixtures.ROUTE_NEEDS, "missed": [fixtures.SALES]}))
         c = compare.compare(before, after)
         aside = [i for i in c.items if i["moved"] == "set_aside"]
         self.assertEqual([i["qid"] for i in aside], ["missed"])

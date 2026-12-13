@@ -527,6 +527,41 @@ class AnErroredGetContextIsUnmeasured(unittest.TestCase):
             {"target_type": "source", "search_text": None}])
 
 
+class QueryRecords(unittest.TestCase):
+    """ME1: each query the answerer ran is run again over REST for what it reads, once, and kept."""
+
+    def test_each_query_is_read_once_and_the_final_one_is_marked(self):
+        from boxes import fixtures
+        sent = []
+
+        def send(base, env, pkg, model, q, givens=None):
+            sent.append(q)
+            return {"rows": [], "path": {"query": {"sourceName": "order_items", "groupedBy": [],
+                                                   "filteredBy": [], "measures": [q.split()[-1]]}}}
+        att = {"final_query": "run: b", "calls": [
+            {"tool": "execute_query", "query": "run: a", "modelPath": "m.malloy", "error": "HTTP 400: bad"},
+            {"tool": "get_context"},
+            {"tool": "execute_query", "query": "run: b", "modelPath": "m.malloy", "error": None}]}
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        with mock.patch.object(ma, "SEND", send):
+            got = ma.query_records(att, fixtures.SUBJECT, d, None)
+            again = ma.query_records(att, fixtures.SUBJECT, d, "the server did not answer")
+        self.assertEqual(sent, ["run: a", "run: b"])
+        self.assertEqual(got, again)
+        self.assertEqual([(r["seq"], r["fields"], r["failed"], r["final"]) for r in got],
+                         [(1, ["a"], True, False), (2, ["b"], False, True)])
+
+    def test_a_server_that_serves_another_model_is_not_asked(self):
+        from boxes import fixtures
+        att = {"final_query": "run: a", "calls": [{"tool": "execute_query", "query": "run: a", "error": None}]}
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        with mock.patch.object(ma, "SEND", lambda *a, **k: self.fail("asked")):
+            (r,) = ma.query_records(att, fixtures.SUBJECT, d, "the server serves model version x")
+        self.assertEqual((r["known"], r["final"]), (False, True))
+
+
 class ProgressLine(unittest.TestCase):
     """A rebuilt attempt has no wall time; the line must not read `Nones`."""
 

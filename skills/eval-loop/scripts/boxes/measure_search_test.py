@@ -37,7 +37,7 @@ class NoKeys(unittest.TestCase):
         m = measure_search.measure([item], fixtures.SUBJECT, "wl-1", fixtures.send)
         self.assertEqual(([i["error"] for i in m.items], m.finished), ([measure_rules.NO_SEARCH_TARGETS], True))
         self.assertEqual(measure_rules.NO_SEARCH_TARGETS, "no search targets")
-        v = score_search.verdict(m.items[0], {"qid": "q1", "targets": []})
+        v = score_search.verdict(m.items[0], {"qid": "q1"}, None)
         self.assertEqual((v["status"], v["why"], v["error"]), ("undecided", "the question has no search targets", None))
         self.assertEqual(measure_search.said(m.items), "0 measured, 1 skipped (no search targets), 0 errors")
 

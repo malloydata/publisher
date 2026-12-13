@@ -452,7 +452,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
             # storefront set's twelve cases carry such a group.
             RANK = {"exact": 0, "alias": 1, "in_docs": 2, "missing": 3}
             for g in sorted(required_groups, key=lambda g: sorted(g)[0]):
-                best = min(((delivery(e, set(got), tokens), e) for e in g),
+                best = min(((delivery(e, set(got)), e) for e in g),
                            key=lambda p: RANK.get(p[0], 3))
                 status, eid = best
                 required_rows.append({
@@ -472,7 +472,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
                 # in the same export -- inflating the missing counts and the
                 # backlog built from them.
                 roles += [(eid, "missing") for eid in sorted(required)
-                          if delivery(eid, set(got), tokens) == "missing"]
+                          if delivery(eid, set(got)) == "missing"]
                 roles += [(eid, "noise") for eid in sorted(got.keys() - acceptable)]
             for eid, role in roles:
                 kind, src, name = split_entity(eid)

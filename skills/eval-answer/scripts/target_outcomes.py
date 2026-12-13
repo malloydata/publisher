@@ -74,7 +74,7 @@ def outcome(index: int, target: dict[str, Any], call: dict[str, Any]) -> dict[st
     own_set = set(own)
     everything = set((call.get("rankedSummary") or {}).get("entityIds") or [])
     docs = set((call.get("rankedSummary") or {}).get("docTokens") or [])
-    credited = sum(1 for g in req if any(delivery(e, own_set, docs) != "missing" for e in g))
+    credited = sum(1 for g in req if any(delivery(e, own_set) != "missing" for e in g))
     labelled = bool(req) or absent
     top = first_hit(got)
     members = {e for g in req for e in g}

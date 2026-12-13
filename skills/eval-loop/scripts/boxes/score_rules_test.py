@@ -12,12 +12,12 @@ from boxes import score_rules as R
 HERE = pathlib.Path(__file__).resolve().parent.parent
 SKILLS = HERE.parent.parent
 
-# Two passes, a fail, a near match, judges not sure, and a pass against a golden
-# the judge says is wrong. Before score_rules, the run summary read 2 of 3, the
-# check 3 of 6, the history model 3 of 6 and the flip table 3 of 4.
+# Two passes, two fails, judges not sure, and a pass against a golden the
+# judge says is wrong. Before score_rules, the run summary, the check, the
+# history model and the flip table each read a different rate.
 ROWS = [("q1", "match", None), ("q2", "match", None), ("q3", "no_match", None),
-        ("q4", "near_match", None), ("q5", "needs_human", None), ("q6", "match", "verified_wrong")]
-ONE_RATE = (2, 3)
+        ("q4", "no_match", None), ("q5", "needs_human", None), ("q6", "match", "verified_wrong")]
+ONE_RATE = (2, 4)
 
 
 class OneRate(unittest.TestCase):
@@ -45,8 +45,8 @@ class OneRate(unittest.TestCase):
     def test_score_rules_itself(self):
         t = R.tally(self.verdicts.values())
         self.assertEqual((t["passed"], t["decided"]), ONE_RATE)
-        self.assertEqual((t["near"], t["unsure"], t["not_counted"], t["no_verdict"]), (1, 1, 1, 0))
-        self.assertEqual(R.pass_rate(self.verdicts.values()), 2 / 3)
+        self.assertEqual((t["unsure"], t["not_counted"], t["no_verdict"]), (1, 1, 0))
+        self.assertEqual(R.pass_rate(self.verdicts.values()), 2 / 4)
 
     def test_the_run_summary_and_its_tags(self):
         import run_baseline as rb
@@ -73,7 +73,7 @@ class OneRate(unittest.TestCase):
         import record
         scored = set(re.findall(r"'(\w+)'", history_model.SCORED))
         outs = [record.answer_outcome(v, R.counts({"judge_doubt": g})) for _, v, g in ROWS]
-        self.assertEqual(outs, ["pass", "pass", "fail", "near", "unsure", "not_counted"])
+        self.assertEqual(outs, ["pass", "pass", "fail", "fail", "unsure", "not_counted"])
         self.assertEqual((outs.count("pass"), sum(o in scored for o in outs)), ONE_RATE)
 
     def test_the_run_package(self):
@@ -92,10 +92,12 @@ class OneRate(unittest.TestCase):
 class Outcome(unittest.TestCase):
     def test_each_verdict(self):
         # The judge's retired words `wrong` and `refused_wrongly` are no fail now: convert_record.py rewrites them.
+        # The retired near_match is no verdict now: convert_record.py rewrites it as no_match.
         self.assertEqual([R.outcome(v) for v in ("match", "no_match", "wrong", "refused_wrongly", "near_match",
                                                  "needs_human", None, "made_up")],
                          ["pass", "fail", "neither", "neither", "neither", "neither", "neither", "neither"])
-        self.assertEqual([R.passed(v) for v in ("match", "no_match", "near_match")], [True, False, None])
+        self.assertEqual([R.passed(v) for v in ("match", "no_match", "needs_human")], [True, False, None])
+        self.assertEqual(R.JUDGE_VERDICTS, ("match", "no_match", "needs_human"))
 
     def test_counts(self):
         self.assertTrue(R.counts({}))
@@ -105,11 +107,11 @@ class Outcome(unittest.TestCase):
         self.assertTrue(R.counts({"golden_status": "verified"}))
 
     def test_no_decided_answer_has_no_rate(self):
-        self.assertIsNone(R.pass_rate([{"verdict": "near_match"}, {"verdict": None}]))
+        self.assertIsNone(R.pass_rate([{"verdict": "needs_human"}, {"verdict": None}]))
 
     def test_mixed_is_by_outcome(self):
-        self.assertTrue(R.mixed(["match", "near_match"]))
-        self.assertFalse(R.mixed(["near_match", "needs_human"]))
+        self.assertTrue(R.mixed(["match", "needs_human"]))
+        self.assertFalse(R.mixed(["needs_human", "needs_human"]))
         self.assertFalse(R.mixed(["match", None, "match"]))
 
 
@@ -117,24 +119,24 @@ class ScoreLine(unittest.TestCase):
     """The one line R, the run summary and the app print for a measurement's answers."""
 
     def test_the_live_storefront_run(self):
-        # 8 right, 2 near matches and 2 wrong of 12: what R and the app both say.
-        rows = [{"verdict": "match"}] * 8 + [{"verdict": "near_match"}] * 2 + [{"verdict": "no_match"}] * 2
+        # 8 right, 2 left for a person and 2 wrong of 12: what R and the app both say.
+        rows = [{"verdict": "match"}] * 8 + [{"verdict": "needs_human"}] * 2 + [{"verdict": "no_match"}] * 2
         p = R.score_parts(R.tally(rows), asked=12)
-        self.assertEqual(p, {"right": 8, "asked": 12, "decided": 10, "rate": 0.8, "near": 2, "unsure": 0})
-        self.assertEqual(R.score_line(p), "8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 near match, 0 unsure")
+        self.assertEqual(p, {"right": 8, "asked": 12, "decided": 10, "rate": 0.8, "unsure": 2})
+        self.assertEqual(R.score_line(p), "8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 unsure")
 
     def test_a_rate_said_another_way_and_none_decided(self):
         p = R.score_parts(R.tally([{"verdict": "needs_human"}]), asked=1)
-        self.assertEqual(R.score_line(p), "0 of 1 right; no answer was right or wrong, so no rate; left out of the rate: 0 near match, 1 unsure")
+        self.assertEqual(R.score_line(p), "0 of 1 right; no answer was right or wrong, so no rate; left out of the rate: 1 unsure")
         p = R.score_parts(R.tally([{"verdict": "match"}, {"verdict": "no_match"}]), asked=2)
         self.assertEqual(R.score_line(p, rate="withheld"), "1 of 2 right; the rate is 1 of 2 (withheld); "
-                         "left out of the rate: 0 near match, 0 unsure")
+                         "left out of the rate: 0 unsure")
 
     def test_a_number_averaged_over_tries_says_the_rest_in_whole_answers(self):
-        # Two tries, 87 and 86 right of 88, one near match in the second: nobody has half a near match.
-        p = {"right": 173, "asked": 176, "decided": 175, "rate": 173 / 175, "near": 1, "unsure": 0}
-        self.assertEqual(R.score_line(p, tries=2), "over its two tries, 1 near match and 0 unsure were left out of the rate")
-        self.assertEqual(R.score_line(p, tries=1), "173 of 176 right; the rate is 173 of 175 (99%); left out of the rate: 1 near match, 0 unsure")
+        # Two tries, 87 and 86 right of 88, one unsure in the second: nobody has half an unsure answer.
+        p = {"right": 173, "asked": 176, "decided": 175, "rate": 173 / 175, "unsure": 1}
+        self.assertEqual(R.score_line(p, tries=2), "over its two tries, 1 unsure were left out of the rate")
+        self.assertEqual(R.score_line(p, tries=1), "173 of 176 right; the rate is 173 of 175 (99%); left out of the rate: 1 unsure")
 
     def test_the_app_reads_the_same_words(self):
         from boxes import decide_rules
@@ -149,7 +151,7 @@ class Rejudge(unittest.TestCase):
                          "low_confidence")
         self.assertIsNone(R.rejudge_reason({"raw_verdict": "match", "confidence": R.LOW_CONFIDENCE + 1}, "pass"))
         # pass, fail or neither, compared with the last run's.
-        self.assertEqual(R.rejudge_reason({"raw_verdict": "near_match", "confidence": 9}, "pass"), "verdict_changed")
+        self.assertEqual(R.rejudge_reason({"raw_verdict": "no_match", "confidence": 9}, "pass"), "verdict_changed")
         self.assertEqual(R.rejudge_reason({"raw_verdict": "match", "confidence": 9}, "neither"), "verdict_changed")
         self.assertIsNone(R.rejudge_reason({"raw_verdict": "needs_human", "confidence": 9}, "neither"))
 
@@ -157,14 +159,13 @@ class Rejudge(unittest.TestCase):
 class Delivered(unittest.TestCase):
     NEED = "measure:orders:total_sales"
 
-    def test_each_route(self):
+    def test_only_the_field_on_its_own_source(self):
         self.assertEqual(R.delivered(self.NEED, {self.NEED}), "exact")
-        self.assertEqual(R.delivered(self.NEED, {"measure:returns:total_sales"}), "alias")
-        # Same name, another kind: not a sibling.
-        self.assertEqual(R.delivered(self.NEED, {"dimension:returns:total_sales"}), "missing")
-        self.assertEqual(R.delivered(self.NEED, set(), {"total_sales"}), "in_docs")
-        self.assertEqual(R.delivered(self.NEED, set(), {"gross_sales"}), "missing")
-        self.assertEqual(R.best_route(["missing", "in_docs", "alias"]), "alias")
+        # The same name on another source is not delivered (SC2): it hides the wrong population.
+        self.assertEqual(R.delivered(self.NEED, {"measure:returns:total_sales"}), "missing")
+        # A need read inside an expression has the kind `field`: the source and path decide.
+        self.assertEqual(R.delivered("field:orders:total_sales", {self.NEED}), "exact")
+        self.assertEqual(R.delivered(self.NEED, set()), "missing")
 
     def test_why_a_need_was_missed(self):
         self.assertEqual(R.miss_cause("derivable", {"measure"}, set()), "no_coverage")
@@ -176,7 +177,7 @@ class Delivered(unittest.TestCase):
 
 class SearchSplit(unittest.TestCase):
     """Whether search delivered does not depend on the verdict: every answer
-    with one is in the search totals, a near match and an unsure one too."""
+    with one is in the search totals, an unsure one too."""
 
     def test_each_answer_lands_in_one_group(self):
         g = R.search_group
@@ -193,9 +194,9 @@ class SearchSplit(unittest.TestCase):
 
     def test_the_stored_words_read_as_the_same_group(self):
         g = R.answer_search_group
-        self.assertEqual([g("complete", "pass"), g("short", "fail"), g("complete", "near"), g("short", "unsure")],
+        self.assertEqual([g("complete", "pass"), g("short", "fail"), g("complete", "unsure"), g("short", "unsure")],
                          ["found_right", "missed_wrong", "found_neither", "missed_neither"])
-        self.assertEqual([g(None, "pass"), g("", "fail"), g("not_checkable", "near")], ["not_checkable"] * 3)
+        self.assertEqual([g(None, "pass"), g("", "fail"), g("nothing_to_find", "unsure")], ["not_checkable"] * 3)
         self.assertEqual([g("complete", "none"), g("complete", "not_counted"), g("short", None)], ["not_scored"] * 3)
 
 
@@ -245,16 +246,58 @@ class CheckFailures(unittest.TestCase):
 
 
 class TryOutcomes(unittest.TestCase):
-    def test_every_judge_verdict_reads_as_an_outcome_and_a_known_tag(self):
-        names = {o["name"] for o in R.TRY_OUTCOMES.values()}
-        self.assertEqual(set(R.VERDICT_TRY_OUTCOME), set(R.JUDGE_VERDICTS))
-        for verdict, (outcome, tag) in R.VERDICT_TRY_OUTCOME.items():
-            self.assertTrue(outcome is None or outcome in names, verdict)
-            self.assertTrue(tag is None or tag in R.WRONG_TAGS, verdict)
+    """SC1: the judge decides the value and the policy; a script decides the route."""
+    ROUTES = {"qid": "q", "routes": [{"source": "orders", "fields": ["category", "total_sales"],
+                                      "needs": ["dimension:orders:category", "measure:orders:total_sales"],
+                                      "state": "reproduces"}], "missing": []}
 
-    def test_a_near_match_is_wrong_just_outside_the_tolerance(self):
-        self.assertEqual(R.VERDICT_TRY_OUTCOME["near_match"], ("wrong", "outside_tolerance"))
-        self.assertNotIn("wrong", R.RIGHT_OUTCOMES)
+    def test_the_route(self):
+        final = {"source": "orders", "fields": ["category", "status", "total_sales"]}
+        self.assertEqual(R.route_check(final, self.ROUTES)[0], "expected")
+        self.assertEqual(R.route_check({"source": "orders", "fields": ["category", "sale_price"]}, self.ROUTES)[0],
+                         "other")
+        # The same fields on another source are another route.
+        self.assertEqual(R.route_check({**final, "source": "customers"}, self.ROUTES)[0], "other")
+        self.assertEqual(R.route_check(final, self.ROUTES, ["gross_sales"])[0], "forbidden")
+        # No routes for this model version: never guessed; the note asks for the golden agent.
+        check, _, note = R.route_check(final, None)
+        self.assertEqual(check, "unchecked")
+        self.assertIn("golden agent", note)
+        self.assertEqual(R.route_check(None, self.ROUTES)[0], "unchecked")
+
+    def test_each_outcome(self):
+        t = R.try_outcome
+        self.assertEqual(t("match", route="expected"), ("right", None))
+        self.assertEqual(t("match", route="other"), ("right_other_route", None))
+        self.assertEqual(t("match", route="unchecked"), ("right", None))
+        self.assertEqual(t("match", route="forbidden"), ("wrong", "another_definition"))
+        self.assertEqual(t("no_match", tag="outside_tolerance"), ("wrong", "outside_tolerance"))
+        self.assertEqual(t("no_match", tag="made_up"), ("wrong", None))
+        self.assertEqual(t("match", policy_applies=True, policy="followed"), ("followed_policy", None))
+        self.assertEqual(t("match", policy_applies=True, policy="not_followed"), ("wrong", "statement_left_out"))
+        # Left for a person, no verdict, a golden that does not count: no outcome.
+        self.assertEqual([t("needs_human"), t(None), t("match", counts=False)], [(None, None)] * 3)
+        names = {o["name"] for o in R.TRY_OUTCOMES.values()}
+        self.assertEqual(set(R.RIGHT_OUTCOMES) | {"wrong"}, names)
+
+    def test_search_by_route(self):
+        rs = R.route_search
+        both = ["dimension:orders:category", "measure:orders:total_sales"]
+        self.assertEqual(rs(self.ROUTES, both)["status"], "found")
+        # The measure came back on another source only: missed.
+        got = rs(self.ROUTES, ["dimension:orders:category", "measure:returns:total_sales"])
+        self.assertEqual((got["status"], got["missing"]), ("miss", ["measure:orders:total_sales"]))
+        self.assertEqual(rs({**self.ROUTES, "missing": [{"term": "summer", "why": "x"}]}, both)["status"],
+                         "nothing_to_find")
+        self.assertEqual(rs(None, both)["status"], "no_routes")
+        stale = {**self.ROUTES, "routes": [{**self.ROUTES["routes"][0], "state": "fails"}]}
+        self.assertEqual(rs(stale, both)["status"], "no_routes")
+
+    def test_a_right_answer_whose_fields_came_back(self):
+        final = {"source": "orders", "fields": ["delivered_customer_count"]}
+        self.assertTrue(R.found_by_answer(final, ["measure:orders:delivered_customer_count"]))
+        self.assertFalse(R.found_by_answer(final, ["measure:customers:delivered_customer_count"]))
+        self.assertFalse(R.found_by_answer({"source": None, "fields": []}, []))
 
 
 if __name__ == "__main__":

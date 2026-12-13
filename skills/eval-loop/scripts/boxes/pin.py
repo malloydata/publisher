@@ -87,6 +87,24 @@ def routes(set_dir: pathlib.Path, w: values.Workload, s: values.Subject) -> valu
     return values.Routes(workload_id=w.id, subject_id=s.id, content_hash=s.content_hash, items=items)
 
 
+def routes_for(st: Any, set_dir: pathlib.Path | str | None, w: values.Workload, subject_id: str) -> values.Routes | None:
+    """The Routes Score reads for a Measurement: the newest stored for its
+    subject, else built from the set's routes files (`routes`) and stored, so
+    the Scorecard's parent is in the record. None when neither the store nor
+    the set holds a route for this model version."""
+    got = (st.routes_of(w.id, subject_id) or st.routes_of(None, subject_id)) if st is not None else None
+    if got is not None or not set_dir or st is None:
+        return got
+    try:
+        built = routes(pathlib.Path(set_dir), w, st.subject(subject_id))
+    except Exception:  # noqa: BLE001 -- a subject not in the store: no routes, said per item
+        return None
+    if not built.items:
+        return None
+    st.write_routes(built)
+    return built
+
+
 def workload(set_dir: pathlib.Path) -> values.Workload:
     """The set's items and version. Its targets are checked by the one
     validator for `searchTargets` (import_cases.search_target_findings), on

@@ -467,7 +467,7 @@ def score_case(case: dict[str, Any], events: list[dict[str, Any]],
     acceptable = authored_acceptable | required
     got, calls, tokens, asked = retrieved(events, key)
     got_set = set(got)
-    route = {e: delivery(e, got_set, tokens) for e in sorted(required)}
+    route = {e: delivery(e, got_set) for e in sorted(required)}
     delivered = {e for e, r in route.items() if r != "missing"}
 
     # score_rules.passed: a near match and "judges not sure" are neither, like

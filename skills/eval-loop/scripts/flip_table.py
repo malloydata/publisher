@@ -51,7 +51,7 @@ import slices  # noqa: E402
 # and score_rules.counts. Imported here, under the names other scripts already
 # read from this module.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from boxes.score_rules import FAIL, NEITHER, PASS, outcome, passed  # noqa: E402,F401
+from boxes.score_rules import FAIL, PASS, UNSURE, outcome, passed  # noqa: E402,F401
 from boxes.score_rules import counts  # noqa: E402
 
 
@@ -88,9 +88,8 @@ def verdicts(run: Path) -> dict[str, dict[str, Any]]:
             # revision. A case whose question or key moved between two runs is
             # not the same case, and a "flip" across that edit is the edit.
             "golden_revision": e.get("golden_revision"),
-            # near_match and needs_human are neither: counting either as a fail
-            # would manufacture a flip every time the judge hedged in one run
-            # and not the other.
+            # needs_human is neither: counting it as a fail would manufacture a
+            # flip every time the judges left one run's answer for a person.
             "outcome": outcome(v),
             # None for neither, and for an answer that does not count (the
             # judge says its golden is wrong): it is in no pass rate.
@@ -237,9 +236,9 @@ def completeness_note(ca: dict, cb: dict, la: str, lb: str,
                     and theirs[q]["passed"] is not None]
         if not excluded:
             continue
-        # Name why each one is out. A near_match is the judge calling the
-        # answer arguable, not an attempt that ran long, and blaming truncation
-        # for it sent a reader looking for a turn limit that was never hit.
+        # Name why each one is out. A needs_human is the judges leaving the
+        # answer for a person, not an attempt that ran long, and blaming
+        # truncation for it sent a reader looking for a turn limit never hit.
         tally: dict[str, int] = {}
         # Which void each one is, as the run named it (Measure's
         # measure_rules.voided_in_run: truncated, contaminated or failed).
@@ -367,8 +366,7 @@ def retrieval_pins_gate(ca: dict, cb: dict, la: str, lb: str,
 
 
 def calibration_block(ca: dict, cb: dict, la: str, lb: str, pa: int, pb: int,
-                      scored: int, flips: int, stable_near: list[str],
-                      picked: dict | None = None) -> str:
+                      scored: int, flips: int, picked: dict | None = None) -> str:
     """The set's CALIBRATION.md entry for this pair, ready to append.
 
     A band is only quotable against the configuration it was measured on, and
@@ -395,8 +393,6 @@ def calibration_block(ca: dict, cb: dict, la: str, lb: str, pa: int, pb: int,
         f"- **Flips: {flips}** over {scored} cases scored in both arms.",
         f"- Passed {pa} and {pb}, a difference of {pb - pa:+d} with no change "
         f"between the arms.",
-        f"- Stable near_match: {len(stable_near)}"
-        + (f" ({', '.join(stable_near)})" if stable_near else ""),
         "",
         "Quote this band only for a run whose pins above all match. One that "
         "differs in any of them is a different measurement.",
@@ -736,14 +732,13 @@ def main() -> int:
     print(f"    {la} only            {len(a_only):>3}")
     print(f"    {lb} only            {len(b_only):>3}")
     if unscored:
-        # Broken out rather than lumped as "unscored", because the two mean
-        # different things: near_match is the judge saying the answer is
-        # arguable, needs_human is it declining to say anything. Excluding both
-        # from the band is right; hiding how many there were is not, since a
-        # rising near_match count is a rubric going vague.
+        # Broken out rather than lumped as "unscored": needs_human is the
+        # judges leaving the answer for a person, which is not the same as no
+        # verdict at all. Excluding both from the band is right; hiding how
+        # many there were is not.
         def why(q: str) -> str:
             for v in (A[q]["verdict"], B[q]["verdict"]):
-                if v in NEITHER:
+                if v == UNSURE:
                     return v
             return "not scored"
         tally: dict[str, int] = {}
@@ -770,21 +765,6 @@ def main() -> int:
     if a_args.targets:
         targeted_report(a_args, A, B, la, lb, B2)
 
-    # Stable on both sides: the judge is not hedging at random, it is saying
-    # the model cannot distinguish two readings the question does. That is a
-    # coverage finding for eval-diagnose, which diagnoses them with --both-arms.
-    stable_near = sorted(q for q in shared
-                         if A[q]["verdict"] == "near_match"
-                         and B[q]["verdict"] == "near_match")
-    if stable_near:
-        print(f"\nstable near_match ({len(stable_near)})\n"
-              f"{'-' * 20}")
-        print("  near_match in BOTH arms, so not judge noise. Each is a "
-              "coverage gap, not a rubric to soften:")
-        for q in stable_near:
-            print(f"    {q}")
-        print("  diagnose.py --both-arms diagnoses them (with --compare-run the other arm)")
-
     cfg_a, cfg_b = config(a_args.a), config(a_args.b)
     for line in pin_report(cfg_a, cfg_b):
         print(line)
@@ -805,8 +785,7 @@ def main() -> int:
     if a_args.calibration:
         print("\n--- CALIBRATION.md entry, append to the set "
               "---------------------\n")
-        print(calibration_block(cfg_a, cfg_b, la, lb, pa, pb, scored, flips,
-                                stable_near, picked))
+        print(calibration_block(cfg_a, cfg_b, la, lb, pa, pb, scored, flips, picked))
 
     return gate
 

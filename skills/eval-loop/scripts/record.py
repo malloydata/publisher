@@ -393,7 +393,7 @@ import domains  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means: score_rules.answer_outcome.
-from boxes.score_rules import ANSWER_OUTCOMES, answer_outcome  # noqa: E402
+from boxes.score_rules import ANSWER_OUTCOMES, ROUTE_CHECKS, TRY_OUTCOMES, WRONG_TAGS, answer_outcome  # noqa: E402
 # The boxes' instruments (reference/boxes.md).
 BOX_INSTRUMENTS = ("search", "answer", "simulation", "replay")
 # The base a latency confirm was compared with: the untouched package
@@ -602,7 +602,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("issue_id", "varchar", V), ("qid", "varchar", V), ("code", "varchar", ISSUE_CODES),
         ("owner", "varchar", (*diagnose_rules.OWNERS, "")), ("component", "varchar", V),
         ("issue_key", "varchar", V), ("subject", "varchar", V), ("kind", "varchar", diagnose_rules.KINDS),
-        ("status", "varchar", ISSUE_STATUSES)]),
+        ("status", "varchar", ISSUE_STATUSES),
+        # The code's failure group (boxes/diagnose_rules.finding_group: X1 to X15, or `none`).
+        ("failure_group", "varchar", V)]),
     # A check (boxes/values.Check): whether two tries of one model can be
     # trusted as a measurement, read from the Comparison of their Scorecards
     # (`comparison_id`, empty for a check abandoned before both were
@@ -1037,7 +1039,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The Scorer that made its verdicts (the `scorer` table).
         ("scorer_id", "varchar", V),
         # The workload's items and keys versions as Score read them.
-        ("items_version", "varchar", V), ("goldens_version", "varchar", V)]),
+        ("items_version", "varchar", V), ("goldens_version", "varchar", V),
+        # The Routes value Score read the needs and routes from (boxes/values.Routes).
+        ("routes_id", "varchar", V)]),
     # A Comparison of two Scorecards, and how each item moved (boxes/compare.py).
     "comparison": (("comparison_id",), [
         ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
@@ -1094,9 +1098,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "finding": (("finding_id",), [
         ("finding_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V),
-        ("instrument", "varchar", BOX_INSTRUMENTS), ("need", "varchar", V), ("cause", "varchar", V),
+        ("instrument", "varchar", (*BOX_INSTRUMENTS, "model_reader")), ("need", "varchar", V),
+        ("cause", "varchar", V),
         ("code", "varchar", V), ("owner", "varchar", V), ("items", "integer", V), ("qids", "varchar", V),
-        ("items_json", "varchar", V), ("model_json", "varchar", V), ("at", "timestamp", V)]),
+        ("items_json", "varchar", V), ("model_json", "varchar", V), ("at", "timestamp", V),
+        # The code's failure group (boxes/diagnose_rules.group_of: X1 to X15, or `none` when no group fits),
+        # and, for a Finding of the model reader (DI2), the model version it read: its parent, in place of
+        # a Scorecard.
+        ("failure_group", "varchar", V), ("subject_id", "varchar", V)]),
     # Each item a Finding names, one row each: what `qids` lists.
     "finding_item": (("finding_id", "qid"), [
         ("finding_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
@@ -1127,7 +1136,13 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("scorer", "varchar", V), ("judge_votes", "varchar", V), ("judge_agree", "boolean", V),
         ("entities_required", "varchar", V), ("entities_delivered", "varchar", V), ("retrieval", "varchar", V),
         ("retrieval_recall", "double", V), ("retrieval_recall_exact", "double", V),
-        ("retrieval_needed", "integer", V), ("retrieval_found", "integer", V), ("search_group", "varchar", V)]),
+        ("retrieval_needed", "integer", V), ("retrieval_found", "integer", V), ("search_group", "varchar", V),
+        # The try's outcome (score_rules.TRY_OUTCOMES, by name), how a wrong one was wrong
+        # (score_rules.WRONG_TAGS), whether the final query took a route (score_rules.ROUTE_CHECKS), and
+        # SC3: right, search returned every field the final query read, and the routes said it missed.
+        ("try_outcome", "varchar", (*(o["name"] for o in TRY_OUTCOMES.values()), "")),
+        ("wrong_tag", "varchar", (*WRONG_TAGS, "")), ("route_check", "varchar", (*ROUTE_CHECKS, "")),
+        ("stale_routes", "boolean", V)]),
     # How far two Scorecards of the same items agree (boxes/agree.py): each
     # side's instrument, Scorer and the reading that reduced its verdicts to
     # pass, fail or undecided, the counts, and the share that agree over the
@@ -1159,6 +1174,15 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("subject_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("model_path", "varchar", V), ("source", "varchar", V), ("name", "varchar", V), ("kind", "varchar", V),
         ("described", "boolean", V), ("indexed", "boolean", V)]),
+    # Each query an answer ran (ME1; boxes/measure_rules.query_record), keyed by its Measurement's run
+    # and the question: what it entered and read, as the served model reports it (`known` False when the
+    # server sent no report), whether it failed and its error, and whether it is the final query, whose
+    # fields Score reads. A field the query defines inline is recorded as the fields it reads.
+    "query_run": (("run_id", "qid", "seq"), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("seq", "integer", V), ("query", "varchar", V), ("model_path", "varchar", V),
+        ("source", "varchar", V), ("view", "varchar", V), ("joins", "varchar", V), ("fields_json", "varchar", V),
+        ("failed", "boolean", V), ("error", "varchar", V), ("final", "boolean", V), ("known", "boolean", V)]),
     # A golden's routes on one model version (boxes/values.Routes, golden_routes.py): one row per
     # route, and one row with no query for a question with no route. Its parents are the Workload
     # and the Subject; `golden_sha` is the fixed part the routes were checked against.
@@ -1198,7 +1222,7 @@ STORED_TEXT = {("candidate", "title"): 200, ("candidate", "summary"): 2000, ("st
                # An answer's own text, beside its item and verdict (the whole is in their JSON).
                ("measurement_item", "final_query"): 16000, ("measurement_item", "answer_text"): 16000,
                ("measurement_item", "query_text"): 16000,
-               ("verdict", "judge_reason"): 4000}
+               ("verdict", "judge_reason"): 4000, ("query_run", "query"): 16000, ("query_run", "error"): 4000}
 CUT = " […]"
 
 
@@ -1873,7 +1897,7 @@ def cmd_show(a) -> int:
                    + (f" ({', '.join(ck['failed'])})" if ck["failed"] else ""))
         out += ck["lines"]
     if rep["working"]:
-        out.append("working questions that did not pass every run (pass/fail/near/none per run):")
+        out.append("working questions that did not pass every run (pass/fail/unsure/none per run):")
         for q, by in sorted(rep["working"].items()):
             if any(o != "pass" for outs in by.values() for o in outs):
                 out.append(f"  {q}: " + "; ".join(f"{k} {' '.join(v)}" for k, v in by.items()))
@@ -1884,8 +1908,11 @@ def cmd_show(a) -> int:
             out.append(f"  unstable, a failure to fix: {u['qid']}: right on {u['right']} of {u['tries']} tries; "
                        f"{u['cause']} (finding {u['finding']}, owner {u['owner']}); fix: {u['fix']}")
         for q, x in sd["questions"].items():
-            if x["standing"] == "wrong":
-                out.append(f"  right on no try: {q}: right on 0 of {x['tries']} tries")
+            if x["reading"] == "steady_wrong":
+                out.append(f"  steady wrong: {q}: right on 0 of {x['tries']} tries")
+            elif x["reading"] in ("steady_other_route", "changing_routes"):
+                out.append(f"  {compare_rules.SERIES_READINGS[x['reading']]['words'].lower()}: {q}: right on "
+                           f"{x['right']} of {x['tries']} tries")
     if rep["diagnose"] and not rep["clusters"] and undiagnosed_check(a, st):
         out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model: none "
                    f"stored; its runs were not diagnosed through R ({diagnose_words(a, st, rep['diagnose'])})")
@@ -2380,7 +2407,7 @@ def stored_answers(rows_dir: pathlib.Path, run_id: str) -> list[dict]:
         return []
     items = {r["qid"]: json.loads(r["event_json"] or "null") or {} for r in st.rows("measurement_item", run_id=run_id)}
     return [{"run_id": run_id, "qid": v["qid"], "split": v.get("split") or "", "verdict": v.get("verdict"),
-             "outcome": v.get("outcome"),
+             "outcome": v.get("outcome"), "try_outcome": v.get("try_outcome"),
              "passed": {"pass": True, "fail": False}.get(v.get("outcome")) if v.get("counts", True) else None,
              "doubted": score_rules.golden_doubted({**(v.get("judge") or {}), "judge_doubt": v.get("judge_doubt")}),
              "no_golden": bool(v.get("no_golden")), "judge_reason": v.get("reason"), "model_gap": "; ".join((v.get("judge") or {}).get("model_gap") or []),
@@ -3312,15 +3339,14 @@ def base_check(st: State) -> tuple[int, list[str]]:
     return n, list(st.get("base_labels") or ck["a"] + ck["b"])
 
 
-# The verdicts one diagnose call covers: a wrong answer and a near match. With
-# --both-arms a question wrong or near in either run of the check is covered,
-# so an unstable one is too.
-DIAGNOSE_VERDICTS = ("no_match", "near_match")
+# The verdicts one diagnose call covers: a wrong answer. With --both-arms a
+# question wrong in either run of the check is covered, so an unstable one is too.
+DIAGNOSE_VERDICTS = ("no_match",)
 
 
 def diagnose_plan(a, st: State, n: int) -> dict:
     """The one diagnose call of check `n` (improve-quality.md, step 2.1):
-    every working question not right on every try of its runs, wrong or near,
+    every working question not right on every try of its runs,
     less those an edit kept at search and not yet answer-checked aimed at
     (that edit may already explain them). For the base's check its runs are
     the base's (base_check): the check's two and every rerun of that model,
@@ -3601,6 +3627,8 @@ def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
     no_golden = sorted({e.get("qid") for e in events if e.get("kind") == "score"
                         and e.get("verdict") is None and str(e.get("reason") or "").startswith("golden_")})
     return {"rows": rows, "verdicts": {r["qid"]: r.get("verdict") for r in rows},
+            # A run folder the record does not hold has no route check: a right answer is read as right.
+            "outcomes": {r["qid"]: score_rules.try_outcome(r.get("verdict"), counts=r["counts"])[0] for r in rows},
             "no_golden": no_golden,
             # Scored here means has a verdict (any outcome but `none`): what
             # the check's unscored test counts. The pass rate's denominator is
@@ -3628,7 +3656,7 @@ def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
     rebuilt: from the run's stored verdicts (the record, or the rows of `R
     begin --resume ... --rows DIR`), else, for a judged copy the record never
     holds, from its run folder."""
-    if "verdicts" not in r:
+    if "outcomes" not in r:
         rows = run_answers(a, r["label"], rows_dir)
         run = run_dir(a, r["label"])
         if not rows and not (run / "run.json").is_file():
@@ -3643,6 +3671,8 @@ def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
 def stored_summary(rows: list[dict]) -> dict:
     """quality_summary's numbers from a run's stored answers (stored_answers)."""
     return {"rows": rows, "verdicts": {r["qid"]: r["verdict"] for r in rows},
+            # Each answer's try outcome as Score stored it (score_rules.TRY_OUTCOMES): Compare's series reads it.
+            "outcomes": {r["qid"]: r.get("try_outcome") for r in rows},
             "no_golden": sorted(r["qid"] for r in rows if r["no_golden"]),
             "scored": sum(r["verdict"] is not None for r in rows),
             "passed": sum(r["passed"] is True for r in rows),
@@ -3711,7 +3741,8 @@ def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
         "owner": e.get("owner") if e.get("owner") in diagnose_rules.OWNERS else "",
         "component": e.get("component"), "issue_key": issue_key(st["target"], e),
         "subject": diagnose_rules.subject_of(e), "kind": diagnose_rules.kind_of(e),
-        "status": status.get(e.get("issue_id")) or "open"}
+        "status": status.get(e.get("issue_id")) or "open",
+        "failure_group": diagnose_rules.finding_group(diagnose_rules.stored_code(e.get("primary_code")))}
         for e in events if e.get("kind") == "issue" for q in (e.get("qids") or [])])
 
 
@@ -3784,8 +3815,10 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         write_issues(a, st, run, rid)
         # The run as values (boxes/chain.py): its Measurement carries this row.
         from boxes import chain, store as box_store
-        chain.answer_run(box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf), a.set_dir,
-                         run, bookkeeping=row, batch=measurement_batch(rid, role, cand))
+        bst = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
+        if role == "candidate":
+            routes_on_answer_path(a, st, bst, meta, cand)
+        chain.answer_run(bst, a.set_dir, run, bookkeeping=row, batch=measurement_batch(rid, role, cand))
         out.update({k: v for k, v in stored_summary(stored_answers(a.out, rid)).items() if k != "rows"})
     else:
         # The replay as values (boxes/chain.py): each query's row whole in its
@@ -4975,6 +5008,9 @@ def measure_search(a, st: State) -> int:
                           "and the set has no searchTargets.", "measure as before (R candidate, edit, R measure)")
     label = f"s-{st.wf}-{who}"
     fields, _ = pin.fields(server)
+    if oc:
+        # Score reads the edit's routes (SC2), so they are run on the edit before it is scored (GO7).
+        golden_routes_after_edit(a, store, store.subject(sr["subject"]), s, fields, oc[1].get("targets") or [])
     timeout = measure_rules.SEARCH_TIMEOUT_S
     m, sc, found = chain.search_check(
         store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout), label,
@@ -4995,7 +5031,6 @@ def measure_search(a, st: State) -> int:
         print(f"# phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + f". Next: {phase_next(a, st, ph)}",
               file=sys.stderr)
         return 0
-    golden_routes_after_edit(a, store, store.subject(sr["subject"]), s, fields, oc[1].get("targets") or [])
     acc0 = search_account(a, st)
     current = store.scorecard(acc0["current_scorecard_id"])
     c = compare_box.compare(current, sc)
@@ -5034,6 +5069,31 @@ def measure_search(a, st: State) -> int:
           + ("undo the edit, then " if d.result != "kept" else "") + phase_next(a, st, ph)
           + ("" if d.result == "kept" else ". No answer run was started for it."), file=sys.stderr)
     return 0
+
+
+def routes_on_answer_path(a, st: State, store, meta: dict, cand: int | None) -> None:
+    """A candidate measured with no search check first (R candidate --skip-search) has no routes on its
+    model version yet: run the golden routes on it (golden_routes_after_edit) before its answers are scored,
+    so Score's route check and search status read them. Best effort: a check that cannot run says so."""
+    from boxes import pin
+    s = pin.subject_of_run(meta)
+    if store.routes_of(None, s.id) is not None or golden_routes_routes_for(a.set_dir, s.content_hash):
+        return
+    try:
+        base_run = run_dir(a, base_check(st)[1][0])
+        base = pin.subject_of_run(json.loads((base_run / "run.json").read_text()))
+        fields, _ = pin.fields(pin.server_of(a.set_dir))
+    except (Refused, SystemExit, OSError, ValueError, IndexError) as exc:
+        print(f"# the golden routes were not checked on the edit: {str(exc).splitlines()[0]}", file=sys.stderr)
+        return
+    oc = (st.get("candidates") or {}).get(str(cand)) or {} if cand is not None else {}
+    golden_routes_after_edit(a, store, base, s, fields, oc.get("targets") or [])
+
+
+def golden_routes_routes_for(set_dir: pathlib.Path, content_hash: str) -> dict:
+    """The set's routes lines for one model version (golden_routes.routes_for)."""
+    import golden_routes
+    return golden_routes.routes_for(set_dir, content_hash)
 
 
 def golden_routes_after_edit(a, store, base, s, fields: list | None, aims: list[str]) -> dict | None:
@@ -5777,6 +5837,7 @@ def flip_values(sa, sb, n: int, rows: list[dict]) -> list:
     return [values.Finding(
         instrument="answer", scorecard_id=sb.id, measurement_id=sb.measurement_id, need="",
         cause=r.get("class") or "", code="flip", owner=diagnose_rules.flip_owner(r.get("class")),
+        failure_group=diagnose_rules.finding_group("flip"),
         items=[{"qid": r["qid"], "split": r.get("split"), "verdict_a": r.get("verdict_a"),
                 "verdict_b": r.get("verdict_b"), "run_a": r["run_a"], "run_b": r["run_b"],
                 "scorecard_a": sa.id, "dimension": r.get("dimension") or "", "check_n": n}],
@@ -6252,38 +6313,30 @@ def ranges_line(side: list[dict]) -> str:
 
 
 def tries_line(sides: list[list[dict]]) -> str | None:
-    """A check's number over its tries: each question counted whole, right
-    only when every try was (compare_rules.standings_line), then the answers
-    left out of the rate in whole answers over the tries
-    (score_rules.score_line with `tries`): '8 of 10 right on every try; 1
-    unstable; 1 right on no try; over its two tries, 2 near match and 2
-    unsure were left out of the rate'. None with fewer than two tries."""
+    """A check's number over its tries: each question counted whole by its
+    series reading (compare_rules.series_line), then the answers left out of
+    the rate in whole answers over the tries (score_rules.score_line with
+    `tries`): '8 of 10 right on every try (8 steady right); 1 right on some
+    tries; 1 steady wrong; over its two tries, 2 unsure were left out of the
+    rate'. None with fewer than two tries."""
     sides = [s for s in sides if s]
     if len(sides) < 2:
         return None
     tries: dict[str, list] = {}
-    left = {"near": 0, "unsure": 0}
+    left = {"unsure": 0}
     for side in sides:
-        outcomes = [answer_outcome(v) for r in side for v in (r.get("verdicts") or {}).values()]
-        for k in left:
-            left[k] += outcomes.count(k)
+        left["unsure"] += [answer_outcome(v) for r in side for v in (r.get("verdicts") or {}).values()].count("unsure")
         for r in side:
-            for q, v in (r.get("verdicts") or {}).items():
-                tries.setdefault(q, []).append(try_outcome(v))
-    stand = {q: compare_rules.question_standing(o) for q, o in tries.items()}
-    return compare_rules.standings_line(stand) + "; " + score_rules.score_line(left, tries=len(sides))
-
-
-def try_outcome(verdict: str | None) -> str | None:
-    """One try's outcome (score_rules.outcome): pass, fail or neither; None
-    for no verdict, which is not a try."""
-    return None if verdict is None else score_rules.outcome(verdict)
+            for q, o in (r.get("outcomes") or {}).items():
+                tries.setdefault(q, []).append(o)
+    readings = {q: compare_rules.series_reading(o) for q, o in tries.items()}
+    return compare_rules.series_line(readings) + "; " + score_rules.score_line(left, tries=len(sides))
 
 
 def current_check(st: State) -> tuple[int, list[str]]:
     """The newest check of the current model, and its runs: the confirm check
     once it kept the edits it measured, else the base's (base_check). What
-    "right" is counted on: every try of it (compare_rules.question_standing)."""
+    "right" is counted on: every try of it (compare_rules.series_reading)."""
     cf = st.get("confirm") or {}
     if cf.get("decided") == "kept" and cf.get("a") and cf.get("b"):
         return int(cf["check"]), list(cf["a"]) + list(cf["b"])
@@ -6291,28 +6344,29 @@ def current_check(st: State) -> tuple[int, list[str]]:
 
 
 def tries_of(a, st: State, labels: list[str]) -> dict[str, list]:
-    """qid -> each try's outcome over these runs (try_outcome)."""
+    """qid -> each try's outcome over these runs (Score's TRY_OUTCOMES names; None for no outcome)."""
     out: dict[str, list] = {}
     for label in labels:
-        for q, v in side_verdicts(a, [label], st.get("rows_dir")).items():
-            out.setdefault(q, []).append(try_outcome(v))
+        for q, o in with_summary(a, {"label": label}, st.get("rows_dir"))["outcomes"].items():
+            out.setdefault(q, []).append(o)
     return out
 
 
 def standing_report(a, st: State, labels: list[str], n: int) -> dict:
-    """Where each question stands over these runs (compare_rules.question_standing):
-    the line that counts every question, and each working question's standing,
-    passes and tries. A holdout or test question is counted, never named."""
+    """Where each question stands over these runs: its series reading
+    (compare_rules.SERIES_READINGS), the line that counts every question, and
+    each working question's reading, right tries and tries. A holdout or test
+    question is counted, never named."""
     from boxes import loop_rules
     splits = case_splits(a.set_dir)
     tries = tries_of(a, st, labels)
-    stand = {q: compare_rules.question_standing(o) for q, o in tries.items()}
+    readings = {q: compare_rules.series_reading(o) for q, o in tries.items()}
     own = (st.get("checks") or {}).get(str(n)) or {}
     return {"check": n, "reruns": max(len(labels) - len((own.get("a") or []) + (own.get("b") or [])), 0),
             "tries": max((len([x for x in o if x is not None]) for o in tries.values()), default=0),
-            "line": compare_rules.standings_line(stand), "all_right": loop_rules.all_right(
-                {q: x for q, x in stand.items() if splits.get(q, "") in WORKING_SPLITS}),
-            "questions": {q: {"standing": stand[q], "right": o.count("pass"),
+            "line": compare_rules.series_line(readings), "all_right": loop_rules.all_right(
+                {q: x for q, x in readings.items() if splits.get(q, "") in WORKING_SPLITS}),
+            "questions": {q: {"reading": readings[q], "right": sum(x in score_rules.RIGHT_OUTCOMES for x in o),
                               "tries": len([x for x in o if x is not None])}
                           for q, o in sorted(tries.items()) if splits.get(q, "") in WORKING_SPLITS}}
 
@@ -6323,7 +6377,8 @@ def run_tries(a, st: State, label: str) -> list[dict]:
     for a judged copy the record never holds (R repair), from its run folder."""
     rows = run_answers(a, label, st.get("rows_dir"))
     if rows:
-        return [{"run": label, "qid": r["qid"], "outcome": try_outcome(r["verdict"]), "rows": r.get("rows"),
+        return [{"run": label, "qid": r["qid"], "outcome": score_rules.outcome(r["verdict"]) if r["verdict"] else None,
+                 "rows": r.get("rows"),
                  "answer_text": r.get("answer_text"), "final_query": r.get("final_query")} for r in rows]
     import ledger
     d = run_dir(a, label)
@@ -6333,7 +6388,8 @@ def run_tries(a, st: State, label: str) -> list[dict]:
     for e in ledger.read_jsonl(d / "events.jsonl"):
         if e.get("qid") and e.get("kind") in ("attempt", "score"):
             by.setdefault(e["qid"], {})[e["kind"]] = e
-    return [{"run": label, "qid": q, "outcome": try_outcome((x.get("score") or {}).get("verdict")), "rows": None,
+    v = lambda x: (x.get("score") or {}).get("verdict")  # noqa: E731
+    return [{"run": label, "qid": q, "outcome": score_rules.outcome(v(x)) if v(x) else None, "rows": None,
              "answer_text": (x.get("attempt") or {}).get("answer_text"),
              "final_query": (x.get("attempt") or {}).get("final_query")} for q, x in by.items()]
 
@@ -6371,7 +6427,8 @@ def unstable_findings(a, st: State, labels: list[str]) -> list:
         out.append(values.Finding(
             instrument="answer", scorecard_id=sc.id if sc else "", measurement_id=sc.measurement_id if sc else "",
             need="", cause=diagnose_rules.UNSTABLE_CAUSE[half], code=diagnose_rules.UNSTABLE_CODE[half],
-            owner=diagnose_rules.UNSTABLE_OWNER[half],
+            owner=diagnose_rules.UNSTABLE_OWNER[half], failure_group=diagnose_rules.finding_group(
+                diagnose_rules.UNSTABLE_CODE[half]),
             items=[{"qid": q, "split": splits.get(q, ""), "half": half, "why": why,
                     "right": outcomes.count("pass"), "tries": len([o for o in outcomes if o is not None]),
                     "outcomes": outcomes, "runs": [t["run"] for t in tries],

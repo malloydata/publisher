@@ -781,26 +781,14 @@ def both_arms(failed: list[str], passed: list[str], retrieval_only: list[str],
               only: str | None = None) -> tuple[list[str], list[str], list[str], list[str]]:
     """Widen `select_cases` to the other run of the same model (--both-arms).
 
-    A dev case that was near_match here joins the failures whatever the other
-    run said: no run passed it, or the question is unstable (right in one run
-    and not the other), which is a failure too (eval-diagnose, "A question
-    unstable across tries"). A dev case that passed here and did not pass
-    there (a fail in `want_verdicts`, or a near_match) is diagnosed from that
-    run's evidence (`other_only`). Updates `excluded` in place.
-    Returns (failed, passed, retrieval_only, other_only).
+    A dev case that passed here and did not pass there (a fail in
+    `want_verdicts`) is diagnosed from that run's evidence (`other_only`): the
+    question is unstable, which is a failure too (eval-diagnose, "A question
+    unstable across tries"). Returns (failed, passed, retrieval_only, other_only).
     """
     dev = {q for q, c in cases.items() if c.get("split") == "dev"}
-    key = "near_match, not in --verdicts"
-    near = excluded.get(key, [])
-    both_near = [q for q in near if q in dev and (theirs.get(q) or {}).get("verdict") in
-                 ("near_match", "no_match", "match")]
-    if both_near:
-        failed = failed + [q for q in both_near if q not in failed]
-        excluded[key] = [q for q in near if q not in both_near]
-        if not excluded[key]:
-            del excluded[key]
     other_only = [q for q in passed if q in dev
-                  and (theirs.get(q) or {}).get("verdict") in (*want_verdicts, "near_match")]
+                  and (theirs.get(q) or {}).get("verdict") in want_verdicts]
     if only:
         want = {x.strip() for x in only.split(",")}
         other_only = [q for q in other_only if q in want]
@@ -840,11 +828,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", default=None, help="comma-separated qids")
     slices.add_arguments(ap)
     ap.add_argument("--verdicts", default="no_match",
-                    help="comma-separated verdicts to diagnose. With "
-                         "--both-arms a near_match the other run did not pass "
-                         "is diagnosed too: it is a coverage finding, not judge "
-                         "noise. Never diagnose a near_match the other run "
-                         "passed; that is noise.")
+                    help="comma-separated verdicts to diagnose (no_match, "
+                         "needs_human).")
     ap.add_argument("--no-retrieval-misses", action="store_true",
                     help="do not diagnose a case that answered correctly but "
                          "never received a required entity. Those are real "
@@ -874,9 +859,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--both-arms", action="store_true",
                     help="with --compare-run: also diagnose the dev cases that "
                          "failed only in that arm (from its own evidence, with "
-                         "this run's pass as the matched pair), and the dev "
-                         "cases that were near_match in both. The improve loop "
-                         "reads both runs of its baseline check this way")
+                         "this run's pass as the matched pair). The improve "
+                         "loop reads both runs of its baseline check this way")
     ap.add_argument("--limit", type=int, default=None,
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--no-cluster", action="store_true")
@@ -970,11 +954,10 @@ def main(argv: list[str] | None = None) -> int:
     # Dev failures only. A holdout case the improve step never saw is the only
     # thing that makes the acceptance check mean anything, and a diagnosis describes the fix.
     want_verdicts = {v.strip() for v in a.verdicts.split(",") if v.strip()}
-    unknown = want_verdicts - {"no_match", "near_match", "needs_human"}
+    unknown = want_verdicts - {"no_match", "needs_human"}
     if unknown:
         raise SystemExit(f"--verdicts: {', '.join(sorted(unknown))} is not a "
-                         f"diagnosable verdict (no_match, near_match, "
-                         f"needs_human)")
+                         f"diagnosable verdict (no_match, needs_human)")
     # Holdout exists so the acceptance check has something the improve step
     # never saw. A run that will never reach improve is holding it back from
     # nothing -- but the harness cannot take that on trust, so it checks: a run

@@ -73,7 +73,12 @@ class Convert(unittest.TestCase):
     def test_an_answer_becomes_a_verdict_as_the_judge_scored_it(self):
         details = [json.loads(r["detail_json"]) for r in rows(self.rows, "verdict")]
         got = {d["verdict"]: (d["outcome"], d["counts"]) for d in details}
-        self.assertEqual(got, {"needs_human": ("unsure", True), "near_match": ("near", True), "match": ("pass", True)})
+        # A near match is no outcome now: wrong, with a tag. Its stored reason says "the headline is a
+        # different population from the golden's", so the tag is another population, not the tolerance.
+        self.assertEqual(got, {"needs_human": ("unsure", True), "no_match": ("fail", True), "match": ("pass", True)})
+        tried = {d["verdict"]: (d["try_outcome"], d["wrong_tag"]) for d in details}
+        self.assertEqual(tried, {"needs_human": (None, None), "no_match": ("wrong", "another_population"),
+                                 "match": ("right", None)})
         cards = rows(self.rows, "scorecard")  # one a run
         self.assertEqual({r["scorecard_id"] for r in rows(self.rows, "verdict")}, {c["scorecard_id"] for c in cards})
         self.assertEqual(len(cards), 2)
@@ -81,7 +86,7 @@ class Convert(unittest.TestCase):
         self.assertFalse((self.rows / "answer").exists())
         # The verdict's and the item's facts are columns of their own, as Store writes them now.
         self.assertEqual({(r["judge_verdict"], r["outcome"], r["counts"]) for r in rows(self.rows, "verdict")},
-                         {("needs_human", "unsure", "true"), ("near_match", "near", "true"), ("match", "pass", "true")})
+                         {("needs_human", "unsure", "true"), ("no_match", "fail", "true"), ("match", "pass", "true")})
         for i in rows(self.rows, "measurement_item"):
             if "answer_text" in i["event_json"]:
                 e = json.loads(i["event_json"])
@@ -329,6 +334,19 @@ class ConvertSet(unittest.TestCase):
         self.assertEqual(said, ["cases.jsonl: 1 stamp(s) pointed at the new hashes"])
         self.assertEqual((d / "cases.jsonl").read_text().splitlines(),
                          [json.dumps({"qid": "a", "goldenSha": "new"}), kept])
+
+
+class NearMatch(unittest.TestCase):
+    def test_a_near_match_is_wrong_and_its_reason_may_name_another_tag(self):
+        import convert_record as cr
+        self.assertEqual(cr.near_match_tag("Off by a rounding step from the golden"), "outside_tolerance")
+        self.assertEqual(cr.near_match_tag("It summed every status, the cancelled orders included"),
+                         "another_population")
+        self.assertEqual(cr.near_match_tag("It reported net sales instead of gross"), "another_definition")
+        self.assertEqual(cr.near_match_tag("Right figure, but it did not state the assumption"), "statement_left_out")
+        d = cr.from_near_match({"verdict": "near_match", "status": "near", "outcome": "near", "reason": "close"})
+        self.assertEqual((d["verdict"], d["status"], d["outcome"], d["try_outcome"], d["wrong_tag"]),
+                         ("no_match", "fail", "fail", "wrong", "outside_tolerance"))
 
 
 if __name__ == "__main__":

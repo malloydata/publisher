@@ -16,14 +16,14 @@ def card(instrument, statuses, items, **over):
 
 
 SEARCH = ["ready", "shaky", "miss"]
-ANSWER = ["pass", "near", "fail"]
+ANSWER = ["pass", "unsure", "fail"]
 
 
 class Agree(unittest.TestCase):
     def test_the_search_check_against_the_answer_run(self):
         s = card("search", SEARCH, [("a", "ready", {}), ("b", "shaky", {}), ("c", "miss", {}), ("d", "miss", {}),
                                     ("e", "undecided", {})])
-        a = card("answer", ANSWER, [("a", "pass", {}), ("b", "near", {}), ("c", "fail", {}), ("d", "pass", {}),
+        a = card("answer", ANSWER, [("a", "pass", {}), ("b", "unsure", {}), ("c", "fail", {}), ("d", "pass", {}),
                                     ("e", "pass", {})], measurement_id="ms-2")
         g = agree.agree(s, a)
         self.assertEqual((g.a_reading, g.b_reading), ("found", "passed"))

@@ -59,10 +59,9 @@ class RoundTrip(unittest.TestCase):
         from boxes import score_search
         with tempfile.TemporaryDirectory() as t:
             w, m, k, sc = fixtures.chain(pathlib.Path(t))
-            # The same measurement scored with another key: "missed" now needs what came back.
-            k2 = values.Golden(workload_id=k.workload_id, items=[
-                {**x, "targets": [{"required": [fixtures.SALES]}]} if x["qid"] == "missed" else x for x in k.items])
-            sc2 = score_search.score(m, k2, w)
+            # The same measurement scored with other routes: "missed" now needs what came back.
+            sc2 = score_search.score(m, k, w, routes=fixtures.routes(w, {**fixtures.ROUTE_NEEDS,
+                                                                       "missed": [fixtures.SALES]}))
             st = Store(pathlib.Path(t) / "record", "p")
             st.write_scorecard(sc)
             st.write_scorecard(sc2)

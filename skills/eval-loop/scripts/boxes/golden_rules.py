@@ -366,6 +366,21 @@ def unclear_policy(set_policy: str | None, question_policy: str | None = None) -
     return DEFAULT_UNCLEAR_POLICY, DEFAULT_POLICY_NOTE
 
 
+def policy_applies(golden: dict[str, Any] | None, policy: str) -> bool:
+    """Does the policy for an unclear question decide this golden's tries (O3)?
+    Yes when nobody defines the term: the authority is `nobody` (T5), or a
+    definition it rests on has the source `nobody` (no default stated, C5).
+    For a business definition missing from the model (T3) the value decides,
+    unless the policy in force is to ask. Otherwise the value decides."""
+    g = golden or {}
+    a = g.get("authority")
+    if a == "nobody":
+        return True
+    if any(isinstance(d, dict) and d.get("source") == "nobody" for d in g.get("definitions") or []):
+        return True
+    return a == "business_definition" and policy == "ask"
+
+
 # Who signs off a change to a golden's fixed part: a setting on the set, which
 # only a person changes. The default is a person.
 SIGNERS = {"person": "A person", "review_agent": "A review agent that a person turned on"}

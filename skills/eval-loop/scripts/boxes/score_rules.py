@@ -30,29 +30,28 @@ from typing import Any, Iterable
 from boxes import golden_rules  # Golden's: whether a golden can be scored, the one number comparison
 
 # ------------------------------------------------------------ the verdicts
-# The four verdicts the judge's prompt allows (score_answer.JUDGE_PROMPT).
-JUDGE_VERDICTS = ("match", "near_match", "no_match", "needs_human")
+# The judge's three words for the value (score_answer.JUDGE_PROMPT). "Near
+# match" is gone: close is wrong, and a wrong answer carries a tag for how
+# (WRONG_TAGS). A try's outcome (TRY_OUTCOMES) is built from the verdict, the
+# policy reply and the route (`try_outcome`).
+JUDGE_VERDICTS = ("match", "no_match", "needs_human")
 # A pass. Only `match`.
 PASS = ("match",)
 # A fail. Only `no_match`.
 FAIL = ("no_match",)
-# A near match: the answer took a reading the rubric allows but did not
-# prefer. Neither a pass nor a fail, and counted on its own.
-NEAR = "near_match"
 # The judges were not sure (a vote at or under UNSURE_CONFIDENCE, a split
-# vote, or a verdict its own reasoning contradicts). Neither a pass nor a
-# fail, and counted on its own.
+# vote, or a verdict its own reasoning contradicts): left for a person. Neither
+# a pass nor a fail, and counted on its own.
 UNSURE = "needs_human"
-NEITHER = (NEAR, UNSURE)
 
 
 def outcome(verdict: str | None) -> str:
     """"pass", "fail" or "neither": the one reading of a verdict.
 
-    A near match and "judges not sure" are neither: a verdict whose content
-    is "this is arguable" must not move a pass rate or a keep rule. Anything
-    unrecognised is neither too, never a fail: a word this module does not
-    know is not evidence that an answer was wrong.
+    "Judges not sure" is neither: a verdict whose content is "a person must
+    decide" must not move a pass rate or a keep rule. Anything unrecognised
+    is neither too, never a fail: a word this module does not know is not
+    evidence that an answer was wrong.
     """
     if verdict in PASS:
         return "pass"
@@ -117,11 +116,11 @@ def row_outcome(row: dict[str, Any]) -> str | None:
     return outcome(row["verdict"])
 
 
-# What one answer came to, the one reading of its verdict: `pass` and `fail`
-# are scored; `near` and `unsure` are neither, counted on their own and left
-# out of the pass rate; `not_counted` (the judge says the golden is wrong) and
-# `none` (no verdict) are in no total.
-ANSWER_OUTCOMES = ("pass", "fail", "near", "none", "unsure", "not_counted")
+# What one answer came to, the one reading of its verdict: `pass` (any of
+# RIGHT_OUTCOMES) and `fail` (wrong) are scored; `unsure` (left for a person)
+# is neither, counted on its own and left out of the pass rate; `not_counted`
+# (the judge says the golden is wrong) and `none` (no verdict) are in no total.
+ANSWER_OUTCOMES = ("pass", "fail", "none", "unsure", "not_counted")
 
 
 def answer_outcome(verdict: str | None, counts: bool = True) -> str:
@@ -131,7 +130,7 @@ def answer_outcome(verdict: str | None, counts: bool = True) -> str:
         return "none"
     if not counts:
         return "not_counted"
-    return {UNSURE: "unsure", NEAR: "near"}.get(verdict, {"pass": "pass", "fail": "fail"}.get(outcome(verdict), "none"))
+    return {UNSURE: "unsure"}.get(verdict, {"pass": "pass", "fail": "fail"}.get(outcome(verdict), "none"))
 
 
 # ------------------------------------------------------------ the framework's outcomes
@@ -165,25 +164,87 @@ WRONG_TAGS = {
     "statement_left_out": "A required statement left out",
     "outside_tolerance": "Just outside the tolerance",
 }
-# Today's judge verdicts (JUDGE_VERDICTS) read as a try outcome and a tag.
-# The judge does not yet tell O1 from O2 or O3, so a match reads as right.
-# Round F3 must switch Score to the outcomes: the judge's prompt names them,
-# a near match becomes wrong with the tag "Just outside the tolerance" and
-# leaves the "neither" count, and then JUDGE_VERDICTS, NEAR, NEITHER and
-# ANSWER_OUTCOMES' `near` go. `needs_human` stays outside the outcomes: the
-# judges were not sure, and a person decides.
-VERDICT_TRY_OUTCOME = {"match": ("right", None), "no_match": ("wrong", None),
-                       "near_match": ("wrong", "outside_tolerance"), "needs_human": (None, None)}
+# What the judge says of an unclear question's handling (O3), when the set's
+# policy applies to it (golden_rules.policy_applies).
+POLICY_REPLIES = ("followed", "not_followed")
+# Whether the final query took one of the golden's routes for this model
+# version, decided by a script (`route_check`), never by the judge.
+ROUTE_CHECKS = {
+    "expected": "the final query read a route's fields on that route's source",
+    "other": "the final query read no route's fields on its source",
+    "forbidden": "the final query used a field the golden says must not be used",
+    "unchecked": "no route to compare with: the golden has no routes for this model version, or the final "
+                 "query's fields are unknown",
+}
+# The note when a route check cannot be made because no routes exist for this
+# model version: the golden agent writes them; the script never guesses.
+NO_ROUTES = ("no routes for this model version: ask the golden agent "
+             "(golden_routes.py request --set <set>, then golden_routes.py check)")
+
+
+def route_check(final: dict[str, Any] | None, routes: dict[str, Any] | None,
+                forbidden: Iterable[str] = ()) -> tuple[str, int | None, str]:
+    """(ROUTE_CHECKS name, the matching route's index or None, a note).
+
+    `final` is the final query's record (measure_rules.query_record: its
+    `source` and `fields`); `routes` is the question's item of the Routes
+    value for this model version (None when there is none). A route matches
+    when the final query entered that route's source and read every field the
+    route reads; reading more (a filter, a sort) is still the route. A field
+    in `forbidden` (the golden's mustNotUse, which the veto found) is wrong
+    whatever the number."""
+    hits = [h for h in forbidden if h]
+    if hits:
+        return "forbidden", None, "it uses " + ", ".join(hits)
+    if routes is None:
+        return "unchecked", None, NO_ROUTES
+    if not final or not final.get("source"):
+        return "unchecked", None, "the final query's fields are unknown: the server sent no report of them"
+    usable = [(i, r) for i, r in enumerate(routes.get("routes") or []) if r.get("state") in ("reproduces", "")]
+    if not usable:
+        missing = "; ".join(str(m.get("term") if isinstance(m, dict) else m) for m in routes.get("missing") or [])
+        return "other", None, ("no route reproduces on this model version" if routes.get("routes") else
+                               "the model publishes no route" + (f": it lacks {missing}" if missing else ""))
+    read = set(final.get("fields") or [])
+    for i, r in usable:
+        if r.get("source") == final["source"] and set(r.get("fields") or []) <= read:
+            return "expected", i, ""
+    return "other", None, f"it read {', '.join(sorted(read)) or 'no field'} on {final['source']}"
+
+
+def try_outcome(verdict: str | None, *, counts: bool = True, route: str = "unchecked",
+                policy_applies: bool = False, policy: str | None = None,
+                tag: str | None = None) -> tuple[str | None, str | None]:
+    """(a TRY_OUTCOMES name or None, a WRONG_TAGS key or None) for one try.
+
+    None when there is no verdict, the golden does not count, or the judges
+    left it for a person. A forbidden field is wrong whatever the number. When
+    the set's policy for an unclear question applies, the judge's `policy`
+    reply decides; otherwise the value does, and the route labels a right
+    answer. A route that could not be checked labels it plain right: both
+    count as right, and the verdict's `route` says it was not checked."""
+    if verdict in (None, "") or not counts or verdict == UNSURE:
+        return None, None
+    tag = tag if tag in WRONG_TAGS else None
+    if route == "forbidden":
+        return "wrong", tag or "another_definition"
+    if policy_applies and policy in POLICY_REPLIES:
+        return ("followed_policy", None) if policy == "followed" else ("wrong", tag or "statement_left_out")
+    if verdict in FAIL:
+        return "wrong", tag
+    if verdict in PASS:
+        return ("right_other_route" if route == "other" else "right"), None
+    return None, None
 
 
 def tally(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
     """The counts every report shows beside its pass rate.
 
-    `passed` and `failed` are the rate's two parts. `near` and `unsure` are
-    neither, each shown on its own. `not_counted` is a verdict against a golden
-    the judge says is wrong. `no_verdict` has none (voided, unscorable golden,
-    unreadable judge)."""
-    t = {"passed": 0, "failed": 0, "near": 0, "unsure": 0, "other": 0,
+    `passed` and `failed` are the rate's two parts. `unsure` (left for a
+    person) is neither, shown on its own. `not_counted` is a verdict against a
+    golden the judge says is wrong. `no_verdict` has none (voided, unscorable
+    golden, unreadable judge)."""
+    t = {"passed": 0, "failed": 0, "unsure": 0, "other": 0,
          "not_counted": 0, "no_verdict": 0}
     for r in rows:
         v = r.get("verdict")
@@ -195,8 +256,6 @@ def tally(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
             t["passed"] += 1
         elif outcome(v) == "fail":
             t["failed"] += 1
-        elif v == NEAR:
-            t["near"] += 1
         elif v == UNSURE:
             t["unsure"] += 1
         else:
@@ -219,33 +278,31 @@ def pass_rate(rows: Iterable[dict[str, Any]]) -> float | None:
 # out. In plain words: a reader sees them. The app reads these words from
 # rules.json (decide_rules.app_rules) and fills them the same way.
 SCORE_LINE = ("{right} of {asked} right", "the rate is {right} of {decided} ({rate})",
-              "left out of the rate: {near} near match, {unsure} unsure")
+              "left out of the rate: {unsure} unsure")
 # The middle part when no answer passed or failed: there is no rate to show.
 NONE_DECIDED = "no answer was right or wrong, so no rate"
 # A number that averages a check's tries: the caller says right as their
 # average ("86.5 of 88 right on average"), and this says the rest in whole
-# answers over the tries, since nobody can have half a near match.
-SCORE_TRIES = "over its {tries} tries, {near} near match and {unsure} unsure were left out of the rate"
+# answers over the tries, since nobody can have half an unsure answer.
+SCORE_TRIES = "over its {tries} tries, {unsure} unsure were left out of the rate"
 TRIES_WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 
 
 def score_parts(t: dict[str, int], asked: int) -> dict[str, Any]:
     """The line's numbers from a tally: right, asked, decided, the rate (None
-    when nothing was decided), near matches and unsure answers."""
+    when nothing was decided) and unsure answers."""
     return {"right": t["passed"], "asked": asked, "decided": t["decided"],
-            "rate": t["passed"] / t["decided"] if t["decided"] else None,
-            "near": t["near"], "unsure": t["unsure"]}
+            "rate": t["passed"] / t["decided"] if t["decided"] else None, "unsure": t["unsure"]}
 
 
 def score_line(p: dict[str, Any], rate: str | None = None, tries: int = 1) -> str:
     """"8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2
-    near match, 0 unsure". `rate` replaces the percentage (a range, or why it is withheld).
+    unsure". `rate` replaces the percentage (a range, or why it is withheld).
     With `tries` above one, `p` is added up over the tries and the line is
-    SCORE_TRIES: "over its two tries, 1 near match and 0 unsure were left out
-    of the rate"."""
+    SCORE_TRIES: "over its two tries, 1 unsure were left out of the rate"."""
     if tries > 1:
         said = TRIES_WORDS[tries] if tries < len(TRIES_WORDS) else str(tries)
-        return SCORE_TRIES.format(tries=said, near=p["near"], unsure=p["unsure"])
+        return SCORE_TRIES.format(tries=said, unsure=p["unsure"])
     said = {**p, "rate": rate if rate is not None else f"{p['rate']:.0%}" if p["rate"] is not None else ""}
     parts = [x.format(**said) for x in SCORE_LINE]
     if not p["decided"]:
@@ -326,12 +383,9 @@ def check_failures(*, items: int, unscored: int, doubted: int, voided: int,
 
 def mixed(outcomes: Iterable[str | None]) -> bool:
     """Did the judge's votes on one answer land on different outcomes (pass,
-    fail or neither)? A match against a near match is mixed: one is a pass,
-    the other neither. Two different neither verdicts are not."""
+    fail or neither)? A match against an unsure vote is mixed: one is a pass,
+    the other neither."""
     return len({outcome(v) for v in outcomes if v is not None}) > 1
-
-
-CREDITED = ("exact", "alias", "in_docs")
 
 
 def split_id(eid: str) -> tuple[str, str, str]:
@@ -344,32 +398,73 @@ def split_id(eid: str) -> tuple[str, str, str]:
     return "", "", eid or ""
 
 
-def delivered(need: str, returned: Iterable[str], docs: Iterable[str] = ()) -> str:
-    """exact, alias, in_docs or missing: the one rule for "search delivered it"."""
-    returned = set(returned)
-    if need in returned:
-        return "exact"
-    kind, _, name = split_id(need)
-    for r in returned:
-        rk, _, rn = split_id(r)
-        if rk == kind and rn == name:
-            return "alias"
-    if name and name in set(docs):
-        return "in_docs"
-    return "missing"
+def same_field(a: str, b: str) -> bool:
+    """Do two entity ids name one field: the same kind, source and path? A
+    route's need read inside an expression has the kind `field`, which
+    matches any kind: the source and path decide."""
+    ka, sa, na = split_id(a)
+    kb, sb, nb = split_id(b)
+    return sa == sb and na == nb and (ka == kb or "field" in (ka, kb))
 
 
-def best_route(routes: Iterable[str]) -> str:
-    """The best route among a group's members (a group of alternatives is one need)."""
-    routes = list(routes)
-    return next((r for r in CREDITED if r in routes), "missing")
+def delivered(need: str, returned: Iterable[str]) -> str:
+    """`exact` or `missing`: the one rule for "search delivered it". Search
+    delivered a need when it returned that field on the need's own source. The
+    same name on another source, or named only in a description, is not
+    delivered: it hides the right field from the wrong source."""
+    return "exact" if any(same_field(need, r) for r in returned) else "missing"
+
+
+# The search status of one question, read off its routes for this model
+# version (`route_search`): search found every need of one route, missed one
+# of every route, had nothing to find (the routes say the model lacks a
+# definition the question rests on), or there are no routes to read.
+ROUTE_SEARCH = ("found", "miss", "nothing_to_find", "no_routes")
+
+
+def route_search(routes: dict[str, Any] | None, returned: Iterable[str]) -> dict[str, Any]:
+    """What search returned of a question's routes. `routes` is the question's
+    item of the Routes value (None when this model version has none);
+    `returned` is every entity id the searches returned.
+
+    `status` is ROUTE_SEARCH. `route` is the route search found whole (its
+    index), else the one with the fewest needs missed; `needs` and `missing`
+    are that route's. Only a route that reproduces the golden's value is read."""
+    got = list(returned)
+    if routes is None:
+        return {"status": "no_routes", "route": None, "needs": [], "missing": [], "note": NO_ROUTES}
+    usable = [(i, r) for i, r in enumerate(routes.get("routes") or []) if r.get("state") in ("reproduces", "")]
+    best = None
+    for i, r in usable:
+        needs = list(r.get("needs") or [])
+        miss = [n for n in needs if delivered(n, got) == "missing"]
+        if best is None or len(miss) < len(best[2]):
+            best = (i, needs, miss)
+    i, needs, miss = best if best else (None, [], [])
+    if routes.get("missing"):
+        terms = "; ".join(str(m.get("term") if isinstance(m, dict) else m) for m in routes["missing"])
+        return {"status": "nothing_to_find", "route": i, "needs": needs, "missing": miss,
+                "note": f"the model lacks a definition the question rests on: {terms}"}
+    if best is None:
+        return {"status": "no_routes", "route": None, "needs": [], "missing": [],
+                "note": "no route reproduces on this model version: " + NO_ROUTES}
+    return {"status": "found" if not miss else "miss", "route": i, "needs": needs, "missing": miss, "note": ""}
+
+
+def found_by_answer(final: dict[str, Any] | None, returned: Iterable[str]) -> bool:
+    """SC3: did search return every field a right answer's final query read,
+    on the source it entered? Then search is found whatever the routes say."""
+    if not final or not final.get("source") or not final.get("fields"):
+        return False
+    got = list(returned)
+    return all(delivered(f"field:{final['source']}:{f}", got) == "exact" for f in final["fields"])
 
 
 # The search split: each answer with a verdict, by whether search delivered
 # everything its golden needs (found) or missed something (missed), and by its
 # outcome. Whether search delivered does not depend on the verdict, so the
-# search totals count every answer in these six groups: a near match and an
-# unsure answer are in the two `neither` groups, never left out. The groups
+# search totals count every answer in these six groups: an unsure answer is
+# in the two `neither` groups, never left out. The groups
 # have different owners: `missed_wrong` is a documentation gap the model owner
 # can fix; `found_wrong` is the answerer's construction or reading of what it
 # had; `missed_right` was right without something the golden names.
@@ -381,7 +476,8 @@ SEARCH_SPLIT = {
     "missed_wrong": "search missed something, answer wrong",
     "missed_neither": "search missed something, answer neither right nor wrong",
 }
-# Not one of the six: the golden names nothing in the model, or no search was
+# Not one of the six: there are no routes for this model version, the model
+# lacks a definition the question rests on (nothing to find), or no search was
 # recorded, so whether search found everything is unknown. Never counted as found.
 NOT_CHECKABLE = "not_checkable"
 # No verdict, or one whose golden the judge says is wrong: outside the split
@@ -391,14 +487,16 @@ NOT_SCORED = "not_scored"
 # undecided), as the history app names and explains it. Found is ready or
 # shaky (boxes/search_loop.FOUND).
 SEARCH_STATUS_WORDS = {
-    "ready": {"label": "found", "words": "every field the question needs came back under its own name, and each "
-                                        "search's first result was a field it needs"},
-    "shaky": {"label": "shaky", "words": "every field it needs came back, but some only under another source or "
-                                        "named in a description, or a search's first result was a field it does "
-                                        "not need. It counts as found"},
-    "miss": {"label": "missed", "words": "a field it needs did not come back"},
-    "undecided": {"label": "not judged", "words": "the search failed, or its golden names no field, so search "
-                                                  "could not be judged"},
+    "ready": {"label": "found", "words": "every field of one way to answer it came back on that way's source, "
+                                        "and each search's first result was one of them"},
+    "shaky": {"label": "shaky", "words": "every field of one way to answer it came back on that way's source, but "
+                                        "a search's first result was a field it does not need. It counts as found"},
+    "nothing_to_find": {"label": "nothing to find", "words": "the model does not define a term the question rests "
+                                                            "on, so there is no field for search to return"},
+    "miss": {"label": "missed", "words": "for every way to answer it, a field it needs did not come back on its "
+                                        "source"},
+    "undecided": {"label": "not judged", "words": "the search failed, or nobody has written how to answer the "
+                                                  "question on this model, so search could not be judged"},
 }
 SEARCH_OUTCOME = {"pass": "right", "fail": "wrong", "neither": "neither"}
 
@@ -417,11 +515,11 @@ def search_group(recall: float | None, answer_outcome: str | None) -> str:
 def answer_search_group(retrieval: str | None, outcome: str | None) -> str:
     """`search_group` from what the record stores of an answer: its retrieval
     state (`complete`: every need delivered, `short`: one missed, anything
-    else: not checked) and its outcome in the record's words (pass, fail; near
-    and unsure are neither). Score stores it on the verdict, and a person's
+    else: not checked) and its outcome in the record's words (pass, fail;
+    unsure is neither). Score stores it on the verdict, and a person's
     override stores it again with their outcome."""
     recall = {"complete": 1.0, "short": 0.0}.get(retrieval or "")
-    said = outcome if outcome in ("pass", "fail") else "neither" if outcome in ("near", "unsure") else None
+    said = outcome if outcome in ("pass", "fail") else "neither" if outcome == "unsure" else None
     return search_group(recall, said)
 
 

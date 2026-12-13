@@ -62,7 +62,7 @@ class SampleAnswers(unittest.TestCase):
         run.mkdir()
         ev = [{"kind": "attempt", "qid": q, "final_query": "run: s -> v", "answer_text": "a"} for q in ("a", "b")]
         ev += [{"kind": "score", "qid": "a", "verdict": "no_match", "scorer": "veto", "must_not_use_hits": ["x"]},
-               {"kind": "score", "qid": "b", "verdict": "needs_human", "judge_votes": "match,near_match,no_match"}]
+               {"kind": "score", "qid": "b", "verdict": "needs_human", "judge_votes": "match,needs_human,no_match"}]
         (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         try:
             got = cj.sample_answers(run, 10)
@@ -86,7 +86,7 @@ class SampleAnswers(unittest.TestCase):
                {"kind": "score", "qid": "q2", "verdict": "match", "scorer": "code"},
                {"kind": "score", "qid": "q3", "verdict": None, "reason": "contaminated"},
                {"kind": "score", "qid": "q4", "verdict": "needs_human", "judge_votes": "match,no_match", "confidence": 4},
-               {"kind": "score", "qid": "q5", "verdict": "near_match", "judge_votes": "near_match", "confidence": 8},
+               {"kind": "score", "qid": "q5", "verdict": "no_match", "judge_votes": "no_match", "confidence": 8},
                # A score event with no judge_votes has no known vote: not sampled.
                {"kind": "score", "qid": "q6", "verdict": "match", "confidence": 9}]
         (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
@@ -154,12 +154,12 @@ class JudgeSample(unittest.TestCase):
         self.assertEqual((r["sampled"], r["unstable"], r["changed"], r["judgeErrors"]), (2, 0, 0, 1))
 
     def test_outcomes_are_compared_not_words(self):
-        # One answer: match then near_match, a pass and a neither, so changed
-        # (the recorded vote was match) and mixed. The other: near_match then
+        # One answer: match then needs_human, a pass and a neither, so changed
+        # (the recorded vote was match) and mixed. The other: needs_human then
         # needs_human, both neither, so changed but not mixed.
-        _, r, _ = self.check(["match", "near_match", "near_match", "needs_human"])
+        _, r, _ = self.check(["match", "needs_human", "needs_human", "needs_human"])
         self.assertEqual(sorted((x["got"][0], x["changed"], x["mixed"]) for x in r["rows"]),
-                         [("match", True, True), ("near_match", True, False)])
+                         [("match", True, True), ("needs_human", True, False)])
         self.assertEqual(r["unstable"], 1)
 
     def test_a_judge_named_on_the_line_wins(self):

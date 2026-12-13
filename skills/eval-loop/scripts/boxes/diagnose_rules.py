@@ -84,8 +84,7 @@ def never_asked_owner(searches_from: str | None) -> str:
 # in a description. The others need an answer run: "never asked" (the agent
 # or the set sent no such search) and "a not-found target returned
 # something" (the model lacks the field, so the edit defines it).
-SEARCH_TESTABLE_CAUSES = ("not returned", "first hit not needed", "only under a sibling source",
-                          "only named in a description")
+SEARCH_TESTABLE_CAUSES = ("not returned", "first hit not needed", "only under a sibling source")
 
 
 def search_testable(cause: str | None) -> bool:
@@ -307,9 +306,19 @@ CODES_OUTSIDE_GROUPS = {
 }
 
 
+# What a Finding stores as its group when no failure group fits its code: the
+# diagnoser says "none of these" rather than forcing one.
+NONE_OF_THESE = "none"
+
+
 def group_of(code: str | None) -> str | None:
     """The failure group (X1 to X15) a cause code is in; None for a code in no group."""
     return next((g for g, x in FAILURE_GROUPS.items() if code in x["codes"]), None)
+
+
+def finding_group(code: str | None) -> str:
+    """The group a Finding stores: `group_of(code)`, or NONE_OF_THESE."""
+    return group_of(code) or NONE_OF_THESE
 
 
 def code_legal(code: Any, kind: str) -> bool:

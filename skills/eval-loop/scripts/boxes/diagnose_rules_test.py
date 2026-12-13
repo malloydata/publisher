@@ -77,16 +77,16 @@ class Codes(unittest.TestCase):
         from boxes import diagnose_search
         self.assertLessEqual(set(dr.SEARCH_TESTABLE_CAUSES), set(diagnose_search.CAUSES))
         self.assertEqual({c for c in diagnose_search.CAUSES if not dr.search_testable(c)},
-                         {"never asked", "a not-found target returned something"})
+                         {"never asked"})
 
     def test_a_search_edit_acts_only_on_a_field_some_answerer_searched_for(self):
         searched = [{"qid": "q1", "searches": [{"target_type": "dimension", "search_text": "customer id",
                                                 "first_hits": ["dimension:s:name"]}]}]
         unsearched = [{"qid": "q1", "searches": []}]
         self.assertEqual(dr.search_fixable("not returned", searched), "")
-        self.assertEqual(dr.search_fixable("only named in a description", searched), "")
-        # Paid run 4: customer_id was only named in a source's description, and no dimension search was sent.
-        why = dr.search_fixable("only named in a description", unsearched)
+        self.assertEqual(dr.search_fixable("only under a sibling source", searched), "")
+        # Paid run 4: customer_id came back only elsewhere, and no dimension search was sent.
+        why = dr.search_fixable("only under a sibling source", unsearched)
         self.assertIn("no answerer searched for it as its kind of field", why)
         self.assertIn("what would: an answer-phase edit", why)
         self.assertIn("never asked", dr.search_fixable("never asked", searched))

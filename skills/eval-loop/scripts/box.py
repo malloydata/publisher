@@ -14,7 +14,7 @@
   python3 box.py agree     --record <dir> --a <scorecard-id> --b <scorecard-id>
                            [--a-reading <name>] [--b-reading <name>]
   python3 box.py subject   --record <dir> (--subject <id> | --candidate <id>) [--diff-out FILE]
-  python3 box.py redo      --record <dir> --scorecard <id> [--credits exact] [--tally first] [--no-veto]
+  python3 box.py redo      --record <dir> --scorecard <id> [--tally first] [--no-veto]
                            [--scorer-setting key=<json> ...] [keep rule settings, as for decide]
   python3 box.py loop      --record <dir> --base <scorecard-id> [--max-candidates 10]
                            [--dropped-in-a-row 3] [--gain-points 5] [--gain-items 2]
@@ -339,8 +339,6 @@ def scorer_settings(a: argparse.Namespace) -> dict:
             over[k] = json.loads(v)
         except ValueError:
             over[k] = v
-    if a.credits is not None:
-        over["credits"] = [c for c in score_search.CREDITS if c in a.credits.split(",")]
     if a.tally is not None:
         over["tally"] = a.tally
     if a.no_veto:
@@ -366,7 +364,7 @@ def cmd_redo(a: argparse.Namespace) -> int:
     def scorer_for(m: values.Measurement, w: values.Workload, sc: values.Scorecard) -> values.Scorer:
         inst = instruments.get(sc.instrument)
         base = st.scorer(sc.scorer_id).settings if sc.scorer_id else inst.scorer(
-            argparse.Namespace(credits=",".join(score_search.CREDITS), tally="majority", no_veto=False, set=None),
+            argparse.Namespace(tally="majority", no_veto=False, set=None),
             st, m, w).settings
         unknown = sorted(k for k in over if k not in base)
         if unknown:
@@ -469,8 +467,6 @@ def main(argv: list[str] | None = None) -> int:
                    help="default: the measurement's own; `simulation` scores a replay measurement")
     x.add_argument("--goldens-from", default=None, metavar="MEASUREMENT_ID", help="replay: the base replay")
     x.add_argument("--candidate", default=None, help="simulation: the candidate whose tables are forecast")
-    x.add_argument("--credits", default=",".join(score_search.CREDITS),
-                   help="search: the delivery routes counted as found (exact, alias, in_docs)")
     x.add_argument("--tally", default="majority", choices=score_answer.TALLIES,
                    help="answer: how saved judge votes are tallied")
     x.add_argument("--no-veto", action="store_true", help="answer: do not apply the mustNotUse veto")
@@ -510,7 +506,6 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--measurement", default=None, help="or: a Measurement, whose latest Scorecard is used")
     x.add_argument("--scorer-setting", action="append", metavar="KEY=JSON",
                    help="a Scorer setting to change (box.py prints them in the scorer table)")
-    x.add_argument("--credits", default=None, help="search: the delivery routes counted as found")
     x.add_argument("--tally", default=None, choices=score_answer.TALLIES, help="answer: how saved votes are tallied")
     x.add_argument("--no-veto", action="store_true", help="answer: do not apply the mustNotUse veto")
     x.add_argument("--latency-band", type=float, default=None, help="a changed keep rule: replay and simulation")

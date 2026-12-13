@@ -102,5 +102,37 @@ class OneHome(unittest.TestCase):
         self.assertNotIn('summary["errors"] == summary["cases"]', rr)
 
 
+class QueryRecord(unittest.TestCase):
+    """ME1: one reader for each query that was run, from a query response's path report or an access record."""
+    PATH = {"servedBy": {"kind": "live"}, "query": {
+        "sourceName": "order_items", "groupedBy": ["customers.customer_id"], "filteredBy": ["status"],
+        "measures": ["total_sales"]}}
+
+    def test_a_query_response(self):
+        from boxes import measure_rules as mr
+        r = mr.query_record({"path": self.PATH}, query="run: x", seq=2, model_path="m.malloy", final=True)
+        self.assertEqual({k: r[k] for k in ("seq", "source", "view", "joins", "fields", "failed", "final", "known")},
+                         {"seq": 2, "source": "order_items", "view": None, "joins": ["customers"],
+                          "fields": ["customers.customer_id", "status", "total_sales"], "failed": False,
+                          "final": True, "known": True})
+        self.assertEqual(list(r), list(mr.QUERY_RECORD))
+
+    def test_an_access_record_reads_the_same_way(self):
+        from boxes import measure_rules as mr
+        logged = {"source": "order_items", "outcome": "ok",
+                  "shape": {"dimensions": ["customers.customer_id"], "measures": ["count()"],
+                            "filteredDimensions": ["status"]},
+                  "fieldsRead": [{"path": "customers.customer_id"}, {"path": "status"}, {"path": "sale_price"}]}
+        r = mr.query_record(logged)
+        # An expression is left out; the field it reads comes from fieldsRead.
+        self.assertEqual((r["source"], r["fields"]), ("order_items", ["customers.customer_id", "status", "sale_price"]))
+
+    def test_no_report_is_unknown_and_an_error_is_a_failure(self):
+        from boxes import measure_rules as mr
+        r = mr.query_record({}, query="run: x", error="HTTP 400: no such field")
+        self.assertEqual((r["known"], r["source"], r["fields"], r["failed"]), (False, None, [], True))
+        self.assertEqual(mr.final_record([r, {**r, "final": True, "seq": 9}])["seq"], 9)
+
+
 if __name__ == "__main__":
     unittest.main()

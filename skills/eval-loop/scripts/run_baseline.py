@@ -1044,7 +1044,7 @@ def rerun_flags(ap: argparse.ArgumentParser, a: argparse.Namespace) -> str:
 
 
 def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
-                  attempted: int, decided: int, passed: int, near: int,
+                  attempted: int, decided: int, passed: int,
                   human: int, doubted: list, vetoed: list, alt_path: int,
                   unscorable: int, unparseable: list[str] | None = None,
                   truncated: list[str] | None = None,
@@ -1119,7 +1119,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         rate, note = "no rate", f"  -- INCOMPLETE: {why}; no pass rate until re-run"
     # Score's one line, the same words R check and the history app use.
     score = score_rules.score_line(score_rules.score_parts(
-        {"passed": passed, "decided": decided, "near": near, "unsure": human}, attempted), rate)
+        {"passed": passed, "decided": decided, "unsure": human}, attempted), rate)
     # Retrieval first: whether search found everything each answer needed,
     # then how many of those were right (score_retrieval.split_line). It
     # carries right and wrong counts, so it is withheld with the pass rate.
@@ -2914,12 +2914,11 @@ def main(argv: list[str] | None = None) -> int:
     store_events(a.out / "events.jsonl", events, {c["qid"] for c in cases})
 
     # The counts and the pass rate are score_rules': passes over passes plus
-    # fails, over the answers that count. A near match and "judges not sure"
-    # are neither, each on its own line; an answer whose golden the judge says is
-    # wrong is in no total.
+    # fails, over the answers that count. "Judges not sure" is neither, on its
+    # own line; an answer whose golden the judge says is wrong is in no total.
     totals = score_totals(verdicts)
     ok, conf = totals["passed"], totals["decided"]
-    near, human = totals["near"], totals["unsure"]
+    human = totals["unsure"]
     # A recovered case was paid for twice, and the run spent both.
     cost = sum((a.get("cost_usd") or 0)
                + ((a.get("recovered_from") or {}).get("cost_usd") or 0)
@@ -2954,7 +2953,7 @@ def main(argv: list[str] | None = None) -> int:
     rs = summarise(retr)
     funnel = cascade(retr)
     # The search split (score_rules.search_group): every answer with a
-    # verdict, a near match and an unsure one in their own groups.
+    # verdict, an unsure one in its own groups.
     split = split_counts((r["recall"], score_rules.row_outcome(verdicts.get(r["qid"]) or {}),
                           r.get("n_found"), r.get("n_required"),
                           r.get("n_found_exact"))
@@ -3040,7 +3039,7 @@ def main(argv: list[str] | None = None) -> int:
 
     for line in summary_lines(
             out=a.out, set_dir=a.set_dir, events_n=len(events),
-            attempted=len(cases), decided=conf, passed=ok, near=near,
+            attempted=len(cases), decided=conf, passed=ok,
             human=human, doubted=doubted, vetoed=vetoed, alt_path=alt,
             unscorable=unscorable, unparseable=unparseable,
             truncated=truncated, contaminated=contaminated, failed=failed,

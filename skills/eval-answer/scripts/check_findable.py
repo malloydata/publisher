@@ -574,7 +574,7 @@ def check_targets(cases: list[dict[str, Any]], mcp_url: str, environment: str,
             # Delivered as score_retrieval counts it: the exact id, or the
             # same kind and name on a sibling source.
             missing = [" | ".join(g) for g in req
-                       if not any(delivery(e, got, set()) != "missing" for e in g)]
+                       if not any(delivery(e, got) != "missing" for e in g)]
             rows.append({"qid": c.get("qid"), "index": i, **sent,
                          "groups": len(req), "missing": missing})
             if missing:
@@ -658,7 +658,7 @@ def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
                 f"not search. The check is inconclusive: it says nothing "
                 f"about the golden.")
         hits = entity_hits(payload)
-        route = delivery(eid, {h["entity_id"] for h in hits}, set())
+        route = delivery(eid, {h["entity_id"] for h in hits})
         hit = next((h for h in hits if h["entity_id"] == eid), None)
         rows.append({"entity_id": eid, "target": target, "search_text": phrase,
                      "found": route != "missing", "delivery": route,

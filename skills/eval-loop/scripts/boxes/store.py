@@ -36,13 +36,13 @@ VERDICT_COLUMNS = ("qid", "status", "score", "item_sha", "golden_sha")
 # list, made from the value itself.
 PARENT_COLUMNS = {
     "measurement": ("measurement_id", ("workload_id", "subject_id", "finishes"), ()),
-    "scorecard": ("scorecard_id", ("measurement_id", "golden_id", "candidate_id", "scorer_id"), ()),
+    "scorecard": ("scorecard_id", ("measurement_id", "golden_id", "candidate_id", "scorer_id", "routes_id"), ()),
     "candidate": ("candidate_id", ("base_subject_id",), ()),
     "comparison": ("comparison_id", ("base_scorecard_id", "candidate_scorecard_id"),
                    ("base_scorecard_ids_json", "candidate_scorecard_ids_json")),
     "decision": ("decision_id", ("comparison_id",), ()),
     "check": ("check_id", ("comparison_id",), ()),
-    "finding": ("finding_id", ("scorecard_id", "measurement_id"), ()),
+    "finding": ("finding_id", ("scorecard_id", "measurement_id", "subject_id"), ()),
     "agreement": ("agreement_id", ("a_scorecard_id", "b_scorecard_id"), ()),
     "route": ("routes_id", ("workload_id", "subject_id"), ()),
 }
@@ -207,6 +207,16 @@ class Store:
         self.put("route", r.id, rows)
         return r.id
 
+    def routes_of(self, workload_id: str | None, subject_id: str) -> values.Routes | None:
+        """The newest Routes stored for this subject (and this workload, when
+        named), or None. Routes are kept by question, so a workload of the
+        same questions with other searches reads the subject's."""
+        got = [r for r in self.rows("route", subject_id=subject_id)
+               if workload_id is None or r.get("workload_id") == workload_id]
+        if not got:
+            return None
+        return self.routes(max(got, key=lambda r: str(r.get("at") or ""))["routes_id"])
+
     def routes(self, rid: str) -> values.Routes:
         got = self.rows("route", routes_id=rid)
         if not got:
@@ -258,6 +268,15 @@ class Store:
         if m.instrument == measure_replay.INSTRUMENT:
             self.put("replay_call", rid, [{"run_id": rid, "target": self.target, "qid": it["qid"], **c}
                                           for it in m.items for c in measure_replay.call_rows(it["event"])])
+        # Each query an answer ran (ME1), one row each.
+        self.put("query_run", rid, [{
+            "run_id": rid, "target": self.target, "qid": it["qid"], "seq": q.get("seq") or n,
+            "query": record.clip("query_run", "query", q.get("query")), "model_path": q.get("model_path"),
+            "source": q.get("source"), "view": q.get("view"), "joins": ",".join(q.get("joins") or []),
+            "fields_json": j(q.get("fields") or []), "failed": bool(q.get("failed")),
+            "error": record.clip("query_run", "error", q.get("error")), "final": bool(q.get("final")),
+            "known": bool(q.get("known"))}
+            for it in m.items for n, q in enumerate((it.get("event") or {}).get("query_records") or [], 1)])
         if not searches:
             return m.id
         # The rows an answer run writes for what each search returned, with
@@ -288,7 +307,8 @@ class Store:
             "statuses_json": j(sc.statuses), "totals_json": j(t), "items": t.get("items"),
             "ready": t.get("ready"), "shaky": t.get("shaky"), "miss": t.get("miss"),
             "undecided": t.get("undecided"), "recall_exact": t.get("recall_exact"), "at": sc.at,
-            "scorer_id": sc.scorer_id, "items_version": sc.items_version, "goldens_version": sc.goldens_version}])
+            "scorer_id": sc.scorer_id, "items_version": sc.items_version, "goldens_version": sc.goldens_version,
+            "routes_id": sc.routes_id}])
         self.put("verdict", sc.id, [{
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
             "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
@@ -422,7 +442,8 @@ class Store:
             "finding_id": f.id, "target": self.target, "scorecard_id": f.scorecard_id,
             "measurement_id": f.measurement_id, "instrument": f.instrument, "need": f.need, "cause": f.cause,
             "code": f.code, "owner": f.owner, "items": len(f.items), "qids": ",".join(i["qid"] for i in f.items),
-            "items_json": j(f.items), "model_json": j(f.model), "at": f.at} for f in findings])
+            "items_json": j(f.items), "model_json": j(f.model), "at": f.at, "failure_group": f.failure_group,
+            "subject_id": f.subject_id} for f in findings])
         self.put("finding_item", batch or sc_id, [{"finding_id": f.id, "target": self.target, "qid": i["qid"], "seq": n,
                                                    **{c: i.get(c) for c in FLIP_ITEM if f.code == "flip"}}
                                                   for f in findings for n, i in enumerate(f.items, 1)])
@@ -525,7 +546,7 @@ class Store:
             search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
             totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
             scorer_id=r.get("scorer_id") or "", items_version=r.get("items_version") or "",
-            goldens_version=r.get("goldens_version") or "")
+            goldens_version=r.get("goldens_version") or "", routes_id=r.get("routes_id") or "")
 
     def candidate(self, cid: str) -> values.Candidate:
         r = self.one("candidate", "candidate", candidate_id=cid)
@@ -566,5 +587,14 @@ class Store:
         return [values.Finding(instrument=r["instrument"], scorecard_id=r["scorecard_id"],
                                measurement_id=r["measurement_id"], need=r["need"], cause=r["cause"], code=r["code"],
                                owner=r["owner"], items=json.loads(r["items_json"]), model=json.loads(r["model_json"]),
-                               at=r["at"])
+                               at=r["at"], failure_group=r.get("failure_group") or "",
+                               subject_id=r.get("subject_id") or "")
                 for r in self.rows("finding", scorecard_id=scorecard_id)]
+
+    def model_findings(self, subject_id: str) -> list[values.Finding]:
+        """The model reader's Findings for one model version (DI2), in the order it wrote them."""
+        return [values.Finding(instrument=r["instrument"], scorecard_id="", measurement_id="", need=r["need"],
+                               cause=r["cause"], code=r["code"], owner=r["owner"], items=json.loads(r["items_json"]),
+                               model=json.loads(r["model_json"]), at=r["at"],
+                               failure_group=r.get("failure_group") or "", subject_id=r["subject_id"])
+                for r in self.rows("finding", subject_id=subject_id) if not r.get("scorecard_id")]

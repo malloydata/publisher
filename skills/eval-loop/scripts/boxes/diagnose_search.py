@@ -8,22 +8,21 @@ golden and edits nothing.
 
 For each item that is `miss` or `shaky` it names each cause, in Score's
 words, and groups the items that share a needed field and a cause into one
-Finding. The code and owner are eval-diagnose's (its SKILL.md tables):
+Finding. The needs are those of the route search came closest to (Score's
+`route_search`). The code and owner are eval-diagnose's (its SKILL.md tables),
+and each Finding stores its failure group (diagnose_rules.group_of):
 
   cause                         code           owner
   not returned                  NOT-RETURNED   model     a search of its kind was sent
   never asked                   NEVER-ASKED    (below)   the workload sends no search of its kind
-  only under a sibling source   AMBIGUOUS      model     the same name came back on another source
-  only named in a description   NOT-RETURNED   model     no search returned it as a field
+  only under a sibling source   SCOPE          model     the same name came back on another source only:
+                                                         the right field from the wrong source
   first hit not needed          LOW-RANK       model     it came back below a field not needed
-  a not-found target returned   (none)         model     the question asks for what the model
-  something                                              lacks, and look-alikes came back
 
 `never asked` is owned by whoever chose the searches
 (diagnose_rules.never_asked_owner): `agent-skill` when they are what an
 answerer sent in a run, so the agent did not ask; `dataset` when they were
-authored in the set. No eval-diagnose code fits the last cause, so it has
-none.
+authored in the set.
 
 Per item a Finding says which searches could return the field, the first
 hits each returned in its place, and the same field on another source (the
@@ -31,7 +30,8 @@ same kind and name, or the source a joined path names). Each need of an item
 has one cause: a search whose first hit was not needed is a `first hit not
 needed` cause only when its need came back and has no other cause (when it
 never came back, `not returned` says so; when only on a sibling source,
-`only under a sibling source` does).
+`only under a sibling source` does). A question with nothing to find is no
+search miss: it is reported by Diagnose's model reading, not here.
 
 Per field it says what the record can tell about the model. `published` is
 known only when some search in the Measurement returned the field. Whether
@@ -47,7 +47,7 @@ from __future__ import annotations
 from typing import Any
 
 from boxes import values
-from boxes.diagnose_rules import never_asked_owner
+from boxes.diagnose_rules import finding_group, never_asked_owner
 
 from score_retrieval import KINDS_BY_TARGET, split_entity, target_hits  # noqa: E402
 
@@ -57,10 +57,8 @@ FIRST_HITS = 3
 CAUSES = {
     "not returned": ("NOT-RETURNED", "model"),
     "never asked": ("NEVER-ASKED", "dataset"),  # the set's; diagnose_rules.never_asked_owner for a run's
-    "only under a sibling source": ("AMBIGUOUS", "model"),
-    "only named in a description": ("NOT-RETURNED", "model"),
+    "only under a sibling source": ("SCOPE", "model"),
     "first hit not needed": ("LOW-RANK", "model"),
-    "a not-found target returned something": ("", "model"),
 }
 NO_FIELD = "no field: the question asks for something the model lacks"
 UNKNOWN_DESCRIPTION = ("unknown: Pin stored no fields for this Subject, and the Measurement keeps the ids "
@@ -127,7 +125,7 @@ def searches_for(need: str, item: dict[str, Any]) -> list[dict[str, Any]]:
             if KINDS_BY_TARGET.get(str(t.get("target_type") or "").lower(), set()) & kinds]
 
 
-def same_field(need_id: str, other: str) -> bool:
+def sibling_field(need_id: str, other: str) -> bool:
     """The same kind and name on another source, or the field a joined path names
     (`order_items:customers.customer_id` is `customers:customer_id`)."""
     nk, _, nn = split_entity(need_id)
@@ -138,7 +136,7 @@ def same_field(need_id: str, other: str) -> bool:
 def siblings(need: str, event: dict[str, Any] | None) -> list[str]:
     """Fields the item's searches returned that are the needed field on another source."""
     returned = ((event or {}).get("rankedSummary") or {}).get("entityIds") or []
-    return [r for r in returned if r not in members(need) and any(same_field(m, r) for m in members(need))]
+    return [r for r in returned if r not in members(need) and any(sibling_field(m, r) for m in members(need))]
 
 
 def model_facts(need: str, m: values.Measurement, fields: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -169,14 +167,14 @@ def causes(verdict: dict[str, Any], item: dict[str, Any]) -> list[tuple[str, str
     out = []
     event = item.get("event")
     for n in verdict.get("need_rows") or []:
-        if n.get("found") is False:
-            cause = "never asked" if n.get("miss_reason") == "never_asked" else "not returned"
-        elif n.get("delivery") == "alias":
-            cause = "only under a sibling source"
-        elif n.get("delivery") == "in_docs":
-            cause = "only named in a description"
-        else:
+        if n.get("found") is not False:
             continue
+        if n.get("miss_reason") == "never_asked":
+            cause = "never asked"
+        elif siblings(n["need"], event):
+            cause = "only under a sibling source"
+        else:
+            cause = "not returned"
         out.append((cause, n["need"], {"searches": searches_for(n["need"], item),
                                        "siblings": siblings(n["need"], event)}))
     sent = sent_targets(item)
@@ -192,9 +190,6 @@ def causes(verdict: dict[str, Any], item: dict[str, Any]) -> list[tuple[str, str
                 and not (set(t.get("found") or t.get("missing") or []) & named):
             out.append(("first hit not needed", need,
                         {"searches": [search_of(target, event)], "siblings": siblings(need, event) if need else []}))
-        if t.get("absent") and t.get("not_found_ok") is False:
-            out.append(("a not-found target returned something", "",
-                        {"searches": [search_of(target, event)], "siblings": []}))
     return out
 
 
@@ -220,7 +215,8 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
     keys = sorted(groups, key=lambda k: (-len(groups[k]), order.index(k[1]), k[0], k[2]))
     return [values.Finding(instrument=INSTRUMENT, scorecard_id=sc.id, measurement_id=m.id,
                            need=need or NO_FIELD, cause=cause, code=CAUSES[cause][0], owner=owner,
-                           items=groups[(need, cause, owner)], model=model_facts(need, m, fields), at=at)
+                           items=groups[(need, cause, owner)], model=model_facts(need, m, fields), at=at,
+                           failure_group=finding_group(CAUSES[cause][0]))
             for need, cause, owner in keys]
 
 

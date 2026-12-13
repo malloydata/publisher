@@ -140,8 +140,8 @@ class Rules(unittest.TestCase):
         self.assertFalse(r["rules"]["score rises"]["ok"])
         self.assertIn("targets passed 2 of 5 before and 2 of 5 with it", r["rules"]["targets tried"]["detail"])
 
-    def test_a_near_match_target_is_not_a_pass(self):
-        r = self.check(*self.cands(4), run(self.runs / "c5", {**self.GOOD, "fix": "near_match"}),
+    def test_an_unsure_target_is_not_a_pass(self):
+        r = self.check(*self.cands(4), run(self.runs / "c5", {**self.GOOD, "fix": "needs_human"}),
                        bases=self.more_bases(4))
         self.assertEqual((r["targetsFixed"], r["openTargets"]), ([], ["fix"]))
 
@@ -197,11 +197,11 @@ class Rules(unittest.TestCase):
         self.assertIn("keep (2 of 6", r["rules"]["regressions"]["detail"])
         self.assertEqual(r["explain"]["easy_lost"], ["keep"])
 
-    def test_a_near_match_on_a_stable_pass_is_neither_and_asks_for_a_reason(self):
-        # `keep` passed 5 of 5 before and drew near_match on every candidate
-        # try. A near match is neither a pass nor a fail: no regression and
+    def test_an_unsure_answer_on_a_stable_pass_is_neither_and_asks_for_a_reason(self):
+        # `keep` passed 5 of 5 before and drew needs_human on every candidate
+        # try. An unsure answer is neither a pass nor a fail: no regression and
         # no loss, but a sure answer went unsure, which asks for a reason.
-        r = self.check(*self.cands(5, keep="near_match"), bases=self.more_bases(4))
+        r = self.check(*self.cands(5, keep="needs_human"), bases=self.more_bases(4))
         self.assertEqual((r["result"], r["regressions"], r["score"]["lost"]), ("kept", [], []))
         self.assertEqual(r["explain"], {"easy_neither": ["keep"]})
         # keep has no pass or fail with it, so it is in no rate.
@@ -210,10 +210,10 @@ class Rules(unittest.TestCase):
                          "neither on every try with it: keep (5 of 5)")
 
     def test_a_question_neither_on_every_try_before_and_right_after_is_named_as_solved(self):
-        # Paid run 4: best-customers was a near match on every base try and right on every try with the edit.
+        # Paid run 4: best-customers was neither on every base try and right on every try with the edit.
         # The keep rule counts it as neither gained nor lost ("net +2" while three targets were solved), so the
         # line names where it went.
-        bases = [run(self.runs / f"nb{i}", {"fix": "no_match", "keep": "near_match", "held": "match"})
+        bases = [run(self.runs / f"nb{i}", {"fix": "no_match", "keep": "needs_human", "held": "match"})
                  for i in range(5)]
         r = self.check(*self.cands(5), bases=bases, targets=["fix", "keep"], final=True)
         self.assertEqual(r["score"]["gained"], ["fix"])
@@ -394,11 +394,11 @@ class Rules(unittest.TestCase):
         r = self.check(*cs, bases=bases, targets=["fix"], final=True)
         self.assertEqual((r["result"], r["reason"]), ("undecided", "targets_tried"))
 
-    def test_net_zero_with_near_matches_moving_is_dropped_and_shows_them(self):
+    def test_net_zero_with_unsure_answers_moving_is_dropped_and_shows_them(self):
         # The owner's ruling U4: no question gained or lost and the pass rate
-        # the same, but near matches moved. The score did not rise, so it is
-        # dropped, and the score's words count the near matches.
-        r = self.check(*self.cands(5, fix="near_match"), bases=self.more_bases(4), final=True)
+        # the same, but unsure answers moved. The score did not rise, so it is
+        # dropped, and the score's words count the unsure answers.
+        r = self.check(*self.cands(5, fix="needs_human"), bases=self.more_bases(4), final=True)
         self.assertEqual((r["result"], r["reason"], r["score"]["net"]), ("dropped", "score_rises", 0))
         self.assertIn("neither on every try with it: fix (5 of 5)", r["rules"]["score rises"]["detail"])
 

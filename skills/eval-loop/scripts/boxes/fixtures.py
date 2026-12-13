@@ -65,6 +65,20 @@ SUBJECT = values.Subject(content_hash="c0ffee", environment="e", package="p", mo
                          search_mode="lexical", gate="no embedding provider")
 
 
+# Golden's routes for the fixture's model version: one route each, on its
+# source. "nogolden" has none, so search cannot be judged for it.
+ROUTE_NEEDS = {"found": [CAT, SALES], "missed": [SPEND], "broken": [SALES]}
+
+
+def routes(w: values.Workload, needs: dict[str, list[str]] | None = None) -> values.Routes:
+    """A Routes value: each qid's one route reads its needs on their source."""
+    items = [{"qid": q, "golden_sha": "", "state": "reproduces", "missing": [],
+              "routes": [{"query": "run: x", "reading": 0, "source": n[0].split(":")[1], "view": "", "joins": [],
+                          "fields": [x.split(":")[2] for x in n], "needs": n, "state": "reproduces", "note": ""}]}
+             for q, n in sorted((needs or ROUTE_NEEDS).items())]
+    return values.Routes(workload_id=w.id, subject_id=SUBJECT.id, content_hash=SUBJECT.content_hash, items=items)
+
+
 def chain(root: pathlib.Path) -> tuple[values.Workload, values.Measurement, values.Golden, values.Scorecard]:
     """Pin, Measure and Score over the four cases, with the fake server."""
     from boxes import measure_search, pin, score_search
@@ -72,14 +86,14 @@ def chain(root: pathlib.Path) -> tuple[values.Workload, values.Measurement, valu
     w = pin.workload(set_dir)
     m = measure_search.measure(w.items, SUBJECT, w.id, send)
     k = score_search.goldens(set_dir, w.id)
-    return w, m, k, score_search.score(m, k, w)
+    return w, m, k, score_search.score(m, k, w, routes=routes(w))
 
 
 def scorecard(items: list[tuple[str, str, float | None]], **over: Any) -> values.Scorecard:
     """A scorecard from (qid, status, score) triples."""
     fields = dict(instrument="search", measurement_id="ms-1", golden_id="ky-1", workload_id="wl-1",
                   workload_version="v1", subject_id="sb-1", search_mode="lexical",
-                  statuses=["ready", "shaky", "miss"],
+                  statuses=["ready", "shaky", "nothing_to_find", "miss"],
                   items=[{"qid": q, "status": s, "score": x} for q, s, x in items],
                   totals={"recall_exact": None})
     fields.update(over)

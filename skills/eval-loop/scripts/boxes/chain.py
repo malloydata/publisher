@@ -31,17 +31,21 @@ def answered(run_dir: pathlib.Path) -> set[str]:
 
 
 def run_scorecard(set_dir: pathlib.Path, run_dir: pathlib.Path, w: values.Workload, k: values.Golden,
-                  s: values.Subject | None = None) -> tuple[values.Measurement, values.Scorecard, values.Scorer]:
+                  s: values.Subject | None = None, st: box_store.Store | None = None
+                  ) -> tuple[values.Measurement, values.Scorecard, values.Scorer]:
     """Measure and Score one finished answer run, storing nothing. The
     Measurement holds the items the run answered (a focus or rerun run
     answers some); each verdict carries the question the run asked and the
     golden revision its judge read. `s` is the Subject (default: the run's
-    own pins)."""
+    own pins). Score reads Golden's routes for the Subject from `st`, else
+    from the set's routes files (pin.routes_for)."""
     s = s or pin.subject_of_run(json.loads((run_dir / "run.json").read_text()))
     asked = answered(run_dir)
     m = measure_answer.measure_run(run_dir, [it for it in w.items if it["qid"] in asked], s, w.id, set_dir)
     by = score_answer.scorer(m)
-    return m, score_answer.score(m, k, w, by), by
+    routes = st.routes_of(None, s.id) if st is not None else None
+    routes = routes or pin.routes(set_dir, w, s)
+    return m, score_answer.score(m, k, w, by, routes=routes), by
 
 
 def answer_run(st: box_store.Store, set_dir: pathlib.Path, run_dir: pathlib.Path,
@@ -50,7 +54,7 @@ def answer_run(st: box_store.Store, set_dir: pathlib.Path, run_dir: pathlib.Path
     Workload is the set as it is."""
     w = pin.workload(set_dir)
     s = pin.subject_of_run(json.loads((run_dir / "run.json").read_text()))
-    m, sc, by = run_scorecard(set_dir, run_dir, w, score_answer.goldens(set_dir, w.id), s)
+    m, sc, by = run_scorecard(set_dir, run_dir, w, score_answer.goldens(set_dir, w.id), s, st)
     # The Workload, Subject and Scorer of the runs before it are written once.
     if not any(r.get("goldens_version") == w.goldens_version for r in st.rows("workload", workload_id=w.id)):
         st.write_workload(w)
@@ -291,7 +295,7 @@ def search_check(st: box_store.Store, w: values.Workload, k: values.Golden, s: v
         st.write_subject_fields(s.id, fields)
     m = measure_search.measure(w.items, s, w.id, send, settings={"timeout": timeout} if timeout else None)
     by = score_search.scorer()
-    sc = score_search.score(m, k, w, by)
+    sc = score_search.score(m, k, w, by, pin.routes_for(st, w.set_dir, w, s.id))
     st.write_measurement(m, s, w, run_id=run_id, bookkeeping=bookkeeping, batch=batch)
     if not st.rows("scorer", scorer_id=by.id):
         st.write_scorer(by)

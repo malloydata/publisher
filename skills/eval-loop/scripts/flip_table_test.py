@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for flip_table's gates: the retriever pair, the stable near_match
-list, and the calibration block a band has to be quoted against."""
+"""Tests for flip_table's gates: the retriever pair and the calibration
+block a band has to be quoted against."""
 import contextlib
 import io
 import json
@@ -293,18 +293,16 @@ class Calibration(unittest.TestCase):
                "answererModel": "sonnet", "judgeModel": "sonnet",
                "answererManifest": "analysis-plugin", "datasetSha": "d1",
                "retrievalMode": "semantic"}
-        block = ft.calibration_block(cfg, cfg, "aa-1", "aa-2", 45, 46, 47, 2,
-                                     ["q9"])
+        block = ft.calibration_block(cfg, cfg, "aa-1", "aa-2", 45, 46, 47, 2)
         for pin in ft.COMPARABLE:
             self.assertIn(pin, block)
         self.assertIn("Flips: 2", block)
         self.assertIn("47 cases", block)
-        self.assertIn("q9", block)
 
     def test_a_differing_pin_shows_both_values(self):
         block = ft.calibration_block({"judgeModel": "sonnet"},
                                      {"judgeModel": "opus"},
-                                     "a", "b", 1, 1, 1, 0, [])
+                                     "a", "b", 1, 1, 1, 0)
         self.assertIn("sonnet / opus", block)
 
 
@@ -373,14 +371,14 @@ class CompletenessNote(unittest.TestCase):
             ft.completeness_note({"failed": ["q2"]}, {}, "arm-a", "arm-b", A, B)
         self.assertIn("(1 failed): q2", out.getvalue())
 
-    def test_a_near_match_is_named_and_not_blamed_on_truncation(self):
-        A = self.verdicts(q1=("match", True), q2=("near_match", None))
+    def test_an_unsure_answer_is_named_and_not_blamed_on_truncation(self):
+        A = self.verdicts(q1=("match", True), q2=("needs_human", None))
         B = self.verdicts(q1=("match", True), q2=("match", True))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             ft.completeness_note({}, {}, "arm-a", "arm-b", A, B)
         body = out.getvalue()
-        self.assertIn("(1 near_match): q2", body)
+        self.assertIn("(1 needs_human): q2", body)
         self.assertNotIn("truncates", body)
 
     def test_the_answerer_model_is_already_a_pin(self):
@@ -392,8 +390,8 @@ class CompletenessNote(unittest.TestCase):
 
 
 class Outcome(unittest.TestCase):
-    def test_near_match_is_neither(self):
-        self.assertEqual(ft.outcome("near_match"), "neither")
+    def test_unsure_is_neither(self):
+        self.assertEqual(ft.outcome("needs_human"), "neither")
 
     def test_an_unknown_verdict_is_never_a_fail(self):
         self.assertEqual(ft.outcome("invented"), "neither")

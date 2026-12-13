@@ -49,9 +49,14 @@ comma-joined; "other" when none); inconclusive becomes undecided with its
 reason; key_read becomes undecided with reason golden_read, and the prose it held
 (which agent read which file) is not kept: it is in the candidate's notes.
 
-Answers. A verdict `wrong` or `refused_wrongly` becomes no_match. outcome is
-read again from the verdict (a needs_human row stored as `near` becomes
-unsure); not_counted stays. `counts` is false only for not_counted.
+Answers. A verdict `wrong` or `refused_wrongly` becomes no_match. A
+`near_match` becomes no_match too, its try outcome wrong with the tag "just
+outside the tolerance" unless its stored reason names another way it was
+wrong (near_match_tag); a verdict row's status `near` becomes `fail`, or
+`unsure` for a needs_human. outcome is read again from the verdict (a
+needs_human row stored as `near` becomes unsure); not_counted stays. Every
+converted answer gets its try outcome (score_rules.try_outcome, with no
+route: an old row never held what its query read). `counts` is false only for not_counted.
 `retrieval_recall_exact` cannot be recovered and stays empty. A row with no
 retrieval state gets the one the old history model read from its two entity
 lists: every listed entity needed, so two alternative routes read as short
@@ -208,7 +213,42 @@ EVENT = {"confirmed": ("kept", None), "slower": ("dropped", "slower"),
 OLD_REASONS = {"key_read": "golden_read", "doubted_key": "doubted_golden", "key_audit_skipped": "golden_audit_skipped",
                "key_audit_failed": "golden_audit_failed", "holdout_held": "no_held_out_question_broke"}
 OLD_GATES = {"leaked_key": "leaked_golden"}
-OLD_VERDICTS = {"wrong": "no_match", "refused_wrongly": "no_match"}
+OLD_VERDICTS = {"wrong": "no_match", "refused_wrongly": "no_match", "near_match": "no_match"}
+# "Near match" is no outcome now (score_rules.TRY_OUTCOMES): close is wrong. An
+# old near match becomes wrong with the tag "just outside the tolerance",
+# unless its stored reason names another way it was wrong, by these words
+# (the first that matches, in this order). Only an old row is read this way:
+# a new judge names the tag itself.
+NEAR_MATCH_TAG_WORDS = (
+    ("another_population", ("population", "filter", "cancelled", "returned", "status", "only rows",
+                            "excluded", "included")),
+    ("another_definition", ("definition", "defined", "reading", "basis", "gross", "net ", "instead of",
+                            "different measure", "another measure")),
+    ("statement_left_out", ("did not state", "does not state", "not stated", "unstated", "without stating",
+                            "caveat", "disclos", "did not say", "does not say", "label")),
+)
+
+
+def near_match_tag(reason: str | None) -> str:
+    """The wrong-answer tag an old near match takes (score_rules.WRONG_TAGS)."""
+    low = (reason or "").lower()
+    return next((tag for tag, words in NEAR_MATCH_TAG_WORDS if any(w in low for w in words)), "outside_tolerance")
+
+
+def from_near_match(d: dict) -> dict:
+    """An old answer verdict (a detail_json, or a verdict a converter builds)
+    whose verdict was near_match, as Score writes one now: no_match, a fail,
+    the try outcome wrong and its tag. Any other verdict is returned as it was."""
+    if d.get("verdict") != "near_match":
+        return d
+    tag = near_match_tag(d.get("reason"))
+    out = {**d, "verdict": "no_match", "try_outcome": "wrong", "wrong_tag": tag}
+    if d.get("status") == "near":
+        out["status"] = "fail"
+        out["score"] = 0.0
+    if d.get("outcome") == "near":
+        out["outcome"] = "fail"
+    return out
 OLD_CODES = {"COVERAGE": "MISSING", "NO-DISAMBIG": "AMBIGUOUS", "CONVENTION": "RULE_UNWRITTEN",
              "PERSIST-NOT-BUILT": "TABLE-NOT-BUILT", "PERSIST-REFUSED": "TABLE-REFUSED",
              "BAD-REFERENCE": "BAD-GOLDEN", "AMBIGUOUS-REFERENCE": "AMBIGUOUS-GOLDEN"}
@@ -270,6 +310,8 @@ def convert_golden(r: dict) -> dict:
 
 
 def convert_answer(r: dict) -> dict:
+    if r.get("verdict") == "near_match":
+        r["wrong_tag"] = near_match_tag(r.get("judge_reason"))
     r["verdict"] = OLD_VERDICTS.get(r.get("verdict") or "", r.get("verdict") or "")
     if r.get("outcome") != "not_counted":
         r["outcome"] = record.answer_outcome(r["verdict"] or None)
@@ -349,8 +391,8 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
             r["event"] = "undecided"
             r["reason"] = OLD_REASONS.get(r.get("reason") or "", r.get("reason") or "")
     elif table == "answer_override":
-        if r.get("outcome") == "near" and ctx["unsure"].get((r.get("run_id"), r.get("qid"), r.get("attempt"))):
-            r["outcome"] = "unsure"
+        if r.get("outcome") == "near":
+            r["outcome"] = "unsure" if ctx["unsure"].get((r.get("run_id"), r.get("qid"), r.get("attempt"))) else "fail"
     elif table == "case":
         r = convert_case(r)
     elif table == "golden":
@@ -434,11 +476,23 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
 
 def fill_verdict(r: dict) -> None:
     """What a verdict stores now that an older one left to the history model:
-    whether search found a search item, and an answer's search group."""
+    whether search found a search item, and an answer's search group. An old
+    answer verdict that was a near match, or whose status was `near`, is
+    read again (from_near_match): no near outcome is stored."""
     if r.get("instrument") == measure_search.INSTRUMENT and r.get("found") in (None, ""):
         r["found"] = r.get("status") in search_loop.FOUND
     if r.get("instrument") == "answer":
         d = json.loads(r.get("detail_json") or "{}") or {}
+        if d.get("verdict") == "near_match" or r.get("judge_verdict") == "near_match" or r.get("status") == "near":
+            d = from_near_match({**d, "verdict": d.get("verdict") or r.get("judge_verdict"),
+                                 "status": r.get("status"), "outcome": d.get("outcome") or r.get("outcome")})
+            if r.get("status") == "near" and d.get("verdict") == "needs_human":
+                d["status"] = "unsure"
+            r["status"], r["score"] = d.pop("status"), d.get("score", r.get("score"))
+            d.pop("score", None)
+            r.update({"judge_verdict": d.get("verdict"), "outcome": d.get("outcome"),
+                      "try_outcome": d.get("try_outcome") or "", "wrong_tag": d.get("wrong_tag") or ""})
+            r["detail_json"] = json.dumps(d, sort_keys=True, ensure_ascii=False)
         found = d.get("search") if isinstance(d.get("search"), dict) else None
         if found is not None and "group" not in found:
             found["group"] = score_rules.answer_search_group(found.get("retrieval"), d.get("outcome"))
@@ -652,7 +706,7 @@ def row_key(table: str, r: dict) -> str:
 # ------------------------------------------------------------------ answers as values
 
 # An answer row's outcome as a verdict's status (score_answer.verdict).
-ANSWER_STATUS = {"pass": "pass", "fail": "fail", "near": "near", "unsure": "near"}
+ANSWER_STATUS = {"pass": "pass", "fail": "fail", "unsure": "unsure"}
 
 
 def _num(v: str | None, kind=float):
@@ -690,6 +744,7 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
                           "output_tokens": _num(a.get("output_tokens"), int)}})
         outcome, counts, doubted = a.get("outcome") or "none", _bool(a.get("counts")) is not False, bool(_bool(a.get("doubted")))
         status = ANSWER_STATUS.get(outcome, score_answer.UNDECIDED)
+        tried = score_rules.try_outcome(a.get("verdict") or None, counts=counts, tag=a.get("wrong_tag"))
         verdicts.append({
             "qid": q, "status": status,
             "score": None if status == score_answer.UNDECIDED else 1.0 if status == "pass" else 0.0,
@@ -700,7 +755,7 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
                       "judge_agree": _bool(a.get("judge_agree")),
                       "model_gap": [x for x in (a.get("model_gap") or "").split("; ") if x]},
             "outcome": outcome, "counts": counts, "golden_revision": a.get("golden_revision") or None,
-            "no_golden": bool(_bool(a.get("no_golden"))),
+            "no_golden": bool(_bool(a.get("no_golden"))), "try_outcome": tried[0], "wrong_tag": tried[1],
             "search": {"entities_required": a.get("entities_required") or None,
                        "entities_delivered": a.get("entities_delivered") or None,
                        "retrieval": a.get("retrieval") or None, "retrieval_recall": _num(a.get("retrieval_recall")),

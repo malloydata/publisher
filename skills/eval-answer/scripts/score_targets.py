@@ -143,7 +143,7 @@ def key_of(target: dict[str, Any]) -> tuple[list[list[str]], set[str]]:
 
 def satisfied(req: list[list[str]], got: set[str],
               tokens: set[str] = frozenset()) -> list[bool]:
-    return [any(delivery(e, got, tokens) != "missing" for e in g) for g in req]
+    return [any(delivery(e, got) != "missing" for e in g) for g in req]
 
 
 def score_attempt(case: dict[str, Any], calls: list[dict[str, Any]],

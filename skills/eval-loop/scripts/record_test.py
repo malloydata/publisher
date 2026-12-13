@@ -226,7 +226,7 @@ class FakeEval:
                     {"qid": "q3", "split": "dev", "role": "regression", "moved": "lost",
                      "baseFailures": 0, "baseAttempts": 2,
                      "candidateFailures": 2, "candidateAttempts": 2,
-                     # one of the two a near match: neither
+                     # one of the two left for a person: neither
                      "baseFails": 0, "candidateFails": 1}]
                 res.write_text(json.dumps({"rerun": self.accept_rerun if self.accept_rc == 4 else {},
                                            "rules": self.accept_rules,
@@ -454,7 +454,7 @@ class ImproveQualityTest(Base):
     def test_r_measure_records_the_run_as_a_measurement_and_a_scorecard(self):
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         wf = self.state()["workflow"]
-        self.fake.verdicts[f"q-{wf}-1a"] = {**self.fake.default, "q1": "no_match", "q2": "near_match"}
+        self.fake.verdicts[f"q-{wf}-1a"] = {**self.fake.default, "q1": "no_match", "q2": "needs_human"}
         self.R("measure")
         m = self.rows("opt_measurement__")[0]
         self.assertEqual((m["run_id"], m["instrument"], m["role"]), (f"q-{wf}-1a", "answer", "baseline"))
@@ -465,7 +465,7 @@ class ImproveQualityTest(Base):
         sc = self.rows("opt_scorecard__")[0]
         self.assertEqual((sc["measurement_id"], sc["instrument"]), (m["measurement_id"], "answer"))
         said = {v["qid"]: json.loads(v["detail_json"])["outcome"] for v in self.rows("opt_verdict__")}
-        self.assertEqual(said, {q: {"q1": "fail", "q2": "near"}.get(q, "pass") for q in QIDS})
+        self.assertEqual(said, {q: {"q1": "fail", "q2": "unsure"}.get(q, "pass") for q in QIDS})
         self.assertFalse(self.tables_named("answer") or self.tables_named("retrieval_need"))
 
     def test_dry_walk_kept_then_pr(self):
@@ -1555,7 +1555,7 @@ class RerunTest(Base):
         runs = self.work / "runs"
         self.assertIn(f"R exec -- EVAL diagnose --set {self.set} --run {runs / f'q-{wf}-2a'} --compare-run "
                       f"{runs / f'q-{wf}-2b'} --compare-run {runs / f'q-{wf}-c1r1c2'} --both-arms --verdicts "
-                      f"no_match,near_match --only q4", shown)
+                      f"no_match --only q4", shown)
 
     def test_kept_edits_stack_and_one_pr_carries_them(self):
         wf = self.open_candidate()
@@ -1656,7 +1656,7 @@ class RerunTest(Base):
         self.R("reject", "--reason", "other")
         self.R("end")
         self.assertIn("# improve-quality ended done (no transcript to audit, so nobody checked the held-out "
-                      f"goldens). Where the model stands, check 1 (2 tries): 10 of 10 right on every try. "
+                      f"goldens). Where the model stands, check 1 (2 tries): 10 of 10 right on every try (10 steady right). "
                       f"Candidates: dropped 1 ({wf}_c1). Next: R push", self.err)
         # No history package holds this set's rows, so the command names the package to build into.
         self.assertIn("R publish-recording --package <an editable copy of the history package>", self.err)
@@ -1758,6 +1758,15 @@ def search_response(ids: list[str], args: dict) -> dict:
     return {"retrieval": "lexical", "sources": sources}
 
 
+def write_routes(set_dir, needs: dict, models: list) -> None:
+    """A routes.jsonl (golden_routes.py) with one route per question, on each model version named."""
+    lines = [{"qid": q, "model": m, "goldenSha": "", "state": "reproduces", "missing": [],
+              "routes": [{"query": "run: x", "reading": 0, "source": n[0].split(":")[1], "view": "", "joins": [],
+                          "fields": [x.split(":")[2] for x in n], "needs": n, "state": "reproduces", "note": ""}]}
+             for m in models for q, n in needs.items()]
+    (set_dir / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+
 class SearchFirstTest(Base):
     """The free search check first (R measure --search): the base's searches
     come from its check's runs; an edit dropped by search gets no answer run;
@@ -1778,6 +1787,10 @@ class SearchFirstTest(Base):
             "expectedEntities": {"required": [self.REGION if q in self.MISSING else self.CITY
                                               if q in self.MISSING_CITY else self.TOTAL]}}) + "\n"
             for q in QIDS))
+        # Golden's routes for each model version the fake serves: one route each, reading the field it needs.
+        write_routes(self.set, {q: [self.REGION if q in self.MISSING else self.CITY if q in self.MISSING_CITY
+                                    else self.TOTAL] for q in QIDS},
+                     ["c0ffee", "hash-bad", "hash-good", "hash-best"])
         self.served = "base"
         self.sent = []
         self.saved = [(record, "served_guards", record.served_guards), (record, "wait_for_index", record.wait_for_index),
@@ -1981,6 +1994,9 @@ class SearchFirstTest(Base):
                                               if q in self.MISSING_CITY else "dimension:s:zone" if q == "q4"
                                               else self.TOTAL]}}) + "\n"
             for q in QIDS))
+        write_routes(self.set, {q: [self.REGION if q in self.MISSING else home if q in self.MISSING_CITY
+                                    else "dimension:s:zone" if q == "q4" else self.TOTAL] for q in QIDS},
+                     ["c0ffee", "hash-bad", "hash-good", "hash-best"])
         self.fake.searches = lambda q: [{"target_type": "measure", "search_text": f"total {q}"}] + (
             [{"target_type": "dimension", "search_text": f"region {q}"}] if q in self.MISSING else [])
         self.fake.default = {**self.fake.default, "q3": "no_match"}
@@ -2001,8 +2017,9 @@ class SearchFirstTest(Base):
         self.R("measure", "--search")
         # The region's edit was kept. q3's finding is listed, with why search cannot fix it, and holds nothing open.
         shown = self.R("show")[1]
-        self.assertIn("only named in a description: dimension:s:home_city", shown)
-        self.assertIn("search cannot fix this: no answerer searched for it as its kind of field", shown)
+        # A field named only in a description is not found (SC2), and no answerer asked for its kind.
+        self.assertIn("never asked: dimension:s:home_city", shown)
+        self.assertIn("search cannot fix this: never asked is a cause only an answer run tests", shown)
         # So the search phase is over, and an answer candidate needs no --why to pass it.
         self.assertEqual(self.phase()["phase"], "answer")
 
@@ -2256,11 +2273,11 @@ class SearchFirstTest(Base):
     def test_one_diagnose_covers_every_question_not_right_on_every_try_but_what_a_search_edit_explains(self):
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         wf = self.state()["workflow"]
-        # q0 (a search edit's target) and q4 wrong in both runs; q5 near in both; q6 wrong in one run only.
+        # q0 (a search edit's target), q4 and q5 wrong in both runs; q6 wrong in one run only.
         self.fake.verdicts[f"q-{wf}-1a"] = {**self.fake.default, "q0": "no_match", "q4": "no_match",
-                                            "q5": "near_match", "q6": "no_match"}
+                                            "q5": "no_match", "q6": "no_match"}
         self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q0": "no_match", "q4": "no_match",
-                                            "q5": "near_match"}
+                                            "q5": "no_match"}
         self.R("measure"), self.R("measure"), self.R("check")
         self.R("measure", "--search")
         for title, targets, served in (("good", "q0,q1,q2", "good"), ("city", "q3", "best")):
@@ -2270,7 +2287,7 @@ class SearchFirstTest(Base):
         shown = self.R("show")[1]
         runs = self.work / "runs"
         cmd = (f"R exec -- EVAL diagnose --set {self.set} --run {runs / f'q-{wf}-1a'} --compare-run "
-               f"{runs / f'q-{wf}-1b'} --both-arms --verdicts no_match,near_match --only q4,q5,q6")
+               f"{runs / f'q-{wf}-1b'} --both-arms --verdicts no_match --only q4,q5,q6")
         self.assertIn(cmd, shown)
         # It names what it leaves out and why, and what it costs before it spends.
         self.assertIn("3 questions not right on every try (q0 is left to the search edit aimed at it): about $2.00",
@@ -2880,13 +2897,13 @@ class SelectionHistoryTest(SelectionBase):
         self.assertEqual((got[f"q-{wf}-1a"]["selection_requested"], got[f"q-{wf}-1a"]["selection_reason"]), ("all", None))
 
     def test_a_candidates_effect_is_right_of_every_question_asked(self):
-        # The baseline's run a has a near match (q2): its effect is still out of every question asked,
+        # The baseline's run a has an unsure answer (q2): its effect is still out of every question asked,
         # not of the 9 decided ("10.5 of 14 right" on a set of 15 in the second paid run).
         if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
         qids = [json.loads(x)["qid"] for x in (self.set / "cases.jsonl").read_text().splitlines() if x.strip()]
         self.fake.verdicts = {}
-        self.fake.default = {**{q: "match" for q in qids}, "s00": "no_match", "s01": "near_match"}
+        self.fake.default = {**{q: "match" for q in qids}, "s00": "no_match", "s01": "needs_human"}
         self.baseline()
         self.R("candidate", "--targets", "s00", "--title", "t")
         self.fake.default = {q: "match" for q in qids}
@@ -5494,7 +5511,7 @@ class NamesTest(unittest.TestCase):
             names.append(record.table_name("step", record.step_batch(wf, seq, "ended")))
             names.append(record.table_name("step", record.step_batch(wf, seq, "voided")))
         for lab in labels:
-            for t in ("measurement_item", "replay_call", "issue", "build", "source_size"):
+            for t in ("measurement_item", "replay_call", "issue", "build", "source_size", "query_run"):
                 names.append(record.table_name(t, lab))
             names += [record.table_name(t, f"{lab}_bf99") for t in ("measurement",)]
             names += [record.table_name(t, b) for t in ("tool_call", "search_target", "search_hit", "message", "host_build", "host_build_unit")
@@ -5633,7 +5650,7 @@ def retrieval_split(d: pathlib.Path) -> None:
                                                    "status": "aborted"}])
         write_answers(d, [
             a("r_a", "q1", "pass", "complete", 1.0), a("r_a", "q2", "fail", "complete", 1.0),
-            a("r_a", "q3", "pass", "short", 0.5), a("r_a", "q4", "near", "short", 0.0),
+            a("r_a", "q3", "pass", "short", 0.5), a("r_a", "q4", "unsure", "short", 0.0),
             a("r_a", "q5", "pass", "not_checkable"), a("r_a", "q6", "none", "complete", 1.0),
             a("r_a", "q7", "fail", "short", 0.5), a("r_a", "q8", "pass", "complete", 1.0),
             a("r_a", "q9", "pass"),
@@ -6086,35 +6103,37 @@ class UnstableQuestionTest(ModelRepoBase):
         self.check(text_b="It is 7 or 8 for q1.", cls="answerer_slip")
         self.assertEqual(self.unstable()[0]["code"], "UNSTABLE-ANSWER")
 
-    def test_a_near_match_beside_a_pass_is_unstable_too(self):
-        self.check(text_b="It is 9,100 for q1.", verdict_b="near_match")
+    def test_an_unsure_answer_beside_a_pass_is_unstable_too(self):
+        self.check(text_b="It is 9,100 for q1.", verdict_b="needs_human")
         self.assertEqual([f["qids"] for f in self.unstable()], ["q1"])
 
     def test_the_check_counts_a_question_right_only_on_every_try(self):
         self.check(text_b="It is 9,100 for q1.")
-        self.assertIn("# check 1, its two tries: 8 of 10 right on every try; 1 unstable; 1 right on no try",
+        self.assertIn("# check 1, its two tries: 8 of 10 right on every try (8 steady right); 1 right on some tries; "
+                      "1 steady wrong",
                       self.err)
         self.assertNotIn("on average", self.err)
 
     def test_r_show_lists_unstable_questions_apart_from_ones_wrong_on_every_try(self):
         self.check(text_b="It is 9,100 for q1.")
         shown = self.R("show")[1]
-        self.assertIn("where the base model stands, check 1 (2 tries): 8 of 10 right on every try; 1 unstable; "
-                      "1 right on no try", shown)
+        self.assertIn("where the base model stands, check 1 (2 tries): 8 of 10 right on every try (8 steady right); "
+                      "1 right on some tries; 1 steady wrong", shown)
         fid = self.unstable()[0]["finding_id"]
         self.assertIn(f"  unstable, a failure to fix: q1: right on 1 of 2 tries; the answer is flaky: the tries "
                       f"gave different answers (finding {fid}, owner model)", shown)
-        self.assertIn("  right on no try: q3: right on 0 of 2 tries", shown)
+        self.assertIn("  steady wrong: q3: right on 0 of 2 tries", shown)
         rep = json.loads(self.R("show", "--json")[1])
-        self.assertEqual(rep["standing"]["questions"]["q1"], {"standing": "unstable", "right": 1, "tries": 2})
+        self.assertEqual(rep["standing"]["questions"]["q1"], {"reading": "some_tries", "right": 1, "tries": 2})
         self.assertEqual([(u["qid"], u["finding"]) for u in rep["unstable"]], [("q1", fid)])
 
     def test_r_end_counts_right_only_on_every_try_and_names_the_unstable(self):
         self.check(text_b="It is 9,100 for q1.")
         fid = self.unstable()[0]["finding_id"]
         self.R("end")
-        self.assertIn(f"Where the model stands, check 1 (2 tries): 8 of 10 right on every try; 1 unstable; 1 right "
-                      f"on no try. Unstable, each a failure with a finding: q1 (finding {fid}).", self.err)
+        self.assertIn(f"Where the model stands, check 1 (2 tries): 8 of 10 right on every try (8 steady right); 1 right "
+                      f"on some tries; 1 steady wrong. Unstable, each a failure with a finding: q1 (finding {fid}).",
+                      self.err)
 
     def test_r_candidate_takes_an_unstable_question_with_no_reason(self):
         self.check(text_b="It is 9,100 for q1.")
@@ -6160,25 +6179,27 @@ class UnstableSetAsideTest(Base):
 
 class OutcomeTest(Base):
     """One pass rate (score_rules.pass_rate): passes over passes plus fails.
-    A near match is neither, in the check's numbers and in every view of the
-    history model."""
+    An answer left for a person is neither, in the check's numbers and in
+    every view of the history model. "Near match" is no outcome: close is wrong."""
 
     def test_each_verdict_has_one_outcome(self):
-        self.assertEqual([record.answer_outcome(v) for v in ("match", "no_match", "near_match", "needs_human", None, "")],
-                         ["pass", "fail", "near", "unsure", "none", "none"])
+        self.assertEqual([record.answer_outcome(v) for v in ("match", "no_match", "needs_human", None, "")],
+                         ["pass", "fail", "unsure", "none", "none"])
         # A verdict against a golden the judge says is wrong is in no total.
         self.assertEqual(record.answer_outcome("match", counts=False), "not_counted")
 
-    def test_every_view_leaves_a_near_match_out_of_the_rate(self):
+    def test_every_view_leaves_an_unsure_answer_out_of_the_rate(self):
         if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.fake.verdicts = {}
-        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "near_match", "q2": None, "q3": "no_match"}
+        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "needs_human", "q2": None, "q3": "no_match"}
         self.R("measure")
         run = self.rows("opt_measurement__")[0]["run_id"]
         answers = {a["qid"]: a["outcome"] for a in record.stored_answers(self.out, run)}
-        self.assertEqual((answers["q1"], answers["q2"], answers["q3"]), ("near", "none", "fail"))
+        self.assertEqual((answers["q1"], answers["q2"], answers["q3"]), ("unsure", "none", "fail"))
+        tries = {a["qid"]: a["try_outcome"] for a in record.stored_answers(self.out, run)}
+        self.assertEqual((tries["q0"], tries["q1"], tries["q3"]), ("right", None, "wrong"))
         parts = history_server.stored(self.out)
         src = history_model.sources(parts)
         def one(sql):
@@ -6190,21 +6211,21 @@ class OutcomeTest(Base):
         self.assertEqual(one(f"select sum(answers_scored) from ({src['question_status']})"), str(n - 2))
 
     def test_the_check_says_what_it_left_out_of_the_rate(self):
-        # "8 of 10" alone does not say the other two were near matches.
+        # "8 of 9" alone does not say the other one was left for a person.
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.fake.verdicts = {}
-        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "near_match", "q2": "needs_human"}
+        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "no_match", "q2": "needs_human"}
         self.R("measure"), self.R("measure"), self.R("check")
         n = len(QIDS)
         line = next(x for x in self.err.splitlines() if x.startswith("# run a "))
         self.assertEqual(n, 10)
-        self.assertIn("all 8 of 10 right; the rate is 8 of 8 (100%, likely 68% to 100%); "
-                      "left out of the rate: 1 near match, 1 unsure; dev 8 of 8, 68% to 100%", line)
+        self.assertIn("all 8 of 10 right; the rate is 8 of 9 (89%, likely 57% to 98%); "
+                      "left out of the rate: 1 unsure; dev 8 of 9, 57% to 98%", line)
         # The check's own number counts a question right only when every try was; the rest is whole
         # answers over the tries.
         line = next(x for x in self.err.splitlines() if x.startswith("# check 1, its two tries: "))
-        self.assertEqual(line, "# check 1, its two tries: 8 of 10 right on every try; 2 right on no try; over "
-                               "its two tries, 2 near match and 2 unsure were left out of the rate")
+        self.assertEqual(line, "# check 1, its two tries: 8 of 10 right on every try (8 steady right); 1 steady "
+                               "wrong; 1 with no verdict; over its two tries, 2 unsure were left out of the rate")
 
 
 class DecisionTest(Base):
@@ -6229,7 +6250,7 @@ class DecisionTest(Base):
         self.assertEqual((ds[1]["gained"], ds[1]["lost"], ds[1]["net"], ds[1]["regressions"]), ("1", "1", "0", "q3"))
         roles = {(q["round"], q["qid"]): q["role"] for q in self.questions()}
         self.assertEqual(roles[("1", "q3")], "regression")
-        # Every try that did not pass, and the fails alone: a near match is in the first only.
+        # Every try that did not pass, and the fails alone: an unsure answer is in the first only.
         q3 = next(q for q in self.questions() if (q["round"], q["qid"]) == ("1", "q3"))
         self.assertEqual((q3["candidate_failed"], q3["candidate_fails"], q3["base_fails"]), ("2", "1", "0"))
         # Each question's reading, and how it changed, stored with the decision (compare_rules.question_change).
@@ -6841,7 +6862,8 @@ class SchemaTest(unittest.TestCase):
                                 ("host_build_unit", "message"), ("host_build", "error"),
                                 ("decision", "explanation"), ("candidate", "why"), ("workflow", "caveat"),
                                 ("set_audit", "skip_reason"), ("candidate_event", "reason"),
-                                ("step", "why"), ("measurement_void", "why")},
+                                ("step", "why"), ("measurement_void", "why"), ("query_run", "query"),
+                                ("query_run", "error")},
                          set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("tool_call", "error", "x" * 999), "x" * 999)
@@ -7207,20 +7229,20 @@ class VocabularyTest(unittest.TestCase):
 
 
 class FlipDefinition(unittest.TestCase):
-    """A flip is pass <-> fail only; near_match and a missing verdict are not flips."""
+    """A flip is pass <-> fail only; needs_human and a missing verdict are not flips."""
 
     def test_flips(self):
         import record
 
         def item(a, b):
-            side = {"match": (1, 1, 0), "no_match": (1, 0, 1), "near_match": (1, 0, 0), None: (0, 0, 0)}
+            side = {"match": (1, 1, 0), "no_match": (1, 0, 1), "needs_human": (1, 0, 0), None: (0, 0, 0)}
             (ta, pa, fa), (tb, pb, fb) = side[a], side[b]
             return {"base_tries": ta, "base_passes": pa, "base_fails": fa,
                     "candidate_tries": tb, "candidate_passes": pb, "candidate_fails": fb}
         self.assertTrue(record.flipped(item("match", "no_match")))
         self.assertTrue(record.flipped(item("no_match", "match")))
-        self.assertFalse(record.flipped(item("match", "near_match")))
-        self.assertFalse(record.flipped(item("near_match", "no_match")))
+        self.assertFalse(record.flipped(item("match", "needs_human")))
+        self.assertFalse(record.flipped(item("needs_human", "no_match")))
         self.assertFalse(record.flipped(item("match", None)))
         self.assertFalse(record.flipped(item("match", "match")))
 

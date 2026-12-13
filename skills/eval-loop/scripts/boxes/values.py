@@ -225,10 +225,14 @@ class Scorecard(Value):
     one Measurement scored two ways gives two Scorecards.
 
     `items_version` and `goldens_version` are the workload's as Score read it,
-    and each verdict carries its item's `item_sha` and `golden_sha` (`stamp`)."""
+    and each verdict carries its item's `item_sha` and `golden_sha` (`stamp`).
+
+    `routes_id` names the Routes value Score read the needs and the routes
+    from (Golden's, for the Measurement's model version), when it read one."""
     PREFIX: ClassVar[str] = "sc"
     NOT_CONTENT: ClassVar[tuple[str, ...]] = ("at",)
-    LATER: ClassVar[tuple[str, ...]] = ("candidate_id", "scorer_id", "items_version", "goldens_version")
+    LATER: ClassVar[tuple[str, ...]] = ("candidate_id", "scorer_id", "items_version", "goldens_version",
+                                        "routes_id")
     instrument: str
     measurement_id: str
     golden_id: str
@@ -244,10 +248,11 @@ class Scorecard(Value):
     scorer_id: str = ""
     items_version: str = ""
     goldens_version: str = ""
+    routes_id: str = ""
 
     def parents(self) -> list[str]:
         return ([self.measurement_id, self.golden_id] + ([self.candidate_id] if self.candidate_id else [])
-                + ([self.scorer_id] if self.scorer_id else []))
+                + ([self.scorer_id] if self.scorer_id else []) + ([self.routes_id] if self.routes_id else []))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -255,9 +260,15 @@ class Finding(Value):
     """Items of one Scorecard that miss or are shaky on one needed field for
     one cause (Diagnose), with eval-diagnose's code and owner for it. `items`
     say, per item, what was searched and what came back instead; `model`
-    what the record can tell about the field, and says so where it cannot."""
+    what the record can tell about the field, and says so where it cannot.
+
+    `failure_group` is the code's failure group (diagnose_rules.group_of, X1
+    to X15), or diagnose_rules.NONE_OF_THESE when no group fits. A Finding of
+    the model reader (DI2) reads a model version with no scores: its parent
+    is the Subject (`subject_id`), and it has no Scorecard or Measurement."""
     PREFIX: ClassVar[str] = "fd"
     NOT_CONTENT: ClassVar[tuple[str, ...]] = ("at",)
+    LATER: ClassVar[tuple[str, ...]] = ("failure_group", "subject_id")
     instrument: str
     scorecard_id: str
     measurement_id: str
@@ -268,9 +279,11 @@ class Finding(Value):
     items: list[dict[str, Any]]
     model: dict[str, Any]
     at: str = ""
+    failure_group: str = ""
+    subject_id: str = ""
 
     def parents(self) -> list[str]:
-        return [self.scorecard_id, self.measurement_id]
+        return [x for x in (self.scorecard_id, self.measurement_id, self.subject_id) if x]
 
 
 @dataclasses.dataclass(frozen=True)

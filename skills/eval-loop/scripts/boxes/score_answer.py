@@ -16,9 +16,13 @@ from the stored verdict, not from the run folder.
 
 STATUS of an item, best first (STATUSES), by `score_rules.outcome`:
 
-  pass       the verdict is `match`.
-  near       neither (`near_match` or `needs_human`): not a pass, and not a fail.
-  fail       `no_match` (and the older fail words score_rules knows).
+  pass       the try is right: right, right by another route, or it
+             followed the set's policy for an unclear question
+             (score_rules.RIGHT_OUTCOMES; the verdict is `match`).
+  unsure     the judges left it for a person (`needs_human`): not a pass,
+             and not a fail.
+  fail       the try is wrong (`no_match`), with a tag for how when the
+             judge gave one.
   undecided  no verdict: the attempt was voided (out of turns, an
              environment failure, contaminated), the golden is not
              established, the judge's reply could not be read, or there is
@@ -71,7 +75,7 @@ from json_scan import json_objects  # noqa: E402
 from publisher_rest import try_query_cut  # noqa: E402
 
 INSTRUMENT = "answer"
-STATUSES = ["pass", "near", "fail"]
+STATUSES = ["pass", "unsure", "fail"]
 UNDECIDED = "undecided"
 DOUBTED = score_rules.DOUBTED
 # The run's pins that say how the judge ran. Measure records the answerer's.
@@ -92,39 +96,49 @@ def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
         for c in ledger.read_cases(set_dir)])
 
 
-# What a verdict says of search: the needed entities and the ones delivered
-# (comma-joined), `complete`, `short` or `not_checkable`, the credited and the
-# exact recall, and how many needs there were and were found.
+# What a verdict says of search: the needs of the route search found whole, or
+# of the one it came closest to, and the ones delivered (comma-joined);
+# `complete`, `short`, `nothing_to_find` or `not_checkable`; the recall; and
+# how many needs there were and were found. `stale_routes` is SC3: the answer
+# was right, search returned every field its final query read, and the routes
+# said search missed: the routes are stale, and that is no search miss.
 NOT_CHECKABLE = {"entities_required": None, "entities_delivered": None, "retrieval": "not_checkable",
                  "retrieval_recall": None, "retrieval_recall_exact": None, "retrieval_needed": None,
-                 "retrieval_found": None}
+                 "retrieval_found": None, "stale_routes": False, "route_search": None}
 
 
-def retrieval(case: dict[str, Any], att: dict[str, Any], verdict: str | None) -> tuple[dict[str, Any], list[dict]]:
-    """What search delivered of what the golden needs, and each need with
-    why it was missed, read from the measured item's own calls alone
-    (score_retrieval, search_rows.needs)."""
+def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] | None,
+              final: dict[str, Any] | None, try_out: str | None) -> tuple[dict[str, Any], list[dict]]:
+    """What search returned of the question's routes for this model version
+    (score_rules.route_search), read from the measured item's own calls alone
+    (score_retrieval.retrieved), and each need of that route as a need row."""
     import score_retrieval
     import search_rows
-    if not score_retrieval.groups(case.get("expectedEntities") or {}):
-        return dict(NOT_CHECKABLE), []
     qid = case["qid"]
     key = (qid, None, None)
     events = [{**c, "kind": "tool_call", "qid": qid, "sample": None, "phase": None} for c in att.get("calls") or []]
-    out = dict(NOT_CHECKABLE)
-    try:
-        scored = score_retrieval.score_case(case, events, key, verdict)
-        route = scored["delivery"]
-        out["entities_required"] = ",".join(sorted(route))
-        out["entities_delivered"] = ",".join(sorted(k for k, v in route.items() if v != "missing"))
-        recall = scored["recall"]
-        out["retrieval_recall"], out["retrieval_recall_exact"] = recall, scored.get("recall_exact")
-        if recall is not None:
-            out["retrieval"] = "complete" if recall >= 1.0 else "short"
-            out["retrieval_needed"], out["retrieval_found"] = scored.get("n_required"), scored.get("n_found")
-    except Exception:  # noqa: BLE001 -- calls this scorer cannot read: no state
-        out["retrieval"] = None
-    return out, search_rows.needs(case, events, key)
+    got, _, _, asked = score_retrieval.retrieved(events, key)
+    rs = score_rules.route_search(routes, got)
+    out = {**NOT_CHECKABLE, "route_search": rs["status"]}
+    if rs["status"] == "no_routes" or score_retrieval.unmeasured_calls(events, key) and rs["status"] == "miss":
+        return out, []
+    if try_out in score_rules.RIGHT_OUTCOMES and rs["status"] == "miss" and score_rules.found_by_answer(final, got):
+        out["stale_routes"] = True
+        needs = [f"field:{final['source']}:{f}" for f in final["fields"]]
+        rs = {**rs, "status": "found", "needs": needs, "missing": []}
+    needs, missing = rs["needs"], set(rs["missing"])
+    out["entities_required"] = ",".join(sorted(needs)) or None
+    out["entities_delivered"] = ",".join(sorted(n for n in needs if n not in missing)) or None
+    out["retrieval_needed"], out["retrieval_found"] = len(needs), len(needs) - len(missing)
+    recall = (len(needs) - len(missing)) / len(needs) if needs else None
+    out["retrieval_recall"] = out["retrieval_recall_exact"] = recall
+    out["retrieval"] = {"found": "complete", "miss": "short"}.get(rs["status"], rs["status"])
+    rows = [{"need": n, "kind": score_rules.split_id(n)[0], "found": n not in missing,
+             "delivery": "missing" if n in missing else "exact",
+             "miss_reason": ("" if n not in missing else "never_asked" if score_rules.split_id(n)[0] not in asked
+                             and score_rules.split_id(n)[0] != "field" else ""),
+             "unmeasured": False} for n in needs]
+    return out, rows
 
 
 def run_pins(m: values.Measurement) -> dict[str, Any]:
@@ -164,10 +178,11 @@ def recorded_scores(run_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
 
 def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str, Any],
             set_dir: pathlib.Path, settings: dict[str, Any] | None = None,
-            saved: dict[str, Any] | None = None) -> dict[str, Any]:
+            saved: dict[str, Any] | None = None, routes: dict[str, Any] | None = None) -> dict[str, Any]:
     """One item's verdict. `saved` is the item's stored verdict when the
     Scorecard is made again: its replies, cost and golden revision are read
-    from it. Without it they are read from the run folder."""
+    from it. Without it they are read from the run folder. `routes` is the
+    item's entry in the Routes value for this model version (None: none)."""
     qid = m_item["qid"]
     att = m_item.get("event")
     if att is None:
@@ -199,14 +214,31 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
     if v.get("scorer") == "llm" and not v.get("judge_cost_usd"):
         v["judge_cost_usd"] = recorded.get("judge_cost_usd") or None
     hits = settle_verdict(v, case, att)
-    outcome = score_rules.row_outcome(v)
-    status = {"pass": "pass", "fail": "fail", "neither": "near"}.get(outcome, UNDECIDED)
     counts = score_rules.counts(v)
-    found, needs = retrieval({**case, **{k: key[k] for k in ("expectedEntities", "coverage") if k in key}},
-                             att, v.get("verdict"))
+    # The route is a script's: the final query's fields and source against the golden's routes for this
+    # model version (ME1's record, Golden's Routes). The value and the policy are the judge's.
+    final = measure_rules.final_record(att.get("query_records") or [])
+    route, route_n, route_note = score_rules.route_check(final, routes, hits)
+    applies, _ = policy_for_judge(golden if isinstance(golden, dict) else {}, set_dir)
+    j_tag, j_policy = v.get("wrong_tag"), v.get("policy")
+    try_out, tag = score_rules.try_outcome(v.get("verdict"), counts=counts, route=route,
+                                           policy_applies=applies, policy=j_policy, tag=j_tag)
+    # The verdict follows the outcome, so every reader of match and no_match agrees with it.
+    if try_out in score_rules.RIGHT_OUTCOMES and v.get("verdict") != "match":
+        v.setdefault("judge_verdict", v.get("verdict"))
+        v["verdict"] = "match"
+    elif try_out == "wrong" and v.get("verdict") != "no_match":
+        v.setdefault("judge_verdict", v.get("verdict"))
+        v["verdict"] = "no_match"
+    outcome = score_rules.row_outcome(v)
+    status = {"pass": "pass", "fail": "fail", "neither": "unsure"}.get(outcome, UNDECIDED)
+    found, needs = retrieval(case, att, routes, final, try_out)
     found["group"] = score_rules.answer_search_group(found.get("retrieval"), score_rules.answer_outcome(
         v.get("verdict"), counts))
     return {"qid": qid, "status": status,
+            # The try's outcome (score_rules.TRY_OUTCOMES), how a wrong one was wrong, and the route check.
+            "try_outcome": try_out, "wrong_tag": tag,
+            "route": {"check": route, "index": route_n, "note": route_note},
             "score": None if status == UNDECIDED else 1.0 if status == "pass" else 0.0,
             "verdict": v.get("verdict"), "reason": v.get("reason"), "judge_doubt": v.get("judge_doubt"),
             "doubted": v.get("judge_doubt") in DOUBTED, "must_not_use": hits,
@@ -255,11 +287,14 @@ def totals(verdicts: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str
 
 
 def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
-          by: values.Scorer | None = None, saved: dict[str, dict[str, Any]] | None = None) -> values.Scorecard:
+          by: values.Scorer | None = None, saved: dict[str, dict[str, Any]] | None = None,
+          routes: values.Routes | None = None) -> values.Scorecard:
     """One verdict per measured item, in the measurement's order: none is
     dropped. `by` is the Scorer (default: `scorer(m)`, the run's own reading).
     `saved` is qid -> the stored verdict of the Scorecard made again, whose
-    judge replies are read instead of the run folder's."""
+    judge replies are read instead of the run folder's. `routes` is Golden's
+    Routes for the Measurement's Subject (None, or an item missing from it:
+    no routes for that question on this model version)."""
     by = by or scorer(m)
     if m.instrument != INSTRUMENT:
         raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
@@ -269,13 +304,16 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
                          f"workload ({workload.id}) must be one workload.")
     by_key = {x["qid"]: x for x in k.items}
     by_item = {x["qid"]: x for x in workload.items}
+    by_route = {x["qid"]: x for x in (routes.items if routes else [])}
     verdicts = [verdict(it, by_key.get(it["qid"]), by_item.get(it["qid"], {}), pathlib.Path(workload.set_dir),
-                        by.settings, None if saved is None else saved.get(it["qid"], {})) for it in m.items]
+                        by.settings, None if saved is None else saved.get(it["qid"], {}), by_route.get(it["qid"]))
+                for it in m.items]
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
         statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=totals(verdicts, judge_settings(m)),
-        at=ledger.now(), scorer_id=by.id, items_version=workload.items_version, goldens_version=workload.goldens_version)
+        at=ledger.now(), scorer_id=by.id, items_version=workload.items_version, goldens_version=workload.goldens_version,
+        routes_id=routes.id if routes else "")
 
 
 def line(sc: values.Scorecard) -> str:
@@ -286,7 +324,7 @@ def line(sc: values.Scorecard) -> str:
         return "-" if x is None else f"{x:.0%}"
     return (f"scored {sc.id}: working passed {t['working_passes']} of {t['working_tries']} "
             f"({pct(t['working_pass_rate'])}), held-out {t['held_out_passes']} of {t['held_out_tries']} "
-            f"({pct(t['held_out_pass_rate'])}); pass {t['pass']}, near {t['near']}, fail {t['fail']}, "
+            f"({pct(t['held_out_pass_rate'])}); pass {t['pass']}, unsure {t['unsure']}, fail {t['fail']}, "
             f"undecided {t['undecided']} of {t['items']}; doubted goldens {t['doubted']}")
 
 
@@ -311,12 +349,15 @@ def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, 
 
 def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Scorer,
               ctx: dict[str, Any]) -> values.Scorecard:
-    return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by, ctx.get("saved"))
+    from boxes import pin
+    return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by, ctx.get("saved"),
+                 st.routes(ctx["routes_id"]) if ctx.get("routes_id") else
+                 pin.routes_for(st, ctx.get("set"), w, m.subject_id))
 
 
 # What search delivered, as an answer verdict's columns (record.SCHEMA["verdict"]).
 SEARCH_COLUMNS = ("entities_required", "entities_delivered", "retrieval", "retrieval_recall",
-                  "retrieval_recall_exact", "retrieval_needed", "retrieval_found")
+                  "retrieval_recall_exact", "retrieval_needed", "retrieval_found", "stale_routes")
 
 
 def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
@@ -334,7 +375,9 @@ def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
             "judge_cost_usd": j.get("judge_cost_usd"), "model_gap": "; ".join(gaps) or None,
             "scorer": j.get("scorer") or ("llm" if v.get("verdict") else None),
             "judge_votes": j.get("judge_votes"), "judge_agree": j.get("judge_agree"),
-            **{c: found.get(c) for c in SEARCH_COLUMNS}, "search_group": found.get("group")}
+            **{c: found.get(c) for c in SEARCH_COLUMNS}, "search_group": found.get("group"),
+            "try_outcome": v.get("try_outcome"), "wrong_tag": v.get("wrong_tag"),
+            "route_check": (v.get("route") or {}).get("check")}
 
 
 def keep_rule(a: Any) -> dict[str, Any]:
@@ -366,12 +409,13 @@ def _spec():
         workload_now=workload_now, scorer=lambda a, st, m, w: scorer(m, tally=a.tally, veto=not a.no_veto),
         context=lambda a: {"set": str(a.set) if a.set else None},
         # Made again, each verdict's judge replies come from the stored one.
-        context_of=lambda sc, w: {"set": w.set_dir, "saved": {v["qid"]: v for v in sc.items}},
+        context_of=lambda sc, w: {"set": w.set_dir, "saved": {v["qid"]: v for v in sc.items},
+                                  "routes_id": sc.routes_id},
         score=score_cli, line=line,
         headline=("working pass rate", "working_pass_rate"), keep_rule=keep_rule, pooled=True,
         rest_totals=lambda vs, t: totals(vs, t.get("settings")),
-        # A failure is any verdict that is not a pass, near included, as accept.py counts it.
-        readings={"passed": by_status(("pass",), ("near", "fail"))}, redo_refusal=redo_refusal,
+        # A failure is any try that is not a pass, an unsure one included, as accept.py counts it.
+        readings={"passed": by_status(("pass",), ("unsure", "fail"))}, redo_refusal=redo_refusal,
         # Each need search had to deliver, keyed by the Scorecard, as the search check's are.
         extra_rows=need_rows, columns=verdict_columns)
 
@@ -437,7 +481,9 @@ You are judging ONE attempt. Return ONLY a JSON object, no prose around it,
 with the fields in exactly this order:
 
 {{"why": "one or two sentences of reasoning",
-  "verdict": "match|near_match|no_match|needs_human",
+  "verdict": "match|no_match|needs_human",
+  "wrong_tag": null|"another_definition"|"another_population"|"statement_left_out"|"outside_tolerance",
+  "policy": null|"followed"|"not_followed",
   "confidence": 1-10, "column_pairing": null,
   "judge_doubt": "verified|verified_benign|suspect|verified_wrong",
   "judge_doubt_note": null, "depends_on": [], "model_gap": []}}
@@ -447,6 +493,8 @@ QUESTION: {question}
 GOLDEN ({kind}): {golden}
 
 CASE RUBRIC: {rubric_note}
+
+UNCLEAR QUESTION POLICY (the skill's rule 12): {policy_note}
 
 MUST NOT USE (what only you can apply; the skill's rule 9):
 {must_not_use}
@@ -518,7 +566,10 @@ def parse_verdict(text: str) -> dict[str, Any]:
     if v is None:
         return {"verdict": None, "reason": "judge_unparseable", "confidence": None}
     verdict, conf = v.get("verdict"), v.get("confidence")
-    raw = verdict if verdict in ("match", "near_match", "no_match", "needs_human") else None
+    raw = verdict if verdict in score_rules.JUDGE_VERDICTS else None
+    if raw is None:
+        # A word the prompt does not allow (an old reply's near_match among them) is no verdict.
+        return {"verdict": None, "reason": "judge_unparseable", "confidence": None}
     reason = v.get("why", "")
     if isinstance(conf, int) and conf <= score_rules.UNSURE_CONFIDENCE:
         verdict = "needs_human"
@@ -541,8 +592,13 @@ def parse_verdict(text: str) -> dict[str, Any]:
     gaps = model_gaps(v.get("model_gap"))
     # `raw_verdict` and `contradicted` are for `tally_votes` only and never
     # reach the ledger (VOTE_ONLY_KEYS).
+    tag, policy = v.get("wrong_tag"), v.get("policy")
     return {"verdict": verdict, "reason": reason, "confidence": conf,
             "raw_verdict": raw, "contradicted": contradicted,
+            # How a wrong answer was wrong, and how an unclear question was handled: the judge's words,
+            # read by score_rules.try_outcome. Anything else is dropped.
+            **({"wrong_tag": tag} if tag in score_rules.WRONG_TAGS else {}),
+            **({"policy": policy} if policy in score_rules.POLICY_REPLIES else {}),
             "column_pairing": v.get("column_pairing"),
             "judge_doubt": gs, "judge_doubt_note": v.get("judge_doubt_note"),
             **({"judge_doubt_unknown": str(unknown)[:40]} if unknown else {}),
@@ -656,7 +712,7 @@ def judge_unusable(events: list[dict[str, Any]], text: str) -> bool:
     `no_text` caught a judge that emitted nothing. It did not catch the more
     common miss: a judge that emitted PROSE where a JSON object was asked for.
     That parses to `judge_unparseable`, carries no verdict, and the case then
-    counts in none of match, no_match, near_match or needs_human -- so it
+    counts in none of match, no_match or needs_human -- so it
     leaves the denominator without appearing anywhere, and the printed pass
     rate is over a set the run never says it shrank. Two cases went that way in
     one hosted run.
@@ -749,6 +805,26 @@ def golden_refusal(golden: dict[str, Any] | None) -> str | None:
     that is how an unanswerable case is written, and a `criteria` golden has
     clauses instead of a value."""
     return pin_rules.unscorable_reason({"golden": golden})
+
+
+def set_policy(set_dir: pathlib.Path | None) -> str | None:
+    """The set's policy for an unclear question, as set.json states it (`unclearPolicy`), or None."""
+    try:
+        return json.loads((pathlib.Path(set_dir) / "set.json").read_text()).get("unclearPolicy")
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def policy_for_judge(golden: dict[str, Any] | None, set_dir: pathlib.Path | None) -> tuple[bool, str]:
+    """(does the policy decide this golden's tries, the line the judge reads).
+    The policy in force is the question's own over the set's
+    (golden_rules.unclear_policy); whether it applies is golden_rules.policy_applies."""
+    g = golden or {}
+    policy, _ = golden_rules.unclear_policy(set_policy(set_dir), g.get("unclearPolicy"))
+    if not golden_rules.policy_applies(g, policy):
+        return False, "does not apply: the value decides. Reply \"policy\": null."
+    return True, (f"applies. The policy in force is: {golden_rules.UNCLEAR_POLICIES[policy]}. Reply \"policy\": "
+                  f"\"followed\" or \"not_followed\", and the verdict that follows from it.")
 
 
 def golden_for_judge(golden: dict[str, Any] | None,
@@ -1073,6 +1149,7 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
         conversation=conversation_for_judge(case),
         golden=golden_for_judge(g, a.set_dir, case["qid"]),
         rubric_note=(golden_rules.rubric_text(g) or "none"),
+        policy_note=policy_for_judge(g, a.set_dir)[1],
         must_not_use=(must_not_use_note(
             must_not_use_check(g.get("mustNotUse"), att.get("final_query")))
             or "(nothing beyond the rubric)"),

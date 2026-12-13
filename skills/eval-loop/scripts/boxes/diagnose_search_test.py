@@ -16,10 +16,10 @@ class Findings(unittest.TestCase):
         """Live: one question listed for the same field as AMBIGUOUS (only under a
         sibling source) and as LOW-RANK (first hit not needed)."""
         need = "measure:order_items:customer_count"
-        v = {"need_rows": [{"need": need, "found": True, "delivery": "alias"}], "missed_needs": [],
-             "targets": [{"index": 1, "best_pick_ok": False, "found": [need], "missing": []}]}
+        v = {"need_rows": [{"need": need, "found": False, "delivery": "missing"}], "missed_needs": [need],
+             "targets": [{"index": 1, "best_pick_ok": False, "found": [], "missing": [need]}]}
         item = {"qid": "q", "request": {"search_targets": [{"target_type": "measure", "search_text": "customers"}]},
-                "event": None}
+                "event": {"rankedSummary": {"entityIds": ["measure:customers:customer_count"]}}}
         self.assertEqual([c for c, _, _ in diagnose_search.causes(v, item)], ["only under a sibling source"])
 
     def test_a_miss_names_the_field_the_search_and_what_came_back_instead(self):
@@ -64,15 +64,17 @@ class Findings(unittest.TestCase):
             w = pin.workload(d)
             m = measure_search.measure(w.items, fixtures.SUBJECT, w.id,
                                        lambda args: fixtures.response(fixtures.SALES, OTHER_SPEND, text="spend"))
-            sc = score_search.score(m, score_search.goldens(d, w.id), w)
-        self.assertEqual([v["status"] for v in sc.items], ["shaky", "shaky"])
+            sc = score_search.score(m, score_search.goldens(d, w.id), w,
+                                    routes=fixtures.routes(w, {"a": [SPEND], "b": [SPEND]}))
+        # SC2: the same name on another source is a miss, not a shaky find.
+        self.assertEqual([v["status"] for v in sc.items], ["miss", "miss"])
         found = diagnose_search.diagnose(sc, m)
-        self.assertEqual([(f.cause, f.need, f.code, [i["qid"] for i in f.items]) for f in found], [
-            ("only under a sibling source", SPEND, "AMBIGUOUS", ["a", "b"])])
+        self.assertEqual([(f.cause, f.need, f.code, f.failure_group, [i["qid"] for i in f.items]) for f in found], [
+            ("only under a sibling source", SPEND, "SCOPE", "X15", ["a", "b"])])
         self.assertEqual(found[0].items[0]["siblings"], [OTHER_SPEND])
         self.assertEqual(found[0].items[0]["searches"][0]["first_hits"], [fixtures.SALES, OTHER_SPEND])
         # A joined path names the field on the source it joins.
-        self.assertTrue(diagnose_search.same_field("dimension:order_items:customers.customer_id",
+        self.assertTrue(diagnose_search.sibling_field("dimension:order_items:customers.customer_id",
                                                    "dimension:customers:customer_id"))
 
 
@@ -91,7 +93,7 @@ class NeverAskedOwner(unittest.TestCase):
             items = [{**it, "searchesFrom": searches_from} if searches_from else it for it in w.items]
             m = measure_search.measure(items, fixtures.SUBJECT, w.id,
                                        lambda args: fixtures.response(fixtures.SALES, text="x"))
-            sc = score_search.score(m, score_search.goldens(d, w.id), w)
+            sc = score_search.score(m, score_search.goldens(d, w.id), w, routes=fixtures.routes(w, {"a": [SPEND]}))
         return [(f.cause, f.code, f.owner) for f in diagnose_search.diagnose(sc, m)]
 
     def test_searches_an_answerer_sent_make_it_the_agents_skills(self):

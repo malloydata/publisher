@@ -28,23 +28,18 @@ class SeriesReading(unittest.TestCase):
         self.assertTrue(set(score_rules.RIGHT_OUTCOMES) < names)
 
 
-class QuestionStanding(unittest.TestCase):
-    """"All right" means right on every try of the newest check."""
-
-    def test_each_standing(self):
-        self.assertEqual(cr.question_standing(["pass", "pass", "pass"]), "right")
-        self.assertEqual(cr.question_standing(["pass", "near", "pass"]), "unstable")
-        self.assertEqual(cr.question_standing(["pass", "fail"]), "unstable")
-        self.assertEqual(cr.question_standing(["fail", "near"]), "wrong")
-        self.assertEqual(cr.question_standing([None, None]), "unscored")
-        # A try with no verdict is not a try: one broken run leaves a pass right.
-        self.assertEqual(cr.question_standing(["pass", None]), "right")
+class SeriesLine(unittest.TestCase):
+    """"All right" means right on every try of the newest check, counted by series reading (CO1)."""
 
     def test_the_line_counts_whole_questions_never_a_half(self):
-        s = {"a": "right", "b": "right", "c": "unstable", "d": "wrong", "e": "unscored"}
-        self.assertEqual(cr.standings_line(s), "2 of 5 right on every try; 1 unstable; 1 right on no try; "
-                                               "1 with no verdict")
-        self.assertEqual(cr.standings_line({"a": "right"}), "1 of 1 right on every try")
+        r = {"a": "steady_right", "b": "steady_other_route", "c": "some_tries", "d": "steady_wrong", "e": None}
+        self.assertEqual(cr.series_line(r), "2 of 5 right on every try (1 steady right, 1 steady right by another "
+                                            "route); 1 right on some tries; 1 steady wrong; 1 with no verdict")
+        self.assertEqual(cr.series_line({"a": "steady_right"}), "1 of 1 right on every try (1 steady right)")
+
+    def test_right_every_try(self):
+        self.assertEqual([cr.right_every_try(r) for r in (*cr.SERIES_READINGS, None)],
+                         [True, True, True, False, False, False])
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ reading its instrument declares (instruments.Instrument.readings; the first
 is the default):
 
   search      found        ready or shaky pass, miss fails
-  answer      passed       pass passes, near or fail fails
+  answer      passed       pass passes, unsure or fail fails
   replay      answer_held  same passes; changed, failed or missing fails
               stored       a stored table answered it passes, live fails
   simulation  stored       stored passes, live or fails fails

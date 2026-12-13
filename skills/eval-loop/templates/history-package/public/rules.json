@@ -347,9 +347,9 @@
   "parts": [
    "{right} of {asked} right",
    "the rate is {right} of {decided} ({rate})",
-   "left out of the rate: {near} near match, {unsure} unsure"
+   "left out of the rate: {unsure} unsure"
   ],
-  "tries": "over its {tries} tries, {near} near match and {unsure} unsure were left out of the rate"
+  "tries": "over its {tries} tries, {unsure} unsure were left out of the rate"
  },
  "search": {
   "bar": {
@@ -365,19 +365,23 @@
   "statuses": {
    "miss": {
     "label": "missed",
-    "words": "a field it needs did not come back"
+    "words": "for every way to answer it, a field it needs did not come back on its source"
+   },
+   "nothing_to_find": {
+    "label": "nothing to find",
+    "words": "the model does not define a term the question rests on, so there is no field for search to return"
    },
    "ready": {
     "label": "found",
-    "words": "every field the question needs came back under its own name, and each search's first result was a field it needs"
+    "words": "every field of one way to answer it came back on that way's source, and each search's first result was one of them"
    },
    "shaky": {
     "label": "shaky",
-    "words": "every field it needs came back, but some only under another source or named in a description, or a search's first result was a field it does not need. It counts as found"
+    "words": "every field of one way to answer it came back on that way's source, but a search's first result was a field it does not need. It counts as found"
    },
    "undecided": {
     "label": "not judged",
-    "words": "the search failed, or its golden names no field, so search could not be judged"
+    "words": "the search failed, or nobody has written how to answer the question on this model, so search could not be judged"
    }
   }
  },

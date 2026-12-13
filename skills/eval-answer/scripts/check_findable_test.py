@@ -98,14 +98,15 @@ class Findable(unittest.TestCase):
         self.assertEqual(len(f), 1)
         self.assertIn("(required by q2)", f[0])
 
-    def test_the_same_name_on_a_sibling_source_is_delivered(self):
+    def test_the_same_name_on_a_sibling_source_is_not_delivered(self):
         # The FeederWatch shape: checklist_count named on observations, served
-        # on checklists. score_retrieval counts that as delivered (`alias`).
+        # on checklists. Since SC2 that name on another source is not delivered;
+        # the group is still met by the member that came back on its own source.
         f, rows = self.run_check([case("q", any_of=[
             ["measure:observations:flight_count", "measure:flights:flight_count"]])])
         self.assertEqual(f, [])
         self.assertEqual({r["entity_id"]: r["delivery"] for r in rows},
-                         {"measure:observations:flight_count": "alias",
+                         {"measure:observations:flight_count": "missing",
                           "measure:flights:flight_count": "exact"})
 
     def test_one_entity_required_by_six_cases_is_searched_once(self):
@@ -176,10 +177,10 @@ class GoldenTargetsAsWritten(unittest.TestCase):
         self.assertIn("'number of flights' does not return "
                       "measure:flights:flight_count", f[0])
 
-    def test_a_target_whose_key_comes_back_from_a_sibling_source_is_silent(self):
+    def test_a_target_whose_key_comes_back_only_from_a_sibling_source_is_a_finding(self):
         f, _ = self.targets({"target_type": "measure", "search_text": "flight count",
                              "expectedEntities": {"required": ["measure:observations:flight_count"]}})
-        self.assertEqual(f, [])
+        self.assertEqual(len(f), 1)
 
     def test_a_target_with_no_key_is_not_searched(self):
         _, rows = self.targets({"target_type": "source", "search_text": "x"})

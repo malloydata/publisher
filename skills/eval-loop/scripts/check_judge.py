@@ -69,7 +69,7 @@ VERDICTS = score_rules.JUDGE_VERDICTS
 # eight of its cases are refusals in one direction or the other, and
 # judge_doubt decides whether a case counts at all.
 REQUIRED_CLASSES = ("required_disclosure", "refusal_correct", "refusal_wrong",
-                    "judge_doubt", "near_match_boundary")
+                    "judge_doubt", "tolerance_boundary")
 
 
 def read_jsonl(p: pathlib.Path) -> list[dict]:
@@ -183,7 +183,7 @@ def judge_sample(a: argparse.Namespace) -> int:
     Like is compared with like: each new judgement is one raw vote (no veto,
     no second votes), and it is compared with the run's first raw vote, by
     outcome (pass, fail or neither, score_rules.outcome). A match against a
-    near match is a change; a near match against "judges not sure" is not.
+    no_match is a change; "judges not sure" against "judges not sure" is not.
 
     The report holds verdicts and counts only, never the judge's reasons, which
     quote the golden.

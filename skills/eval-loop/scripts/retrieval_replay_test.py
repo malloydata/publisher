@@ -157,11 +157,11 @@ class Score(unittest.TestCase):
         self.assertEqual((row["recall_exact"], row["recall"]), (1.0, 1.0))
         self.assertEqual(row["precision"], 0.5)          # products card + products.category
 
-    def test_the_same_name_under_another_source_is_credited_but_not_exact(self):
+    def test_the_same_name_under_another_source_is_not_delivered(self):
         row = scored(a_case(required=[CAT]), payload("dimension:inventory:category"))
-        self.assertEqual(row["recall"], 1.0)
+        self.assertEqual(row["recall"], 0.0)
         self.assertEqual(row["recall_exact"], 0.0)
-        self.assertEqual(row["delivery"], {CAT: "alias"})
+        self.assertEqual(row["delivery"], {CAT: "missing"})
 
     def test_a_case_with_no_label_has_no_recall_and_still_counts_what_came_back(self):
         row = scored(a_case(), payload(BRAND))
