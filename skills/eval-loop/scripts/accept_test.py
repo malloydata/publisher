@@ -240,10 +240,17 @@ class Rules(unittest.TestCase):
         (self.set / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
             {"qid": "fix", "split": "dev"}, {"qid": "keep", "split": "dev"}, {"qid": "held", "split": "dev"})))
         r = self.check(*self.cands(5), bases=self.more_bases(4))
-        skipped = "No holdout: this set has one group, so this check is skipped"
-        self.assertEqual(r["rules"]["no held-out question broke"], {"ok": True, "detail": skipped})
-        self.assertEqual(r["rules"]["both splits"], {"ok": True, "detail": skipped})
+        # The owner's ruling Q6: a normal case. Both holdout checks are not
+        # applicable, and a note says nothing checked for overfitting. It
+        # does not block.
+        na = "not applicable: this set has no holdout"
+        self.assertEqual(r["rules"]["no held-out question broke"], {"ok": True, "detail": na})
+        self.assertEqual(r["rules"]["both splits"], {"ok": True, "detail": na})
         self.assertEqual(r["result"], "kept")
+        self.assertEqual(r["notes"], ["nothing checked for overfitting: this set has no holdout"])
+        from boxes import decide_rules
+        self.assertEqual(decide_rules.decide_quality(r)["detail"],
+                         "every rule holds; nothing checked for overfitting: this set has no holdout")
 
     def test_a_dev_case_with_no_split_field_counts_as_dev(self):
         (self.set / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (

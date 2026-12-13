@@ -34,9 +34,11 @@ KEEP_RULE_VERSION = 4
 # conductor explain the edit.
 CRITICAL_TAG = "critical"
 
-# A set of one group (every question working, sizing-a-set.md) has no holdout
-# to check: the rule is skipped, and says so in plain words.
-NO_HOLDOUT = "No holdout: this set has one group, so this check is skipped"
+# A set of one group (every question working, sizing-a-set.md) is a normal
+# case: its holdout rules are not applicable, and the decision carries a note
+# that nothing checked for overfitting. The note does not block.
+NO_HOLDOUT = "not applicable: this set has no holdout"
+NO_HOLDOUT_NOTE = "nothing checked for overfitting: this set has no holdout"
 
 Tally = cr.Tally
 
@@ -399,6 +401,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                       "gained": gained, "lost": lost, "net": net},
             "explain": triggers,
             "rules": rules, "result": result, "reason": reason, "questions": questions,
+            "notes": [NO_HOLDOUT_NOTE] if one_group else [],
             "ruleVersion": KEEP_RULE_VERSION}
 
 

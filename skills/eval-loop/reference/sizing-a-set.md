@@ -24,8 +24,9 @@ Label every score from a set under 300 "a regression check, not a reliability
 claim", with its lower bound: 40 of 40 right shows only at least 92.8% at 95%
 confidence. The history app and `R begin` print that label for you.
 
-**One group.** The loop sees every failure, and the keep rule skips its
-holdout rows ("No holdout: this set has one group", `keep-rule.md`). Three
+**One group.** A normal case for a set of a few dozen questions: a holdout
+of five tells you little. The loop sees every failure, and the keep rule's
+holdout rows are not applicable (`keep-rule.md`). Three
 things guard against an edit that only fits these questions: a person reviews
 every kept edit in its pull request; a check refuses an edit that pastes a
 case's answer into a doc (`skill:eval-improve`); and each candidate is

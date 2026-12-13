@@ -68,9 +68,10 @@ same label named twice, the baseline named as a candidate, candidates whose
 model content differs (`packageVersion.contentHash`, `packageSha` or
 `modelSha` in run.json), or a named run that is not `complete`.
 
-A set of one group (every question working, `sizing-a-set.md`) has no
-holdout: rows 5 and 6 are skipped, and the result says "No holdout: this set
-has one group". The test group never decides.
+A set of one group (every question working, `sizing-a-set.md`) is a normal
+case: rows 5 and 6 are not applicable, and the decision carries the note
+"nothing checked for overfitting: this set has no holdout". The note never
+blocks or weakens the result. The test group never decides.
 
 **A golden the judge doubted.**
 

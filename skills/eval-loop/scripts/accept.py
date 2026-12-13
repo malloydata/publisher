@@ -223,7 +223,7 @@ RESULT_KEYS = ("baseline", "baselines", "candidates", "aa", "unstable", "openTar
                "targets", "notDevTargets", "setAside", "setAsideTargets", "doubtedGoldens", "haltWhy",
                "doubtedWithEdit", "heldForRepair", "heldWhy", "heldTargets", "doubtedButMatched",
                "evidence", "rerun", "rerunTries", "score", "explain", "rules", "result", "reason", "questions",
-               "ruleVersion")
+               "notes", "ruleVersion")
 
 
 def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candidates: list[pathlib.Path],

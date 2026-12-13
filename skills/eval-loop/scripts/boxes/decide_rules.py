@@ -236,8 +236,8 @@ def decide_quality(r: dict[str, Any], *, checks: Iterable[tuple[str, str | None]
         return out("undecided", "needs_reason",
                    f"needs a written reason of at least {EXPLANATION_MIN_CHARS} characters before it is "
                    f"kept ({fired})")
-    return out("kept", None, "every rule holds" + (f"; explained: {explanation.strip()}"
-                                                   if explain and explanation else ""))
+    return out("kept", None, "; ".join(["every rule holds", *(r.get("notes") or [])]) + (
+        f"; explained: {explanation.strip()}" if explain and explanation else ""))
 
 
 DEFAULT_DETAIL = {"dropped": "a rule failed", "undecided": "more runs needed"}

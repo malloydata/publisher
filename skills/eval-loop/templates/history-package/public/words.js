@@ -1045,7 +1045,7 @@ export function qualityRules(c) {
   ].filter(Boolean)
 }
 /** What the app says where a holdout check would be, for a set with one group. */
-export const NO_HOLDOUT_WORDS = 'No holdout: this set has one group. Every question is a working question, and the holdout checks are skipped.'
+export const NO_HOLDOUT_WORDS = 'No holdout: this set has one group, which is normal for a set of a few dozen questions. Every question is a working question, and the holdout checks do not apply, so nothing here checks for overfitting.'
 /** How often tables are rebuilt, in words: "once a day", "every hour", "3 times a day". */
 export function cadenceWords(perDay) {
   const n = Number(perDay)
