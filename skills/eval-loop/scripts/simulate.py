@@ -557,8 +557,8 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
     `rollups`, each (source, sorted grain) of a `#(rollup)`, in its line,
     bracket or block spelling, and `extracts`,
     each source with an `#(extract)`. Locally nothing is built, so a replay
-    never shows these served; they are not proposed again, and their effect
-    is measured only on a host."""
+    never shows these served; they are not proposed again, and a confirm
+    replay over their built tables measures their effect."""
     out: dict[str, Any] = {"materialized": {}, "rollups": [], "extracts": [], "results": []}
     if not repo or not repo.is_dir():
         return out
@@ -769,7 +769,7 @@ def inherited_filter(source: str, obj: dict[str, Any]) -> tuple[str, str] | None
     """The first source up `source`'s derivation chain (not `source` itself)
     whose definition declares a `where:`, with its file, when the target
     model (set.json targetModelPath) neither is that file nor imports it
-    directly. Publisher 0.23.0 then refuses every query the rollup answers,
+    directly. Publisher then refuses every query the rollup answers,
     403 INHERITED_FILTER_UNVERIFIED (#2388), while the dry run says it
     serves; an `import` of that file in the target model is the fix."""
     defs = obj.get("source_filters") or {}
@@ -818,7 +818,7 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
             t.setdefault("predicted_refusals", []).append({
                 "code": "inherited_filter_unverified",
                 "why": (f"{what} on {t['source']} inherits the where: of {base}, declared in {file}, "
-                        f"which {obj['target_model']} does not import; Publisher 0.23.0 answers its "
+                        f"which {obj['target_model']} does not import; Publisher answers its "
                         f"queries 403 INHERITED_FILTER_UNVERIFIED (#2388). Add `import \"{file}\"` "
                         f"in {obj['target_model']}"),
                 "fix": f'import "{file}"', "in": obj["target_model"]})
@@ -1431,7 +1431,10 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         out[key] = {"kind": "answer", "form": form, "source": src, "name": name, "grain": [], "measures": [],
                     "answers": [r["qid"]], "rows": r.get("n_rows"),
                     "build_bytes": r.get("query_cost_bytes"), "build_ms": r["median_ms"],
-                    "tier": "model change", "model_change": True, "stored_result": True,
+                    # On a view or named query the model has, it is an annotation, part of the edit; an ad hoc
+                    # query becomes a new named query and its caller is rewritten: a model change for a person.
+                    "tier": "annotation" if form in ("view", "query") else "model change",
+                    "model_change": form not in ("view", "query"), "stored_result": True,
                     "annotation": annotation, "change": note,
                     **({"file": d["file"], "line": d["line"]} if d else {})}
     obj["result_skips"] = skips
@@ -3261,6 +3264,12 @@ def candidate_dry_run_lines(outcome: str, failure: dict[str, Any] | None = None,
                               "measure it on a host; never reject it as no_table_serves"}[outcome]]
 
 
+# A table the model already declares. The simulation builds nothing, so it
+# cannot time one: a confirm replay over the built table does, on this
+# machine for a direct connection, on the host through a proxy.
+DECLARED = "; already in the model, so it is not proposed again; a confirm replay over its built table measures its effect"
+
+
 def report(sim: dict[str, Any]) -> str:
     o = sim["objective"]
     budget = []
@@ -3303,14 +3312,11 @@ def report(sim: dict[str, Any]) -> str:
     lines += price_basis_lines(o)
     dec = sim.get("declared") or {}
     for src, where in sorted((dec.get("materialized") or {}).items()):
-        lines.append(f"declared: a stored copy of {src}" + (f" (storage={where})" if where else "")
-                     + "; its effect is measured only on a host, so it is not proposed again")
+        lines.append(f"declared: a stored copy of {src}" + (f" (storage={where})" if where else "") + DECLARED)
     for src in sorted(dec.get("extracts") or []):
-        lines.append(f"declared: an extract of {src}; its effect is measured only on a host, so it is "
-                     f"not proposed again")
+        lines.append(f"declared: an extract of {src}{DECLARED}")
     for src, grain in sorted((s_, tuple(g_)) for s_, g_ in dec.get("rollups") or []):
-        lines.append(f"declared: a rollup of {src} at [{', '.join(grain)}]; its effect is measured only on a "
-                     f"host, so it is not proposed again")
+        lines.append(f"declared: a rollup of {src} at [{', '.join(grain)}]{DECLARED}")
     if sim.get("dry_run"):
         lines += candidate_dry_run_lines(sim["dry_run"], sim.get("load_failure"), sim.get("dry_run_unreported"))
     for src in sim.get("unsized_sources") or []:
@@ -3459,11 +3465,14 @@ def annotation_lines(option: dict[str, Any]) -> list[str]:
             out += [f"  {table_name(t)}:"] + [f"    {line}" for line in str(t["annotation"]).splitlines()]
     # A dry run's stored result is already written in the candidate.
     results = [t for t in tables if t.get("stored_result") and t.get("tier") != "dry-run"]
-    if results:
-        out += ["", f"{option['option']}: model changes (changes_shape: true), for each stored result:"]
-        for t in results:
-            out += [f"  {table_name(t)} (answers {', '.join(t.get('answers') or [])}): {t.get('change')}"]
-            out += [f"    + {line}" for line in str(t["annotation"]).splitlines()]
+    for shaped, head in ((False, "write, for each stored view or named query (an annotation, part of this edit):"),
+                         (True, "model changes (changes_shape: true), for a person, not this edit:")):
+        these = [t for t in results if bool(t.get("model_change")) is shaped]
+        if these:
+            out += ["", f"{option['option']}: {head}"]
+            for t in these:
+                out += [f"  {table_name(t)} (answers {', '.join(t.get('answers') or [])}): {t.get('change')}"]
+                out += [f"    + {line}" for line in str(t["annotation"]).splitlines()]
     return out
 
 

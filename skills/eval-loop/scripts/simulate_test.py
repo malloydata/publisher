@@ -1319,8 +1319,11 @@ class DeclaredTables(unittest.TestCase):
                            "packageErrors": [], "declared": {
                                "materialized": obj["declared"]["materialized"],
                                "rollups": [list(r) for r in obj["declared"]["rollups"]]}})
-        self.assertIn("declared: a stored copy of usage (storage=lake); its effect is measured only on a host",
-                      text)
+        # Run 1 said "measured only on a host" on a local direct connection,
+        # where a confirm replay measures it.
+        self.assertIn("declared: a stored copy of usage (storage=lake); already in the model, so it is not "
+                      "proposed again; a confirm replay over its built table measures its effect", text)
+        self.assertNotIn("only on a host", text)
         self.assertIn("declared: a rollup of usage at [event_date]", text)
 
 
@@ -1384,6 +1387,8 @@ class PredictedRefusals(unittest.TestCase):
                              ("inherited_filter_unverified", 'import "observations_base.malloy"',
                               "index.malloy"))
             self.assertIn('Add `import "observations_base.malloy"` in index.malloy', p["why"])
+            # No fixed release named: the refusal is Publisher's today, whichever release runs.
+            self.assertNotRegex(p["why"], r"Publisher \d")
             self.assertNotIn("verdict", t)                      # a prediction, not refused
         self.assertNotIn("predicted_refusals", sp)
         # With the import, nothing is predicted.
@@ -2334,11 +2339,13 @@ class StoredResults(unittest.TestCase):
         [t] = sim.stored_results(rows, [], self.obj)
         self.assertEqual((t["form"], t["kind"], t["answers"], t["annotation"], t["file"], t["line"]),
                          ("view", "answer", ["a", "b"], "#(materialize)", "m.malloy", 3))
-        self.assertEqual((t["build_ms"], t["rows"], t["tier"], t["model_change"]), (3000, 10, "model change", True))
+        # An annotation on a view the model already has is the edit itself,
+        # not a change of the model's shape for a person (run 1).
+        self.assertEqual((t["build_ms"], t["rows"], t["tier"], t["model_change"]), (3000, 10, "annotation", False))
         self.assertIn("on the line above `view: by_season is` in m.malloy:3", t["change"])
         opt, preds = sim.score(rows, [t], self.obj, "x")
         self.assertEqual([p["predicted_ms"] for p in preds], [10.0, 10.0])
-        self.assertTrue(opt["changes_shape"])
+        self.assertFalse(opt["changes_shape"])
 
     def test_an_ad_hoc_query_is_not_stored_by_default(self):
         # The answer form serves only the new `run: stored_x`; a confirm
@@ -2436,7 +2443,9 @@ class StoredResults(unittest.TestCase):
         opts, preds = sim.options(rows, tables, self.obj, candidate=False)
         said = sim.report({"objective": self.obj, "options": opts, "predictions": preds,
                            "assumptions": [], "label": "s"})
-        self.assertIn("fastest: model changes (changes_shape: true), for each stored result:", said)
+        self.assertIn("fastest: write, for each stored view or named query (an annotation, part of this edit):",
+                      said)
+        self.assertNotIn("model changes", said)
         self.assertIn("    + #(materialize)", said)
 
 
