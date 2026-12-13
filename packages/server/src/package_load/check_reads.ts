@@ -8,9 +8,11 @@
  * (decided 2026-12-12).
  */
 
+import { databaseBusyMarker } from "../errors";
 import type { LiveRelation } from "../service/inputs/binding_check";
 import { isFailedRead } from "../service/materialization/domain/types";
 import type { UpstreamSchemaReading } from "../service/materialization/domain/upstream_schemas";
+import { isTransientDatabaseMessage } from "../transient_database_errors";
 
 /** What {@link beforeDeadline} answers for a read not settled by its deadline. */
 export const LATE: unique symbol = Symbol("late");
@@ -73,4 +75,23 @@ export function applyNativeReadings(
          relation.incomplete = [...(relation.incomplete ?? []), "native"];
       }
    }
+}
+
+/**
+ * `relation` as the check reads it: a read the database turned away for now
+ * (busy, out of sessions, its statement timeout, a dropped session) says
+ * nothing of the table, so it is incomplete like a read past the deadline,
+ * never a refusal (`load-table-unreadable`) of a table that may be fine.
+ */
+export function unreadForNow(relation: LiveRelation): LiveRelation {
+   const error = relation.error;
+   if (
+      relation.schema !== undefined ||
+      error === undefined ||
+      (databaseBusyMarker(error) === undefined &&
+         !isTransientDatabaseMessage(error))
+   ) {
+      return relation;
+   }
+   return { incomplete: ["structure"] };
 }

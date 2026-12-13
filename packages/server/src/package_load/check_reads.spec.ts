@@ -6,7 +6,12 @@
 // failed is unknown, never taken as unchanged.
 import { describe, expect, it } from "bun:test";
 import type { LiveRelation } from "../service/inputs/binding_check";
-import { applyNativeReadings, beforeDeadline, LATE } from "./check_reads";
+import {
+   applyNativeReadings,
+   beforeDeadline,
+   LATE,
+   unreadForNow,
+} from "./check_reads";
 
 describe("a check read bounded by the load's deadline", () => {
    it("is never started past the deadline", async () => {
@@ -68,5 +73,25 @@ describe("a table's native types, as the check reads them", () => {
          r: { unread: "unparseable" },
       });
       expect(live.get("k")?.incomplete).toBeUndefined();
+   });
+});
+
+describe("a check read the database turned away", () => {
+   it("is incomplete when the database was busy or timed the read out", () => {
+      for (const error of [
+         "canceling statement due to statement timeout",
+         "Error fetching schema for public.t: sorry, too many clients already",
+      ]) {
+         expect(unreadForNow({ error })).toEqual({ incomplete: ["structure"] });
+      }
+   });
+
+   it("stays a failed read when the table is gone or the read was refused", () => {
+      for (const error of [
+         'relation "public.t" does not exist',
+         "permission denied for table t",
+      ]) {
+         expect(unreadForNow({ error })).toEqual({ error });
+      }
    });
 });

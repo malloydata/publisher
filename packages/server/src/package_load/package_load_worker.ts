@@ -206,7 +206,12 @@ import type {
    VersionContract,
 } from "../service/inputs/contract";
 import { upstreamTableKey } from "../service/materialization/domain/upstream_schemas";
-import { applyNativeReadings, beforeDeadline, LATE } from "./check_reads";
+import {
+   applyNativeReadings,
+   beforeDeadline,
+   LATE,
+   unreadForNow,
+} from "./check_reads";
 // Not the barrel, which would load package_materialization and with it
 // db-duckdb, which a worker thread must never open
 // (duckdb_instance_sharing.spec.ts).
@@ -2343,6 +2348,7 @@ async function readLiveInputs(
          }
       }
    }
+   for (const [key, relation] of live) live.set(key, unreadForNow(relation));
    // Native types, read fresh: a failed read is unknown, never the last one.
    const reads = [...tables].flatMap(([connectionName, byKey]) =>
       [...byKey].map(([key, path]) => ({ key, connectionName, table: path })),
