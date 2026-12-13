@@ -88,7 +88,7 @@ const ok = (text: string) => annotationLimitProblem([text]) === undefined;
 
 /**
  * How long a refusal may take: under half of what compiling the nested tags
- * unguarded takes on this machine now, so a refusal that parsed them first
+ * unguarded takes on this machine now, warm, so a refusal that parsed them first
  * could not pass, and never less than FAST_MS. A fixed bound alone measures
  * the machine: a macOS runner running three suites at once took 222-230 ms
  * for a refusal a laptop makes in under 10 ms. The compile slows with it.
@@ -98,16 +98,22 @@ let fastMs = FAST_MS;
 beforeAll(async () => {
    const duckdb = new DuckDBConnection("duckdb", ":memory:");
    try {
-      const runtime = new Runtime({
-         urlReader: { readURL: async () => NESTED_FLAGS },
-         connections: new FixedConnectionMap(
-            new Map([["duckdb", duckdb]]),
-            "duckdb",
-         ),
-      });
-      const started = performance.now();
-      await runtime.getModel(new URL(testFileURL("unguarded", "m.malloy")));
-      fastMs = Math.max(FAST_MS, (performance.now() - started) / 2);
+      // Each compile on a runtime of its own; the second, warm, is the one
+      // measured, so a cold start does not inflate the bound.
+      const compile = async () => {
+         const runtime = new Runtime({
+            urlReader: { readURL: async () => NESTED_FLAGS },
+            connections: new FixedConnectionMap(
+               new Map([["duckdb", duckdb]]),
+               "duckdb",
+            ),
+         });
+         const started = performance.now();
+         await runtime.getModel(new URL(testFileURL("unguarded", "m.malloy")));
+         return performance.now() - started;
+      };
+      await compile();
+      fastMs = Math.max(FAST_MS, (await compile()) / 2);
    } finally {
       await duckdb.close();
    }
