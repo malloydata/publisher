@@ -139,7 +139,7 @@ the parent by delta only when it defines the watermark as the parent does.
 | A Postgres statement that finds no free session | Waited up to 30 s, then `503 CONNECTION_POOL_EXHAUSTED` | Waits up to 10 s (`sessions.waitMs`), then `503 CONNECTION_POOL_EXHAUSTED` with a `Retry-After` and a `pool` body field saying why | #2461 |
 | A package load whose schema read waits out every session this server may open on its database | `503 DATABASE_BUSY` | `503 CONNECTION_POOL_EXHAUSTED`; `DATABASE_BUSY` stays for the database's own refusals | #2461 |
 | A Postgres statement whose own login is still running when `sessions.waitMs` runs out | — | `502 CONNECTION_FAILED`, "Connection '…' did not finish logging in to its database within 10 s (sessions.waitMs)" | #2461 |
-| A query Postgres cancelled for its statement timeout (57014) | `400` | `504`, as every other timeout. A query's statement timeout is now 30 s under its timeout, so the database cancels first | #2461 |
+| A query Postgres cancelled for its statement timeout (57014) | `400` | `504`, as every other timeout. A query's statement timeout is now 30 s under its timeout, so the database cancels first. A statement timeout that reaches Publisher through a DuckDB attach (`postgres_scanner`) carries no SQLSTATE and still answers `400` | #2461 |
 | A query request (REST body, legacy `/projects/…/query`, or MCP `execute_query`) with `timeoutMs` | — | New, optional: the query's own timeout, up to `query.maxTimeoutMs`. Over the cap, `null`, or not a whole number of milliseconds: `400` (MCP `InvalidParams`) | #2461 |
 
 ### Materialization values (#2395)

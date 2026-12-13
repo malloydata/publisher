@@ -326,9 +326,9 @@ interface Database<S> {
     */
    breakerCap?: number;
    breakerTimer?: ReturnType<typeof setTimeout>;
-   /** Sessions long-lived attaches hold, within `reserved`. */
    /** Of `inUse.build`, builds' own statements under their reservations. */
    grantedBuild: number;
+   /** Sessions long-lived attaches hold, within `reserved`. */
    longLived: number;
    /** Connections whose long-lived attach found no room, to the attaches then declared. */
    refusedAttaches: Map<string, RefusedAttach>;
