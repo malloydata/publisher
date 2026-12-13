@@ -673,7 +673,7 @@ describe("the extracts contract", () => {
       expect(docs).not.toContain("### What the implementations still owe");
       expect(docs).toContain("### Not in this release");
       expect(flat(docs)).toContain(
-         "MySQL and Databricks have no describer, so each is refused as `extract-origin-unsupported`",
+         "Databricks has no describer, so it is refused as `extract-origin-unsupported`",
       );
       expect(flat(docs)).not.toContain("is pending");
       expect(flat(docs)).toContain(
@@ -1031,7 +1031,7 @@ describe("the extracts contract", () => {
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
       for (const phrase of [
-         "An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, Trino, a `publisher` proxy",
+         "An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, Trino, a `publisher` proxy",
          "DuckLake is an origin only for a chained extract",
          "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches, read once per package load (immutable within a version, so cached per version; an unversioned package's edited file is read again at its next reload, which watch mode runs on a save, and a build that reads a file edited since the load writes nothing and fails, asking for a reload, since its table's address names the file as the load read it); a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name",
          "the ETag a build reads is recorded on the build as provenance, never in the address",
@@ -1054,7 +1054,7 @@ describe("the extracts contract", () => {
          "must be a URL or an absolute path",
       );
       expect(row("| `extract-origin-unsupported`")).toContain(
-         "(Postgres, BigQuery, Snowflake, DuckDB, SQL Server, Trino, a `publisher` proxy and, for a chained extract, DuckLake are origins)",
+         "(Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, Trino, a `publisher` proxy and, for a chained extract, DuckLake are origins)",
       );
    });
 
@@ -1912,7 +1912,7 @@ describe("the extracts contract", () => {
          // 2: the closed cast set.
          'A `set_query_column` edit\'s `expression` must be exactly `<head>::"<type>"`.',
          "The head is the requested column's `code`, or its name when it has no code, written as it is when it is a name or a call (`^[A-Za-z_][\\w.]*(\\([^()]*\\))?$`) and as `(<code>)` otherwise; never the output name.",
-         "The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR` and `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers).",
+         "The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`, `CHAR`, `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers); `CHAR` and `DECIMAL(p,s)` are MySQL's, whose `CAST` takes neither `text` nor `numeric`.",
          "The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).",
          // 3: every relayed fix needs confirmation.
          "Every relayed fix is `requiresConfirmation: true`, whatever the remote says",
@@ -1969,7 +1969,7 @@ describe("the extracts contract", () => {
       ];
       for (const text of texts) {
          for (const rule of [
-            "Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`), numeric (`NUMERIC`, `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers) or float (`float8` only).",
+            "Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`, `CHAR`), numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers) or float (`float8` only).",
             "`extract-type-unmapped` a text or numeric cast, and `float8` only when the relayed column's `originType` is `real` or `float4`; `extract-numeric-unconstrained` a numeric cast only; `extract-collation-unacknowledged` a text cast only; any other code no `set_query_column` at all.",
             "A cast that does not fit fails the whole describe as `extract-origin-unreachable`.",
             "Every relayed fix's `note` is the client's own, and the remote's note is never shown",
@@ -2004,9 +2004,11 @@ describe("the extracts contract", () => {
       ).toContain(
          "`<q> reads <path> on <conn>, which does not parse as a URL: an extract reads a URL only in a form it can name`",
       );
-      // DECIMAL(p,s) is no cast a describer writes, so the relay rule never names it.
+      // DECIMAL(p,s) and CHAR are MySQL's casts, the relay rule's only DECIMAL.
       for (const text of texts) {
-         expect(text).not.toContain("`DECIMAL(p,s)`");
+         expect(text).toContain(
+            "`CHAR` and `DECIMAL(p,s)` are MySQL's, whose `CAST` takes neither `text` nor `numeric`",
+         );
       }
    });
 
@@ -2100,7 +2102,7 @@ describe("the extracts contract", () => {
       // A4, L5: which edits relay, and every note the client's own.
       for (const text of [d, ...describes]) {
          for (const rule of [
-            "A `set_column_compare` edit is relayed only under `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time check of the annotation, which no describe produces, so it never crosses the proxy), and a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`.",
+            "A `set_column_compare` edit is relayed only under `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time check of the annotation, which no describe produces, so it never crosses the proxy), and a cast in the same fix must be a text cast: `text`, `STRING`, `VARCHAR` or `CHAR`.",
             "Every edit's `column` is an asked name and the root of the finding's `location.column`, and a fix holds at most one `set_query_column`.",
             "Every relayed fix's `note` is the client's own, and the remote's note is never shown",
             "The `float8` gate trusts the remote's `originType` (#2218's L5); the client's own note and the forced confirmation cover it.",
@@ -2173,7 +2175,7 @@ describe("the extracts contract", () => {
             "The refused origin, a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, is not one the caller sees: the client logs `the remote refused its connection as an origin` and maps it to `extract-origin-unsupported`, its message `<conn> is a <dialect> connection, which an extract cannot read from`",
             "`the origin refused the extract query's describe or could not be reached; the remote's log has the detail`",
             "`extract-watermark-unsupported` is a load-time check of the annotation, which no describe produces, so it never crosses the proxy",
-            "a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`",
+            "a cast in the same fix must be a text cast: `text`, `STRING`, `VARCHAR` or `CHAR`",
             "`the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently`",
             '`casts to text and declares the column compare="exact": the copy compares the stored values exactly, which can answer differently from the origin\'s comparison`',
          ]) {

@@ -13,6 +13,7 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { DUCKDB } from "../../dialects/duckdb";
+import { MYSQL } from "../../dialects/mysql";
 import { POSTGRES } from "../../dialects/postgres";
 import { SNOWFLAKE } from "../../dialects/snowflake";
 import { SQLSERVER } from "../../dialects/sqlserver";
@@ -28,6 +29,7 @@ import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { subselectFor } from "../subselect";
 import { resultRows } from "./build_read_cost";
 import { duckdbOriginRead } from "./duckdb_origin_read";
+import { mysqlOriginRead } from "./mysql_origin_read";
 import { snowflakeOriginRead } from "./snowflake_origin_read";
 import {
    ExtractBuildFindingError,
@@ -77,6 +79,7 @@ export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
  */
 export const DESCRIBED_PASSTHROUGHS: ReadonlySet<string> = new Set([
    SNOWFLAKE.type,
+   MYSQL.type,
 ]);
 
 /**
@@ -218,6 +221,7 @@ const ORIGIN_READS: ExtractOriginReads = new Map([
    [DUCKDB.type, duckdbOriginRead],
    [SNOWFLAKE.type, snowflakeOriginRead],
    [SQLSERVER.type, sqlserverOriginRead],
+   [MYSQL.type, mysqlOriginRead],
    [TRINO.type, trinoOriginRead],
 ]);
 

@@ -236,7 +236,7 @@ import {
 } from "../annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
 import { runSQLBounded } from "../bounded_sql";
-import { quoteIdentifier, sqlString } from "../quoting";
+import { quoteIdentifier, sqlString, TablePath } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -753,8 +753,6 @@ function partsRequired(type: string | undefined): {
             part: "catalog and schema",
             prefixes: ["<catalog>", "<schema>"],
          };
-      case "mysql":
-         return { parts: 2, part: "database", prefixes: ["<database>"] };
       default:
          return { parts: 2, part: "schema", prefixes: ["<schema>"] };
    }
@@ -773,6 +771,7 @@ function unqualifiedRead(
    type: string | undefined,
    packageRoot: string,
 ): ExtractRefusal | { file: string } | { url: string } | undefined {
+   if (type === "mysql") return mysqlUnqualified(queryName, connection, path);
    // A Snowflake or Trino table is never a file or a URL, and its parts are
    // split by the dialect's identifier rules: `"my.db".orders` names two
    // parts, not three, and a quoted part may hold a `/`.
@@ -851,6 +850,42 @@ function unqualifiedRead(
    return {
       code: "extract-table-unqualified",
       message: `${queryName} reads ${shown} on ${connection} without naming its ${part}: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('${qualified}')`,
+   };
+}
+
+/** A bare MySQL identifier: letters, digits, `_` and `$`, not all digits. */
+const MYSQL_BARE = /^[A-Za-z0-9_$]*[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/**
+ * `path`'s parts when each is a bare MySQL identifier, which may begin with a
+ * digit (`sales.2024orders`), unlike the strict reader's; else undefined.
+ */
+function mysqlBareParts(path: string): string[] | undefined {
+   const parts = path.split(".").map((p) => p.trim());
+   return parts.every((p) => MYSQL_BARE.test(p)) ? parts : undefined;
+}
+
+/**
+ * {@link unqualifiedRead} on MySQL, which reads no file: a path names its
+ * database when it is `<database>.<table>`, each part a bare identifier or
+ * backticked (`` `my.db`.orders `` names two parts). A path that does not
+ * read as such a name names no database.
+ */
+function mysqlUnqualified(
+   queryName: string,
+   connection: string,
+   path: string | undefined,
+): ExtractRefusal | undefined {
+   const named =
+      path === undefined
+         ? undefined
+         : (TablePath.parts(path, "mysql", { strict: true }) ??
+           mysqlBareParts(path));
+   if (named !== undefined && named.length >= 2) return undefined;
+   const shown = path ?? "<table>";
+   return {
+      code: "extract-table-unqualified",
+      message: `${queryName} reads ${shown} on ${connection} without naming its database: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('<database>.${shown}')`,
    };
 }
 

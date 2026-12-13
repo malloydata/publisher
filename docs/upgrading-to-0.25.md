@@ -99,6 +99,19 @@ with the same answers.
 | A stored source that shares its build (the same build SQL, another `name=`) with a source now refused or left unplanned: a keyed `#@ persist` extension that inherits a given-reading `where:`, a stored source its file's export list leaves out, one under a dot-directory | The source built at an address folded with that one's | **Rebuilds once:** the source moves to its own address (a source with no table is no member of its build's name fold). Its answers do not change | Nothing |
 | A stored source (`#@ persist` or `#(materialize)`) under a dot-directory (`.shared/…`, `..shared/…`) that a model reaches | `#@ persist`: planned; `#(materialize)`: not planned on a server | **Stricter:** not planned under either spelling: a `materialize-not-built` warning ("its file is under a dot-directory"), and the source is answered live. An extension or a persisted view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live, however many files are between; a query-shaped source over it is built from the warehouse. Its lines are still validated as a model's own are: deprecated keys and unparseable lines are reported, and a malformed line (both annotations on one source, an invalid key) fails the load | Move the file out of the dot-directory to store the source |
 
+### A rollup reads only the stored sources its SQL reads (#2480)
+
+A `#(rollup)` built over stored tables records as its upstreams, and needs, only the stored sources
+its build SQL reads. A stored source its base declares (a join, say) that no field of the rollup's
+build reads is no longer one of them. A source the build reads only through its base's `where:` is
+still one. The rollup's own content address does not move: it is computed from its rows' SQL, which
+a join no field reads leaves unchanged, so a rollup table built on 0.24.x keeps serving.
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A rollup over a source that joins a stored source none of its grain, measures or `where:` reads (`source: both is orders extend { join_one: r is regions on … }` with `#(rollup) grain=["cat"]`) | `regions` an upstream of the rollup: the rollup waited on `regions`' table, was rebuilt when `regions` was, and was refused when `regions`' table was missing (or a host's manifest did not carry it) | `orders` its only upstream: the rollup is built from `orders`' table whether or not `regions` has one, and a plan edge, `builtFrom` and the tables a host must carry name `orders` alone | Nothing |
+| A host that reads a rollup's plan edges or `builtFrom` to decide what to build or carry | Named every stored source the rollup's base declares | Names only the stored sources its build SQL reads | Nothing, unless the host relied on an unread source being listed |
+
 ### An incremental extension on a computed watermark of its parent's name (#2486)
 
 An incremental `#(materialize)` extension whose watermark has the name of its incremental parent's
@@ -129,6 +142,12 @@ the parent by delta only when it defines the watermark as the parent does.
 | --- | --- | --- | --- |
 | An extract whose origin cannot describe what its query reads (a missing table or column), with no generation bound at its address | Its declaring file failed to compile at the extract's own line: the load or publish failed (424), and every other extract in the package went unpublished with it | Refused alone: its readers compile against one stand-in column, `extract_refused`, and a reader that compiles against it answers 409 `EXTRACT_REFUSED` with `<origin> could not describe <q>: <the warehouse's error>` (one that names a column of the extract fails its own compile first); the file's other extracts publish and serve. A definition that names one of that extract's columns still fails its file's compile, and the load, as on 0.24.x ([extracts.md](extracts.md)) | Nothing. Create the table, or fix the query, then reload the package; a published version, which a reload answers unchanged, ships the fix as a new version: bump `version` in its `publisher.json` and publish it |
 | A malformed `#(column)` note on an extract query's output field (`compare="bogus"`, a reserved value such as `compare="nocase"`, another key, or a note that does not parse) | Loaded: the note was not read, and nothing said so | **Stricter:** fails the load, as the same note on a dimension always did, with the `#(column)` check's code (`column-invalid`, `column-unknown-key`, `column-unparseable`) and wording, reported as the extract's declaration finding: `<file>:<line>: [column-invalid] #(extract) on <q>: …` | Write `compare="exact"`, the one value `compare=` accepts (`origin`, `nocase`, `noaccent`, `pad` and `icu.<locale>` are reserved and fail the load), or remove the note |
+
+### MySQL as an extract origin (#2290)
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| An `#(extract)` whose query reads a MySQL connection | Refused at load, `extract-origin-unsupported`: never built | Described from a prepared statement on MySQL and built through DuckDB's `mysql` extension, a `string_agg` held whole as Malloy reads it live (`group_concat_max_len` as on Malloy's sessions). It is refused (an `extract-refused` warning) only for a table path without its database (`extract-table-unqualified`) or for what MySQL's describe finds: a type no extract column holds (`TIME`, `JSON`, a `DECIMAL` past 38 digits, `BIT(n)`, `GEOMETRY`, binary strings: `extract-type-unmapped`, with a `CHAR` or `DECIMAL(38,s)` cast where one holds it), or text under a Unicode collation that is not `_bin` or one that ignores trailing spaces (the `utf8mb4_0900_ai_ci` default and `utf8mb4_0900_as_cs` included: `extract-collation-unacknowledged`, until the column declares `compare="exact"`). A build fails, writing nothing, on a zero date (`0000-00-00`) or when the server's global `sql_mode` holds `NO_BACKSLASH_ESCAPES` ([extracts.md](extracts.md#origins)) | Name each table as `<database>.<table>`, apply the fixes the warnings offer, and reload |
 
 ## 2. API clients and hosts
 
@@ -229,6 +248,10 @@ environment that reaches it ([connections.md](connections.md#sizing-the-session-
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the
   shapes listed in section 1) is built for the first time on the next run. Moving a line to
   `#(materialize)` rebuilds that source once.
+- **Rollups over a joined stored source they do not read** (#2480) keep their content address, so
+  nothing rebuilds on upgrade. A rollup table built on 0.24.x still records the unread source in
+  its `builtFrom`, so if that source is rebuilt before the rollup is, the rollup rebuilds once more
+  with it. Its next build records only what it reads, and it stops following that source.
 - **Full refreshes of a redefined watermark.** An incremental extension whose computed watermark has
   its parent's name but another definition is rebuilt in full over the parent's table whenever that
   table changed, in place of a delta, and warns `materialize-extension-full-refresh` (#2486). Expect

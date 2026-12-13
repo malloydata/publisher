@@ -11,7 +11,7 @@
  *
  * Each dialect that describes is one {@link OriginDescriber} in
  * {@link ORIGIN_DESCRIBERS} (Postgres, BigQuery, DuckDB, Snowflake, SQL Server,
- * Trino): it reads the origin's types, and {@link judgeExtractColumns}
+ * MySQL, Trino): it reads the origin's types, and {@link judgeExtractColumns}
  * judges them the same for every dialect. A `publisher` proxy is described by its remote
  * (`proxy_describe.ts`). MotherDuck and any other origin is refused with
  * `extract-origin-unsupported`, and an origin that cannot describe the
@@ -49,6 +49,7 @@ import {
    judgeExtractColumns,
    type OriginColumn,
 } from "./extract_types";
+import { describeMysqlColumns, MYSQL_CAST_TYPES } from "./mysql_describe";
 import {
    describePostgresColumns,
    POSTGRES_CAST_TYPES,
@@ -141,6 +142,7 @@ export const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
       describe: describeSqlServerColumns,
       castTypes: SQLSERVER_CAST_TYPES,
    },
+   mysql: { describe: describeMysqlColumns, castTypes: MYSQL_CAST_TYPES },
    trino: { describe: describeTrinoColumns, castTypes: TRINO_CAST_TYPES },
 };
 
