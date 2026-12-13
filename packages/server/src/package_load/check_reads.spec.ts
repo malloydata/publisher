@@ -11,6 +11,7 @@ import {
    beforeDeadline,
    declaredFindings,
    LATE,
+   thrownCheckProblems,
    unreadForNow,
 } from "./check_reads";
 
@@ -91,9 +92,34 @@ describe("a check read the database turned away", () => {
       for (const error of [
          'relation "public.t" does not exist',
          "permission denied for table t",
+         "Access Denied: Table p:d.t: User does not have permission",
+         "SQL access control error: Insufficient privileges to operate on table 'T'",
+         "SELECT command denied to user 'u'@'h' for table 't'",
+         "The SELECT permission was denied on the object 't'",
+         "[INSUFFICIENT_PERMISSIONS] User does not have permission SELECT on table",
+         "PERMISSION_DENIED: User does not have SELECT on table",
       ]) {
          expect(unreadForNow({ error })).toEqual({ error });
       }
+   });
+
+   it("is incomplete for any failure that does not say the table is gone or not permitted", () => {
+      for (const error of [
+         "getaddrinfo ENOTFOUND db.example.com",
+         "connect EHOSTUNREACH 10.0.0.5:5432",
+         "connect ENETUNREACH 10.0.0.5:5432",
+         "could not connect to server: Connection refused",
+         "Connection terminated: connection closed",
+         "rateLimitExceeded: Exceeded rate limits",
+         "backendError: Backend error. Please try again.",
+         "Snowflake request timed out",
+         "Warehouse 'W' is resuming",
+         "something this check has never seen",
+      ]) {
+         expect(unreadForNow({ error })).toEqual({ incomplete: ["structure"] });
+      }
+      // A read that answered neither a schema nor an error is unknown too.
+      expect(unreadForNow({})).toEqual({ incomplete: ["structure"] });
    });
 
    it("is incomplete when the declared check file's own read was turned away, and refuses on a real problem", () => {
@@ -117,5 +143,44 @@ describe("a check read the database turned away", () => {
       expect(codes('relation "public.t" does not exist')).toEqual([
          ["load-table-missing", "error"],
       ]);
+      // An unreachable connection says nothing of the table.
+      expect(
+         codes("Error fetching schema for public.t: getaddrinfo ENOTFOUND db"),
+      ).toEqual([["load-check-incomplete", "warn"]]);
+      // A type check's own problem refuses.
+      expect(
+         declaredFindings(
+            input,
+            [{ code: "user-type-type-mismatch", message: "m" }],
+            ["s"],
+         ).map((f) => f.code),
+      ).toEqual(["load-type-field-mismatch"]);
+   });
+});
+
+describe("a declared check file's compile that throws", () => {
+   it("has no problems of its own when it threw none, so its inputs are incomplete", () => {
+      expect(thrownCheckProblems(new Error("worker lost"))).toBeUndefined();
+      expect(
+         thrownCheckProblems({
+            problems: [{ severity: "warn", message: "w" }],
+         }),
+      ).toBeUndefined();
+   });
+
+   it("keeps the error problems it threw, with their lines", () => {
+      expect(
+         thrownCheckProblems({
+            problems: [
+               {
+                  severity: "error",
+                  code: "user-type-field-missing",
+                  message: "m",
+                  at: { range: { start: { line: 3 } } },
+               },
+               { severity: "warn", message: "w" },
+            ],
+         }),
+      ).toEqual([{ code: "user-type-field-missing", message: "m", line: 3 }]);
    });
 });

@@ -211,7 +211,7 @@ function wording(
       case "load-check-incomplete":
          return {
             message: `The input of source ${source} was not fully checked.`,
-            why: "The binding check could not read all of the input: the load's deadline passed, or the database turned the read away for now (busy, out of sessions, or its statement timeout). What it did not read is unknown: the source keeps the verdict it had (a refused source stays refused), and the next check reads it again.",
+            why: "The binding check could not read all of the input: the load's deadline passed, or the read failed for now without saying the table is gone or not permitted (the database or its connection was unreachable, busy, out of sessions, rate-limited, resuming, or hit its statement timeout). What it did not read is unknown: the source keeps the verdict it had (a refused source stays refused), and the next check reads it again.",
          };
       case "load-input-type-unchecked":
          return {
@@ -274,7 +274,7 @@ function wording(
          }
          return {
             message: `The input of source ${source} could not be read.`,
-            why: "The table the version's contract is bound to could not be read: a grant was revoked, or it is no longer visible to the connection.",
+            why: "The database refused to read the table the version's contract is bound to: a grant was revoked, or it is no longer visible to the connection.",
          };
    }
 }
@@ -334,8 +334,18 @@ function nestedShape(field: unknown): string {
    return JSON.stringify(shape(field, true));
 }
 
-/** Which code a failed read of a bound relation is. */
-function unreadCode(error: string): string {
+/**
+ * The code of a failed read of a bound relation that says something of the
+ * relation itself: `load-table-missing` when the database says it is not
+ * there, `load-table-unreadable` when it says the read is not permitted.
+ * Undefined for any other failure (unreachable, timed out, rate-limited,
+ * resuming, or a message this does not know): the read says nothing of the
+ * table, so it is incomplete and refuses nothing (decided item 24).
+ */
+export function affirmativeUnreadCode(
+   error: string | undefined,
+): "load-table-missing" | "load-table-unreadable" | undefined {
+   if (!error) return undefined;
    if (
       /\b(does not exist|doesn't exist|not found|no files found|no such (table|file)|catalog error)\b/i.test(
          error,
@@ -344,13 +354,13 @@ function unreadCode(error: string): string {
       return "load-table-missing";
    }
    if (
-      /\b(ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|connection (refused|reset|closed)|could not connect|unreachable)\b/i.test(
+      /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS/i.test(
          error,
       )
    ) {
-      return "load-connection-unavailable";
+      return "load-table-unreadable";
    }
-   return "load-table-unreadable";
+   return undefined;
 }
 
 /** A draft per `sources` reading the input, one per code. */
@@ -409,7 +419,9 @@ export function checkInferred(
    addedSources: readonly string[] = sources,
 ): FindingDraft[] {
    if (live.schema === undefined) {
-      const code = unreadCode(live.error ?? "");
+      const code = affirmativeUnreadCode(live.error);
+      // A failure that says nothing of the table is unknown, never a refusal.
+      if (!code) return checkIncomplete(input, ["structure"], sources);
       return drafts(input, sources, code, "error", {
          // The driver's text, with any credential or storage URL in it redacted.
          why: `${wording(code, sources[0] ?? "").why} The read failed: ${redactSecrets(live.error ?? "no schema")}`,

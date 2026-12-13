@@ -2617,8 +2617,13 @@ async function roundStoredAnswerAsLive(
  * to refuse: the check decides.
  */
 export function isMissingRelationError(error: unknown): boolean {
+   // The stored read's own test (Postgres 42703 and 42P01, DuckDB's missing
+   // column and table, BigQuery's, Snowflake's), then MySQL's and SQLite's.
+   // Never a binder or catalog error of the query's own making, such as a
+   // function that does not exist or does not take its arguments.
+   if (isStoredSchemaError(error)) return true;
    const message = error instanceof Error ? error.message : String(error);
-   return /\b(does not exist|doesn't exist|no such (table|column)|unrecognized name|not found: table|invalid identifier|unknown column|binder error)\b/i.test(
+   return /\b(no such (table|column)|unknown column|table '[^']+' doesn't exist)/i.test(
       message,
    );
 }

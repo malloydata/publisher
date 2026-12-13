@@ -176,6 +176,11 @@ export interface LoadInputsResult {
     * only: nothing is refused.
     */
    findings?: FindingDraft[];
+   /**
+    * The inputs the check read, by connection and handle: one it did not
+    * read (no compiled model reads it) keeps the verdict it had.
+    */
+   checked?: { connectionName: string; handle: string }[];
 }
 
 // ──────────────────────────────────────────────────────────────────────

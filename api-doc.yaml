@@ -6861,7 +6861,8 @@ components:
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
             `load-type-field-widened`, `load-type-field-precision`,
-            `load-table-missing`, `load-table-unreadable`,
+            `load-table-missing`, `load-table-unreadable` (the read was
+            denied),
             `load-table-expired` (a stored table or extract generation is
             past its freshness bound, and its source has no live answer),
             `load-table-withdrawn` (a `refuse` stored table was taken out of
@@ -6869,15 +6870,17 @@ components:
             whose `freshness.fallback` is `refuse` has never been built here:
             its source, and a rollup, persisted view or named query that
             covers the query, is refused rather than answered live),
-            `load-connection-unavailable`, `load-contract-large`,
+            `load-connection-unavailable` (not reported by the binding
+            check in this release), `load-contract-large`,
             `load-contract-unreadable` (warn: the contract could not be read,
             so the version compiles live and is not checked),
             `load-input-type-unchecked` (warn: the contract was refused because
             a declared input's type holds a column the binding check cannot
             declare, such as `json`; the version runs with no input checks),
             `load-check-incomplete` (warn: the check could not read all of
-            an input by the load's deadline; the source keeps the verdict it
-            had), `load-virtual-type-conflict` (warn: two declarations of one
+            an input by the load's deadline, or its read failed without
+            saying the table is gone or not permitted, such as an
+            unreachable connection; the source keeps the verdict it had), `load-virtual-type-conflict` (warn: two declarations of one
             `virtual()` handle type a column differently, and only the first
             type is checked), `load-input-columns-added`, `load-model-refused`
             (a model file of an accepted version did not compile on a load
@@ -6891,9 +6894,12 @@ components:
           enum: [error, warn, info]
           description: >-
             `error` refuses what it breaks: the sources that read the input
-            answer 409 `SOURCE_REFUSED`, and a strict publish answers 424
-            `INPUTS_REFUSED`; in observe mode (`refuseOnDrift` off) it is
-            only reported. `warn` refuses nothing (`load-type-field-widened`,
+            answer 409 `SOURCE_REFUSED`, except in observe mode
+            (`refuseOnDrift` off), where a served version only reports it.
+            Separately, a strict publish (`strict=true`, or the
+            `strictPublish` setting) answers 424 `INPUTS_REFUSED` on any
+            `error` finding, whatever `refuseOnDrift` says: the two settings
+            are independent. `warn` refuses nothing (`load-type-field-widened`,
             `load-type-field-precision`, `load-contract-large`); `info`
             refuses nothing and reports no fault
             (`load-input-columns-added`: the table or query gained columns

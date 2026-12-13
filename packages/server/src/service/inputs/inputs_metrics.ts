@@ -43,9 +43,9 @@ export function recordInputCheckDuration(
 
 const checkIncomplete = lazyCounter(
    "publisher_input_check_incomplete_total",
-   "Inputs a binding check could not fully read by its deadline, or that " +
-      "a busy database turned away (load-check-incomplete); each kept the " +
-      "verdict it had.",
+   "Inputs a binding check could not fully read by its deadline, or whose " +
+      "read failed without saying the table is gone or not permitted " +
+      "(load-check-incomplete); each kept the verdict it had.",
 );
 
 /** Record `count` inputs whose check did not finish. */

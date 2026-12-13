@@ -202,6 +202,23 @@ describe('a query the warehouse rejects (docs/inputs.md, §4, "At query time")',
       expect(await rechecksOf(captured)).toBe(1);
    });
 
+   it("re-checks nothing for a typo in an ad-hoc query", async () => {
+      setInputCheckModeForTests("enforce");
+      const pkg = await load({ contract });
+      let rechecks = 0;
+      pkg.setInputRecheck(() => rechecks++);
+      // A field that does not exist, and a raw SQL call a caller's query may
+      // not make: both answered before any statement runs.
+      for (const query of [
+         "run: orders -> { aggregate: x is sum(amout) }",
+         "run: orders -> { aggregate: x is sum(nope_fn!number(amount)) }",
+      ]) {
+         const error = await run(pkg, query).catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(Error);
+      }
+      expect(rechecks).toBe(0);
+   });
+
    it("re-checks nothing in observe mode", async () => {
       setInputCheckModeForTests("observe");
       expect(await rechecksOf(await load())).toBe(0);
@@ -409,6 +426,24 @@ describe("the verdict rules", () => {
          at,
       );
       expect([...stays.values()][0].verdict).toBe("bound");
+   });
+
+   it("keeps the verdict of a handle the check did not read, refused or bound", () => {
+      const refused = verdictsOf(
+         one,
+         [finding("load-type-field-missing", "error")],
+         undefined,
+         at,
+      );
+      // The next check read no input (only a kept file reads it): unknown.
+      const unread = verdictsOf(one, [], refused, at, new Set());
+      expect([...unread.values()][0].verdict).toBe("refused");
+      // Read and passing, it heals.
+      const read = verdictsOf(one, [], refused, at, new Set(refused.keys()));
+      expect([...read.values()][0]).toMatchObject({
+         verdict: "bound",
+         reason: "healed",
+      });
    });
 
    it("refuses nothing on a warning", () => {

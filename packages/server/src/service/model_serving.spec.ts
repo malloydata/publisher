@@ -857,10 +857,13 @@ describe("a warehouse rejection that starts an input re-check", () => {
       ]) {
          expect(isMissingRelationError(new Error(message))).toBe(true);
       }
-      expect(
-         isMissingRelationError(
-            new Error("permission denied for table orders"),
-         ),
-      ).toBe(false);
+      for (const message of [
+         "permission denied for table orders",
+         // A query's own mistakes, which the warehouse's binder rejects.
+         "Catalog Error: Scalar Function with name nope_fn does not exist!",
+         "Binder Error: No function matches the given name and argument types 'abs(STRING_LITERAL, INTEGER_LITERAL)'.",
+      ]) {
+         expect(isMissingRelationError(new Error(message))).toBe(false);
+      }
    });
 });

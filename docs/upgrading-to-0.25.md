@@ -284,8 +284,8 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 | `PersistSourcePlan.neverLive` | Only on an extract's entry | Also on every entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`): derived from the fallback, not the kind | A host must not plan or serve such an entry with a live fallback | inputs PR 2b |
 | `freshness.fallback` (plan, manifest entry, `publisher.json`, `#(index)` policy) | `live`, `stale_ok` | `live`, `refuse`; `stale_ok` still accepted and read as `refuse` | Send `refuse` | inputs PR 2b |
 | Serve verdicts and path-report skips `upstream_unread`, and the `incompatible` verdict's `upstream_altered` code | Produced for a table built over a changed or unread upstream | No longer produced: such a table keeps serving within its bound. The `*_upstream_unread` leg declines are removed | Stop matching on them | inputs PR 2b |
-| `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-connection-unavailable`, `load-contract-large`, `load-contract-unreadable`, `load-check-incomplete`, `load-nothing-servable`); an error refuses its input's sources. `degraded`: each version serving with refused sources, those a caller may query named, hidden ones counted | Watch both; alert on `degraded` | #2452, #2501 |
 | `/status` `appliedGeneration` | Absent | On each version's entry under `environments`, and on each `degraded` entry: the generation of the binding record this server applied to the version; absent when none was. A host routes to a replica once it reports the generation the host sent | A host gates routing on it | inputs PR 2b |
+| `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-contract-large`, `load-contract-unreadable`, `load-check-incomplete`, `load-nothing-servable`); an error refuses its input's sources. `degraded`: each version serving with refused sources, those a caller may query named, hidden ones counted | Watch both; alert on `degraded` | #2452, #2501 |
 | `PackageInput` | Absent | `reason` (`runtime-default`, `refused`, `healed`) and `verdict` (`bound`, `refused`) | Nothing | #2501 |
 | `LoadFinding.cause` | Absent | `model_text`, `origin`, `connection`, `contract` | Nothing | #2501 |
 | A declared input type (`virtual('h')::T`) holding a column the binding check cannot declare, such as `json` | The contract was captured and that column went unchecked | The contract is refused whole: the version compiles live with no input checks and reports the warning `load-input-type-unchecked`, naming the input and the columns, on the load and on `/status`. A host's placement naming such a contract answers 400 | Remove the column from the declared type, or cast it to a type a `type:` can declare, and publish again | #2501 |
@@ -424,8 +424,11 @@ file); with it unset or `0` nothing here changes.
 - **A contract that cannot be read is never captured again on its own.** It reports
   `load-contract-unreadable` and the version compiles live, unchecked; a reload with `strict=true`
   captures it again, a recorded `contractLocation` that cannot be read included.
-- **A check that cannot finish by the load's deadline, or that a busy database turns away,** reports `load-check-incomplete` and keeps
-  the input's verdict: a refused source stays refused until a check completes.
+- **A check that cannot finish by the load's deadline, or whose read fails without saying the table
+  is gone or not permitted** (an unreachable connection, a busy or rate-limited database, a timeout,
+  an error Publisher does not know), reports `load-check-incomplete` and keeps the input's verdict: a
+  refused source stays refused until a check completes. A failed read refuses only when the table is
+  missing (`load-table-missing`) or the read is denied (`load-table-unreadable`).
 - **A query the warehouse rejects** because a column or table it read is gone starts a re-check of
   the version in the background, at most once a minute per version.
 - **New metrics:** `publisher_source_refused_total` (label `queryClass`),
