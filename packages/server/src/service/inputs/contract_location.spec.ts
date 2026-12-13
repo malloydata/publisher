@@ -8,8 +8,13 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { pathToFileURL } from "url";
 import { BadRequestError } from "../../errors";
-import { assertContractLocationAllowed } from "./contract_location";
+import {
+   assertContractLocationAllowed,
+   localPathRefusal,
+   localRootsOf,
+} from "./contract_location";
 
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "roots-")));
 const storage = path.join(dir, "storage");
@@ -41,6 +46,10 @@ describe("a contractLocation under a configured root", () => {
       const dotted = path.join(hostRoot, "..report.json");
       fs.writeFileSync(dotted, "{}");
       expect(await check(dotted)).toBe(dotted);
+      // As a file:// URL, whose encoding (a space as %20) is the URL's own.
+      const spaced = path.join(hostRoot, "a contract.json");
+      fs.writeFileSync(spaced, "{}");
+      expect(await check(pathToFileURL(spaced).href)).toBe(spaced);
    });
 
    const refused: [string, string][] = [
@@ -89,5 +98,55 @@ describe("a contractLocation under a configured root", () => {
       const inside = path.join(hostRoot, "inside.json");
       fs.symlinkSync(target, inside);
       expect(await check(inside)).toBe(target);
+   });
+});
+
+// The local rules as each platform reads a path, checked on every platform.
+describe("a local contractLocation, as POSIX and Windows read it", () => {
+   it("is an absolute path with no . or .. segment", () => {
+      for (const local of ["/data/c.json", "/data/..report.json"]) {
+         expect(localPathRefusal(local, path.posix)).toBeUndefined();
+      }
+      for (const local of [
+         "C:\\data\\c.json",
+         "C:/data/c.json",
+         "D:\\Temp\\store\\..report.json",
+         "\\\\host\\share\\c.json",
+      ]) {
+         expect(localPathRefusal(local, path.win32)).toBeUndefined();
+      }
+   });
+
+   it("is refused when relative or through a . or .. segment", () => {
+      for (const local of [
+         "data/c.json",
+         "/data/../etc/c.json",
+         "/data/./c.json",
+      ]) {
+         expect(localPathRefusal(local, path.posix)).toBeDefined();
+      }
+      for (const local of [
+         "data\\c.json",
+         "C:data\\c.json",
+         "C:\\data\\..\\etc\\c.json",
+         "C:\\data/../etc/c.json",
+         "C:\\data\\.\\c.json",
+      ]) {
+         expect(localPathRefusal(local, path.win32)).toBeDefined();
+      }
+   });
+
+   it("takes a configured root as local only when the platform reads it as absolute", () => {
+      const roots = [
+         "gs://bucket/prefix",
+         "s3://whole/",
+         "/srv/contracts",
+         "C:\\contracts",
+      ];
+      expect(localRootsOf(roots, path.posix)).toEqual(["/srv/contracts"]);
+      expect(localRootsOf(roots, path.win32)).toEqual([
+         "/srv/contracts",
+         "C:\\contracts",
+      ]);
    });
 });

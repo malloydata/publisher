@@ -321,6 +321,13 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(["gs://host/contracts", "s3://host/", "/srv/contracts"]),
       },
       {
+         name: "a Windows drive path, with either separator",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS: "C:\\host\\contracts, d:/kept/",
+         },
+         expect: value(["C:\\host\\contracts", "d:/kept/"]),
+      },
+      {
          name: "a relative path fails",
          env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "contracts" },
          expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
@@ -348,6 +355,13 @@ export const CONTRACT: Record<string, Case[]> = {
          "/srv?x",
          "/srv#x",
          "/srv/\u0001x",
+         "/srv\\x",
+         "gs://host/a\\b",
+         "C:\\",
+         "C:",
+         "C:contracts",
+         "C:\\a\\..\\b",
+         "C:\\a\\\\b",
       ].map((root) => ({
          name: `${JSON.stringify(root)} fails`,
          env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: root },

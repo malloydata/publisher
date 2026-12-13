@@ -55,10 +55,39 @@ function bucketOf(location: string): string | undefined {
    return m ? `${m[1]}://${m[2]}` : undefined;
 }
 
-/** A local location as an absolute path, or undefined for an object store. */
+/**
+ * A local location as a path, or undefined for an object store. Throws for a
+ * file:// URL that names no path on this platform (an encoded separator).
+ */
 function localPath(location: string): string | undefined {
    if (location.startsWith("file://")) return fileURLToPath(location);
    return location.includes("://") ? undefined : location;
+}
+
+/**
+ * Why a local location, as a path on the platform `p` describes, is refused,
+ * or undefined when it is not: it must be absolute, with no `..` or `.`
+ * segment. Windows separates segments with `\` and `/` alike. Containment
+ * under a root is checked after this, at the path's resolved form.
+ */
+export function localPathRefusal(
+   local: string,
+   p: path.PlatformPath = path,
+): string | undefined {
+   if (!p.isAbsolute(local)) return "is not an absolute path";
+   const segments = local.split(p.sep === "\\" ? /[\\/]/ : "/");
+   if (segments.some((s) => s === ".." || s === ".")) {
+      return "may not contain . or .. segments";
+   }
+   return undefined;
+}
+
+/** The configured roots that are local paths on the platform `p` describes. */
+export function localRootsOf(
+   roots: readonly string[],
+   p: path.PlatformPath = path,
+): string[] {
+   return roots.filter((root) => !root.includes("://") && p.isAbsolute(root));
 }
 
 /** `p` with every symlink resolved, through its nearest existing ancestor. */
@@ -111,8 +140,10 @@ function inObjectRoot(location: string, root: string): boolean {
  * configured with: its environment's package storage, and the
  * `contractLocationRoots` setting (gs://, s3:// prefixes and absolute
  * paths). A location a request names (a build manifest's included) is never
- * a root. A `..` or `.` segment, percent-encoding and a backslash are
- * refused outright, as is a symlink that leads out of a local root. Returns
+ * a root. A `..` or `.` segment is refused outright, as are percent-encoding
+ * and a backslash in an object-store location, and a symlink that leads out
+ * of a local root. A local path is the platform's own: on Windows
+ * `C:\data\c.json` is absolute and a backslash separates segments. Returns
  * the location to read: a local one at its resolved path, so what was
  * checked is what is read.
  */
@@ -129,13 +160,13 @@ export async function assertContractLocationAllowed(
    if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(location)) {
       refuse("contains a control or line-terminator character");
    }
-   if (/[%\\]/.test(location)) refuse("may not hold % or \\");
-   const segments = location.split("/");
-   if (segments.some((s) => s === ".." || s === ".")) {
-      refuse("may not contain . or .. segments");
-   }
    const roots = allowed.roots ?? [];
    if (bucketOf(location) !== undefined) {
+      if (/[%\\]/.test(location)) refuse("may not hold % or \\");
+      const segments = location.split("/");
+      if (segments.some((s) => s === ".." || s === ".")) {
+         refuse("may not contain . or .. segments");
+      }
       // The key after the bucket's `/`, as the read takes it: an empty
       // segment (`//`, a leading or trailing `/`) is refused.
       const key = objectParts(location)?.key;
@@ -147,14 +178,17 @@ export async function assertContractLocationAllowed(
       }
       return location;
    }
-   const local = localPath(location);
+   let local: string | undefined;
+   try {
+      local = localPath(location);
+   } catch {
+      refuse("is not a path on this server");
+   }
    if (local === undefined) refuse("is not a location this server reads");
+   const why = localPathRefusal(local!);
+   if (why !== undefined) refuse(why);
    const target = await realPath(local!);
-   const localRoots = [
-      allowed.storageRoot,
-      ...roots.filter((root) => root.startsWith("/")),
-   ];
-   for (const root of localRoots) {
+   for (const root of [allowed.storageRoot, ...localRootsOf(roots)]) {
       if (within(await realPath(root), target)) return target;
    }
    return refuse("is outside where this server keeps versions' files");
