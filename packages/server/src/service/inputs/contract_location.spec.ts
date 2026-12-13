@@ -12,6 +12,7 @@ import { pathToFileURL } from "url";
 import { BadRequestError } from "../../errors";
 import {
    assertContractLocationAllowed,
+   requestContractLocation,
    hasDotSegment,
    localPathRefusal,
    localRootsOf,
@@ -114,6 +115,21 @@ describe("a contractLocation under a configured root", () => {
       const inside = path.join(hostRoot, "inside.json");
       fs.symlinkSync(target, inside);
       expect(await check(inside)).toBe(target);
+   });
+});
+
+describe("an empty contractLocation on a request", () => {
+   it("is a 400 on every carrier, as the manifest bind answers it; only an absent field names none", () => {
+      for (const empty of ["", null]) {
+         expect(() => requestContractLocation(empty)).toThrow(BadRequestError);
+         expect(() => requestContractLocation(empty)).toThrow(
+            "omit it to name none",
+         );
+      }
+      expect(requestContractLocation(undefined)).toBeUndefined();
+      expect(requestContractLocation("/abs/contract.json")).toBe(
+         "/abs/contract.json",
+      );
    });
 });
 

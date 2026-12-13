@@ -63,6 +63,12 @@ export interface InputRead {
     */
    declaredFields?: unknown[];
    /**
+    * For a `virtual()` handle, the fields one declaration types otherwise
+    * than an earlier one: only the first type is in the contract, so the
+    * load warns (`load-virtual-type-conflict`).
+    */
+   typeConflicts?: string[];
+   /**
     * For a table, the sources with at least one plain read of it, not
     * through a declared type, `conn.table('t')::T` (Malloy keeps every
     * column and marks those outside `T` `internal`, so the type names its
@@ -137,8 +143,23 @@ export function inputKey(connectionName: string, handle: string): string {
 }
 
 /**
+ * The key of one read in {@link ColumnReads.inputs}: per connection, kind
+ * and handle, so a `conn.table('t')` and a `conn.virtual('t')::T` of the same
+ * handle are two inputs, each held to its own contract (inputs.md, decided
+ * 2026-12-12). They still name one relation, so a refusal is per handle
+ * ({@link inputKey}).
+ */
+export function readKey(
+   connectionName: string,
+   kind: InputKind,
+   handle: string,
+): string {
+   return JSON.stringify([connectionName, kind, handle]);
+}
+
+/**
  * Accumulates the column reads of one or more compiled models into one map,
- * keyed by {@link inputKey}.
+ * keyed by {@link readKey}.
  */
 export class ColumnReads {
    readonly inputs = new Map<string, InputRead>();
@@ -150,6 +171,8 @@ export class ColumnReads {
     */
    private readonly resolved = new WeakMap<object, Set<string>>();
    private readonly walkedQueries = new WeakSet<object>();
+   /** How many field resolutions ran, remembered ones not counted again: a test's visit bound. */
+   resolutions = 0;
    private readonly surfaced = new WeakSet<object>();
 
    /** Add the reads of one compiled model. */
@@ -217,7 +240,7 @@ export class ColumnReads {
          default:
             return undefined;
       }
-      const key = inputKey(connectionName, handle);
+      const key = readKey(connectionName, kind, handle);
       let read = this.inputs.get(key);
       if (!read) {
          read = {
@@ -242,13 +265,24 @@ export class ColumnReads {
       } else if (read.kind === "virtual" && read.declaredFields) {
          // Another declaration of the same handle: every field any of them
          // declares is checked.
-         const known = new Set(
-            read.declaredFields.map((f) => nameOf(f as Obj)),
+         const known = new Map(
+            read.declaredFields.map((f) => [nameOf(f as Obj), f as Obj]),
          );
          for (const f of fieldsOf(struct)) {
-            if (f.e === undefined && !isJoin(f) && !known.has(nameOf(f))) {
+            if (f.e !== undefined || isJoin(f)) continue;
+            const earlier = known.get(nameOf(f));
+            if (!earlier) {
                read.declaredFields.push(f);
-               known.add(nameOf(f));
+               known.set(nameOf(f), f);
+            } else {
+               const name = nameOf(f);
+               if (
+                  name !== undefined &&
+                  declaredType(earlier) !== declaredType(f) &&
+                  !read.typeConflicts?.includes(name)
+               ) {
+                  (read.typeConflicts ??= []).push(name);
+               }
             }
          }
       }
@@ -374,6 +408,7 @@ export class ColumnReads {
       sourceName: string,
       depth: number,
    ): void {
+      this.resolutions++;
       let at = struct;
       for (let i = 0; i < path.length; i++) {
          if (at.type === "query_source") {
@@ -750,4 +785,14 @@ function isTypedTable(struct: Obj): boolean {
    return fieldsOf(struct).some(
       (f) => f.e === undefined && f.accessModifier === "internal",
    );
+}
+
+/** A declared field's type, as text, to tell two declarations of it apart. */
+function declaredType(field: Obj): string {
+   return JSON.stringify([
+      field.type,
+      field.numberType,
+      field.rawType,
+      isObj(field.elementTypeDef) ? field.elementTypeDef.type : undefined,
+   ]);
 }

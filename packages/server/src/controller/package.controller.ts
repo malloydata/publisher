@@ -1,7 +1,16 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   statusFinding,
+   strictPublishDefault,
+} from "../service/inputs/binding_check";
 import { requestContractLocation } from "../service/inputs/contract_location";
+import {
+   type BindingRecord,
+   parseBindingRecord,
+   recordVerdicts,
+} from "../service/inputs/binding_record";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
@@ -15,6 +24,7 @@ import {
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
 import {
+   InputsRefusedError,
    BadRequestError,
    internalErrorToHttpError,
    DryRunCapacityError,
@@ -139,6 +149,29 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
       "Link",
       '<https://github.com/malloydata/publisher/blob/main/docs/package-versions.md>; rel="deprecation"; type="text/markdown"',
    );
+}
+
+/**
+ * A versioned publish's checks of its loaded tree, which its dry run runs
+ * too: the publish rejections (400), then, when `strict` (else the
+ * `strictPublish` setting), inputs that fail their binding check, with every
+ * finding (424). A warning never refuses.
+ */
+function versionedPublishValidator(
+   strict: boolean | undefined,
+): (pkg: Package) => string | undefined {
+   return (pkg) => {
+      const rejected = formatPublishRejections(pkg);
+      if (rejected) return rejected;
+      const findings = pkg.getInputFindings();
+      if (
+         findings.some((f) => f.severity === "error") &&
+         (strict ?? strictPublishDefault())
+      ) {
+         throw new InputsRefusedError(findings.map(statusFinding));
+      }
+      return undefined;
+   };
 }
 
 export class PackageController {
@@ -624,6 +657,8 @@ export class PackageController {
    async dryRunPackage(
       environmentName: string,
       body: ApiPackage,
+      /** As a publish's `strict`; the `strictPublish` setting when absent. */
+      strict?: boolean,
    ): Promise<ApiPackage> {
       await assertEnvironmentWritable(
          this.environmentStore,
@@ -646,7 +681,7 @@ export class PackageController {
       );
       requireVersionRules(environmentName, environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
-      const { contractLocation } = versionedPublishFields(body);
+      const { contractLocation, bindingRecord } = versionedPublishFields(body);
       // A host's contract, loaded with as the publish would (docs/inputs.md,
       // §2): one that holds no contract fails the dry run as it fails the
       // publish.
@@ -666,7 +701,27 @@ export class PackageController {
                   stagingPath,
                ),
             {
-               validate: (loaded) => formatPublishRejections(loaded),
+               // The publish's own checks, a strict one's included, over the
+               // staged copy with the binding record applied first, as a
+               // publish applies it before its checks: a record the publish
+               // would refuse (an unknown handle, a binding-target change)
+               // fails the dry run, and one that refuses every source fails
+               // a strict one. The staged copy is never served, and the
+               // environment's applied generation is untouched.
+               validate: (loaded) => {
+                  if (bindingRecord) {
+                     const at = new Date();
+                     loaded.applyRecordedVerdicts(
+                        recordVerdicts(
+                           bindingRecord,
+                           loaded.getInputContract(),
+                           at,
+                        ),
+                        at,
+                     );
+                  }
+                  return versionedPublishValidator(strict)(loaded);
+               },
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
                ...(contract ? { inputs: { contract } } : {}),
@@ -718,7 +773,12 @@ export class PackageController {
       }
    }
 
-   async addPackage(environmentName: string, body: ApiPackage) {
+   async addPackage(
+      environmentName: string,
+      body: ApiPackage,
+      /** A strict load (docs/inputs.md, §4); the `strictPublish` setting when absent. */
+      strict?: boolean,
+   ) {
       await assertEnvironmentWritable(
          this.environmentStore,
          environmentName,
@@ -788,6 +848,7 @@ export class PackageController {
                download,
                bodyLocation,
                body,
+               strict,
             );
          } else {
             result = await environment.addPackage(packageName, {
@@ -840,16 +901,19 @@ export class PackageController {
       download: (stagingPath: string) => Promise<void>,
       location: string,
       body: ApiPackage,
+      /** The request's `strict`; the `strictPublish` setting when absent, read only when it matters. */
+      strict: boolean | undefined,
    ): Promise<Package> {
-      const { manifestLocation, contractLocation } =
+      const { manifestLocation, contractLocation, bindingRecord } =
          versionedPublishFields(body);
       const published = await versions.publish(packageName, download, {
          sourceLocation: location,
          manifestLocation,
          ...(contractLocation ? { contractLocation } : {}),
+         ...(bindingRecord ? { bindingRecord } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
-         validate: (pkg) => formatPublishRejections(pkg),
+         validate: versionedPublishValidator(strict),
          refreshSchemas: true,
       });
       return published.loaded;
@@ -1086,6 +1150,7 @@ function dryRunOutcome(error: unknown): PackageDryRunOutcome {
 function versionedPublishFields(body: ApiPackage): {
    manifestLocation: string | null | undefined;
    contractLocation: string | undefined;
+   bindingRecord: BindingRecord | undefined;
 } {
    const fields = body as Record<string, unknown>;
    if (
@@ -1098,5 +1163,11 @@ function versionedPublishFields(body: ApiPackage): {
    return {
       manifestLocation: versionManifestLocation(fields.manifestLocation),
       contractLocation: requestContractLocation(fields.contractLocation),
+      // The version's binding record, with its generation (docs/inputs.md,
+      // §3, I16), applied to the copy the placement serves.
+      bindingRecord:
+         fields.bindingRecord === undefined
+            ? undefined
+            : parseBindingRecord(fields.bindingRecord, "`bindingRecord`"),
    };
 }

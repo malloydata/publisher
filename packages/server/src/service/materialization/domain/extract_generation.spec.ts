@@ -391,6 +391,28 @@ describe("an echoed entry", () => {
    });
 });
 
+describe("an echoed entry stamped with freshness", () => {
+   it("reads the same generation whatever freshness fields the run or the host stamped on it (divergence 5)", () => {
+      const expected = {
+         target: "credible.orders",
+         address: ADDRESS,
+         destination: "credible",
+      };
+      const plain = readEchoedGeneration(entryOf(4), expected);
+      const stamped = readEchoedGeneration(
+         {
+            ...entryOf(4),
+            freshnessWindowSeconds: 3600,
+            freshnessFallback: "refuse",
+            freshnessMaxSeconds: 7200,
+         },
+         expected,
+      );
+      expect("problem" in plain).toBe(false);
+      expect(stamped).toEqual(plain);
+   });
+});
+
 describe("a standalone run's generation", () => {
    it("is one past the highest its store, the destination's tables and the catalog's snapshots know", () => {
       expect(

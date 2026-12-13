@@ -402,6 +402,11 @@ interface AccessPath {
       mode?: string;
       /** What the answer was measured on: `table`, or `live`. */
       measuredOn?: "table" | "live";
+      /**
+       * A table that answered is past its freshness window and within its
+       * bound: served, marked stale (docs/inputs.md, §5).
+       */
+      stale?: true;
    };
    considered: AccessPathCandidate[];
 }
@@ -433,6 +438,7 @@ export function accessPathOf(report: {
       via?: string;
       mode?: string;
       measuredOn?: string;
+      stale?: boolean;
    };
    considered: readonly {
       tableId: string;
@@ -476,6 +482,7 @@ export function accessPathOf(report: {
          report.servedBy.measuredOn === "live"
             ? { measuredOn: report.servedBy.measuredOn }
             : {}),
+         ...(report.servedBy.stale === true ? { stale: true as const } : {}),
       },
       considered: report.considered.map((c) => ({
          tableId: c.tableId,

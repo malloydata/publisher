@@ -1,7 +1,13 @@
 # Inputs: contracts, providers and one resolution order
 
-> **Status: proposed. A design; nothing in it ships.** Every tag, code, route and event below is a
-> sketch until it is built. It is the one rule that the [testing design](testing-design.md), the
+> **Status: partly built.** 0.25.0 captures each published version's contract, compiles against
+> it and checks its inputs (I1 to I6, I12, I14), and enforces it: an input whose check fails
+> refuses the sources that read it (I7, I9, `refuseOnDrift`, on by default). Stored tables under
+> the contract, the per-version push and I16's whole binding record (I8, I13, I16) ship in the same
+> release; the push and the record carry refuse and heal flags, and a binding-target change waits
+> on the re-path ([§3](#the-binding-record)). The
+> rest is a design: every tag, code, route and event not named as built is a sketch until it is
+> built. It is the one rule that the [testing design](testing-design.md), the
 > [dbt roadmap](dbt-roadmap.md), dlt ingestion and [extracts](extracts.md) use for supplying a
 > source's data, and for what happens when the data under a published version changes. Each of them
 > cites this page rather than restating it. Where Publisher runs behind a host that places and
@@ -174,7 +180,8 @@ model reads rejects the publish, with a finding naming the column.
 
 **A version published before contracts** has its contract captured once, from the live tables.
 Behind a host, the host sends a one-time **capture load** for a version that has no contract: a
-reload with `strict=true`, allowed only for this case ([§4](#4-the-binding-check)). Its answer
+reload with `strict=true`, allowed only for this case and for a version whose contract cannot be
+read, at its recorded location or in the store (decided item 26; [§4](#4-the-binding-check)). Its answer
 returns the contract, which the host stores and sends as `contractLocation` from then on; a worker
 given a `contractLocation` never infers its own. Standalone, the first load on a release that has
 contracts captures it into `publisher.db`. Either load counts it.
@@ -287,21 +294,62 @@ or refused.
   never reverts a refusal or heal newer than the record. With I16, a new replica's first compile
   resolves its environment-bound handles through the targets its placement carries, so it never
   compiles one against the runtime default while it waits for the push.
-- **Standalone,** with no host, Publisher keeps the record itself, per version.
+- **Standalone,** with no host, Publisher keeps the record itself, per version: it is recomputed
+  on each load, which checks anyway, and kept in no table ([§9](#9-decided-and-open), item 34).
+
+**The push, as built in 0.25.0** (I13): `PUT …/versions/{v}/inputs` with
+`{generation, handles: [{connectionName, handle, verdict, reason, target?, findings?}]}`.
+
+- **`generation`** is the host's, a monotonic integer per version. A push whose generation is not
+  newer than the one applied answers `409 INPUTS_GENERATION_STALE` with `appliedGeneration`, and
+  applies nothing.
+- **A verdict is a flag** on the copy served: `refused` (with `reason: refused` and the
+  `findings` that refused it, the first of which a refused query answers with) or `bound` again
+  (`reason: healed` or `runtime-default`). Nothing reloads or recompiles. A handle the push does
+  not name keeps its verdict; one the version does not read is a 400. Under observe mode the
+  generation is applied and nothing is refused.
+- **A binding-target change is not built yet.** A `target` other than the relation the handle
+  resolves to now (a `table()` handle's own path; an `.sql()` read has none), and a `reason` only
+  a provider, fixture or environment binding sets, answer 400. The re-path the recompile needs
+  ([below](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)) must first reach column
+  reads, the refusal walk and the binding check ([Appendix B](#appendix-b-where-bindings-and-contracts-must-reach)).
+- **A local refuse or heal is reported with the applied generation.** A later load or re-check
+  reads each input fresh: it decides each handle it can read, and a handle it cannot fully read
+  keeps the verdict the record set. `GET …/inputs` and `POST …/checks` answer `appliedGeneration`
+  beside the rows, and `/status` carries it on each version's entry and each `degraded` entry,
+  so the host records the replica's report and routes to a replica once it reports the generation
+  it sent ([§9](#9-decided-and-open), item 30).
+- **A compile started under a superseded generation never becomes active.** A load compares the
+  generation applied when it started with the one applied when it finishes, and compiles again
+  when a push landed in between.
+- **The applied generation is in memory,** per version, beside the verdicts a later load keeps:
+  it outlasts an eviction, and a restart starts over at none.
+
+**The record on a placement, as built in 0.25.0** (I16, [§9](#9-decided-and-open), item 29): a
+publish body (`POST …/packages`) and a manifest bind body (`PUT …/versions/{v}/manifest`) take
+the same `{generation, handles}` object as `bindingRecord` (name pending: Kyle), beside
+`contractLocation`. It is applied as a push is, to the copy the placement serves: on a new
+version right after its first load and before the publish checks, so a new replica starts
+converged; on a version already published to the copy it serves; on a bind before the manifest
+binds. A record no newer than the applied generation is passed over, the applied one standing;
+one naming a handle the version does not read, or a target change, is a 400 and publishes or
+binds nothing. A bind body without it leaves the record as it is. The host's reload
+(`GET …?reload=true&contractLocation=…`) does not carry it in this release: a reload takes no
+body, and the push after it applies the same flags with no recompile.
 
 ### Refusal is a flag; a rebind is treated like a republish
 
 - **Refused and back is a flag.** Binding a handle to the refusal provider, or back to the target
   the resolution order chose, changes no path. It is a flag a query reads when it is pinned to the
   version, set with no reload and no recompile. Behind a host, I13
-  ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) applies refuse and heal without a
-  reload; without it, a refusal costs a reload, which defeats the flag. Queries already pinned
-  finish as they started.
+  ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)), built in 0.25.0, applies refuse and
+  heal without a reload ([the push](#the-binding-record)). Queries already pinned finish as they
+  started.
 - **A rebind is treated like a republish.** A `table()` path is fixed at compile, so moving a handle
   to a different target (an environment binding, a provider, a fixture) recompiles that version
   against the new target, which is checked against the same contract. I13 applies the binding-target
   change without a reload; the target change then starts this recompile, which the host coordinates
-  as it coordinates a reload. The stored tables, rollups and extracts over that handle are
+  as it coordinates a reload. Not built in 0.25.0: the push refuses a target change with 400. The stored tables, rollups and extracts over that handle are
   invalidated and rebuilt, since their input changed and so did their build identity, and the values
   index for those sources is rebuilt. Until a rebuild lands, those sources follow
   [§5](#5-serving-and-refusal)'s rule for a source no stored table satisfies, and are never served
@@ -318,7 +366,10 @@ or refused.
   environment configuration already holds (I16,
   [Appendix D](#appendix-d-publisher-work-and-malloy-asks)). That relays an admin's write; it is
   not a new one. Publisher cannot tell a host's call from a client's, so the gateway is the sole
-  control: it admits the targets on the host's path alone. The client reload,
+  control: it admits the targets on the host's path alone. The same holds for the push,
+  `PUT …/versions/{v}/inputs` (I13): it refuses and heals a version's sources, so the gateway
+  admits it on the host's path only, never from a client
+  ([security posture](security-posture.md)). The client reload,
   `GET …/packages/{pkg}?reload=true`, is unchanged: it carries no targets.
 
 **Environment bindings are governance configuration.** A rebind changes which rows a source's gates
@@ -377,7 +428,9 @@ no stored table satisfies. The freshness keys follow the annotation pass
 
 **When it runs.**
 
-- **On every load:** publish, placement, reload and manifest bind.
+- **On every load:** publish, placement, reload, and a manifest bind that recompiles the version. A
+  bind that names the same tables and moves only their freshness reuses the compiled models and
+  reads no input; the next load or re-check checks them.
 - **On a re-check:** `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
   handles, or `mode: gates` to read the collations gates compare. Publisher has no timer of its own.
 - **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
@@ -392,13 +445,16 @@ no stored table satisfies. The freshness keys follow the annotation pass
   computes the same instant from the same binding record, so expiry needs no report between
   replicas and no retry on another replica.
 
-**A periodic check, standalone (proposed: the `…/checks` route does not exist on main).** A crontab
-that re-checks refused handles every 15 minutes, and gate collations every hour:
+**A periodic check, standalone.** `POST …/checks` with `mode: refused` ships in 0.25.0. In 0.25.0 a
+re-check loads the version again against its contract: held inputs compile from the contract, not
+the warehouse, and every input is read fresh for the check. A check that reads without
+recompiling is a later follow-up. `mode: gates` is not supported yet: it answers 400 (decided
+2026-12-12). A crontab
+that re-checks refused handles every 15 minutes:
 
 ```
 V=http://localhost:4000/api/v0/environments/<env>/packages/<pkg>/versions/<v>
 */15 * * * *  curl -s -X POST "$V/checks" -H 'content-type: application/json' -d '{"mode":"refused"}'
-0    * * * *  curl -s -X POST "$V/checks" -H 'content-type: application/json' -d '{"mode":"gates"}'
 ```
 
 In this design the re-check route is unauthenticated, like every Publisher route, so it belongs
@@ -410,6 +466,14 @@ refusal, until the query-time re-check refuses it. The sweep's cadence bounds th
 paths still read live and are outside the contract: `compile_model`, schema search and the
 connection routes, collation probes, the upstream `DESCRIBE` of a build, the row-level probe of
 `#(authorize)`, the index-reach check, notebook cells, and builds.
+
+**Tables on a managed connection with a storage destination are not checked** (decided
+2026-12-12). Such a connection answers each ordinary table at the path it moves to on its
+destination (`orders` is read as `<destination>.main.orders`). The compiled read names the moved
+path, never the one the model wrote, so it matches no capture: the contract does not hold it, and
+it compiles live and unchecked, as on a release before contracts. An extract's target, which the
+same connection answers at its address, is held by the extract binder instead (`SOURCE_REFUSED`, with
+`detail.legacyReason` `EXTRACT_REFUSED` or `EXTRACT_AWAITING_BUILD`), and its readers' schema is kept in the contract for isolation (F-58).
 
 **A missing table is refused at once, for now.** Whether a `load-table-missing` waits for a short
 confirmation delay, a second check before the refusal, so that a table dropped and recreated by a
@@ -432,7 +496,7 @@ checkpoint and, under `strictPublish` ([§8](#8-how-publisher-builds-it)), a con
 first load on a fresh server root are strict. Placement,
 manifest bind and the reload of an accepted version are not: an accepted version degrades rather
 than failing. The one exception is the host's **capture load** ([§2](#2-contracts)): a one-time
-reload with `strict=true` of a version that has no contract yet, whose answer returns the contract
+reload with `strict=true` of a version that has no contract yet, or none it can read, whose answer returns the contract
 it captures. A compile failure is not drift. A strict publish fails on any compile error. On a
 non-strict reload of an accepted version, the file that fails to compile is refused with its
 importers ([§5](#5-serving-and-refusal), "A file is refused only for a compile failure"). Since
@@ -446,7 +510,7 @@ every table read compiles against its stored contract, a change in a database ne
 | 200 with `load-nothing-servable` | every part refused; the version stays loaded, serving nothing |
 | 422 `VERSION_LOAD_REFUSED` | refused whole: its `index.malloy` is refused (`load-curation-refused`) |
 | 400 with findings | a strict publish refused because the package text is wrong: an annotation, or `publisher.json` |
-| 424 with findings | a strict load refused because its inputs fail the binding check |
+| 424 with findings | a strict load refused because its inputs fail the binding check: `INPUTS_REFUSED`, every finding in `inputFindings` |
 
 A strict publish's rejection says whose problem it is: 400 when the package's own text is wrong,
 424 when the text is fine and its inputs fail the binding check. Today some unusable
@@ -510,8 +574,14 @@ and one alert; the rest of the package serves. There are no field-level partial 
 rather than refusing a handle.
 
 **A file is refused only for a compile failure.** `MODEL_REFUSED` (the file, plus every file that
-imports it, `load-import-refused`) applies only to a compile failure on a non-strict reload of an
-accepted version: the compile error is the file's finding, and the rest of the package serves. A
+imports it, `load-import-refused`) applies only to a compile failure on a non-strict load of an
+accepted version with no previous model (a placement, a restart, a manifest bind's load; decided
+item 27): the compile error is the file's finding (`load-model-refused`), and the rest of the
+package serves. A failed `index.malloy` refuses the version whole (422 `VERSION_LOAD_REFUSED`,
+`load-curation-refused`). Only Malloy's diagnostics of the package's text count: a failure to read
+what a file reads (a table's or a `.sql()` source's schema that could not be fetched, a connection
+that could not be found or answered, an error with no diagnostics) fails the load as before, so the
+next load tries again rather than serving a cached refusal. Built in 0.25.0. A
 strict publish still fails on any compile error. Drift never refuses a file: it refuses sources,
 as above.
 
@@ -532,16 +602,25 @@ when the broken binding is upstream, the input a build reads:
 - **Within the bound,** the source answers from its stored table: fresh within its window, marked
   stale past it. Rebuilds over a broken upstream fail, and the table keeps serving.
 - **When no stored table satisfies the contract** (none built yet, past its freshness bound,
-  explicit or the default of twice its window, or failing its check), what answers depends on where the data lives:
+  explicit or the default of twice its declared window, or failing its check), what answers depends on where the data lives:
   - a **warehouse-backed** source (`#(materialize)`, a rollup, `#@ persist`) whose
     `freshness.fallback` is `live`, the default, answers live on the warehouse, provided its
     upstream is healthy. If the upstream is broken (it fails its own contract), the source is
     refused. Under `freshness.fallback="refuse"`, the opt-out for a source whose live query costs
-    too much, it is refused, `409 SOURCE_REFUSED`, instead of running live;
+    too much, it is refused, `409 SOURCE_REFUSED`, instead of running live: with
+    `load-table-unbuilt` before its first build, `load-table-withdrawn` once its table is taken
+    out of serving for drift or an incompatibility, and `load-table-expired` past its bound. A declared `refuse` is tighten-only: a host's manifest entry
+    cannot loosen it to `live` (on the bind, a host-run's committed entries, the stored-answer retry
+    and a covering rollup, view or query alike), as it cannot loosen `freshness.max`. A table
+    several sources share takes the strictest fallback: one that declares `refuse` refuses for all
+    of them. A `refuse` rollup, persisted view or named query refuses
+    the queries it covers the same way;
   - an **extract or ingest** source, whose data lives only in its copy, has no warehouse to fall
     back to, and is refused: `409 SOURCE_REFUSED` with `load-table-expired` or the finding.
 - **A rollup** follows the same rule for the queries it covers. A query the rollup cannot answer
-  falls to its base source, which follows the same rule.
+  (a `select:` or `index:` stage, or a `having:` that aggregates, say) falls to its base source,
+  which follows the same rule under its own fallback, whether or not the rollup's table is built:
+  an unbuilt or expired `refuse` rollup refuses only a query it covers.
 - **A plain source with no stored table** over a broken upstream is refused, whole-source with its
   dependents.
 - **During a dbt run,** [dbt roadmap S7](dbt-roadmap.md#the-open-source-primitives) applies: within
@@ -550,28 +629,30 @@ when the broken binding is upstream, the input a build reads:
 
 `refuse` changes only the case where no stored table satisfies the contract: within the bound,
 the table still answers, marked stale past the window ([freshness](freshness.md), Decision 6).
-`stale_ok` is retired in 0.24.0: it is read as `refuse` past the bound, with a load warning (code
-name pending) telling the author to write `refuse`; within the bound the table serves stale
+`stale_ok` is retired in 0.25.0 (decided 2026-12-12; earlier drafts said 0.24.0, which did not ship
+it): it is read as `refuse` past the bound, with the load warning `freshness-stale-ok-retired`
+telling the author to write `refuse`; within the bound the table serves stale
 anyway.
 
 This replaces two behaviours of Publisher on main: a source whose upstream changed under its table
 no longer answers live while its table is within its bound, and a stale rollup is no longer skipped while it satisfies its contract.
 
 **Before a provider's first build,** a reader answers that provider's awaiting code
-(`EXTRACT_AWAITING_BUILD`, which exists, or a proposed `INGEST_AWAITING_BUILD`). Each answer's body
+(`SOURCE_REFUSED` with `load-table-unbuilt` since 0.25.0, for an extract and, later, an ingest
+source). Each answer's body
 carries `{handle, provider, …}` in one shape.
 
 **Expiry is a contract break.** Publisher tracks `dataAsOf + freshness.max` for each bound stored
 table and extract generation. A stored table that declares a freshness window and no
-`freshness.max` takes a default bound of twice its window, unless the author sets one, and is
+`freshness.max` takes a default bound of twice its declared window (a host's wider window, or none, never loosens it), unless the author sets one, and is
 treated past it exactly as past an explicit bound ([freshness](freshness.md), Decision 12). At that instant it removes the stored table's binding, with
 `load-table-expired`. A warehouse-backed source then answers live if `live` applies and its
 upstream is healthy, and is refused under `refuse`; an extract or ingest source is refused, `409 SOURCE_REFUSED` with
 `load-table-expired`. The binding heals when a new build lands and passes the check. Every replica computes the instant from the same
 binding record, so no replica answers differently and nothing is retried on another replica.
 Staleness stays separate: past the window and within the bound, the table still serves, marked
-stale on the serve verdict, and the handle stays bound ([§1](#1-the-rule-and-its-terms)). An
-extract follows the same rule: in 0.24.0 its `EXTRACT_EXPIRED`, and that answer's retry on another
+stale on the path report's `servedBy` and in the access record (`stale: true`), and the handle stays bound ([§1](#1-the-rule-and-its-terms)). An
+extract follows the same rule: in 0.25.0 its `EXTRACT_EXPIRED`, and that answer's retry on another
 replica, are replaced by this refusal.
 
 **A source heals** when the check passes again: the runtime binds the handle back to its resolved
@@ -734,8 +815,8 @@ case for a handle.
 **Model info.** `modelInfoOf` compiles every query to SQL only to read its output schema. It
 compiles through the contract-backed connection, as the load does.
 
-**Two settings carry the rollout.** Both are proposed in #2372, which adds them to the settings
-registry, on by default:
+**Two settings carry the rollout.** This change (#2501) adds both to the settings registry, on by
+default:
 
 - `strictPublish` (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`): a publish, and a configured
   package's first load on a fresh server root, load strictly, refusing on an error-severity finding
@@ -744,9 +825,11 @@ registry, on by default:
 - `refuseOnDrift` (`PUBLISHER_REFUSE_ON_DRIFT`, `--refuse-on-drift`): a published version whose
   binding check fails on a later load refuses only the sources the failure breaks, with
   `SOURCE_REFUSED`, and serves the rest. Drift never refuses a file: `MODEL_REFUSED` is only for a
-  compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)). Off restores today's behaviour: such a load fails, and a
-  manifest bind keeps serving the last compiled model. It is the switch that turns drift refusal
-  off if it misbehaves.
+  compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)). Off is
+  observe mode (decided item 36): the version compiles live, as before contracts, and the check
+  only reports its findings; nothing is refused. It is the switch that turns drift refusal off if
+  it misbehaves. It is independent of `strictPublish`: a strict publish refuses on an error finding
+  either way.
 
 **What #2372 brings, and what it drops.** #2372 is re-scoped by this design (I9). It keeps:
 
@@ -877,6 +960,61 @@ Open:
 Decision 2, re-pointing a handle through the schema answer, was probed and confirmed; it is decided
 item 22.
 
+Decided 2026-12-12, for the enforcing release (0.25.0):
+
+23. **Two pull requests:** enforcement (I7, I9, F-58 isolation and the items held from observe
+    mode), then stored tables under the contract and the push (I8, I13), with I10 and I11 as their
+    own commits in the second.
+24. **A check that could not finish keeps the previous verdict.** An input the check could not
+    fully read by the load's deadline, or whose read failed without saying the table is gone or not
+    permitted (unreachable, busy, out of sessions, rate-limited, its statement timeout, or an error
+    Publisher does not know), reports the warning `load-check-incomplete`. A failed read refuses only
+    as `load-table-missing` or, on a permission denial, `load-table-unreadable`. It never heals a
+    refused handle and never refuses a bound one; on a first load it is bound, with the warning.
+25. **A `table('t')` and a `virtual('t')::T` of one handle are two inputs,** each held to its own
+    contract, with one refused flag per handle: a failure under either refuses every reader of the
+    handle.
+26. **No silent re-capture.** A contract that cannot be read (a recorded location, a stored contract,
+    the store) reports the warning `load-contract-unreadable` (cause `contract`) and the version
+    compiles live, unchecked. It is captured again only by a reload with `strict=true`, which is
+    allowed for it.
+27. **`MODEL_REFUSED` applies only where there is no previous model.** A reload whose file fails to
+    compile keeps serving the model it compiled before, stale, as today.
+28. **I8's breaking changes ship in 0.25.0:** `stale_ok` retired, `EXTRACT_EXPIRED` replaced by
+    `SOURCE_REFUSED` with `load-table-expired`. The load warning for a retired `stale_ok` is
+    `freshness-stale-ok-retired`.
+28a. **The declaration owns `freshness.max`, for every kind** (decided 2026-12-12): a
+    `#(materialize)` or `#@ persist` source, a rollup, a persisted view or query and an extract each
+    read it from their own declaration, never inherited. A host may tighten it (a smaller
+    `freshnessMaxSeconds` on a manifest entry) but never loosen it: a larger value is clamped to the
+    declaration's. The window stays the manifest entry's, for stored tables, as before. The
+    fallback follows the same tighten-only rule as the max (decided 2026-12-12): a declared
+    `refuse` can never be loosened by a host's entry, which may still tighten a declared `live`
+    to `refuse`; an extract resolves to `refuse`, fixed. A `refuse` table whose `dataAsOf` cannot
+    be read is expired, never fresh. The bound is the effective max, or twice the declared window when no max is declared (a host may only tighten it), by one
+    resolution rule for every kind. `neverLive` is derived from `fallback = refuse`, not from the
+    kind. A table several sources share takes the strictest fallback: `refuse` when any one of
+    them declares it, so it refuses for every source on the table (decided 2026-12-12).
+29. **The whole binding record, with its generation, travels on the placement** (I16), not only
+    the environment targets, so a new replica starts converged.
+30. **The applied generation is in `/status`** (`appliedGeneration`, per version), and a host routes
+    to a replica once it has applied the record; **a compile started under a superseded generation
+    never becomes active.**
+31. **"New data arrived" is an internal entry point only** (`recheckHandles`) until dbt-roadmap S6
+    adds its producers; no route.
+32. **A join cycle of stored sides is refused at plan as `stored_join_cycle`** (not
+    `cross_connection_cycle`: a cycle can be on one connection).
+33. **A stale push answers `409 INPUTS_GENERATION_STALE`** with the applied generation, and applies
+    nothing.
+34. **Standalone, the binding record is recomputed on each load,** which checks anyway: no table.
+35. **A capture load is admitted as any load is:** memory admission, then a package-load worker.
+36. **`strictPublish` and `refuseOnDrift`** are registry settings, both on by default;
+    `refuseOnDrift=false` is observe mode (report only), the switch that turns refusal off.
+37. **Past its bound, a warehouse-backed source over a broken upstream is refused,** never
+    answered live.
+38. **DuckDB 2.0's `"NULL"` type reads as 1.x's `INTEGER`** in the native-type comparison, so a
+    contract captured on 1.x holds on 2.0.
+
 Pending elsewhere: freshness and schedule keys on providers, and which checks subscribe to "new
 data arrived", wait for the annotation pass ([freshness](freshness.md)). A host's sweep cadence and caps are the host's.
 
@@ -896,21 +1034,32 @@ code upper-cased.
 | `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
-| `load-table-unreadable`, `load-connection-unavailable` | error | the bound table, or its connection, cannot be read | the same |
+| `load-table-unreadable` | error | the database refuses to read the bound table: permission denied (a grant revoked, or the table no longer visible to the connection) | the same |
+| `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone or not permitted, an unreachable connection included, is `load-check-incomplete` | the same |
+| `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, so no stored table satisfies its source's contract | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
+| `load-table-withdrawn` | error | a stored table whose `freshness.fallback` is `refuse` was built here but taken out of serving for drift or an incompatibility (its table no longer holds what its contract records, or could not be read) | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check, or a read finds it unchanged: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal)) |
 | `load-gate-collation-unsafe` | error | a column a gate compares has a non-deterministic collation | the gated source, with dependents |
 | `load-virtual-source-bound-twice` | error | the package provides the handle and the environment binds it too | the load |
 | `load-virtual-source-unbound` | error | an author's literal `conn.virtual()` handle whose binding the runtime could not apply (Malloy's `runtime-virtual-map-missing` or `-invalid`). Never a `conn.table()` handle, and never a handle left without a binding | the sources on the handle |
 | `load-dependency-refused` | error | a source depends on a refused source | that source |
+| `load-model-refused` | error | a model file did not compile on a load of an accepted version with no previous model (a placement, a restart, a manifest bind's load); Malloy's message is its `why` (built in 0.25.0) | the file (`MODEL_REFUSED`), with its importers |
 | `load-import-refused`, `load-curation-refused` | error | an imported file, or `index.malloy`, is refused; a file is refused only for a compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)), never for drift | the importer (`MODEL_REFUSED`); the whole version for curation |
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
+| `load-contract-unreadable` | warn | the version's contract (a recorded location, a stored contract, the store) could not be read; cause `contract`. The version compiles live, unchecked, and is never captured again on its own | nothing |
+| `load-virtual-type-conflict` (name pending: Kyle) | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
+| `load-input-type-unchecked` | warn | a stored or captured contract is refused because a declared input's type holds a column the binding check cannot declare (a `json` column, say); names the input and the columns. The version compiles live and runs with no input checks. Remove the column from the declared type, or cast it to a type a `type:` can declare. A host's placement naming such a contract is refused with 400 | nothing |
+| `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the load's deadline, or its read failed without saying the table is gone or not permitted: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), or the error is one Publisher does not know | nothing: the handle keeps the verdict it had |
 | `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 
-Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`
-and `409 EXTRACT_REFUSED`, and a gate's own 403. An extract or ingest source past its
+Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, and a gate's own 403. Since 0.25.0 an
+extract's reader that the extract cannot answer gets `SOURCE_REFUSED` too (`load-table-unbuilt`,
+the extract's own `extract-*` code, or `load-table-expired`), with the 0.24.x
+`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED` on `detail.legacyReason` for one
+minor. An extract or ingest source past its
 freshness bound answers `SOURCE_REFUSED` with `load-table-expired`; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal),
-"Expiry is a contract break"); in 0.24.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
+"Expiry is a contract break"); in 0.25.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
 another replica. Load answers: [§4](#4-the-binding-check). "Binding" already names
 other things in Publisher, so it appears in no code. Provider codes (`ingest-*`, `dbt-*`,
 `extract-*`) cover only a provider's own declaration and build failures, and `fixture-*` a
@@ -935,7 +1084,8 @@ The contract must reach every replica of its version. Behind a host, every place
 reload carries it (`contractLocation`), and the worker reads it in place of inference
 ([§2](#2-contracts)); standalone, it is read from `publisher.db`. Binding and flag changes reach
 every replica through the per-version push (I13), with no reload. A new replica's first compile
-takes its environment-binding targets from the placement body (I16), beside `contractLocation`.
+takes its environment-binding targets from the placement body (I16), beside `contractLocation`;
+in 0.25.0 the placement's `bindingRecord` carries the flags, and the targets wait on the re-path.
 
 The paths that still read live are listed in [§4](#4-the-binding-check).
 
@@ -971,15 +1121,15 @@ sized yet.
 | I5 | **Model info** through the contract-backed connection | I4 | S |
 | I6 | **The binding check** in the load worker: the column comparison for inferred contracts, the check file for declared ones (each `T` emitted through `serve/served_copy.ts` `typeDeclaration`, which exists on main, extended to emit `sql native` columns), the codes, `detail.contractOrigin` | I4 | M |
 | I7 | **The refusal provider:** the pin-time flag per handle, and the one pre-run hook that answers `SOURCE_REFUSED`; a rebind to another target recompiles the version | I1, I6 | M |
-| I8 | **Stored tables under the contract:** serve within the bound, stale past the window; with no stored table satisfying the contract, a warehouse-backed source under `live` answers live with a healthy upstream, and an extract or ingest source is refused; rollups for the queries they cover. Replaces the live fallback on an altered upstream and stale-rollup skipping | I7 | M |
+| I8 | **Stored tables under the contract:** serve within the bound, stale past the window; with no stored table satisfying the contract, a warehouse-backed source under `live` answers live with a healthy upstream, and an extract or ingest source is refused; rollups for the queries they cover. Replaces the live fallback on an altered upstream and stale-rollup skipping. **Built in 0.25.0** (inputs PR 2b): the bound is the declaration's `freshness.max` (every kind) or twice the window; `refuse` added, `stale_ok` retired (`freshness-stale-ok-retired`), `EXTRACT_EXPIRED` replaced. Ingest sources do not exist yet, so only extracts are refused past the bound | I7 | M |
 | I9 | **Load and check surfaces:** `strict` on every load path, `/status` `degraded`, `POST …/checks`, the 409 and 422 shapes, `GET …/versions/{v}/inputs`, and the query-time and "new data arrived" re-checks; the `strictPublish` and `refuseOnDrift` settings proposed in #2372, both on by default ([§8](#8-how-publisher-builds-it)). Reuses #2372's `wholeFileRefusal`, `driftRefusals`, the table half of `planReads` keyed by handle, and the finding `id` hash; drops `load-type-changed`, `load-gate-compare-changed` and `load-compile-failed` ([§8](#8-how-publisher-builds-it), "What #2372 brings") | I6, I7 | M |
-| I10 | **Builds over a joined `#(materialize)` side.** A chained build re-roots only its parent (`buildsOver`). A `#(materialize)` source it joins, rather than extends, is read from that source's origin, so its build recomputes the joined side from raw data. (A joined `#@ persist` source is already read as its persisted table, and a rollup over a `#(materialize)` base already compiles over the base's re-rooted copy.) Re-root a joined `#(materialize)` side on its table too, and treat a plan with one as needing a build copy. A join stored with `inline=` on another connection is already refused at plan, because the check compares the join's connection with the source's (`inlineRefusal`, `plan/materialize_plan.ts`: "reads another connection than the source, so one build query cannot read both") | I8 | not sized |
-| I11 | **Level order over joined sides.** `chainLevels` assigns the level files and the build-copy visit by parent only (Malloy's planner decides execution order), so a joined `#(materialize)` side need not be at a lower level than the build that reads it. Level by parents and every joined stored side, and refuse a cycle at plan, with the proposed plan code `cross_connection_cycle` (name pending) | I10 | not sized |
+| I10 | **Builds over a joined `#(materialize)` side.** A chained build re-roots only its parent (`buildsOver`). A `#(materialize)` source it joins, rather than extends, is read from that source's origin, so its build recomputes the joined side from raw data. (A joined `#@ persist` source is already read as its persisted table, and a rollup over a `#(materialize)` base already compiles over the base's re-rooted copy.) Re-root a joined `#(materialize)` side on its table too, and treat a plan with one as needing a build copy. A join stored with `inline=` on another connection is already refused at plan, because the check compares the join's connection with the source's (`inlineRefusal`, `plan/materialize_plan.ts`: "reads another connection than the source, so one build query cannot read both"). **Built in 0.25.0:** a join the build reads (`inline=`, a `where:` through it, a join of the source a query source's query reads from; not one a query source's trailing `extend` adds without storing it) to a planned side in the same file is recorded on the plan (`joinedStored`) and re-rooted on that side's build source, which the reader's SQL, and so its address, then contains. The same holds for a `#@ persist` side, which a `#(materialize)` build had also read from its origin. A side in another file, a pair-table side, and a join with arguments stay on the origin | I8 | built |
+| I11 | **Level order over joined sides.** `chainLevels` assigns the level files and the build-copy visit by parent only (Malloy's planner decides execution order), so a joined `#(materialize)` side need not be at a lower level than the build that reads it. Level by parents and every joined stored side, and refuse a cycle at plan, with the plan code `stored_join_cycle` (decided 2026-12-12). **Built in 0.25.0:** `chainLevels` levels each plan above its parent and every `joinedStored` side, and the build-copy visit and the dot-directory selection follow both; every plan on a cycle is refused at plan as `RefusedSource.reason` `stored_join_cycle`, its message listing the cycle | I10 | built |
 | I12 | **Builds that span warehouse locations.** No plan check compares the locations of the sides a database build reads (only a `name=` container's location is checked), so a BigQuery build reading datasets in two locations fails at the warehouse. Read each side's dataset location at plan and refuse a build that spans two, with the proposed plan code `cross_connection_location` (name pending), advising an extract of each side into one database. Publisher never moves a database-tier source on its own: the refusal advises, and the author declares the extract | — | not sized |
-| I13 | **A per-version push of bindings and flags.** It applies refuse, heal and a binding-target change without a reload; a target change then starts the recompile ([§3](#3-resolution-and-binding)), which the host coordinates. The host uses it to converge every replica on the binding record and to apply environment bindings; without it a refusal costs a reload, which defeats the pin-time flag | I7 | not sized |
+| I13 | **A per-version push of bindings and flags.** Built in 0.25.0 for flags, with the generation ([§3](#the-binding-record)); a binding-target change answers 400 until the re-path is built. It applies refuse, heal and a binding-target change without a reload; a target change then starts the recompile ([§3](#3-resolution-and-binding)), which the host coordinates. The host uses it to converge every replica on the binding record and to apply environment bindings; without it a refusal costs a reload, which defeats the pin-time flag | I7 | not sized |
 | I14 | **The contract from the host:** the strict load returns the contract in both forms, `contracts.malloy` and the machine form; accept it on placement, bind and reload (`contractLocation`) and read it in place of inference; a pre-contract version captured once, by the host's capture load (a reload with `strict=true`, allowed only for a version with no contract); standalone, the contract kept in `publisher.db`. Publisher never writes the package format | I3, I4 | not sized |
 | I15 | **A dialect-rebind probe:** compile and run a source bound through the contract-backed connection to a fixture of another dialect (Snowflake to DuckDB, say), and record what holds, what fails to compile and what answers differently | I4 | not sized |
-| I16 | **Environment-binding targets on the placement.** Requested by the host; not built. The placement body carries the version's environment-binding targets, one per `{connection, handle}` → target path, for every handle whose resolution-order step 3 matched an environment binding, taken from the environment configuration, whatever the record's current reason (a refused handle's record may name the refusal provider as its target, so the target cannot be read back from the record): a handle since refused or `healed` keeps its environment target, and its refused flag still arrives by I13. They travel as a field beside `contractLocation` (`environmentBindings`, name pending: Kyle), on every placement, bind and reload. The field comes from the host alone: it relays the targets the environment configuration already holds and creates no binding. Publisher authenticates no one and cannot tell a host's call from a client's, so the gateway is the sole control: it admits the field only on the host's path, never from a client ([§3](#who-may-rebind)). On a reload the targets travel on the host's own reload call, which the API spec names beside `contractLocation`'s carriers (below the table), not on the manifest bind; the client `GET …?reload=true` takes no body and carries no targets. On the manifest bind the field widens a shipped contract without breaking it: today the native `PUT …/manifest` takes only `manifestLocation`, refuses any other field with 400 and reads an absent `manifestLocation` as a clear (the legacy combined `PATCH` requires `manifestLocation`). Under I16 the `PUT` also takes the targets (as it must `contractLocation` under I14), and absent still clears, so a host applying targets to a bound version resends its `manifestLocation` in the same body; a body with only the targets clears the manifest and applies the targets. A body that omits the targets leaves them as they are; only a body that carries them changes them, so a manifest-only PUT never clears the targets. The host serializes its own writes to one version's binding (manifest and targets), as it already does for manifest binds, so a resend never reverts a newer write; the exact precondition (for example an expected-version check) is the API spec's. The placement carries the targets current when it is sent; a binding-target change the host pushes after the placement (I13) supersedes them: a compile started under a superseded target never becomes active, and the replica serves the pushed target once its recompile lands, per [§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)'s rebind rule. A new replica's first compile resolves those handles through them ([§3](#the-resolution-order), step 3), answering each `conn.table()` handle through the contract-backed connection with the target's path, and building a literal `conn.virtual()` handle's `virtualMap` entry from its target before that compile ([§8](#8-how-publisher-builds-it)); an environment binding on a `virtual()` handle waits on [Malloy ask 5](#appendix-d-publisher-work-and-malloy-asks), so until then I16 serves the `table()` handles only. Without I16, a placement carries `contractLocation` (I14, itself proposed) and no bindings, so a new replica compiles those handles against the runtime default until the binding push (I13) arrives, and can report a refusal that is spurious: it checked the default path, not the bound target. Until I16 lands, the host ignores refusal reports from a replica it has not yet sent the binding record to | I13, I14 | not sized |
+| I16 | **Environment-binding targets on the placement.** Built in 0.25.0 as the whole binding record with its generation, `bindingRecord` (name pending: Kyle), on a publish and a manifest bind, carrying flags only ([§3](#the-binding-record)); the targets wait on I13's re-path, and the reload does not carry it yet. Requested by the host. The placement body carries the version's environment-binding targets, one per `{connection, handle}` → target path, for every handle whose resolution-order step 3 matched an environment binding, taken from the environment configuration, whatever the record's current reason (a refused handle's record may name the refusal provider as its target, so the target cannot be read back from the record): a handle since refused or `healed` keeps its environment target, and its refused flag still arrives by I13. They travel as a field beside `contractLocation` (`environmentBindings`, name pending: Kyle), on every placement, bind and reload. The field comes from the host alone: it relays the targets the environment configuration already holds and creates no binding. Publisher authenticates no one and cannot tell a host's call from a client's, so the gateway is the sole control: it admits the field only on the host's path, never from a client ([§3](#who-may-rebind)). On a reload the targets travel on the host's own reload call, which the API spec names beside `contractLocation`'s carriers (below the table), not on the manifest bind; the client `GET …?reload=true` takes no body and carries no targets. On the manifest bind the field widens a shipped contract without breaking it: today the native `PUT …/manifest` takes only `manifestLocation`, refuses any other field with 400 and reads an absent `manifestLocation` as a clear (the legacy combined `PATCH` requires `manifestLocation`). Under I16 the `PUT` also takes the targets (as it must `contractLocation` under I14), and absent still clears, so a host applying targets to a bound version resends its `manifestLocation` in the same body; a body with only the targets clears the manifest and applies the targets. A body that omits the targets leaves them as they are; only a body that carries them changes them, so a manifest-only PUT never clears the targets. The host serializes its own writes to one version's binding (manifest and targets), as it already does for manifest binds, so a resend never reverts a newer write; the exact precondition (for example an expected-version check) is the API spec's. The placement carries the targets current when it is sent; a binding-target change the host pushes after the placement (I13) supersedes them: a compile started under a superseded target never becomes active, and the replica serves the pushed target once its recompile lands, per [§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)'s rebind rule. A new replica's first compile resolves those handles through them ([§3](#the-resolution-order), step 3), answering each `conn.table()` handle through the contract-backed connection with the target's path, and building a literal `conn.virtual()` handle's `virtualMap` entry from its target before that compile ([§8](#8-how-publisher-builds-it)); an environment binding on a `virtual()` handle waits on [Malloy ask 5](#appendix-d-publisher-work-and-malloy-asks), so until then I16 serves the `table()` handles only. Without I16, a placement carries `contractLocation` (I14, itself proposed) and no bindings, so a new replica compiles those handles against the runtime default until the binding push (I13) arrives, and can report a refusal that is spurious: it checked the default path, not the bound target. Until I16 lands, the host ignores refusal reports from a replica it has not yet sent the binding record to. **Decided 2026-12-12** (§9, items 29, 30 and 33): the placement carries the version's whole binding record with its generation, not only the environment targets; `/status` reports each version's `appliedGeneration`, which the host waits for before routing to a replica; a compile started under a superseded generation never becomes active; and a push older than the applied generation answers `409 INPUTS_GENERATION_STALE` | I13, I14 | not sized |
 
 Publisher's API spec gains the finding schema, `inferredContracts`, `inputs`, the `…/checks` modes,
 `…/inputs` and `SOURCE_REFUSED`, with the finding `id` test vector, and, for I14 and I16, the

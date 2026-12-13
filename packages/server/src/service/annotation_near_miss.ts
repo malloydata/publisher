@@ -20,7 +20,8 @@
  * A note on the `#(column)` route is checked here too, on every field
  * (service/column_note.ts): one that does not parse, sets a key other than
  * `compare=`, or sets another value fails the load. On a query's or view's
- * output field only `#(column)` and its near misses are checked.
+ * output field only `#(column)` and its near misses are checked, with retired
+ * routes and a bare tag named for a route (`# dbt …` in a view's stage).
  *
  * A note that reaches for the dimension index is held to the index rule
  * (service/index_note.ts): only `#(index)`, with its own keys, is read, and
@@ -221,8 +222,9 @@ interface ScannedNote extends PlacedNote {
    /** The source, or `source.field`, the note is on, when known. */
    subject?: string;
    /**
-    * On a query's or view's output field, where only the `#(column)` route
-    * is checked: the scan of every other route stops at a source's fields.
+    * On a query's or view's output field, where only the `#(column)` route,
+    * retired routes and bare route-word tags are checked: the scan of every
+    * other route stops at a source's fields.
     */
    output?: true;
    /**
@@ -558,9 +560,13 @@ export function annotationNearMisses(
       }
       const intended = intendedRoute(note.text);
       if (intended === undefined) continue;
+      // On an output field, `#(column)`'s near misses and a bare tag named
+      // for a route (`# dbt …`, `# doc …` in a view's stage) are checked:
+      // the bare tag does nothing there as anywhere else.
       if (
          note.output &&
-         (intended === "malformed" || intended.route !== "column")
+         (intended === "malformed" ||
+            (intended.route !== "column" && !intended.bare))
       ) {
          continue;
       }
