@@ -8,6 +8,8 @@ It runs, in order, every step of workflows/improve-quality.md that a script
 can run:
 
 1. `R begin`, which takes the run's lock and seals the held-out goldens;
+   then the model reading (read_model.py: one agent call, once for the run,
+   on the model it starts from; never again after a kept edit);
 2. the baseline check (R measure answers voided answers again itself), the
    repair of every golden the judge doubted, and the judge check;
 3. the free search check of the base (`R measure --search`), then the
@@ -139,6 +141,33 @@ class Run:
     def conductor(self, task: str, request: dict, name: str) -> dict:
         got = record.agent_call(self.ns, self.st(), "conductor", {"task": task, **request}, name)
         return got or {}
+
+
+def read_the_model(run: Run) -> None:
+    """The model reading (read_model.py, DI2), as improve-quality.md step 1
+    has the conductor run it: once for a workflow run, on the model the run
+    starts from, before the base check. After a kept edit it is not read
+    again in this run; the next run reads the kept model as its base. One
+    agent call, inside the budget; what it cost is kept in the reading's note
+    (<out>/model-reader/<subject>.json), where R's spend line reads it.
+
+    A reading that cannot run is said and the run goes on: its findings are
+    leads for the conductor, and no score waits on them."""
+    import read_model
+    if read_model.read_in(run.a.out, run.st().get("workflow")):
+        return  # read already in this workflow run
+    run.afford_usd(read_model.READ_USD, "the model reading")
+    try:
+        fs, refuted, call = read_model.read(run.a.set_dir, run.a.out)
+    except (SystemExit, Exception) as exc:  # noqa: BLE001 -- no repo, no server, a failed call: said, not fatal
+        why = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
+        run.say(f"the model was not read ({why}): the run goes on without the reader's findings")
+        return
+    run.say(f"model reader: {len(fs)} finding(s) stored, {len(refuted)} claim(s) refuted; {read_model.cost_said(call)}")
+    for line in read_model.lines(fs):
+        run.say(f"  {line}")
+    if call.get("tools_outside"):
+        run.say(f"the reader's session held tools that are not its own: {', '.join(call['tools_outside'])}")
 
 
 def set_size(a) -> int:
@@ -508,6 +537,7 @@ def optimize(a) -> int:
     st.save()
     status, reason, code = "done", "", EXIT_DONE
     try:
+        read_the_model(run)
         ck = check(run)
         repair_doubted(run, ck["a"] + ck["b"], "the judge doubted its golden in the baseline check")
         why_gate = judge_check(run)

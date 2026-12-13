@@ -26,6 +26,7 @@ sys.path.insert(0, str(HERE))
 import record_test  # noqa: E402  (sets the test environment: lock in out, no session transcript)
 from record_test import QIDS, TARGET, FakeEval  # noqa: E402
 import optimize  # noqa: E402
+import read_model  # noqa: E402
 import record  # noqa: E402
 
 GOLD = {"authority": "data", "kind": "scalar", "status": "verified", "value": {"n": 1}, "canonicalQuery": "run: t -> n"}
@@ -123,10 +124,26 @@ class OptimizeBase(record_test.Base):
         self._agent, self._serve = record.run_agent, record.serve_model
         record.run_agent = self.agent
         record.serve_model = self.serve
+        # The model reader is an agent call too: no test here may start a real one.
+        self.reader_calls: list[dict] = []
+        self._spawn = read_model.SPAWN
+        read_model.SPAWN = self.reader
         os.environ["R_AGENT"] = "fake-agent"
         os.environ["R_HOLDER"] = "conductor-1"
 
+    def reader(self, prompt, **kw):
+        """The fake model reader: its reply, its cost, and when it was called."""
+        self.reader_calls.append({"answer_runs": sum(1 for c in self.fake.calls if c[:2] == ["EVAL", "run"]),
+                                  "candidates": sum(1 for r in self.agent_calls if r.get("task") == "candidate"), **kw})
+        if kw.get("save_transcript"):
+            kw["save_transcript"].parent.mkdir(parents=True, exist_ok=True)
+            kw["save_transcript"].write_text('{"type": "result"}\n')
+        reply = {"findings": [{"code": "AMBIGUOUS", "fields": ["measure:s:total"], "what": "no word on which rows",
+                               "claim": {"kind": "quote", "text": "measure: total is amount.sum()"}}]}
+        return record_test.argparse.Namespace(text=json.dumps(reply), cost_usd=0.8, num_turns=7, events=[])
+
     def tearDown(self):
+        read_model.SPAWN = self._spawn
         record.run_agent, record.serve_model = self._agent, self._serve
         os.environ.pop("R_AGENT", None)
         os.environ.pop("R_HOLDER", None)
@@ -301,6 +318,48 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
         self.assertNotIn("search", c3)
         self.assertIsNone(st["search"])
         self.assertEqual(st["search_n"], 1)
+
+
+class ModelReadingOptimizeTest(SearchOptimizeBase):
+    """Unattended, the model is read once: on the model the run starts from, before the base check, and
+    never again after a kept edit. Its cost and transcript are kept in the reading's note."""
+
+    def setUp(self):
+        super().setUp()
+        import types
+        repo = self.tmp / "pkg"
+        repo.mkdir()
+        (repo / "m.malloy").write_text("source: s is duckdb.table('t') extend { measure: total is amount.sum() }\n")
+        server = types.SimpleNamespace(repo=repo, environment="e", package=TARGET, publisher="http://p",
+                                       model_path="m.malloy")
+        self.saved += [(read_model, "SERVER", read_model.SERVER), (read_model, "COMPILE", read_model.COMPILE),
+                       (read_model, "QUERY", read_model.QUERY)]
+        read_model.SERVER = lambda set_dir, publisher=None: server
+        read_model.COMPILE = lambda *a: ("select 1", None)
+        read_model.QUERY = lambda *a: {"rows": [{"n": 1}]}
+
+    def test_the_model_is_read_once_before_the_base_check_and_its_cost_is_kept(self):
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        wf = self.state()["workflow"]
+        # One call: before any answer run and before the conductor was asked for an edit. Edits were kept
+        # after it (the search edit and the answer edit), and the model was not read again.
+        self.assertEqual([(c["answer_runs"], c["candidates"]) for c in self.reader_calls], [(0, 0)])
+        self.assertIn("kept", [c["last"] for c in self.state()["candidates"].values()])
+        # It held its own tools and no shell.
+        call = self.reader_calls[0]
+        self.assertEqual(call["builtins"], read_model.BUILTINS)
+        self.assertIn("Bash", call["blocked"])
+        [note] = read_model.read_in(self.out, wf)
+        self.assertEqual((note["cost_usd"], note["turns"], note["subject"] != ""), (0.8, 7, True))
+        self.assertTrue((self.out / note["transcript"]).is_file())
+        self.assertEqual(len(note["stored"]), 1)
+        self.assertIn("# optimize: model reader: 1 finding(s) stored, 0 claim(s) refuted; $0.80, 7 turns", self.err)
+        self.assertIn("X3 AMBIGUOUS: measure:s:total: no word on which rows (not checked by a script)", self.err)
+
+    def test_a_budget_too_small_for_the_reading_stops_before_it_is_paid_for(self):
+        self.assertEqual(self.optimize("--budget-usd", "1"), optimize.EXIT_BUDGET)
+        self.assertEqual(self.reader_calls, [])
+        self.assertIn("the model reading would cost about $1.30", self.err)
 
 
 class SearchRetryOptimizeTest(SearchOptimizeBase):
@@ -486,9 +545,17 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual((ended["status"], ended["reason"]), ("stopped", "golden_read"))
         self.assertNotIn("kept", [r["result"] for r in self.rows("opt_decision__")])
 
+    def test_a_model_that_cannot_be_read_is_said_and_the_run_goes_on(self):
+        # This set names no model repo or server: the reader cannot start, and no score waits on it.
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertEqual(self.reader_calls, [])
+        self.assertIn("# optimize: the model was not read (", self.err)
+        self.assertIn("the run goes on without the reader's findings", self.err)
+
     def test_the_budget_stops_the_run_before_it_spends(self):
         self.assertEqual(self.optimize("--budget-usd", "0.5"), optimize.EXIT_BUDGET)
         self.assertFalse([w for w in self.fake.calls if w[:2] == ["EVAL", "run"]])
+        self.assertEqual(self.reader_calls, [])
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True" and r["seq"] == "1"]
         self.assertEqual((ended["status"], ended["reason"]), ("stopped", "budget_reached"))
 
