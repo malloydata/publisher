@@ -15,7 +15,8 @@ or a conductor in an agent session running `R candidate`):
 
 A latency candidate names the queries it is meant to make faster
 (`latency_aims`): the ones given, each a query of the baseline replay, or
-else the ones its option's tables are forecast to answer.
+else the ones its option's tables are forecast to answer. One that writes an
+option already dropped in the run is a repeat (`latency_repeat`).
 
 `check_candidate` runs them and returns each refusal. The golden-read check is
 also asked again just before a decision (`R decide`, through record.py's
@@ -300,6 +301,20 @@ def latency_aims(named: list[str], covered: Iterable[str], workload: set[str] | 
         return [], ("the candidate names no query it is meant to make faster, and its option's forecast answers none "
                     "from a stored table")
     return aims, None
+
+
+def latency_repeat(option: str, earlier: list[dict[str, Any]]) -> str | None:
+    """Why a latency candidate repeats one already dropped (`repeated_edit`),
+    or None: `earlier` are this workflow run's candidates (`id`, `option`,
+    `last`, `reason`), and one that wrote the same option and was dropped or
+    left undecided is a repeat. A repeat goes on only with a reason: what is
+    different this time (concepts.md, "Candidate states")."""
+    again = [c for c in earlier if c.get("option") == option and c.get("last") in ("dropped", "undecided")]
+    if not again:
+        return None
+    c = again[-1]
+    return (f"option {option} was tried in this workflow run and {c['last']}"
+            + (f" ({c['reason']})" if c.get("reason") else "") + f" as {c['id']}: say what is different this time.")
 
 
 def option_mismatch(option: dict[str, Any], before: dict[str, Any], after: dict[str, Any]) -> list[str]:

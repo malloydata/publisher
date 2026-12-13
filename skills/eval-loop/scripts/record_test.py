@@ -916,6 +916,55 @@ class OptionMatchTest(ModelRepoBase):
         self.assertEqual(row["commit"], head)
 
 
+class LatencyRetryTest(ModelRepoBase):
+    """After a dropped latency candidate the watched package still holds its
+    edit: a base replay would measure it (FeederWatch run 2)."""
+    option, edit = OptionMatchTest.option, OptionMatchTest.edit
+
+    def dropped(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.option()
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
+        wf = self.state()["workflow"]
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]},
+                                  1: {"median_ms": 9000.0}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
+        self.fake.replay_extra = {}
+        return wf
+
+    def test_a_base_replay_of_another_model_than_the_kept_one_is_refused_with_how_to_put_it_back(self):
+        self.dropped()
+        (self.repo / "model" / "added.malloy").write_text("source: a is t\n")
+        msg = self.refused("measure")
+        self.assertIn("the model's files are not the model this run keeps", msg)
+        tree = self.state()["start_tree"]
+        self.assertIn(f"git -C {self.where} restore --source={tree} --staged --worktree -- .", msg)
+        self.assertIn("remove added.malloy", msg)
+        # With a reason it replays and says so.
+        self.assertEqual(self.R("measure", "--why", "measuring the dropped edit's own noise on purpose")[0], 0)
+        self.assertIn("going past a gate", self.err)
+        # Put back, it replays.
+        self.git("restore", f"--source={tree}", "--staged", "--worktree", "--", ".")
+        (self.repo / "model" / "added.malloy").unlink()
+        self.assertEqual(self.R("measure")[0], 0)
+
+    def test_the_same_option_again_asks_what_is_different(self):
+        self.dropped()
+        self.git("restore", "--staged", "--worktree", "--", ".")
+        self.R("measure")
+        msg = self.refused("candidate", "--option", "o1", "--title", "t2", "--targets", "w0")
+        self.assertIn("option o1 was tried in this workflow run and dropped", msg)
+        self.assertIn('--why "<the reason>"', msg)
+        self.assertEqual(self.R("candidate", "--option", "o1", "--title", "t2", "--targets", "w0", "--why",
+                                "the base is replayed right beside it this time")[0], 0)
+        (row,) = [r for r in self.rows("opt_candidate__") if r["candidate_id"].endswith("_c2")]
+        self.assertEqual((row["gates"], row["why"]), ("repeated_edit", "the base is replayed right beside it this time"))
+
+
 class ModelChangeTest(ModelRepoBase):
     """A candidate's change to the model's files, stored when its run decides it."""
 

@@ -64,7 +64,8 @@ simulated time as a table's.
    3. **Open the candidate** before editing: `R candidate --option fastest
       --title "..." --what "..."`. It is aimed at the queries the option is
       forecast to answer from a stored table; name others with `--targets
-      <qid,qid>`. With neither, `R` refuses. After an earlier candidate's
+      <qid,qid>`. With neither, `R` refuses. An option already dropped in
+      this run needs `--why` saying what is different. After an earlier candidate's
       confirm, first `R measure` the unchanged model once more, so the base
       is replayed beside this candidate (`R` says so when it was not).
    4. **Edit** (an agent writes it), in an editable copy: annotations only,
@@ -169,8 +170,10 @@ simulated time as a table's.
         open at once, run `python3 <eval-loop>/scripts/surface_load.py --set
         <set> --queries <workload.jsonl> --surface <name> --users 1,4` on
         the base and the candidate, and report time to last tile.
-      Kept: go to step 4. Dropped or undecided: back to 3.1, until the stop
-      rules end the loop.
+      Kept: go to step 4. Dropped or undecided: put the model back (the
+      watched package still holds the edit; `R measure` refuses until it is
+      back and prints the command), then back to 3.1, until the stop rules
+      end the loop.
 4. **Propose it** (`predicted`, or measured in step 7; one refused in step 7
    is not proposed). Write up the diff; every option with p50 and p95 before
    and after, build time a refresh and a day against the budget, cadence,

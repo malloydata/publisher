@@ -323,7 +323,8 @@ GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "search_first": "an edit search cannot test, before the search phase ended",
               "search_open": "the answer check of the kept edits, while search findings were open",
               "max_repairs": f"more than {golden_rules.MAX_REPAIRS_PER_RUN} repairs in one workflow run",
-              "repeat_repair": "a second repair of the same question in one workflow run"}
+              "repeat_repair": "a second repair of the same question in one workflow run",
+              "unkept_model": "a base replay of a model other than the one this run keeps"}
 # Reruns (concepts.md, "The keep rule"): each round reruns the asked
 # questions at most RERUNS times on each model it names, and a candidate gets
 # at most MAX_RERUN_ROUNDS rounds before it is decided on what is there.
@@ -2169,6 +2170,10 @@ def begin(a) -> int:
     st.update(workflow=wf, target=a.target, base_version=a.base_version, seq=1, last_task=a.task,
               started_at=now(),
               checks={}, candidates={}, check_n=0, replay_n=0, option_n=0, known=known)
+    if a.task == "improve-latency":
+        # The model this run starts from, which every base replay measures
+        # until a candidate is kept (kept_tree).
+        st["start_tree"] = snapshot_tree(a)
     import ledger
     harness = ledger.skills_git_sha(HERE.parent.parent) or ""
     row = {"workflow_run_id": wf, "target": a.target, "origin": a.origin,
@@ -5018,6 +5023,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                       'or by hand, one query a line: {"qid": "by_category", "count": 1, "query": '
                       '"run: order_items -> by_category", "modelPath": "storefront.malloy"}; then R measure '
                       '--workload <file>')
+    if role == "baseline" and st.task() == "improve-latency":
+        kept_model_guard(a, st)
     st["replay_n"] = int(st.get("replay_n", 0)) + 1
     label = latency_label(st.wf, st["replay_n"])
     base = None
@@ -5130,6 +5137,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             # The kept model is the base now: this replay is its first, and the
             # next candidate needs one more beside it (base_pair).
             st["base_replays"], st["baseline_replay"], st["base_n"] = [label], label, st["replay_n"]
+            st.cands()[str(cand)]["cand_tree"] = snapshot_tree(a)
             st.setdefault("replay_workloads", {})[label] = str(workload)
         if reason == "none_from_storage":
             # The replay ran on the live tables only, so it measured the model
@@ -5301,6 +5309,42 @@ def replay_bounds(a, meta: dict) -> tuple[float, float]:
     band, floor = meta.get("latencyBand"), meta.get("minDeltaMs")
     return (float(band) if band is not None else decide_rules.band_of(cfg),
             float(floor) if floor is not None else decide_rules.min_delta_of(cfg))
+
+
+def kept_tree(st: State) -> tuple[str | None, str]:
+    """The model this run keeps now, as a git tree, and what it is: the
+    newest kept latency candidate's model, else the model the run started
+    from. None when no repository records it."""
+    kept = [c for _, c in sorted(st.cands().items(), key=lambda x: int(x[0]))
+            if c.get("kind") == "latency" and c.get("last") == "kept" and c.get("cand_tree")]
+    if kept:
+        return kept[-1]["cand_tree"], f"the model with {kept[-1]['id']} kept"
+    return st.get("start_tree"), "the model this run started from"
+
+
+def kept_model_guard(a, st: State) -> None:
+    """A base replay measures the model the run keeps. After a dropped
+    candidate the watched package still holds its edit, with its tables
+    bound, so a base replay then would measure the dropped edit: refused,
+    with how to put the model back, unless --why gives a reason."""
+    want, what = kept_tree(st)
+    now_tree = snapshot_tree(a) if want else None
+    if not want or not now_tree or now_tree == want:
+        return
+    repo = model_repo(a)
+    paths = model_paths(a, repo)
+    added = (git(repo, "diff-tree", "-r", "--name-only", "--diff-filter=A", "--relative", want, now_tree,
+                 "--", *paths) or "").split()
+    dropped = [c["id"] for _, c in sorted(st.cands().items(), key=lambda x: int(x[0]))
+               if c.get("kind") == "latency" and c.get("last") not in ("kept", "open")]
+    past_gate(a, "unkept_model",
+              f"the model's files are not the model this run keeps ({what}, tree {want[:12]})"
+              + (f": the edit of {dropped[-1]} is still in them, and a base replay would measure it" if dropped
+                 else "") + ".",
+              f"put the model back, then reload it (a watched package reloads on save): git -C {repo} restore "
+              f"--source={want} --staged --worktree -- {' '.join(shlex.quote(x) for x in paths)}"
+              + (f", and remove {', '.join(added)}" if added else "")
+              + ". A dropped edit stays stored with its candidate (its model_edit diff), to apply again later")
 
 
 def confirm_comparison(a, st: State, run: pathlib.Path, sc, base: str | None, cid: str, beside: bool,
@@ -6309,6 +6353,12 @@ def cmd_candidate(a) -> int:
         repo = model_repo(a)
         option_checks(a, st, a.option, getattr(a, "base_tree", None) or (repo_point(repo)["commit"] if repo else None),
                       finished=False)
+        again = propose_rules.latency_repeat(a.option, [c for _, c in sorted(st.cands().items(),
+                                                                             key=lambda x: int(x[0]))])
+        if again:
+            past_gate(a, "repeated_edit", again, "write another option, or put the model back and change what "
+                                                 "dropped it")
+            gates.append("repeated_edit")
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is still open.", "R decide, R predict or R reject it first")
@@ -10249,7 +10299,8 @@ def parser() -> argparse.ArgumentParser:
     m.add_argument("--why", default="",
                    help="quality: the reason to start the answer check of the kept edits while search "
                         "findings are open, which ends the search phase; stored on the row of the candidate "
-                        "it confirms")
+                        "it confirms. latency: the reason to replay as a base a model other than the one the "
+                        "run keeps")
     m.add_argument("extra", nargs=argparse.REMAINDER, help="-- then flags passed to eval.py")
 
     c = P("check", "quality: classify flips and test validity of run a and run b")
@@ -10283,10 +10334,10 @@ def parser() -> argparse.ArgumentParser:
                     help="quality: why the free search check cannot test this edit (a search the agent never "
                          "asked, an answer built wrong with every field found); it goes to its answer check")
     cd.add_argument("--baseline-replay", default=None, metavar="LABEL,LABEL",
-                    help="latency: two replays of the unchanged model to stand in for this run's, when the "
-                         "workload is too costly to replay again (each query's move between them is its noise, "
-                         "and the second is the base). Each must be of the model the server serves now, so name "
-                         "them before the edit is in the watched package")
+                    help="latency: two or more replays of the unchanged model, oldest first, to stand in for "
+                         "this run's when the workload is too costly to replay again (each query's moves between "
+                         "them count in its noise, and the last is the base). Each must be of the model the "
+                         "server serves now, so name them before the edit is in the watched package")
 
     vd = P("void", "a step or a measurement that must not count, with why")
     vd.add_argument("--step", type=int, default=None, metavar="N", help="the step's number (its seq)")
