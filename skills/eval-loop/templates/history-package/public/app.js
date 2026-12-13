@@ -421,7 +421,7 @@ function tableBlock({ kicker, what, queries, rows, columns, open, sort = null, f
     },
   })
 }
-// A trend over runs: the value at each point, a click opening that point's page. `also` adds a second line. A golden
+// A trend over runs: the value at each point, a click opening that point's page. `also` adds a second line. A key
 // above the chart names each line. `tip(point)` gives a point's hover lines: what it measured and its numbers.
 // `marks` ([{ index, text, page, tip }], words.js marksOn) put a labelled line at a point, a click opening `page`.
 function trendChart(body, points, { value, name = 'Value', meaning = '', also = null, low, high, format, page, what = 'measurement', marks = [], tip = null, extra = [], key = null }) {

@@ -8,14 +8,14 @@ directory (`cases.jsonl`, `gold/<qid>.json`, `set.json`, `slices.json`). This
 module turns one into the other, so the scripts stay as they are:
 
   rows_from_set(set_dir, target, ...)   a set directory -> rows to store
-  latest(rows)                          the highest revision per golden
+  latest(rows)                          the highest revision per key
   write_set(rows, set_dir)              stored rows -> a set directory
   dangling_hashes(rows)                 the hashes no stored case or golden row has
 
 Rules, each defined here once:
 
 - A row is never changed. A change is a new row with a higher `revision`;
-  readers take the highest revision per golden, then the row written later
+  readers take the highest revision per key, then the row written later
   (`at`). A `case` or `golden` row carries `content_sha` (record.py), so a
   review settles the content it saw (`golden_sha`), not only a number.
 - A case's split is chosen once, and may move only one way: from holdout or
@@ -214,7 +214,7 @@ def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
 
 
 # What makes two stored rows of a case or a golden the same row; the rest
-# (when and by which run it was written, its revision, its golden) does not.
+# (when and by which run it was written, its revision, its key) does not.
 ROW_IDENTITY_SKIP = ("at", "workflow_run_id", "revision", "key", "batch", "content_sha")
 
 
@@ -285,7 +285,7 @@ def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]
 # ---------------------------------------------------------------- rows -> set
 
 def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> dict[tuple, dict]:
-    """The highest revision per golden. On a tie the row written later (`at`,
+    """The highest revision per key. On a tie the row written later (`at`,
     when both rows carry one) wins, else the row read later, so the order
     rows were loaded in does not decide between two contents
     (history_model.raw_sql reads the same way)."""

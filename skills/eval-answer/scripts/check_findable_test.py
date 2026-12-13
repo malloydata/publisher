@@ -593,7 +593,7 @@ class IndexWait(unittest.TestCase):
         msg = check_findable.index_message(
             {"status": "lexical", "reason": "credential-withheld"}, 300)
         self.assertNotIn("no embedding provider", msg)
-        self.assertIn("holds no golden for now", msg)
+        self.assertIn("holds no key for now", msg)
         self.assertIn("Re-run", msg)
 
     def test_lexical_after_a_failed_rebuild_says_to_re_run(self):
@@ -627,9 +627,9 @@ class IndexWait(unittest.TestCase):
     def test_any_other_error_shows_the_reason_and_the_server_message(self):
         msg = check_findable.index_message(
             {"status": "error", "reason": "provider-error",
-             "lastError": {"message": "401 bad golden"}}, 300)
+             "lastError": {"message": "401 bad key"}}, 300)
         self.assertIn("provider-error", msg)
-        self.assertIn("401 bad golden", msg)
+        self.assertIn("401 bad key", msg)
 
     def test_an_error_with_no_reason_or_message_still_says_something(self):
         msg = check_findable.index_message({"status": "error"}, 300)

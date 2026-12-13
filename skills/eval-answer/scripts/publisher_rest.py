@@ -13,7 +13,7 @@ WHY THIS FILE EXISTS
 one operation -- POST a Malloy query, uncell the result. Publisher answers with
 Malloy's typed cell envelope, which nests: a `record_cell` holds cells and an
 `array_cell` holds cells. verify_goldens walked that recursively; run_baseline
-took the first golden ending `_value` at the top level and stopped.
+took the first key ending `_value` at the top level and stopped.
 
 Measured, on the three shapes a query actually returns: they agree on flat
 scalars and on nulls (`null_cell` has no `_value` key, so the shallow version's
@@ -58,7 +58,7 @@ from typing import Any
 
 # The scalar cell kinds, in the order Publisher may emit them. Checked by key
 # presence rather than by `kind`, because older servers omitted `kind` on
-# scalars while always naming the value golden.
+# scalars while always naming the value key.
 SCALAR_KEYS = ("number_value", "string_value", "boolean_value", "date_value",
                "timestamp_value", "json_value")
 

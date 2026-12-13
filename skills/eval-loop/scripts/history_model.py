@@ -312,7 +312,7 @@ source: set_meta is set_meta_now
 // Every MCP call the answerer made, in order.
 source: tool_calls is {db}.sql(\"\"\"{tool_call}\"\"\") extend {{
   primary_key: `key`
-  // The answer's own golden (answers.key), to open one answer's rows.
+  // The answer's own key (answers.key), to open one answer's rows.
   dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
   measure:
     call_count is count()
@@ -339,7 +339,7 @@ source: tool_calls is {db}.sql(\"\"\"{tool_call}\"\"\") extend {{
 // Each search target of each get_context call, kept when it got nothing.
 source: search_targets is {db}.sql(\"\"\"{search_target}\"\"\") extend {{
   primary_key: `key`
-  // The answer's own golden (answers.key), to open one answer's rows.
+  // The answer's own key (answers.key), to open one answer's rows.
   dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
   view: of_answer is {{
     select: seq, target_index, target_type, search_text, example_values, entities_returned,
@@ -355,7 +355,7 @@ source: search_targets is {db}.sql(\"\"\"{search_target}\"\"\") extend {{
 // the target's entities best first.
 source: search_hits is {db}.sql(\"\"\"{search_hit}\"\"\") extend {{
   primary_key: `key`
-  // The answer's own golden (answers.key), to open one answer's rows.
+  // The answer's own key (answers.key), to open one answer's rows.
   dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
   view: of_answer is {{
     select: seq, target_index, matched, source_rank, `source`, entity_rank_in_target, entity_id, entity_kind,

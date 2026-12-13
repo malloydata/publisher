@@ -165,7 +165,7 @@ What is stored, and what is not:
   found, and the set's own description. Only the history package's model
   reads them (Malloy is the only way in), and only modelers can read it. A row
   is never changed: a change is a new row with a higher `revision`, and
-  readers take the highest revision per golden (`set_store.py`).
+  readers take the highest revision per key (`set_store.py`).
 - A run's rows hold ids, verdicts, timings, classes, numbers and versions,
   and the text a person needs to see why an answer got its verdict or why a
   pull request holds what it does (STORED_TEXT below names every such
@@ -931,7 +931,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("checks_json", "varchar", V), ("patterns_json", "varchar", V), ("no_working_json", "varchar", V),
         ("retrieval_configured", "varchar", V), ("retrieval_previous", "varchar", V)]),
     # The eval set (set_store.py). Keyed on target and qid with a revision:
-    # readers take the highest revision per golden, and nothing is updated.
+    # readers take the highest revision per key, and nothing is updated.
     "case": (("target", "qid"), [
         ("target", "varchar", V), ("qid", "varchar", V), ("revision", "integer", V),
         ("workflow_run_id", "varchar", V), ("at", "timestamp", V),
@@ -945,7 +945,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("family", "varchar", V), ("patterns", "varchar", V), ("tags", "varchar", V),
         # Every other case field (paraphrases, weight, context, ...).
         ("extra_json", "varchar", V),
-        # A hash of the row's content (record.CONTENT_SKIP left out), in its golden: a load
+        # A hash of the row's content (record.CONTENT_SKIP left out), in its key: a load
         # never replaces different content that shares a revision.
         ("content_sha", "varchar", V)]),
     "golden": (("target", "qid"), [
@@ -967,7 +967,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The rest of the golden (rubric, mustState, evidence, ...), and both
         # derivations' rows.
         ("golden_json", "varchar", V), ("record_json", "varchar", V),
-        # A hash of the row's content (record.CONTENT_SKIP left out), in its golden: a load
+        # A hash of the row's content (record.CONTENT_SKIP left out), in its key: a load
         # never replaces different content that shares a revision.
         ("content_sha", "varchar", V)]),
     # A person's decision on one revision of a golden that needs review.
@@ -1354,7 +1354,7 @@ def check_row(table: str, row: dict) -> dict:
                              f"got {v!r}. Fix: use one of the allowed values.")
     for k in keys:
         if row.get(k) in (None, ""):
-            raise SystemExit(f"Missing {table}.{k}: it is part of the golden.")
+            raise SystemExit(f"Missing {table}.{k}: it is part of the key.")
     row["key"] = "|".join(str(row[k]) for k in keys)
     if table in CONTENT_TABLES:
         row["content_sha"] = content_sha(row)
@@ -2710,7 +2710,7 @@ def name_order(f: pathlib.Path) -> list:
 
 
 def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
-    """One table's rows in a folder of rows, one per golden (the last read
+    """One table's rows in a folder of rows, one per key (the last read
     wins: a stored table first, then files in name order, and a later batch
     holds the later row), kept where every `where` column equals its value.
     A Parquet file is a local store's table, or batches R flush merged for a
@@ -4254,9 +4254,9 @@ def simulation_sizes(a, st: State) -> list[dict]:
 
 
 def priced_with(a):
-    """What a simulation priced with, one golden at a time: its own objective
+    """What a simulation priced with, one key at a time: its own objective
     (options.json, with any calibration a check measured), else the set's
-    `[performance]`. None for a golden neither sets."""
+    `[performance]`. None for a key neither sets."""
     try:
         used = json.loads((a.simulation / "options.json").read_text()).get("objective") or {}
     except (OSError, ValueError, AttributeError):
@@ -4350,7 +4350,7 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     write(a.out, "set_member", batch, list(members.values()))
     # Every member's case and golden row goes in this run's batch, so its
     # rows alone resolve every hash its members and answers name. A row
-    # storage holds is written again as stored (same golden, same revision): a
+    # storage holds is written again as stored (same key, same revision): a
     # repeat is harmless. A pulled set's file is not that row (it carries a
     # reviewed golden's effective status), so a pulled row R cannot read here (a
     # command loader's storage) is named, not rebuilt from the file.
@@ -10030,7 +10030,7 @@ def new_revisions(table: str, rows: list[dict], stored: list[dict],
     its goldenRevision). A row the same as the latest stored one is left out,
     unless `keep_stored`: a run stores every row of the set it measured, and
     a row whose content is stored at any revision keeps that revision, so a
-    keyed load (the content is in the golden) never renumbers the stored row.
+    keyed load (the content is in the key) never renumbers the stored row.
     Returns (rows, the qids bumped)."""
     import set_store
     latest = set_store.latest(stored)

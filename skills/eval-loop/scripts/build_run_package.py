@@ -92,7 +92,7 @@ def attempt_key(run_id: str, e: dict[str, Any]) -> str:
 
     attempts, scores and retrieval are one-to-one at (run, case, sample), but
     joining on the parts breaks the moment a case is sampled twice, and breaks
-    quietly -- as a fan-out that inflates every count. One golden makes the grain
+    quietly -- as a fan-out that inflates every count. One key makes the grain
     declarable as a primary key instead.
     """
     return f"{run_id}|{e.get('qid')}|{e.get('sample')}|{e.get('phase')}"

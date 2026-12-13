@@ -215,7 +215,7 @@ export function latencySteps(q) {
   ]
 }
 
-// ---- The engine: the ring, the bubble, the goldens ----
+// ---- The engine: the ring, the bubble, the keys ----
 const KEY = 'history-app-guide'
 const WAIT_MS = 10000
 /** The guide named in the address, or null. */

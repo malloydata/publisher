@@ -227,7 +227,7 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
             "status": "lexical", "reason": "credential-withheld"}}])
         self.assertEqual(status, "lexical")
         self.assertNotIn("no embedding provider", line)
-        self.assertIn("holds no golden for now", line)
+        self.assertIn("holds no key for now", line)
         self.assertIn("re-run", line)
 
     def test_lexical_after_a_failed_rebuild_names_the_failure_and_the_retry(self):
@@ -394,7 +394,7 @@ class Roles(unittest.TestCase):
         (t,) = serve.role_config(serve.config.load(d), "truth")["environments"]
         self.assertEqual(t["connections"], [])
         self.assertNotIn("storageDestinations", t)
-        # A golden it does not know is refused, not dropped.
+        # A key it does not know is refused, not dropped.
         (d / "env.json").write_text(json.dumps({"storageDestination": []}))
         with self.assertRaises(SystemExit) as e:
             serve.role_config(serve.config.load(d), "model")

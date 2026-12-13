@@ -4816,7 +4816,7 @@ class BatchedLoadTest(Base):
         self.assertEqual(len(set(per_batch)), len(per_batch))
         # Each new table adds one load to every turn that writes it, so the share grows with the schema.
         self.assertLessEqual(len(batched), len(per_batch) * 0.65)
-        # Every row reached a loaded table, with its golden, once.
+        # Every row reached a loaded table, with its key, once.
         def keys(names, where):
             got = set()
             for n in names:
@@ -7345,7 +7345,7 @@ class HistoryModelTest(unittest.TestCase):
         self.assertEqual(history_model.table_sql("verdict", "v"), "select * from v")
 
     def test_two_contents_at_one_revision_are_decided_by_when_written_not_load_order(self):
-        """The demo held one golden twice at revision 1, in two batches: the later write must win whichever
+        """The demo held one key twice at revision 1, in two batches: the later write must win whichever
         batch is stored last. The store keeps both (their content differs); the reader picks."""
         import shutil as sh
         import subprocess

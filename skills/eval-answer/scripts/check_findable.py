@@ -349,12 +349,12 @@ def index_message(index: dict[str, Any] | None, wait: int) -> str | None:
         return None
     if status == "lexical":
         # Only a `lexical` with no reason means there is no provider. With a
-        # reason the provider is there and its golden is the problem.
+        # reason the provider is there and its key is the problem.
         reason = index.get("reason")
         last = index.get("lastError")
         detail = last.get("message") if isinstance(last, dict) else None
         if reason == "credential-withheld":
-            return ("! the embedding credential file holds no golden for now, so "
+            return ("! the embedding credential file holds no key for now, so "
                     "get_context ranks lexically until it is back. Re-run "
                     "then rather than acting on a miss below")
         if reason == "cooldown":

@@ -17,7 +17,7 @@ Four tables, one answer (run, qid, attempt) at a time:
                    what matched no target, such as a source card when no
                    source target was sent, so every returned source has a row.
                    `matched` says the same in a column readers can test: 1
-                   under a target, 0 for target 0 (the index is in the golden,
+                   under a target, 0 for target 0 (the index is in the key,
                    so it cannot be null).
 
 `needs` gives each entity the golden needs (a group of alternatives is one

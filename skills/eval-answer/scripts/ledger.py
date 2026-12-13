@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterable
 
 # --- field specs -------------------------------------------------------------
 #
-# required: the golden must be PRESENT (None is a legal value where the schema
+# required: the key must be PRESENT (None is a legal value where the schema
 # says "null when unknown" -- absence and null are different claims).
 # optional: may be present. Anything else is a write error.
 
