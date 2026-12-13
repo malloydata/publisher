@@ -226,7 +226,7 @@ probe or read it), or whose own close failed.
 Every other dead instance is closed and its connection recovers in-process, even with a transaction open: a plain
 `duckdb` file reopens with its committed rows, and an instance that attached a catalog (DuckLake, Postgres,
 BigQuery, Snowflake, any `ATTACH` in `setupSQL`, or a MotherDuck open) is closed too, its catalog's transaction
-rolled back as it disconnects. Before 0.25.0 (DuckDB 1.5) Publisher abandoned every death of an instance that
+rolled back as it disconnects. On DuckDB 1.5, Publisher abandoned every death of an instance that
 attached a catalog, because DuckDB 1.5.5 never freed one that died in a statement on a DuckLake and closing one
 with a transaction open aborted the process; DuckDB 2.0 fixed both (duckdb/duckdb#26869). An abandoned instance
 costs its connection, never the process:

@@ -7,14 +7,13 @@ SPDX-License-Identifier: MIT
 
 0.25.0 is a breaking minor: `#@ persist` on a source is read as `#(materialize)`, some
 materialization values change, a few package shapes build, refuse or fail the load differently, and
-Publisher runs on DuckDB 2.0.1 with DuckDB 2.0's own defaults, so some hand-written DuckDB SQL
-answers differently ([DuckDB 2.0.1](#duckdb-201-2500)).
+Postgres sessions are budgeted per database, with new statuses and settings.
 This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, materialization values and response fields.
 3. [Operators](#3-operators): configuration that fails at load, the admin listener, materialization
-   metrics and rebuilds, the memory governor, and input contracts.
+   metrics and rebuilds, the memory governor, input contracts, and Postgres sessions.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 Each row cites the pull request that made the change. The release notes on the
@@ -25,22 +24,26 @@ Each row cites the pull request that made the change. The release notes on the
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2500; and, since 0.24.0, #2472
-(released in 0.24.1, and undone by #2500).
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2461, #2482, #2485, #2486, #2492, #2493, #2494, #2495, #2498; and, since 0.24.0, #2472
+(released in 0.24.1).
 
 ## 1. Package authors (models)
 
-Nothing that loads on 0.24.x fails the load on 0.25.0, except these cases (see the `#@ persist` and
+Nothing that loads on 0.24.x fails the load on 0.25.0, except three cases (see the `#@ persist` and
 extracts tables below): two `#@ persist` sources that write one `name=` on a connection, which 0.24.x already refused
 at publish; a source under a dot-directory (`.shared/…`) that a model reaches, written with both
 `#@ persist` and `#(materialize)`, which now fails the load (`materialize-invalid`) as the same
-declaration in a model's own file always did (remove one of the two annotations before upgrading;
-see the `#@ persist` table below); a malformed `#(column)` note on an extract query's output field,
-which now fails the load as the same note on a dimension always did (write `compare="exact"`, the
-one value `compare=` accepts, or remove the note); and a note on the retired `#(dbt)` or `#(ingest)`
-route, or a bare tag opening with the newly reserved word `pipeline` (`# pipeline …`), each of which
-now fails the load (see [below](#dbt-and-ingest-are-retired-for-pipeline-2498)). Hand-written DuckDB
-SQL can also answer differently, or be refused: see [DuckDB 2.0.1](#duckdb-201-2500) below.
+declaration in a model's own file always did (remove one of the two annotations before upgrading);
+and a malformed `#(column)` note on an extract query's output field, which now fails the load as the
+same note on a dimension always did (write `compare="exact"`, the one value `compare=` accepts, or remove the note).
+Nothing that loads on 0.24.x fails the load on 0.25.0, except these cases: two `#@ persist` sources
+that write one `name=` on a connection, which 0.24.x already refused at publish; a source under a
+dot-directory (`.shared/…`) that a model reaches, written with both `#@ persist` and
+`#(materialize)`, which now fails the load (`materialize-invalid`) as the same declaration in a
+model's own file always did (remove one of the two annotations before upgrading; see the
+`#@ persist` table below); and a note on the retired `#(dbt)` or `#(ingest)` route, or a bare tag
+opening with the newly reserved word `pipeline` (`# pipeline …`), each of which now fails the load
+(see [below](#dbt-and-ingest-are-retired-for-pipeline-2498)).
 
 ### `#(dbt)` and `#(ingest)` are retired for `#(pipeline)` (#2498)
 
@@ -96,6 +99,19 @@ with the same answers.
 | A stored source that shares its build (the same build SQL, another `name=`) with a source now refused or left unplanned: a keyed `#@ persist` extension that inherits a given-reading `where:`, a stored source its file's export list leaves out, one under a dot-directory | The source built at an address folded with that one's | **Rebuilds once:** the source moves to its own address (a source with no table is no member of its build's name fold). Its answers do not change | Nothing |
 | A stored source (`#@ persist` or `#(materialize)`) under a dot-directory (`.shared/…`, `..shared/…`) that a model reaches | `#@ persist`: planned; `#(materialize)`: not planned on a server | **Stricter:** not planned under either spelling: a `materialize-not-built` warning ("its file is under a dot-directory"), and the source is answered live. An extension or a persisted view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live, however many files are between; a query-shaped source over it is built from the warehouse. Its lines are still validated as a model's own are: deprecated keys and unparseable lines are reported, and a malformed line (both annotations on one source, an invalid key) fails the load | Move the file out of the dot-directory to store the source |
 
+### A rollup reads only the stored sources its SQL reads (#2480)
+
+A `#(rollup)` built over stored tables records as its upstreams, and needs, only the stored sources
+its build SQL reads. A stored source its base declares (a join, say) that no field of the rollup's
+build reads is no longer one of them. A source the build reads only through its base's `where:` is
+still one. The rollup's own content address does not move: it is computed from its rows' SQL, which
+a join no field reads leaves unchanged, so a rollup table built on 0.24.x keeps serving.
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A rollup over a source that joins a stored source none of its grain, measures or `where:` reads (`source: both is orders extend { join_one: r is regions on … }` with `#(rollup) grain=["cat"]`) | `regions` an upstream of the rollup: the rollup waited on `regions`' table, was rebuilt when `regions` was, and was refused when `regions`' table was missing (or a host's manifest did not carry it) | `orders` its only upstream: the rollup is built from `orders`' table whether or not `regions` has one, and a plan edge, `builtFrom` and the tables a host must carry name `orders` alone | Nothing |
+| A host that reads a rollup's plan edges or `builtFrom` to decide what to build or carry | Named every stored source the rollup's base declares | Names only the stored sources its build SQL reads | Nothing, unless the host relied on an unread source being listed |
+
 ### An incremental extension on a computed watermark of its parent's name (#2486)
 
 An incremental `#(materialize)` extension whose watermark has the name of its incremental parent's
@@ -121,21 +137,11 @@ the parent by delta only when it defines the watermark as the parent does.
 | An extract whose origin cannot describe what its query reads (a missing table or column), with no generation bound at its address | Its declaring file failed to compile at the extract's own line: the load or publish failed (424), and every other extract in the package went unpublished with it | Refused alone: its readers compile against one stand-in column, `extract_refused`, and a reader that compiles against it answers 409 `EXTRACT_REFUSED` with `<origin> could not describe <q>: <the warehouse's error>` (one that names a column of the extract fails its own compile first); the file's other extracts publish and serve. A definition that names one of that extract's columns still fails its file's compile, and the load, as on 0.24.x ([extracts.md](extracts.md)) | Nothing. Create the table, or fix the query, then reload the package; a published version, which a reload answers unchanged, ships the fix as a new version: bump `version` in its `publisher.json` and publish it |
 | A malformed `#(column)` note on an extract query's output field (`compare="bogus"`, a reserved value such as `compare="nocase"`, another key, or a note that does not parse) | Loaded: the note was not read, and nothing said so | **Stricter:** fails the load, as the same note on a dimension always did, with the `#(column)` check's code (`column-invalid`, `column-unknown-key`, `column-unparseable`) and wording, reported as the extract's declaration finding: `<file>:<line>: [column-invalid] #(extract) on <q>: …` | Write `compare="exact"`, the one value `compare=` accepts (`origin`, `nocase`, `noaccent`, `pad` and `icu.<locale>` are reserved and fail the load), or remove the note |
 
-### DuckDB 2.0.1 (#2500)
+### MySQL as an extract origin (#2290)
 
-The DuckDB engine moves from 1.5.5 to 2.0.1. Malloy's own queries are unchanged. What changes is
-DuckDB SQL an author writes by hand: a `.sql()` source, a `connection.sql(...)` string, a raw SQL
-query on a DuckDB or DuckLake connection, and a DuckDB connection's `setupSQL`. Publisher adopts
-DuckDB 2.0's defaults rather than setting the 1.x behaviour back.
-
-| Written | 0.24.x (DuckDB 1.5) | 0.25.0 (DuckDB 2.0) | What to do |
+| Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
-| `a ~ 'pattern'` (regular-expression match) | A full match: `'abc' ~ 'b'` is false | A partial match, as in Postgres: `'abc' ~ 'b'` is true | Anchor the pattern (`'^b$'`) where a full match is meant, or use `regexp_full_match(a, 'pattern')` |
-| A single-arrow lambda, `list_transform(xs, x -> x + 1)` | Ran | Refused: `Binder Error: Deprecated lambda arrow (->) detected` | Write `lambda x: x + 1` |
-| Integer division `//` or modulo `%` by zero, `1 // 0`, `1 % 0` | `NULL` | Refused: `Invalid Input Error: Division by zero in expression`. `/` by zero still answers `Infinity`, as before | Guard the divisor (`NULLIF(d, 0)`), or wrap the expression in `TRY(...)` |
-| An untyped `NULL` (`SELECT NULL AS a`, `error(...)`) | Typed `INTEGER` | Its own type, `"NULL"`, which `DESCRIBE` and a schema read show as such. An extract stores such a column as `INTEGER`, as before | Cast it where a type matters (`NULL::VARCHAR`) |
-| A row value with unnamed fields, `(1, 'a')` or `row(1, 'a')` | An unnamed `STRUCT`, read back as an object whose fields all have the empty name (`{"": "a"}`, losing all but the last) | A `TUPLE`, read back as an array (`[1, "a"]`) | Name the fields (`{'n': 1, 's': 'a'}`) where a struct is meant |
-| A transaction in a materialization build's own SQL that hits a `Catalog Error` (a missing table) and goes on | The transaction stayed open, and its `COMMIT` committed | DuckDB 2.0 aborts the transaction; the build session refuses its `COMMIT` (`The build session's transaction was aborted by an earlier error and can only be rolled back`) and nothing is written | Do not rely on a statement failing inside a transaction |
+| An `#(extract)` whose query reads a MySQL connection | Refused at load, `extract-origin-unsupported`: never built | Described from a prepared statement on MySQL and built through DuckDB's `mysql` extension, a `string_agg` held whole as Malloy reads it live (`group_concat_max_len` as on Malloy's sessions). It is refused (an `extract-refused` warning) only for a table path without its database (`extract-table-unqualified`) or for what MySQL's describe finds: a type no extract column holds (`TIME`, `JSON`, a `DECIMAL` past 38 digits, `BIT(n)`, `GEOMETRY`, binary strings: `extract-type-unmapped`, with a `CHAR` or `DECIMAL(38,s)` cast where one holds it), or text under a Unicode collation that is not `_bin` or one that ignores trailing spaces (the `utf8mb4_0900_ai_ci` default and `utf8mb4_0900_as_cs` included: `extract-collation-unacknowledged`, until the column declares `compare="exact"`). A build fails, writing nothing, on a zero date (`0000-00-00`) or when the server's global `sql_mode` holds `NO_BACKSLASH_ESCAPES` ([extracts.md](extracts.md#origins)) | Name each table as `<database>.<table>`, apply the fixes the warnings offer, and reload |
 
 ## 2. API clients and hosts
 
@@ -146,11 +152,14 @@ DuckDB 2.0's defaults rather than setting the 1.x behaviour back.
 | An admin API request (`PUBLISHER_ADMIN_PORT`) whose `Host` is not `localhost`, an address in `127.0.0.0/8`, `[::1]` or a name in `admin.allowedHosts` (an empty `Host` and `0.0.0.0` included; the name is matched without its port, in any case, and with or without one trailing dot) | Answered | `403 HOST_NOT_ALLOWED`. One exception: a request to `/health*` (or `/metrics` on an admin-only process) with neither `Origin` nor `Sec-Fetch-Site` is answered when its `Host` is an IP literal, `0.0.0.0` included, as a probe or scrape by pod IP sends | #2459 |
 | An admin API request whose `Host` passes the check above, carrying an `Origin` other than the listener's own, or a `Sec-Fetch-Site` other than `same-origin` or `none` (a browser page from another origin, such as a dev server on `localhost:3000`, or a browser request that carries an `Origin` from behind a TLS-terminating proxy) | Answered | `403 CROSS_ORIGIN_REFUSED`. A request with neither header, as `curl`, a script or a control plane sends, passes this check, but the `Host` check in the row above still applies to it | #2459 |
 | An admin table `PUT` that replaces a table, or a load into one, when a materialization build marked the table as its own | Wrote the table, and the package then served what was written | `409 TABLE_OWNED_ELSEWHERE`, nothing written; the message names the package that built it. Write another table. To remove the build's table, follow [Dropping a run's tables](materialization.md#dropping-a-runs-tables) on the serving API, not the admin API's table `DELETE`: its drop route refuses while a run still uses the table, but it sees only this server, so rule out other servers and readers first | #2459 |
-| An admin `POST /catalogs` that loses a race to create the same DuckLake catalog (two creates of one name at once, on one server or several) | `409 CATALOG_EXISTS`, when DuckLake's own create failed | `409 CATALOG_EXISTS`, always: creates of one name are serialized by a Postgres advisory lock on the catalog database, and the one that finds it held or the catalog there is refused. DuckDB 2.0's DuckLake no longer fails the slower create (duckdb/ducklake#1595); it would have opened the other's catalog | #2500 |
-| A query on a DuckDB connection whose instance died of a fatal error while it held an attached catalog (a DuckLake, a Postgres or other `ATTACH`, a MotherDuck open) | `503 CONNECTION_UNRECOVERABLE` until a restart for a file-backed connection, or past four such deaths | `503 CONNECTION_REPLACING` (retry), then answered: the instance is closed and the connection reopens, as a plain DuckDB file's always did | #2500 |
-| A query whose timeout (`PUBLISHER_QUERY_TIMEOUT_MS`) fires and whose driver finishes the statement anyway (DuckDB, Postgres, MySQL, Trino) | `200` with the rows, after the deadline | `504`, at the deadline on DuckDB (its statement is now interrupted) and when the statement ends elsewhere. Applies to the model query route, MCP `execute_query`, the report panel, and raw `sqlQuery` on a connection that does not stream (MySQL, Trino); a streaming one (DuckDB, Postgres) already answered `504` there, after the statement ended. On Postgres, MySQL and Trino the statement may have completed: a raw write that answers `504` may have been applied, so check before resending it | #2493 |
+| A query whose timeout (`PUBLISHER_QUERY_TIMEOUT_MS`) fires and whose driver finishes the statement anyway (DuckDB, Postgres, MySQL, Trino) | `200` with the rows, after the deadline | `504`, at the deadline on DuckDB (its statement is now interrupted) and on Postgres (its statement is cancelled on the database, #2461), and when the statement ends on MySQL and Trino. Applies to the model query route, MCP `execute_query`, the report panel, and raw `sqlQuery` on a connection that does not stream (MySQL, Trino); DuckDB already answered `504` there, after the statement ended. On MySQL and Trino the statement may have completed: a raw write that answers `504` may have been applied, so check before resending it | #2493, #2461 |
 | A query whose client went away (a disconnect, a cancelled MCP call) before it answered | Ran to its end; its access record said `ok` when it finished | Cancelled where the driver allows ([which dialects](configuration.md#cancelling-a-running-query)); the access record says `cancelled`, `499`, even when the statement finished anyway. The raw SQL routes `sqlQuery`, `sqlSource` and `sqlTemporaryTable` now cancel on a disconnect too | #2493 |
 | `sqlSource` whose describe outlasts `PUBLISHER_QUERY_TIMEOUT_MS` | Waited for it | `504`, like the other query routes | #2493 |
+| A Postgres statement that finds no free session | Waited up to 30 s, then `503 CONNECTION_POOL_EXHAUSTED` | Waits up to 10 s (`sessions.waitMs`), then `503 CONNECTION_POOL_EXHAUSTED` with a `Retry-After` and a `pool` body field saying why | #2461 |
+| A package load whose schema read waits out every session this server may open on its database | `503 DATABASE_BUSY` | `503 CONNECTION_POOL_EXHAUSTED`; `DATABASE_BUSY` stays for the database's own refusals | #2461 |
+| A Postgres statement whose own login is still running when `sessions.waitMs` runs out | — | `502 CONNECTION_FAILED`, "Connection '…' did not finish logging in to its database within 10 s (sessions.waitMs)" | #2461 |
+| A query Postgres cancelled for its statement timeout (57014) | `400` | `504`, as every other timeout. A query's statement timeout is now 30 s under its timeout, so the database cancels first. A statement timeout that reaches Publisher through a DuckDB attach (`postgres_scanner`) carries no SQLSTATE and still answers `400` | #2461 |
+| A query request (REST body, legacy `/projects/…/query`, or MCP `execute_query`) with `timeoutMs` | — | New, optional: the query's own timeout, up to `query.maxTimeoutMs`. Over the cap, `null`, or not a whole number of milliseconds: `400` (MCP `InvalidParams`) | #2461 |
 
 ### Materialization values (#2395)
 
@@ -176,6 +185,9 @@ DuckDB 2.0's defaults rather than setting the 1.x behaviour back.
 | `contractLocation` on a publish body, a manifest bind (`PUT …/versions/{v}/manifest`) and a reload (`GET …/packages/{pkg}?reload=true`); `strict=true` on a reload | Not accepted | Accepted: where a host keeps a version's contract, read in place of a capture; `?reload=true&strict=true` is the one-time capture load of a version with no contract. A location must be under the environment's package storage or a `contractLocationRoots` root, or the request is a 400 | A host that keeps contracts stores the `contract` a capturing load returns and names it as `contractLocation`; nothing otherwise | #2452 |
 | `materializationSummary` (a dry run, a reload, `GET …/packages/{packageName}/status` and its `/status` digest), a dry run's `buildPlan` and `serveVerdicts`, for a package's `#(extract)`s | No extract item; a package whose only stored sources are extracts had a null summary and no `buildPlan` on its dry run | Each extract is an item, `kind` `extract` and `tier` `extract` (new enum values on `MaterializationItem` and the digest's `notServed`); the dry run answers the served build plan, its extracts' entries included (but no `buildPlan` at all when the persist plan could not be derived, even with extracts planned), and a serve verdict, `tier` and `origin` `extract`, per extract its load did not refuse | A client with a closed enum for `MaterializationItem.kind` or `tier` accepts `extract`. **A package with stored sources and extracts:** `materializationSummary.counts`, and the `/status` digest's `counts`, `notServed` and `hiddenNotServed`, now count its extracts too (an extract awaiting its build, or refused, is in `notServed`), so a host that gates on those counts or on `notServed` being empty sees them change on upgrade: filter `notServed` on `kind` `extract` to keep its old view. `counts` (one number per state) and `hiddenNotServed` (a number) carry no breakdown by kind, so they cannot be filtered: a gate on them must allow for the package's extracts (a hidden extract awaiting its build raises `hiddenNotServed`). No existing field changes shape | #2494 |
 | The `extract-refused` package warning, in a publish's answer, its dry run, a reload and the package's `warnings` | Absent: an extract refused at load (a column whose type no DuckDB type holds, such as `GEOGRAPHY`, `extract-type-unmapped`) showed only on `/status` and its build plan entry's `refusal` | One per refused extract, `warn`, `model` its file, `subject` its query, `reason` the refusal's code in snake_case (`extract_type_unmapped`), the message naming the code and the refusal's message, with the column and its type | Nothing required. A client that lists a publish's problems can show it | #2494 |
+| `GET /api/v0/status` `databases` | — | New: one entry per configured Postgres database, from load, with its sessions, `cap`, the cap in force (`capEffective`, which folds in `sessions.total`), `connections: [{ environment, connection }]`, and `findings` for a refused attach | Read it to size each database ([connections.md](connections.md#sizing-the-session-budget)) | #2461 |
+| A build's `SourceFailure` (and an extract's) that the session broker refused | `code` absent | `code: "connection_pool_exhausted"`, `retryAfterSeconds` and `pool`, `retryable: true` (v1 `reason` `CONNECTION_POOL_EXHAUSTED`) | Retry the build after `retryAfterSeconds` | #2461 |
+| A connection's `sessionLimit`, `pooler` and `buildStatementTimeoutMs` | — | New, optional connection fields | Nothing, unless you need them | #2461 |
 
 ## 3. Operators
 
@@ -184,7 +196,7 @@ DuckDB 2.0's defaults rather than setting the 1.x behaviour back.
 | Configured | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | An `admin.allowedHosts` entry that is not a hostname, an IPv4 address or a bracketed IPv6 address (a scheme, port or path, a leading `.` or `*`, or a trailing dot) | — (new setting) | Startup fails | Write each entry as a bare name or address | #2459 |
-| A DuckDB connection whose `setupSQL` leaves a transaction open (a `BEGIN` without a matching `COMMIT` or `ROLLBACK`); only where `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set | 0.24.0: opened, and held the transaction for the connection's whole life. 0.24.1: refused, `The setupSQL of DuckDB connection "<name>" leaves a transaction open` | Opens again, and holds the transaction for the connection's life, as on 0.24.0. The refusal guarded a DuckDB 1.5 abort that 2.0 fixed (duckdb/duckdb#26869) | Nothing; end every transaction the `setupSQL` begins if you did not mean to hold one | #2472, #2500 |
+| A DuckDB connection whose `setupSQL` leaves a transaction open (a `BEGIN` without a matching `COMMIT` or `ROLLBACK`); only where `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set | 0.24.0: opened, and held the transaction for the connection's whole life. 0.24.1 already refuses it, as 0.25.0 does | The connection fails to open: `The setupSQL of DuckDB connection "<name>" leaves a transaction open` | End every transaction the `setupSQL` begins | #2472 (already in 0.24.1) |
 | A `publisher.db` DuckDB cannot read (not a database file, cut short, or a block or log entry that fails its check) | Startup failed: up and not ready, `PUBLISHER_INIT_FAILED` with DuckDB's text | Startup fails the same way, with the new code `PUBLISHER_STORE_UNREADABLE`; `PUBLISHER_INIT_FAILED` and `initError` say why and list the ways to recover | Match on the code, not DuckDB's text. Restore the whole backup set, or set the new `store.onUnusable: recreate` where the store is a projection an orchestrator rebuilds ([migrations.md](migrations.md)) | #2363 |
 
 ### Query cancellation metric
@@ -201,6 +213,23 @@ DuckDB 2.0's defaults rather than setting the 1.x behaviour back.
 | --- | --- | --- | --- | --- |
 | Callers reach the admin port by a name other than loopback (a Kubernetes service name, `host.docker.internal`) | Answered | Refused, `403 HOST_NOT_ALLOWED`; startup warns when `PUBLISHER_ADMIN_HOST` is off loopback and `admin.allowedHosts` is empty | Set `admin.allowedHosts` (`PUBLISHER_ADMIN_ALLOWED_HOSTS`, `--admin-allowed-hosts`, comma-separated) to the name in every `Host` the listener receives, without its port or a trailing dot. Behind a proxy that rewrites `Host`, list the rewritten name; the proxy owns the check on the name clients send. Behind a TLS-terminating proxy, a browser request that carries an `Origin` is refused, since its `https` origin never matches the listener's `http` one, and no setting allows it ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)) | #2459 |
 
+### Postgres sessions (#2461)
+
+Every Postgres session now comes from one broker per process, with one budget per database
+(host, port and database name; behind an SSH tunnel, the far end), shared by every connection and
+environment that reaches it ([connections.md](connections.md#sizing-the-session-budget)).
+
+| Configured | 0.24.x | 0.25.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `postgres.poolMax` (`PUBLISHER_POSTGRES_POOL_MAX`, `--postgres-pool-max`) | The most sessions each Postgres connection opened | A deprecated alias of `sessions.perDatabase` (default 5): the most sessions this server opens on one database, shared by every connection and environment that reaches it. Three connections to one database at 5 each used to open up to 15; now they share 5 | Size each database: the cap times the servers that reach it, plus build runners and headroom, under `max_connections` and the role's `CONNECTION LIMIT`. Raise `sessions.perDatabase` to raise it; a connection's `sessionLimit` only lowers it (the lowest of the two, and of `sessions.total`, is the cap) | #2461 |
+| The wait for a free session | 30 s | 10 s (`sessions.waitMs`) | Raise `sessions.waitMs` if callers relied on the longer wait | #2461 |
+| A statement's timeout on the database | The connection's own `statementTimeoutMilliseconds`, if any | A query's is 30 s under its timeout (270 s at the default), a catalog read's 30 s, a build statement's 60 min (`sessions.buildStatementTimeoutMs`, or a connection's `buildStatementTimeoutMs`); a connection's own still wins when lower | Raise `query.timeoutMs`, `query.maxTimeoutMs` or `sessions.queryStatementTimeoutMs` if long queries now time out | #2461 |
+| A DuckDB connection's attached Postgres database | Opened sessions outside any cap | Holds one query session of its database, above the query floor and leaving room for one federated build (one fits from a cap of 5); one past that room is refused at load (`sessions-cap-too-small`, naming the cap that would hold it). The room does not grow with every cap: one attach fits at a cap of 2, none at 3 or 4, so raising a cap from 2 to 3 or 4 refuses an attach that loaded before | Raise `sessions.perDatabase` to the cap the warning names | #2461 |
+| A federated build (an extract or materialization over a Postgres source, read through DuckDB) on a database whose cap is below 4 | Ran | Refused at once, `sessions-cap-too-small` naming the connection and the cap of 4 it needs: the build holds its attach and its own statement beside the floors | Raise whichever limit binds to at least 4: `sessions.perDatabase`, `sessions.total`, and any lower `sessionLimit` on a connection to that database (the cap is the lowest of them; `/status` `databases` shows it as `capEffective`) | #2461 |
+| A connection with `pooler: "transaction"` | — (new field) | Session reuse and every per-session setting off, the connection's own `setupSQL` and statement timeout included; the log says so once | Put what the setup did into the pooler's or the role's settings | #2461 |
+| A statement that sets a custom (dotted) setting (`set_config`, `SET app.x`) | — | Its session is closed instead of reused, so the next caller never reads `''` for an unset setting | Nothing | #2461 |
+| New settings | — | `sessions.perDatabase`, `sessions.total`, `sessions.waitMs`, `sessions.queueMax`, `sessions.idleMs`, `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`, `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.queryStatementTimeoutMs`, `sessions.metadataStatementTimeoutMs`, `sessions.buildStatementTimeoutMs`, `query.maxTimeoutMs` ([configuration.md](configuration.md)) | Nothing; the defaults hold | #2461 |
+
 ### Materialization metrics and rebuilds
 
 - **Metrics.** The `kind` and `origin` labels of a `#@ persist` source's build, refusal and plan
@@ -213,6 +242,10 @@ DuckDB 2.0's defaults rather than setting the 1.x behaviour back.
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the
   shapes listed in section 1) is built for the first time on the next run. Moving a line to
   `#(materialize)` rebuilds that source once.
+- **Rollups over a joined stored source they do not read** (#2480) keep their content address, so
+  nothing rebuilds on upgrade. A rollup table built on 0.24.x still records the unread source in
+  its `builtFrom`, so if that source is rebuilt before the rollup is, the rollup rebuilds once more
+  with it. Its next build records only what it reads, and it stops following that source.
 - **Full refreshes of a redefined watermark.** An incremental extension whose computed watermark has
   its parent's name but another definition is rebuilt in full over the parent's table whenever that
   table changed, in place of a delta, and warns `materialize-extension-full-refresh` (#2486). Expect
@@ -231,44 +264,6 @@ file); with it unset or `0` nothing here changes.
 | --- | --- | --- | --- | --- |
 | `memory.maxBytes` set, and back-pressure held (it starts when RSS reaches the high-water mark and lasts until RSS falls to the low-water mark, so RSS between the two keeps it) with the memory native (DuckDB), nothing in flight, and RSS not 5% or more below what it was when the wait began (such a fall restarts the wait) | Back-pressure held for good: every query and load answered 503, `/status` said `throttled`, and `/health/readiness` stayed `200` | After `memory.stuckReadinessAfterMs` (10 minutes) the governor counts itself stuck: `/health/readiness` answers `503 {"status":"DOWN","reason":"MEMORY_STUCK"}`, liveness stays `200`, and `publisher_memory_stuck` reads `1` ([details](deployment.md#a-memory-governor-stuck-on-native-memory)) | Give the container a `readinessProbe` on `/health/readiness`: only then does the orchestrator stop routing to the stuck pod. Alert on `publisher_memory_stuck` | #2482 |
 | The same, still stuck `memory.stuckExitAfterMs` (20 minutes) after readiness failed, so with the default waits at least 30 minutes after the conditions first held | The process kept running | The process shuts down as on SIGTERM, without the drain, and exits with code `1`, so that it is restarted | Run it where something restarts it: Kubernetes, or Docker with a restart policy (`--restart unless-stopped`). Otherwise set `memory.stuckExitAfterMs` to `0` wherever the server reads it (`PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS=0`, `--memory-stuck-exit-after-ms 0` or the config file; a flag wins over the variable): the process then stays up and unready until the condition clears | #2482 |
-
-### DuckDB 2.0.1 (#2500)
-
-| What | 0.24.x | 0.25.0 | What to do |
-| --- | --- | --- | --- |
-| DuckDB engine | 1.5.5 | 2.0.1, in the server and the Docker image's CLI | Nothing |
-| Extension directory | `~/.duckdb/extensions/v1.5.5/` | `~/.duckdb/extensions/v2.0.1/`. The image bakes its extensions there | A deployment that pre-installs extensions or mirrors them (`extensionFetchPolicy`, an offline host) installs the v2.0.1 builds before upgrading; the v1.5.5 directory is no longer read |
-| Async I/O threads | DuckDB 1.5 had none | DuckDB 2.0 starts an async I/O pool per instance, four per CPU by default (72 on an 18-core host). Publisher caps it at each instance's `threads` (`duckdb.threads`, `4` or fewer by default), so that setting bounds both; measured on 2.0.1, an instance that reads a Parquet file grows the process by about 3 threads capped, against about 73 at DuckDB's default. Under `duckdb.threads=off` both stay at DuckDB's defaults | Count both into the thread budget (`pids.max`) when you raise `duckdb.threads`, or set it `off` |
-| Abandoned DuckDB instances | Every fatal error on an instance that had attached a catalog abandoned it (`publisher_duckdb_instance_abandons_total{cause="catalog"}`) | Such an instance is closed and its connection reopens. An instance is still abandoned when a disconnect or close of it fails (`failed_disconnect`, `failed_close`), with the same cap of four and hold-down; the `catalog` cause is gone | Drop alerts or dashboards that filter on `cause="catalog"` |
-| Log codes | `duckdb_stream_drain_incomplete` | Removed: a stream cut short now closes its DuckDB result outright | Drop alerts on it |
-
-### Rollback to 0.24.x
-
-0.25.0 writes its own DuckDB files in a format DuckDB 1.5 still reads, for this release only:
-`storage_compatibility_version` is pinned to `v1.5.0` on `publisher.db` and on every DuckDB instance
-Publisher opens for a connection, so a 0.24.x server (DuckDB 1.5) opens them after a rollback
-(storage version 68; DuckDB 2.0's own default writes 999, which 1.5.5 refuses). A file an instance
-`ATTACH`es takes the pin too. Not covered:
-
-- **A DuckLake catalog kept in a DuckDB file** (a `ducklake:` path to a local `.ducklake` file) that
-  0.25.0 has written to: the DuckLake extension opens the file itself, outside the pin, and once
-  0.25.0 writes to it 0.24.x refuses it (`cannot initialize database with storage version 7 - which
-  is lower than what the database itself uses (69)`). One 0.25.0 has only read stays openable.
-- **A DuckLake catalog 0.25.0 creates** (an admin `POST /catalogs`, or a first build into a
-  destination with no catalog yet) is created at DuckLake catalog format 1.1, which 0.24.x's DuckLake
-  (format 1.0) does not attach.
-
-**An existing catalog is not upgraded.** A catalog 0.24.x created stays at DuckLake format 1.0 when
-0.25.0 attaches it, reads it and writes to it: 0.25.0 never migrates it, on attach or on write (and
-Publisher never passes `AUTOMATIC_MIGRATION`). Measured with DuckDB 1.5.5 and 2.0.1 on both kinds:
-a Postgres-backed catalog that 0.25.0 wrote to (rows and a new table) still attaches under 0.24.x,
-which reads everything 0.25.0 wrote; a DuckDB-file catalog stays at format 1.0 too, but its file
-falls under the first item above.
-- **A file a `setupSQL` or a `.sql()` creates with its own `STORAGE_VERSION`**, or after
-  `SET storage_compatibility_version`.
-
-So before relying on a rollback, keep 0.25.0 from creating DuckLake catalogs and from writing to a
-DuckDB-file catalog, or be ready to recreate them. A later release drops the pin and adopts DuckDB's `latest`.
 
 ### Input contracts (#2452)
 
@@ -320,8 +315,7 @@ DuckDB-file catalog, or be ready to recreate them. A later release drops the pin
    without a port or a trailing dot, in `admin.allowedHosts`
    ([section 3](#the-admin-listener)).
 7. **Find DuckDB connections whose `setupSQL` begins a transaction** it does not end, where
-   `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set: 0.24.1 refused them and 0.25.0 opens them again,
-   holding the transaction ([section 3](#configuration-that-fails-at-load)).
+   `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set, and end it ([section 3](#configuration-that-fails-at-load)).
 8. **Find whether the memory governor is on**: `--memory-max-bytes` on the command line,
    `PUBLISHER_MEMORY_MAX_BYTES` (or the older `PUBLISHER_MAX_MEMORY_BYTES`) in the server's
    environment, or `memory.maxBytes` in `publisher.config.json`, nonzero. If it is, confirm the
@@ -341,11 +335,10 @@ DuckDB-file catalog, or be ready to recreate them. A later release drops the pin
     Remove a `#(dbt)` or `#(ingest)` note or move it to `#(pipeline)`, rename a bare tag, and run a
     dry-run publish (`POST …/packages?dryRun=true`) against a 0.25.0 server before the cutover
     ([section 1](#dbt-and-ingest-are-retired-for-pipeline-2498)).
-11. **Find `~`, single-arrow lambdas (`x -> …`) and integer `//` or `%` by a divisor that can be
-   zero** in hand-written DuckDB SQL (`.sql()`, raw queries, `setupSQL`), and rewrite them as
-   [DuckDB 2.0.1](#duckdb-201-2500) says.
-12. **Re-bake or re-mirror DuckDB extensions for v2.0.1** where the server cannot fetch them.
-13. **Check the thread budget** where `duckdb.threads` is raised: each instance now runs up to twice
-    that many threads.
-14. **Decide the rollback plan for DuckLake catalogs** ([Rollback to 0.24.x](#rollback-to-024x))
-    before 0.25.0 creates any.
+11. **Find Postgres databases several connections or environments reach.** Each now shares one cap
+    of `sessions.perDatabase` (default 5), where each connection had its own `postgres.poolMax`;
+    raise it (a connection's `sessionLimit` can only lower it), so the sum over your servers stays
+    under the database's `max_connections`. At the default cap of 5, one attached Postgres database fits per
+    database ([section 3](#postgres-sessions-2461)).
+12. **Update clients** that read `503 DATABASE_BUSY` from a package load, `400` for a statement
+    timeout, or retried after 30 s ([section 2](#2-api-clients-and-hosts)).
