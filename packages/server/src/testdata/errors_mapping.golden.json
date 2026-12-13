@@ -3896,11 +3896,25 @@
       "json": {
         "code": 409,
         "message": "EXTRACT_AWAITING_BUILD: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
-        "reason": "EXTRACT_AWAITING_BUILD",
+        "reason": "SOURCE_REFUSED",
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of source credible.orders is built yet.",
+          "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logged": false,
@@ -3912,12 +3926,26 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "Retry once the extract is built."
       ],
-      "reason": "EXTRACT_AWAITING_BUILD",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of source credible.orders is built yet.",
+          "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logs": []
@@ -3928,12 +3956,26 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "Retry once the extract is built."
       ],
-      "reason": "EXTRACT_AWAITING_BUILD",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of source credible.orders is built yet.",
+          "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logs": [
@@ -3951,12 +3993,26 @@
       "json": {
         "code": 409,
         "message": "EXTRACT_REFUSED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it was refused when the package loaded (extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly). Its readers are answered only from its own table, never from its origin or from another table of credible.",
-        "reason": "EXTRACT_REFUSED",
+        "reason": "SOURCE_REFUSED",
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy",
           "findingCode": "extract-type-unmapped"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "extract-type-unmapped",
+          "severity": "error",
+          "message": "The extract credible.orders was refused when the package loaded.",
+          "why": "The finding's code says why; it answers once the package or its origin is fixed.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_REFUSED"
         }
       },
       "logged": false,
@@ -3968,13 +4024,27 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
-      "reason": "EXTRACT_REFUSED",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy",
           "findingCode": "extract-type-unmapped"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "extract-type-unmapped",
+          "severity": "error",
+          "message": "The extract credible.orders was refused when the package loaded.",
+          "why": "The finding's code says why; it answers once the package or its origin is fixed.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_REFUSED"
         }
       },
       "logs": []
@@ -3985,13 +4055,27 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
-      "reason": "EXTRACT_REFUSED",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy",
           "findingCode": "extract-type-unmapped"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "extract-type-unmapped",
+          "severity": "error",
+          "message": "The extract credible.orders was refused when the package loaded.",
+          "why": "The finding's code says why; it answers once the package or its origin is fixed.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_REFUSED"
         }
       },
       "logs": [
@@ -4626,6 +4710,88 @@
           "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
           "phase": "load",
           "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "SourceRefusedError load-table-expired, an extract's": {
+    "class": "SourceRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+        "reason": "SOURCE_REFUSED",
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_EXPIRED"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+        "It answers again, with no reload, once the table is restored; or republish the package to adopt the change. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_EXPIRED"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+        "It answers again, with no reload, once the table is restored; or republish the package to adopt the change. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_EXPIRED"
         }
       },
       "logs": [

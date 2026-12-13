@@ -720,6 +720,12 @@ export interface ErrorDetailFields {
    extract?: ExtractUnavailableDetails;
    /** With `SOURCE_REFUSED` or `MODEL_REFUSED`: the finding that refused it. */
    finding?: LoadFinding;
+   /**
+    * With `SOURCE_REFUSED` for an extract's reader: the reason 0.24.x
+    * answered (`EXTRACT_REFUSED`, `EXTRACT_AWAITING_BUILD`, `EXTRACT_EXPIRED`),
+    * kept for one minor so clients can migrate.
+    */
+   detail?: { legacyReason: LegacyExtractReason };
    /** With `INPUTS_REFUSED` or `VERSION_LOAD_REFUSED`: the load's findings. */
    inputFindings?: LoadFinding[];
    /** With `INPUTS_GENERATION_STALE`: the generation the version has applied. */
@@ -889,6 +895,8 @@ export function errorDetailFields(
    if (extract !== undefined) fields.extract = extract;
    const finding = row.finding?.(e);
    if (finding !== undefined) fields.finding = finding;
+   const detail = row.detail?.(e);
+   if (detail !== undefined) fields.detail = detail;
    const inputFindings = row.inputFindings?.(e);
    if (inputFindings !== undefined) fields.inputFindings = inputFindings;
    const appliedGeneration = row.appliedGeneration?.(e);
@@ -2569,6 +2577,13 @@ export type ExtractUnavailableReason =
    | "EXTRACT_AWAITING_BUILD"
    | "EXTRACT_REFUSED";
 
+/**
+ * The reasons 0.24.x answered an extract's reader with, kept for one minor
+ * on a `SOURCE_REFUSED` body's `detail.legacyReason`: since 0.25.0 every
+ * one of them answers `SOURCE_REFUSED`, and none is sent as `reason`.
+ */
+export type LegacyExtractReason = ExtractUnavailableReason | "EXTRACT_EXPIRED";
+
 /** What each {@link ExtractUnavailableReason} says, in the refusal's message. */
 const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
    EXTRACT_AWAITING_BUILD: "it has no built table here yet",
@@ -2688,10 +2703,20 @@ export class ExtractUnavailableError extends Error {
       readonly detail?: string,
       /** The body's details by reason ({@link ExtractUnavailableDetails}). */
       readonly facts: Pick<ExtractUnavailableDetails, "findingCode"> = {},
+      /**
+       * The `SOURCE_REFUSED` body's `finding`: the refusal's own code, or
+       * `load-table-unbuilt` with no generation bound. Absent, one is made
+       * from the reason alone.
+       */
+      finding?: LoadFinding,
    ) {
       super(extractRefusalMessage(reason, { ...declaredBy, target }, detail));
       this.name = "ExtractUnavailableError";
+      this.finding = finding ?? fallbackExtractFinding(reason, target, facts);
    }
+
+   /** The `SOURCE_REFUSED` body's `finding`. */
+   readonly finding: LoadFinding;
 
    /** The error body's `extract`. */
    details(): ExtractUnavailableDetails {
@@ -2700,6 +2725,35 @@ export class ExtractUnavailableError extends Error {
          ...this.facts,
       };
    }
+}
+
+/**
+ * An extract refusal's finding when its binder gave none: the refusal's own
+ * code, or `load-table-unbuilt`, in the caller's form.
+ */
+function fallbackExtractFinding(
+   reason: ExtractUnavailableReason,
+   target: string,
+   facts: Pick<ExtractUnavailableDetails, "findingCode">,
+): LoadFinding {
+   const awaiting = reason === "EXTRACT_AWAITING_BUILD";
+   return {
+      id: "",
+      scope: "source",
+      cause: "origin",
+      code: awaiting
+         ? "load-table-unbuilt"
+         : (facts.findingCode ?? "load-table-unreadable"),
+      severity: "error",
+      message: awaiting
+         ? `No stored table of source ${target} is built yet.`
+         : `The extract ${target} was refused when the package loaded.`,
+      why: awaiting
+         ? "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check."
+         : "The finding's code says why; it answers once the package or its origin is fixed.",
+      phase: "query",
+      detectedAt: new Date(0).toISOString(),
+   };
 }
 
 /**
@@ -2720,6 +2774,12 @@ export class SourceRefusedError extends Error {
       readonly sourceName: string,
       /** The finding that refused it, in the caller's form (no `detail`). */
       readonly finding: LoadFinding,
+      /**
+       * The reason 0.24.x answered for it, kept on the body's
+       * `detail.legacyReason` for one minor so clients can migrate: an
+       * extract past its bound's `EXTRACT_EXPIRED`.
+       */
+      readonly legacyReason?: LegacyExtractReason,
    ) {
       super(
          `Source ${sourceName} is refused: ${finding.message} ${finding.why}`,
@@ -3844,6 +3904,8 @@ export interface ErrorMapping<E> {
    inputFindings?: (error: E) => LoadFinding[] | undefined;
    /** The HTTP body's `finding`, beside `reason: SOURCE_REFUSED` or `MODEL_REFUSED`. */
    finding?: (error: E) => LoadFinding | undefined;
+   /** The HTTP body's `detail`: the reason 0.24.x answered, for one minor. */
+   detail?: (error: E) => { legacyReason: LegacyExtractReason } | undefined;
    /** The HTTP body's `appliedGeneration`, beside `reason: INPUTS_GENERATION_STALE`. */
    appliedGeneration?: (error: E) => number | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
@@ -4486,8 +4548,12 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    extract_unavailable: {
+      // Folded into SOURCE_REFUSED in 0.25.0; the old reason stays on
+      // `detail.legacyReason` for one minor.
       status: 409,
-      reason: (error) => error.reason,
+      reason: "SOURCE_REFUSED",
+      finding: (error) => error.finding,
+      detail: (error) => ({ legacyReason: error.reason }),
       extract: (error) => error.details(),
       // Raised as a query runs, never while its model is set up; were it,
       // its reason is the caller's to read, not an internal fault.
@@ -4507,6 +4573,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       status: 409,
       reason: "SOURCE_REFUSED",
       finding: (error) => error.finding,
+      detail: (error) =>
+         error.legacyReason ? { legacyReason: error.legacyReason } : undefined,
       // Raised as a query runs, never while its model is set up.
       mcpSetup: "resource",
       mcp: {

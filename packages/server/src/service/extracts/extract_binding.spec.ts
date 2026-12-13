@@ -41,6 +41,7 @@ import {
    DuckLakeCatalogUnavailableError,
    ExtractCatalogUnreadableError,
    ExtractUnavailableError,
+   errorDetailFields,
    errorReason,
    internalErrorToHttpError,
    UnconfiguredConnectionError,
@@ -86,6 +87,18 @@ const lake = path.join(tmp, "data") + "/";
  * (a COLLATE NOCASE table, the attached DuckLake) never reaches another
  * spec's instance, and the instance closes with the last of these.
  */
+/**
+ * The reason 0.24.x answered an extract's reader with, kept on a
+ * `SOURCE_REFUSED` body's `detail.legacyReason` (every one of them answers
+ * `SOURCE_REFUSED` since 0.25.0); the body's own reason for any other.
+ */
+function legacyReasonOf(error: unknown): string | undefined {
+   const reason = errorReason(error);
+   const legacy = errorDetailFields(error)?.detail?.legacyReason;
+   if (legacy !== undefined) expect(reason).toBe("SOURCE_REFUSED");
+   return legacy ?? reason;
+}
+
 function session(name: string): DuckDBConnection {
    return new DuckDBConnection({
       name,
@@ -492,12 +505,15 @@ describe("a package's extract-bound connection", () => {
          bound.runSQL(`SELECT * FROM credible.extracts.${address}`),
       );
       expect(error).toBeInstanceOf(ExtractUnavailableError);
-      expect(errorReason(error)).toBe("EXTRACT_AWAITING_BUILD");
+      expect(legacyReasonOf(error)).toBe("EXTRACT_AWAITING_BUILD");
       const http = internalErrorToHttpError(error as Error, { log: false });
-      expect([http.status, http.json.reason]).toEqual([
-         409,
-         "EXTRACT_AWAITING_BUILD",
-      ]);
+      // Since 0.25.0 every extract refusal answers SOURCE_REFUSED, the old
+      // reason kept on detail.legacyReason and the finding load-table-unbuilt.
+      expect([http.status, http.json.reason]).toEqual([409, "SOURCE_REFUSED"]);
+      expect(http.json.detail).toEqual({
+         legacyReason: "EXTRACT_AWAITING_BUILD",
+      });
+      expect(http.json.finding?.code).toBe("load-table-unbuilt");
       expect(http.json.message).toContain("credible.orders");
       expect(http.json.message).not.toContain(address);
       expect(http.json.extract).toEqual({
@@ -509,7 +525,7 @@ describe("a package's extract-bound connection", () => {
       const decoy = await failureOf(
          bound.runSQL("SELECT * FROM credible.main.orders"),
       );
-      expect(errorReason(decoy)).toBe("EXTRACT_AWAITING_BUILD");
+      expect(legacyReasonOf(decoy)).toBe("EXTRACT_AWAITING_BUILD");
       await lakeSQL(`DROP TABLE credible.extracts.${address}`);
    });
 
@@ -517,7 +533,7 @@ describe("a package's extract-bound connection", () => {
       await generation(address, 1, `SELECT 1::BIGINT AS id, 'Acme' AS name`);
       // Named, but not yet bound: still not built.
       expect(
-         errorReason(
+         legacyReasonOf(
             await failureOf(
                bound.runSQL(`SELECT name FROM credible.extracts.${address}`),
             ),
@@ -1031,7 +1047,7 @@ query: sibling_extract is pg.table('main.src_orders') -> { select: id }
       const error = await failureOf(
          served.runSQL(`SELECT id FROM credible.extracts.${t}`),
       );
-      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect(legacyReasonOf(error)).toBe("EXTRACT_REFUSED");
       expect((error as Error).message).toContain(
          "(extract-type-unmapped: tagged_extract.tags is MAP on pg; no DuckDB type holds it exactly",
       );
@@ -1717,7 +1733,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const address = [...bound.addresses][0];
       await generation(address, 1, `SELECT 1 AS id`);
       const reason = async () =>
-         errorReason(
+         legacyReasonOf(
             await failureOf(
                bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
             ),
@@ -1781,7 +1797,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const fresh = (await setUp("incremental_fresh")).bound;
       const freshAddress = [...fresh.addresses][0];
       expect(
-         errorReason(
+         legacyReasonOf(
             await failureOf(
                fresh.runSQL(`SELECT 1 FROM credible.extracts.${freshAddress}`),
             ),
@@ -1790,7 +1806,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       // An entry with no snapshot binds nothing.
       const { snapshot: _none, ...unsnapped } = full.extract!;
       manifest.splice(0, manifest.length, { ...full, extract: unsnapped });
-      expect(errorReason(await failureOf(count()))).toBe(
+      expect(legacyReasonOf(await failureOf(count()))).toBe(
          "EXTRACT_AWAITING_BUILD",
       );
    });
@@ -2007,7 +2023,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
    });
 
-   it("#14: each EXTRACT_* 409 body carries the extract object with exactly the fields the spec declares for its reason", async () => {
+   it("#14: each extract refusal's 409 SOURCE_REFUSED body carries its legacy reason, its finding, and the extract object with exactly the fields the spec declares", async () => {
       const schemas = parseYaml(
          fs.readFileSync(
             path.resolve(import.meta.dir, "../../../../../api-doc.yaml"),
@@ -2035,10 +2051,21 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          answer: Awaited<ReturnType<typeof bodyOf>>,
          reason: string,
       ) => {
+         // SOURCE_REFUSED since 0.25.0, the old reason on detail.legacyReason
+         // and a finding: the refusal's own code, or load-table-unbuilt.
          expect([answer.status, String(answer.json.reason)]).toEqual([
             409,
-            reason,
+            "SOURCE_REFUSED",
          ]);
+         expect(answer.json.detail?.legacyReason).toBe(reason as never);
+         expect(answer.json.finding?.code).toBe(
+            reason === "EXTRACT_AWAITING_BUILD"
+               ? "load-table-unbuilt"
+               : String(
+                    (answer.json.extract as { findingCode?: string })
+                       .findingCode,
+                 ),
+         );
          const extract = answer.json.extract as unknown as Record<
             string,
             unknown
@@ -2261,7 +2288,7 @@ query: body_tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       const error = await failureOf(
          bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
       );
-      expect(errorReason(error)).toBe("EXTRACT_AWAITING_BUILD");
+      expect(legacyReasonOf(error)).toBe("EXTRACT_AWAITING_BUILD");
       expect(String((error as Error).message)).not.toMatch(/__g[0-9]|__x/);
    });
 });
@@ -2697,7 +2724,7 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
             `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
          ),
       );
-      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect(legacyReasonOf(error)).toBe("EXTRACT_REFUSED");
       expect((error as Error).message).toContain(
          "(extract-origin-unreachable: pg could not describe q_extract: data/*.csv matches no file)",
       );

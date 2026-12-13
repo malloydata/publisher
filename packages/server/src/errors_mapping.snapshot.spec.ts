@@ -826,6 +826,20 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      // The same, with its 0.24.x reason kept on detail.legacyReason.
+      "SourceRefusedError load-table-expired, an extract's",
+      () =>
+         new SourceRefusedError(
+            "credible.orders",
+            tableExpiredFinding(
+               "credible.orders",
+               { environment: "prod", package: "sales" },
+               new Date("2026-12-12T00:00:00.000Z"),
+            ),
+            "EXTRACT_EXPIRED",
+         ),
+   ],
+   [
       "MaterializedTableDropRefusedError in use",
       () =>
          new MaterializedTableDropRefusedError(

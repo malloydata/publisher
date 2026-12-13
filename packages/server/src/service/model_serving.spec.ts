@@ -27,9 +27,12 @@ import {
 } from "./materialization/serve/leg";
 import {
    AccessDeniedError,
+   ExtractUnavailableError,
+   internalErrorToHttpError,
    InvalidQueryRequestError,
    SourceRefusedError,
 } from "../errors";
+import { classifyToolError } from "../mcp/handler_utils";
 import { tableExpiredFinding } from "./inputs/binding_check";
 import { resetMaterializationTelemetryForTesting } from "../materialization_metrics";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
@@ -553,6 +556,61 @@ describe("the query pipeline over a fake leg list", () => {
       });
       await expect(ran).rejects.toBe(refused);
    });
+
+   for (const [legacy, code, finding] of [
+      ["EXTRACT_REFUSED", "extract-type-unmapped", "extract-type-unmapped"],
+      ["EXTRACT_AWAITING_BUILD", undefined, "load-table-unbuilt"],
+   ] as const) {
+      it(`run: an extract whose reader is refused (${legacy}) answers 409 SOURCE_REFUSED through the query path, the old reason on detail.legacyReason`, async () => {
+         // As ExtractBoundConnection's admit throws it from inside the run.
+         const refused = new ExtractUnavailableError(
+            legacy,
+            "duckdb.orders",
+            { modelPath: "m.malloy", queryName: "orders_extract" },
+            undefined,
+            code ? { findingCode: code } : {},
+         );
+         const live = {
+            getPreparedResult: async () => ({
+               resultExplore: { limit: undefined },
+               connectionName: "duckdb",
+            }),
+            run: async () => {
+               throw refused;
+            },
+         } as unknown as QueryMaterializer;
+         const s = stages(host([]).host);
+         const error = await s
+            .execute(ctxOf(), {
+               pinned: s.pin(),
+               viewManifest: undefined,
+               admitted,
+               prepared: { ...prepared, liveRunnable: live },
+               answer: LIVE_ANSWER,
+               governed: {
+                  runnable: live,
+                  request: { ceiling: undefined },
+                  decision: { grafts: [], enforced: [] },
+                  compiledSource: "orders",
+               },
+            })
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         const http = internalErrorToHttpError(error as Error, { log: false });
+         expect([http.status, http.json.reason]).toEqual([
+            409,
+            "SOURCE_REFUSED",
+         ]);
+         expect(http.json.detail?.legacyReason).toBe(legacy);
+         expect(http.json.finding?.code).toBe(finding);
+         // The MCP advice still says not to rewrite the query.
+         expect(
+            classifyToolError("query", "m.malloy", error).suggestions[0],
+         ).toContain("Do not rewrite it");
+      });
+   }
 
    it("run: only an answer a leg ran is rounded as live on Postgres rounds it, never a live answer or the live retry of a failed one", async () => {
       // 2^53 + 1, which live on Postgres answers as 2^53.

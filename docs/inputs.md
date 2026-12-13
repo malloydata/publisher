@@ -634,7 +634,8 @@ This replaces two behaviours of Publisher on main: a source whose upstream chang
 no longer answers live while its table is within its bound, and a stale rollup is no longer skipped while it satisfies its contract.
 
 **Before a provider's first build,** a reader answers that provider's awaiting code
-(`EXTRACT_AWAITING_BUILD`, which exists, or a proposed `INGEST_AWAITING_BUILD`). Each answer's body
+(`SOURCE_REFUSED` with `load-table-unbuilt` since 0.25.0, for an extract and, later, an ingest
+source). Each answer's body
 carries `{handle, provider, …}` in one shape.
 
 **Expiry is a contract break.** Publisher tracks `dataAsOf + freshness.max` for each bound stored
@@ -1042,8 +1043,11 @@ code upper-cased.
 | `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the load's deadline | nothing: the handle keeps the verdict it had |
 | `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 
-Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`
-and `409 EXTRACT_REFUSED`, and a gate's own 403. An extract or ingest source past its
+Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, and a gate's own 403. Since 0.25.0 an
+extract's reader that the extract cannot answer gets `SOURCE_REFUSED` too (`load-table-unbuilt`,
+the extract's own `extract-*` code, or `load-table-expired`), with the 0.24.x
+`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED` on `detail.legacyReason` for one
+minor. An extract or ingest source past its
 freshness bound answers `SOURCE_REFUSED` with `load-table-expired`; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal),
 "Expiry is a contract break"); in 0.25.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
 another replica. Load answers: [§4](#4-the-binding-check). "Binding" already names

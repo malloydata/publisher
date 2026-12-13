@@ -203,7 +203,7 @@ and [freshness.md](freshness.md).
 
 | Request | 0.24.x | 0.25.0 | PR |
 | --- | --- | --- | --- |
-| A query that reads an `#(extract)` past its freshness bound | `409`, `reason: EXTRACT_EXPIRED`, with `extract` (`generation`, `dataAsOf`, `freshnessMaxSeconds`), retried once on another replica | `409`, `reason: SOURCE_REFUSED`, with `finding.code` `load-table-expired`; not retried on another replica. `EXTRACT_EXPIRED` is retired, and `ExtractUnavailableDetails` loses `generation`, `dataAsOf` and `freshnessMaxSeconds` | inputs PR 2b |
+| **[breaking]** A query that reads an `#(extract)` that cannot answer: past its freshness bound, not built here, or refused when the package loaded | `409` with `reason` `EXTRACT_EXPIRED` (with `extract` `generation`, `dataAsOf`, `freshnessMaxSeconds`, retried once on another replica), `EXTRACT_AWAITING_BUILD` or `EXTRACT_REFUSED` | `409`, `reason: SOURCE_REFUSED` for all three, with `finding.code` `load-table-expired`, `load-table-unbuilt` or the extract's own `extract-*` code, and `extract` naming the extract. The old reason stays on `detail.legacyReason` (v1 `details.legacyReason`) for one minor; none is sent as `reason`, and an expiry is not retried on another replica. `ExtractUnavailableDetails` loses `generation`, `dataAsOf` and `freshnessMaxSeconds`. Branch on `SOURCE_REFUSED` and `finding.code`; read `detail.legacyReason` only while migrating | inputs PR 2b |
 | A query on a source whose stored table is past its bound, `freshness.fallback="refuse"` (or `stale_ok`), or `live` over a refused upstream | Answered live (`refuse` did not exist) | `409`, `reason: SOURCE_REFUSED`, `finding.code` `load-table-expired` (or the upstream's finding) | inputs PR 2b |
 | A query on a `freshness.fallback="refuse"` source, or one a `refuse` rollup, persisted view or named query covers, before its first build | Failed the load (`refuse` did not exist) | `409`, `reason: SOURCE_REFUSED`, `finding.code` `load-table-unbuilt` | inputs PR 2b |
 | A query on a `freshness.fallback="refuse"` source, or one a `refuse` rollup, persisted view or named query covers, after its table is taken out of serving for drift or an incompatibility | Answered live | `409`, `reason: SOURCE_REFUSED`, `finding.code` `load-table-withdrawn` | inputs PR 2b |
@@ -449,4 +449,4 @@ file); with it unset or `0` nothing here changes.
     package: every error finding there refuses its sources once 0.25.0 serves it. Restore the
     tables, or republish the versions, first; or start 0.25.0 with `refuseOnDrift=false` and turn
     it on once the list is empty. Make clients treat `409 SOURCE_REFUSED` as not retryable on
-    another replica, as `EXTRACT_REFUSED` is not.
+    another replica, as an extract's refusal is not.

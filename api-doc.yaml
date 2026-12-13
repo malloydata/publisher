@@ -3110,10 +3110,11 @@ paths:
         A query that reads an extract (a
         `.table()` of a target the package declares with `#(extract) into=`) is answered only from the extract's own table, never from its origin
         or from a same-named table of the managed database. When that table cannot answer, the
-        query answers 409 with `reason` EXTRACT_AWAITING_BUILD (no table for the target here yet),
-        or EXTRACT_REFUSED (the extract was refused when the package loaded; the message says why);
-        one whose table is past its freshness bound answers 409 SOURCE_REFUSED with the finding
-        `load-table-expired` (`EXTRACT_EXPIRED` is retired in 0.25.0). The message names the
+        query answers 409 SOURCE_REFUSED, with a `finding` (`load-table-unbuilt` when no table
+        is built for the target here yet, the extract's own `extract-*` code when it was
+        refused when the package loaded, `load-table-expired` past its freshness bound) and the
+        reason 0.24.x answered on `detail.legacyReason` (EXTRACT_AWAITING_BUILD,
+        EXTRACT_REFUSED, EXTRACT_EXPIRED), kept for one minor. The message names the
         target as the model writes it and the extract's target, never a physical table. A
         query that calls an extract's target (`queryName` naming it, `run: <source> ->
         <view>`, or any query on a query-shaped source) is answered from its stored copy,
@@ -5185,12 +5186,11 @@ components:
             that declares a stored table of its own, with no ready table of it
             bound. Retry once the table is built; `unbuiltReason` says why it
             is not ready.
-          * EXTRACT_AWAITING_BUILD: a query read an extract (`#(extract) into=`)
-            with no table for its target here: not built yet, or not yet bound
-            on this server. Retry once it is built.
-          * EXTRACT_REFUSED: a query read an extract that was refused when the
-            package loaded (the message says why, with its finding's code). It
-            answers once the package or its origin is fixed.
+          * EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED: deprecated and never sent
+            since 0.25.0. A query that reads an extract with no table for its
+            target here, or one refused when the package loaded, answers
+            SOURCE_REFUSED, with the old reason on `detail.legacyReason` for
+            one minor.
           * SOURCE_REFUSED: a query read a source of a published version that
             no binding satisfies (docs/inputs.md, §5): an input it reads (a
             table it reads, or one a source it extends or joins reads) fails
@@ -5203,8 +5203,14 @@ components:
             which, and why.
             Checked after the gates and before anything runs. It answers
             again, with no reload, once the check passes or a build lands;
-            the rest of the version serves meanwhile. EXTRACT_EXPIRED is
-            retired in 0.25.0: an extract past its bound answers this.
+            the rest of the version serves meanwhile. An extract's reader the
+            extract cannot answer answers this too, since 0.25.0: with
+            `load-table-unbuilt` when no table is built for its target here,
+            the extract's own `extract-*` code when it was refused at load,
+            and `load-table-expired` past its bound; `detail.legacyReason`
+            carries the reason 0.24.x answered (EXTRACT_AWAITING_BUILD,
+            EXTRACT_REFUSED, EXTRACT_EXPIRED) for one minor, and `extract`
+            names the extract.
           * MODEL_REFUSED: a query read a model file of a published version
             that its load refused (docs/inputs.md, §5): the file, or a file it
             imports (`load-import-refused`), did not compile on a load with no
@@ -13009,10 +13015,21 @@ components:
         extract:
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
-            With `reason` EXTRACT_AWAITING_BUILD or EXTRACT_REFUSED (each a
-            409), or EXTRACT_REFINEMENT_REFUSED (a 400): the extract that
-            refused the query, and, by reason, its refusing finding's code.
+            With `reason` SOURCE_REFUSED for an extract's reader (a
+            `detail.legacyReason` of EXTRACT_AWAITING_BUILD or
+            EXTRACT_REFUSED), or EXTRACT_REFINEMENT_REFUSED (a 400): the
+            extract that refused the query, and, for a refused one, its
+            refusing finding's code. Absent otherwise.
+        detail:
+          type: object
+          description: >-
+            With `reason` SOURCE_REFUSED for an extract's reader: the reason
+            0.24.x answered, kept for one minor so a client can migrate.
             Absent otherwise.
+          properties:
+            legacyReason:
+              type: string
+              enum: [EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED]
         cause:
           type: string
           enum: [memory, spill_refused]
@@ -13221,15 +13238,15 @@ components:
             404 or 403 instead, never this. The message names the source as
             the caller queried it, never a table, a path or a connection.
 
-            EXTRACT_AWAITING_BUILD and EXTRACT_REFUSED, each on a
-            409 from a query,
-            mean the query read an extract (a `.table()` of a
-            target the package declares with `#(extract) into=`) whose table
-            cannot answer it: there is none for the target here
-            (EXTRACT_AWAITING_BUILD), or the extract was refused when the
-            package loaded (EXTRACT_REFUSED, the message saying why). One past
-            its freshness bound answers SOURCE_REFUSED with
-            `load-table-expired` (EXTRACT_EXPIRED is retired in 0.25.0). An extract is
+            A query that reads an extract (a `.table()` of a target the
+            package declares with `#(extract) into=`) whose table cannot
+            answer it answers 409 SOURCE_REFUSED since 0.25.0: none for the
+            target here (`load-table-unbuilt`), refused when the package
+            loaded (the extract's own `extract-*` code), or past its
+            freshness bound (`load-table-expired`). `detail.legacyReason`
+            carries the reason 0.24.x answered (EXTRACT_AWAITING_BUILD,
+            EXTRACT_REFUSED, EXTRACT_EXPIRED) for one minor; none of the
+            three is sent as `reason`. An extract is
             never answered live: not from its origin, and not from a table of
             the managed database that shares the target's name. Each is
             deferred, not wrong: the same query succeeds once the extract's
@@ -13409,7 +13426,6 @@ components:
             STORED_DATA_MISSING, ADMISSION_REFUSED,
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
-            EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED,
             SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, MODEL_REFUSED,
             VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
@@ -14396,7 +14412,7 @@ components:
           description: >-
             Present exactly when the refused declaration is an extract:
             the load finding that refused it, with its fix. Its readers fail
-            `EXTRACT_REFUSED` (never live), and `neverLive` is true once
+            `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`) (never live), and `neverLive` is true once
             Publisher emits it.
         origin:
           type: string
@@ -14503,7 +14519,7 @@ components:
 
 
             `extract_finding`: an extract (`#(extract) into=`) refused by a load
-            finding, which `extractFinding` carries; its readers fail `EXTRACT_REFUSED`, never live.
+            finding, which `extractFinding` carries; its readers fail `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`), never live.
 
 
             `extract_reader_stored`: a stored source (`#(materialize)`, `#(rollup)`,
@@ -14776,8 +14792,8 @@ components:
             `freshness.fallback` is `refuse` (or the retired `stale_ok`),
             and an extract's table (`#(extract) into=`), which has no live
             answer. A missing, refused or expired such table is an error
-            (`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, or `SOURCE_REFUSED`
-            with `load-table-expired` past its freshness bound), never a
+            (`SOURCE_REFUSED`, with `detail.legacyReason`
+            `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`), never a
             fallback to the origin. Absent means false: the table is a cache
             of a live source. A host must not plan or serve a `neverLive`
             entry with a live fallback.
@@ -16874,7 +16890,7 @@ components:
 
         A manifest with no entries (v0 `{"entries": {}}`, v1 an external
         manifest `[]`) is a valid bind: it replaces the previous manifest, and
-        every target reports `awaiting_build` (readers 409 `EXTRACT_AWAITING_BUILD`).
+        every target reports `awaiting_build` (readers 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`)).
         That is how a host unbinds a version's extracts.
 
 
@@ -17123,7 +17139,7 @@ components:
               find in the destination (its `snapshot` missing from the table,
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
-              `EXTRACT_AWAITING_BUILD`.
+              `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`).
             * `refused`: a finding from the origin's state
               (`extract-origin-unreachable`, `extract-origin-incompatible`,
               `extract-type-unmapped`, `extract-numeric-unconstrained`,
@@ -17131,7 +17147,7 @@ components:
               `extract-collation-unsupported` and
               `extract-watermark-unsupported`) when this version loaded
               (`finding`), with no generation bound, or
-              `extract-upstream-refused`. Readers fail 409 `EXTRACT_REFUSED`;
+              `extract-upstream-refused`. Readers fail 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`);
               the file's other sources still serve. A finding from the
               author's text or the configuration fails the package's load
               instead (`ExtractFindingCode`). With a generation bound at its
@@ -17268,7 +17284,7 @@ components:
         `extract-collation-unsupported`, `extract-watermark-unsupported`)
         never fails the load: with no generation bound at the extract's
         address the extract alone is refused (`error`), its readers failing
-        `EXTRACT_REFUSED` while the rest of the package serves; with one
+        `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`) while the rest of the package serves; with one
         bound it keeps serving that generation, warned, while its builds
         fail. `extract-upstream-refused` never
         fails the load either: the build plan refused a stored table the
@@ -17276,7 +17292,7 @@ components:
         rollup's base, a persisted view or query), and an extract is built
         over that table, never from its origin's raw rows, so the extract
         alone is refused, whatever generation is bound, its readers failing
-        `EXTRACT_REFUSED` with a message naming that upstream.
+        `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`) with a message naming that upstream.
 
         Five codes are a build's failure, never decided at load:
         `extract-precision-lost`, `extract-merge-key-not-unique`,
@@ -17701,19 +17717,21 @@ components:
     ExtractUnavailableDetails:
       type: object
       description: >-
-        What a 409 with
-        `reason` `EXTRACT_AWAITING_BUILD` or `EXTRACT_REFUSED`,
+        What a 409 `SOURCE_REFUSED` for an extract's reader (whose
+        `detail.legacyReason` is `EXTRACT_AWAITING_BUILD` or
+        `EXTRACT_REFUSED`, the reason 0.24.x answered, kept for one minor),
         or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
-        source), never a physical table. A router
-        retries `EXTRACT_AWAITING_BUILD` once on another
-        replica, which may hold a newer generation; `EXTRACT_REFUSED` is the
-        version's own and is not retried, nor are `EXTRACT_REFINEMENT_REFUSED`
+        source), never a physical table. A router may retry a refusal whose
+        `detail.legacyReason` is `EXTRACT_AWAITING_BUILD` once on another
+        replica, which may hold a newer generation; one whose legacy reason
+        is `EXTRACT_REFUSED` is the version's own and is not retried, nor are
+        `EXTRACT_REFINEMENT_REFUSED`
         and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
         refinement of the target that the stored copy cannot answer, and a
         `timezone:` query over a stored truncation that cannot be carried. The body's `message` reads:
-        `<reason>: the extract into <target> (<what> in <modelPath>) cannot
+        `<legacy reason>: the extract into <target> (<what> in <modelPath>) cannot
         answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
@@ -17747,7 +17765,7 @@ components:
           description: Version-relative path of the file that declares it.
         findingCode:
           $ref: "#/components/schemas/ExtractFindingCode"
-          description: With `EXTRACT_REFUSED`, the refusing finding's code. Absent otherwise.
+          description: With the legacy reason `EXTRACT_REFUSED`, the refusing finding's code. Absent otherwise.
         field:
           type: string
           description: >-

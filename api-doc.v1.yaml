@@ -1720,8 +1720,9 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
           description: "An extract the query reads cannot answer. `reason`:
-            `EXTRACT_AWAITING_BUILD`: no table for its target here yet.
-            `EXTRACT_REFUSED`: the extract was refused when the version loaded.
+            `SOURCE_REFUSED`: no table for its target here yet (finding `load-table-unbuilt`), or the extract was
+            refused when the version loaded (its own `extract-*` finding code), with the reason 0.24.x answered on
+            `details.legacyReason` (`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`) for one minor.
             `SOURCE_REFUSED`: its table is past its freshness bound (finding `load-table-expired`; `EXTRACT_EXPIRED`
             is retired in 0.25.0).
             `STORED_DATA_MISSING`: a data file of a stored table or an extract the query read is gone from its database's
@@ -6032,7 +6033,8 @@ components:
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
-            `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`: `ExtractUnavailableDetails`.
+            `SOURCE_REFUSED` for an extract's reader, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`:
+            `ExtractUnavailableDetails`, with `legacyReason` beside it on `SOURCE_REFUSED` for one minor.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
             object, not a union, so every generator reads it the same way."
       readOnly: true
@@ -6041,9 +6043,10 @@ components:
       type: string
       description: "The machine-readable reasons. Each operation's error responses list the reasons it answers. A new reason is
         an additive change within v1, so a client treats a reason it does not know as the status's generic case.
-        EXTRACT_AWAITING_BUILD and EXTRACT_REFUSED (each 409) mean a query read an extract (a `.table()`
-        of a target the package declares with `#(extract) into=`) whose own table cannot answer it: none for the target
-        here, or refused when the package loaded (the message says why). One past its freshness bound answers
+        A query that read an extract (a `.table()` of a target the package declares with `#(extract) into=`) whose own
+        table cannot answer it (none for the target here, or refused when the package loaded) answers SOURCE_REFUSED
+        (409) since 0.25.0, with the reason 0.24.x answered on `details.legacyReason` (EXTRACT_AWAITING_BUILD,
+        EXTRACT_REFUSED) for one minor. One past its freshness bound answers
         SOURCE_REFUSED (409) with the finding `load-table-expired`; EXTRACT_EXPIRED is retired in 0.25.0. An extract is
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
         once the extract's state changes. The message names the target as the model writes it, never a physical table.
@@ -6094,8 +6097,6 @@ components:
         - ACCESS_DENIED
         - INHERITED_FILTER_UNVERIFIED
         - INDEX_SOURCE_UNBUILT
-        - EXTRACT_AWAITING_BUILD
-        - EXTRACT_REFUSED
         - SOURCE_REFUSED
         - EXTRACT_REFINEMENT_REFUSED
         - EXTRACT_TIMEZONE_REFUSED
@@ -6462,7 +6463,7 @@ components:
 
         A manifest with no entries (v0 `{"entries": {}}`, v1 an external
         manifest `[]`) is a valid bind: it replaces the previous manifest, and
-        every target reports `awaiting_build` (readers 409 `EXTRACT_AWAITING_BUILD`).
+        every target reports `awaiting_build` (readers 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`)).
         That is how a host unbinds a version's extracts.
 
 
@@ -6711,7 +6712,7 @@ components:
               find in the destination (its `snapshot` missing from the table,
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
-              `EXTRACT_AWAITING_BUILD`.
+              `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`).
             * `refused`: a finding from the origin's state
               (`extract-origin-unreachable`, `extract-origin-incompatible`,
               `extract-type-unmapped`, `extract-numeric-unconstrained`,
@@ -6719,7 +6720,7 @@ components:
               `extract-collation-unsupported` and
               `extract-watermark-unsupported`) when this version loaded
               (`finding`), with no generation bound, or
-              `extract-upstream-refused`. Readers fail 409 `EXTRACT_REFUSED`;
+              `extract-upstream-refused`. Readers fail 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`);
               the file's other sources still serve. A finding from the
               author's text or the configuration fails the package's load
               instead (`ExtractFindingCode`). With a generation bound at its
@@ -6859,7 +6860,7 @@ components:
         `extract-collation-unsupported`, `extract-watermark-unsupported`)
         never fails the load: with no generation bound at the extract's
         address the extract alone is refused (`error`), its readers failing
-        `EXTRACT_REFUSED` while the rest of the package serves; with one
+        `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`) while the rest of the package serves; with one
         bound it keeps serving that generation, warned, while its builds
         fail. `extract-upstream-refused` never
         fails the load either: the build plan refused a stored table the
@@ -6867,7 +6868,7 @@ components:
         rollup's base, a persisted view or query), and an extract is built
         over that table, never from its origin's raw rows, so the extract
         alone is refused, whatever generation is bound, its readers failing
-        `EXTRACT_REFUSED` with a message naming that upstream.
+        `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`) with a message naming that upstream.
 
         Five codes are a build's failure, never decided at load:
         `extract-precision-lost`, `extract-merge-key-not-unique`,
@@ -7240,19 +7241,21 @@ components:
     ExtractUnavailableDetails:
       type: object
       description: >-
-        What a 409 with
-        `reason` `EXTRACT_AWAITING_BUILD` or `EXTRACT_REFUSED`,
+        What a 409 `SOURCE_REFUSED` for an extract's reader (whose
+        `detail.legacyReason` is `EXTRACT_AWAITING_BUILD` or
+        `EXTRACT_REFUSED`, the reason 0.24.x answered, kept for one minor),
         or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
-        source), never a physical table. A router
-        retries `EXTRACT_AWAITING_BUILD` once on another
-        replica, which may hold a newer generation; `EXTRACT_REFUSED` is the
-        version's own and is not retried, nor are `EXTRACT_REFINEMENT_REFUSED`
+        source), never a physical table. A router may retry a refusal whose
+        `detail.legacyReason` is `EXTRACT_AWAITING_BUILD` once on another
+        replica, which may hold a newer generation; one whose legacy reason
+        is `EXTRACT_REFUSED` is the version's own and is not retried, nor are
+        `EXTRACT_REFINEMENT_REFUSED`
         and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
         refinement of the target that the stored copy cannot answer, and a
         `timezone:` query over a stored truncation that cannot be carried. The body's `message` reads:
-        `<reason>: the extract into <target> (<what> in <modelPath>) cannot
+        `<legacy reason>: the extract into <target> (<what> in <modelPath>) cannot
         answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
@@ -7286,7 +7289,7 @@ components:
           description: Version-relative path of the file that declares it.
         findingCode:
           $ref: "#/components/schemas/ExtractFindingCode"
-          description: With `EXTRACT_REFUSED`, the refusing finding's code. Absent otherwise.
+          description: With the legacy reason `EXTRACT_REFUSED`, the refusing finding's code. Absent otherwise.
         field:
           type: string
           description: >-
@@ -8319,7 +8322,7 @@ components:
           description: True when this entry's table is the only answer its readers get, derived from its fallback, not its
             kind - an entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`), and an extract's table
             (`#(extract) into=`), which has no live answer. A missing, refused or expired such table is an error
-            (`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, or `SOURCE_REFUSED` past its freshness bound), never a fallback to
+            (`SOURCE_REFUSED`, with `details.legacyReason` `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`), never a fallback to
             the origin. Absent means false. A host must not plan or serve a `neverLive` entry with a live fallback.
           readOnly: true
         extract:
@@ -9234,7 +9237,7 @@ components:
           description: >-
             Present exactly when the refused declaration is an extract:
             the load finding that refused it, with its fix. Its readers fail
-            `EXTRACT_REFUSED` (never live), and `neverLive` is true once
+            `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`) (never live), and `neverLive` is true once
             Publisher emits it.
         modelPath:
           type: string

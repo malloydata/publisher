@@ -249,7 +249,7 @@ function wording(
       case "load-table-unbuilt":
          return {
             message: `No stored table of ${source} is built yet.`,
-            why: "Its freshness.fallback is refuse, so it never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+            why: "It never answers live (it is an extract, or its freshness.fallback is refuse), and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
          };
       case "load-connection-unavailable":
          return {
@@ -257,6 +257,12 @@ function wording(
             why: "The connection the input is read through could not be opened. Nothing about the table is known until it can.",
          };
       default:
+         if (code.startsWith("extract-")) {
+            return {
+               message: `The extract ${source} reads was refused when the package loaded.`,
+               why: "The finding's code says why; /status reports the extract with the finding and its fix. It never answers live, and answers once the package or its origin is fixed.",
+            };
+         }
          return {
             message: `The input of source ${source} could not be read.`,
             why: "The table the version's contract is bound to could not be read: a grant was revoked, or it is no longer visible to the connection.",
@@ -904,4 +910,39 @@ export function statusFinding(finding: LoadFinding): LoadFinding {
       phase: finding.phase,
       detectedAt: finding.detectedAt,
    };
+}
+
+/**
+ * The `SOURCE_REFUSED` finding of an extract's reader the extract cannot
+ * answer (docs/extracts.md): an extract refused when the package loaded
+ * carries its refusal's own `extract-*` code, and one with no generation
+ * bound here, `load-table-unbuilt`.
+ */
+export function extractUnavailableFinding(
+   reason: "EXTRACT_REFUSED" | "EXTRACT_AWAITING_BUILD",
+   target: string,
+   findingCode: string | undefined,
+   where: { environment: string; package: string; versionId?: string },
+   at: Date,
+): LoadFinding {
+   const code =
+      reason === "EXTRACT_AWAITING_BUILD"
+         ? "load-table-unbuilt"
+         : (findingCode ?? "load-table-unreadable");
+   const words = wording(code, `source ${target}`);
+   return statusFinding(
+      finishFinding(
+         {
+            scope: "source",
+            cause: "origin",
+            code,
+            severity: "error",
+            message: words.message,
+            why: words.why,
+            location: { sourceName: target },
+         },
+         where,
+         at,
+      ),
+   );
 }

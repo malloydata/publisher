@@ -433,11 +433,17 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          "run: orders -> { aggregate: n }",
       ]) {
          const answer = await query("retired", malloy);
+         // SOURCE_REFUSED since 0.25.0, the 0.24.x reason kept on
+         // detail.legacyReason.
          expect([malloy, answer.status, answer.body.reason]).toEqual([
             malloy,
             409,
-            "EXTRACT_AWAITING_BUILD",
+            "SOURCE_REFUSED",
          ]);
+         expect(
+            (answer.body as { detail?: { legacyReason?: string } }).detail
+               ?.legacyReason,
+         ).toBe("EXTRACT_AWAITING_BUILD");
       }
    });
 

@@ -139,7 +139,10 @@ import {
    freshnessOf,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
-import { tableExpiredFinding } from "../inputs/binding_check";
+import {
+   extractUnavailableFinding,
+   tableExpiredFinding,
+} from "../inputs/binding_check";
 import { extractKeepsGate } from "../materialization/domain/gate_policy";
 import { EXTRACT_GATE_REFUSAL } from "../materialization/domain/gate_refusal";
 import { entryDestination } from "../materialization/domain/types";
@@ -2317,6 +2320,7 @@ export class ExtractBoundConnection implements Connection {
                   },
                   new Date(),
                ),
+               "EXTRACT_EXPIRED",
             );
          }
          renames.set(target.address, {
@@ -2689,6 +2693,16 @@ export class ExtractBoundConnection implements Connection {
          extractTargetForm(target.declaration),
          detail,
          facts,
+         extractUnavailableFinding(
+            reason,
+            target.declared,
+            facts?.findingCode,
+            {
+               environment: this.args.env.environmentName,
+               package: this.args.packageName ?? "",
+            },
+            new Date(),
+         ),
       );
    }
 
