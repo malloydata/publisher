@@ -182,7 +182,7 @@ reviews:
         Forward-only (docs/migrations.md). Flag an edit to a shipped migration (every store
         that applied it refuses to start with PUBLISHER_STORE_MIGRATION_CHANGED), and
         `compatibleWithPrior: true` on a change the previous release cannot read and write: a
-        rename, a dropped or retyped column it reads, a column it must write. `guards.ts` is
+        rename, a dropped or retyped column it reads, a column it must write. `introspect.ts` is
         frozen; DuckDB's `ADD COLUMN` takes no constraint.
     - path: "{api-doc.yaml,api-doc.v1.yaml,admin-api-doc.yaml}"
       instructions: >-

@@ -155,6 +155,8 @@ the theme, in the connecting role's default schema, with their own `schema_migra
 both. What is rebuilt from the models (the search index, embeddings and dimension values) stays in `publisher.db`,
 and package files stay under `publisher_data/`, so a server on a Postgres catalog still keeps its root.
 
+- **A schema of its own** is the safe setup: the catalog's tables have common names (`packages`, `connections`,
+  `schema_migrations`), and a boot refuses a schema whose `schema_migrations` is another tool's.
 - **The role** needs to create tables in its default schema. At each boot the shape check also creates and drops a
   scratch schema (`publisher_shape_<pid>_<time>`) to build the declared shape in.
 - **One process per catalog,** as with the file: two servers on one Postgres catalog is not supported.
@@ -186,6 +188,9 @@ Stop the server, then copy, as one set:
   folder and every `<connection>.duckdb` with its `.wal` are in it;
 - `publisher.config.json`;
 - for a DuckLake destination: its catalog database and its data bucket, which live outside the root.
+- with `catalog.url`: a dump of the Postgres catalog's schema, taken while the server is stopped. Its records
+  name the version folders under `publisher_data/`, so restore the dump and the root together: a root
+  restored beside an older dump has folders no record names, and startup removes them.
 
 Restore to the **same absolute path**: the catalog records absolute paths, so a root restored
 elsewhere points at folders that are not there.

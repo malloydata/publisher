@@ -3491,10 +3491,12 @@ async function withStore<T>(
    }
 }
 
-/** This build's migration checksums, keyed by label (`0005_themes`). */
-// What this build records for each migration: the original checksum of one
-// rewritten since a release applied it (MIGRATION_PREVIOUS_CHECKSUMS lists it
-// first), so no store is ever restamped; otherwise its own.
+/**
+ * What this build records for each migration, keyed by label (`0005_themes`):
+ * the original checksum of one rewritten since a release applied it
+ * (MIGRATION_PREVIOUS_CHECKSUMS lists it first), so no store is ever
+ * restamped; otherwise its own.
+ */
 async function releaseChecksums(): Promise<Readonly<Record<string, string>>> {
    const mod = (await import(
       "../../packages/server/src/storage/migrations/checksums"

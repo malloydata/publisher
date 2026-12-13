@@ -6,7 +6,12 @@ import { dimensionValueReads } from "../migrations/0017_dimension_value_reads";
 import { entityEmbeddingsFacet } from "../migrations/0011_entity_embeddings_facet";
 import { keyphrasesAndSummaries } from "../migrations/0012_keyphrases_and_summaries";
 import { retrievalCatalog } from "../migrations/0014_retrieval_catalog";
-import { declaredShape, LEDGER_TABLE, migrate } from "../migrations/runner";
+import {
+   declaredShape,
+   isForeignLedger,
+   LEDGER_TABLE,
+   migrate,
+} from "../migrations/runner";
 import { readCatalogShape } from "../catalog_shape";
 import type { CatalogDriver } from "../catalog_driver";
 import { shapeDifferences, tableShape } from "./schema_shape";
@@ -145,7 +150,8 @@ async function dropAllTables(db: CatalogDriver): Promise<void> {
    const ours =
       db.dialect === "postgres"
          ? new Set<string>([
-              LEDGER_TABLE,
+              // Not another tool's ledger of the same name.
+              ...((await isForeignLedger(db)) ? [] : [LEDGER_TABLE]),
               ...(await declaredShape(undefined, db)).columns.map(
                  (column) => column.table_name,
               ),

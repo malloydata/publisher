@@ -526,6 +526,25 @@ describe("delete", () => {
       expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
    });
 
+   it("tells a host that offers no purge on the row's transaction (a Postgres catalog) to clean up after the last version's delete", async () => {
+      const told: (boolean | undefined)[] = [];
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            purgeWithPackageRow: undefined,
+            packageRemoved: (_pkg, purgeAttempted) => told.push(purgeAttempted),
+         },
+      );
+      await publish(svc, "1.0.0");
+      const deleted = await svc.deleteVersion(PKG, "1.0.0");
+      expect(deleted.packageRemoved).toBe(true);
+      expect(told).toEqual([false]);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+   });
+
    it("keeps the package when a publish of it starts while its last version's delete runs, and leaves its removal to that publish's end", async () => {
       // A registry whose version delete sees a publish start just before its
       // transaction: after any check the service makes before calling it.

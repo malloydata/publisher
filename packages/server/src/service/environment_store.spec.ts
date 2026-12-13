@@ -3393,7 +3393,7 @@ describe("EnvironmentStore deletes a package's row and retrieval's rows together
       expect(events).toEqual(["purge in the row's transaction", "row deleted"]);
    });
 
-   it("on a Postgres catalog, deletes the row on its own and then purges publisher.db apart", async () => {
+   it("on a Postgres catalog, purges publisher.db apart and then deletes the row on its own", async () => {
       const events: string[] = [];
       const store = storeWithPackage(
          events,
@@ -3408,7 +3408,7 @@ describe("EnvironmentStore deletes a package's row and retrieval's rows together
       );
       await store.finishedInitialization;
       expect(await store.deletePackageFromDatabase("e", "p")).toEqual(["v1"]);
-      expect(events).toEqual(["row deleted", "purge alone"]);
+      expect(events).toEqual(["purge alone", "row deleted"]);
    });
 
    it("a purge that fails is counted and logged, and the delete still goes through", async () => {

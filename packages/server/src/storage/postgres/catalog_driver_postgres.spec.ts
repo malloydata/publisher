@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client } from "pg";
 import { DuckDBConnection } from "../duckdb/DuckDBConnection";
 import { numberedParams } from "./numbered_params";
+import { initializeSchema } from "../duckdb/schema";
+import { readLedger } from "../migrations/runner";
 import { PostgresCatalogDriver } from "./PostgresCatalogDriver";
 
 const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
@@ -89,6 +91,60 @@ describe.skipIf(!PG_URL)("PostgresCatalogDriver", () => {
       expect(constrained.get("fk_parent.id")).toEqual(["PRIMARY KEY"]);
       expect(constrained.get("fk_parent.label")).toEqual(["UNIQUE"]);
       expect(constrained.get("fk_child.n")).toEqual(["CHECK"]);
+   });
+
+   it("migrates a schema holding another application's projects table without dropping it", async () => {
+      const schema = `shared_${Date.now()}`;
+      await driver.run(`CREATE SCHEMA "${schema}"`);
+      const url = new URL(PG_URL!);
+      url.pathname = `/${database}`;
+      const shared = new PostgresCatalogDriver(url.toString(), {
+         searchPath: schema,
+      });
+      try {
+         // What migration 0001 reads as a 0.0.195 store in publisher.db.
+         await shared.run("CREATE TABLE projects (id INTEGER PRIMARY KEY)");
+         await shared.run("INSERT INTO projects VALUES (1)");
+         await initializeSchema(shared);
+         expect(await shared.all("SELECT id FROM projects")).toEqual([
+            { id: 1 },
+         ]);
+         // Recorded, so the ledger has no gap.
+         const ledger = await readLedger(shared);
+         expect(ledger[0]?.version).toBe(1);
+      } finally {
+         await shared.close();
+         await driver.run(`DROP SCHEMA "${schema}" CASCADE`);
+      }
+   });
+
+   it("refuses a schema whose schema_migrations is another tool's, and leaves it, even on a reset", async () => {
+      const schema = `foreign_ledger_${Date.now()}`;
+      await driver.run(`CREATE SCHEMA "${schema}"`);
+      const url = new URL(PG_URL!);
+      url.pathname = `/${database}`;
+      const shared = new PostgresCatalogDriver(url.toString(), {
+         searchPath: schema,
+      });
+      try {
+         // golang-migrate's ledger.
+         await shared.run(
+            "CREATE TABLE schema_migrations (version BIGINT PRIMARY KEY, dirty BOOLEAN NOT NULL)",
+         );
+         await shared.run("INSERT INTO schema_migrations VALUES (7, false)");
+         for (const reinit of [false, true]) {
+            const err = await initializeSchema(shared, reinit).catch(
+               (e: unknown) => e,
+            );
+            expect(String(err)).toContain("is not Publisher's");
+         }
+         expect(
+            await shared.all("SELECT version FROM schema_migrations"),
+         ).toEqual([{ version: 7n }]);
+      } finally {
+         await shared.close();
+         await driver.run(`DROP SCHEMA "${schema}" CASCADE`);
+      }
    });
 
    it("reads each value as the embedded store does", async () => {

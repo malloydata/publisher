@@ -150,7 +150,7 @@ CREATE TABLE schema_migrations (
 ```
 
 `checksum` is the SHA-256 of the migration's file, `run` step included, followed by the text of each sibling
-module it imports other than `./migration` (today `guards.ts`), so an edit to the file, its `run` step, or a guard
+module it imports other than `./migration` (today `introspect.ts`), so an edit to the file, its `run` step, or a guard
 it calls changes it. CRLF is read as LF. The server does not hash its files at runtime: it ships as a Bun bundle,
 which rewrites a `run` step's source. It reads the committed `checksums.ts`, so the bundle carries each file's own
 hash. `bun run generate-migration-checksums` adds the line of each new migration and never changes a recorded one:
@@ -159,8 +159,11 @@ exits 1. `--rewrite <label>` replaces one, and is for a migration that has not s
 `--accept-previous <label>` is for a shipped migration rewritten on purpose (below).
 `migrations.spec.ts` fails while `checksums.ts` disagrees with the files.
 
-`guards.ts` is frozen. Its text is part of the checksums of 0001, 0009, 0010 and 0011, so any edit there, a new
-function or a comment included, would refuse every store that applied them. A new helper goes in a new module.
+`introspect.ts` is frozen. Its text is part of the checksums of 0001, 0009, 0010 and 0011, so any edit there, a new
+function or a comment included, would refuse every store that applied them. A new helper goes in a new module. (It
+replaced `guards.ts`, whose `sqlite_master` and `PRAGMA` reads Postgres lacks; those four migrations were rewritten
+under [Rewriting a shipped migration on purpose](#rewriting-a-shipped-migration-on-purpose), their earlier checksums
+accepted.)
 
 ### When a shipped migration is edited anyway
 
@@ -315,9 +318,14 @@ release tags by `generate_schema_history.ts` there.
    backfilled when you roll forward again, so code that reads a backfilled column must accept the value an older
    release leaves there (usually NULL), or the backfill must also happen where rows are written. 0016 is the
    example: a `versions.host_owned` of NULL reads as host-owned only when the row names a manifest.
+
+   Every migration runs on both catalogs, the embedded `publisher.db` and a Postgres one (`catalog.url`), so its
+   SQL must be portable. A migration that only reshapes what a release left in `publisher.db` sets
+   `embeddedOnly: true`: a Postgres catalog, which no earlier release wrote, records it without running it
+   (0001, whose guards read table names a shared schema can hold too).
 4. Forward-only. A mistake is fixed by a new migration, never by editing one that has shipped: every store
    that applied it refuses to start (see [When a shipped migration is edited anyway](#when-a-shipped-migration-is-edited-anyway)).
-   `guards.ts` is frozen (see [The ledger](#the-ledger)): a new helper goes in a new module.
+   `introspect.ts` is frozen (see [The ledger](#the-ledger)): a new helper goes in a new module.
 5. Keep it idempotent if it touches a retrieval cache table (`RETRIEVAL_CACHE_TABLES` in `schema.ts`):
    `--initialize-storage` keeps those tables whose shape matches, drops the ledger with everything else, and runs
    every migration again over them.

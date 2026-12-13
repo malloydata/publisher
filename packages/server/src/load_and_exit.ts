@@ -39,7 +39,9 @@ export interface TemporaryLoadMode {
  * The settings a one-shot mode loads under: the startup's, with the server
  * root moved to `root` (a fresh temporary directory), the config pinned to
  * the file the startup found, and nothing that would read state or touch the
- * source (the bundled default, `--init`, watch-mode symlinks) on.
+ * source (the bundled default, `--init`, watch-mode symlinks) on. The catalog
+ * is the temporary root's own publisher.db, never a Postgres catalog the
+ * startup names (`catalog.url`): that is a running server's state.
  */
 export function pinnedLoadSettings(
    loaded: Settings,
@@ -53,6 +55,7 @@ export function pinnedLoadSettings(
       useBundledDefault: false,
       initializeStorage: false,
       watchEnvironments: [],
+      "catalog.url": undefined,
    };
    return Settings.fromWorkerData({
       ...data,

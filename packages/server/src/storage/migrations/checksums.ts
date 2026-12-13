@@ -8,7 +8,7 @@
 
 export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0001_drop_projects_schema":
-      "ca4b7e93689bac4a2c26a5a288fdf2caa5ddfdb1610b49b382fe068dc29e596f",
+      "4227b8cba1e18fc8266eb22260c76c67fd34513e7dd46574b9c689ad059df67b",
    "0002_environments_packages_connections":
       "5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa",
    "0003_materializations":

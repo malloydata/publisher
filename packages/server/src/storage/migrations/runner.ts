@@ -115,6 +115,26 @@ export interface MigrateResult {
  * row whichever copy wrote it. `checksumOf` and
  * `previousOf` are for specs that run migrations of their own.
  */
+/**
+ * Whether the store holds a table named like the ledger that is not
+ * Publisher's: in a Postgres schema shared with another application, Rails
+ * or golang-migrate keep one under the same name. Publisher's has a checksum.
+ */
+export async function isForeignLedger(
+   db: Pick<CatalogDriver, "all">,
+): Promise<boolean> {
+   const columns = await db.all<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_catalog = current_database()
+         AND table_schema = current_schema() AND table_name = ?`,
+      [LEDGER_TABLE],
+   );
+   return (
+      columns.length > 0 &&
+      !columns.some((column) => column.column_name === "checksum")
+   );
+}
+
 export async function migrate(
    db: CatalogDriver,
    migrations: readonly Migration[] = MIGRATIONS,
@@ -131,6 +151,11 @@ export async function migrate(
    const adopting =
       !(await hasTable(db, LEDGER_TABLE)) &&
       (await hasTable(db, "environments"));
+   if (await isForeignLedger(db)) {
+      throw new Error(
+         `The catalog's schema already holds a ${LEDGER_TABLE} table that is not Publisher's (another tool's migration ledger). Give catalog.url a schema of its own.`,
+      );
+   }
    await db.run(LEDGER_DDL);
    const recorded = await db.all<LedgerRow>(
       `SELECT version, name, checksum, compatible_with_prior, applied_at FROM ${LEDGER_TABLE} ORDER BY version`,
@@ -210,7 +235,9 @@ export async function migrate(
                await tx.run(statement);
             }
          };
-         if (migration.run) {
+         if (migration.embeddedOnly && db.dialect === "postgres") {
+            // Recorded, not run: see Migration.embeddedOnly.
+         } else if (migration.run) {
             await migration.run(tx, applyStatements);
          } else {
             await applyStatements();
@@ -288,6 +315,7 @@ export async function declaredShape(
       db ? freshCatalogShape(db, create) : shapeOfFreshStore(create);
    return fresh(async (scratch) => {
       for (const migration of migrations) {
+         if (migration.embeddedOnly && scratch.dialect === "postgres") continue;
          await scratch.transaction(async (tx) => {
             const applyStatements = async () => {
                for (const statement of migration.statements) {

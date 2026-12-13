@@ -254,6 +254,25 @@ describe("VersionService.publish", () => {
       expect(versionDirs()).toEqual(["1.0.0"]);
    });
 
+   it("cleans up as before when a network error comes from a step before the commit, not the commit", async () => {
+      // A load that reads a warehouse over pg throws the same codes: only a
+      // failure of the catalog's commit leaves the outcome unknown.
+      const error = await publish(
+         service(),
+         source("v1", { version: "1.0.0" }),
+         {
+            validate: () => {
+               throw Object.assign(new Error("read ECONNRESET"), {
+                  code: "ECONNRESET",
+               });
+            },
+         },
+      ).catch((err: unknown) => err);
+      expect((error as { code?: string }).code).toBe("ECONNRESET");
+      expect(await repo.getVersion(ENV_ID, PKG, "1.0.0")).toBeNull();
+      expect(versionDirs()).toEqual([]);
+   });
+
    it("a description never brings back a package a racing delete removed", async () => {
       // A further version publishes without the package lock a package delete
       // takes, so a delete can land right after its commit. Nothing written
