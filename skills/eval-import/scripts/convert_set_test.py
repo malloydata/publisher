@@ -66,6 +66,16 @@ class Convert(unittest.TestCase):
         convert_set.convert(self.set, write=True)
         self.assertEqual(((self.set / "cases.jsonl").read_text(), (self.set / "set.json").read_text()), once)
 
+    def test_a_stamp_from_storage_names_the_row_the_converted_golden_makes(self):
+        cases = ledger.read_cases(self.set)
+        cases[0]["goldenSha"] = "stale"
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        convert_set.convert(self.set, write=True)
+        import record
+        import set_store
+        c = ledger.read_cases(self.set)[0]
+        self.assertEqual(c["goldenSha"], record.content_sha(set_store.golden_row(c, None, "t", "", "")))
+
     def test_a_supplied_part_is_no_longer_marked(self):
         convert_set.convert(self.set, write=True)
         cases = ledger.read_cases(self.set)
