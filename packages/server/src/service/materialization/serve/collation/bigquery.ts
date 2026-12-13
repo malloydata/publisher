@@ -513,10 +513,7 @@ export interface PlacedTable {
 
 /** A BigQuery path's dotted segments ({@link TablePath.segments}). */
 const bqPathSegments = (path: string): string[] =>
-   TablePath.segments(path, BIGQUERY_DIALECT);
-
-/** Malloy's BigQuery dialect name, whose table-path rules a BigQuery path reads by. */
-const BIGQUERY_DIALECT = new StandardSQLDialect().name;
+   TablePath.segments(path, new StandardSQLDialect().name);
 
 /** `path` placed under the job's `projects`, or undefined when it cannot be. */
 export function placeTable(

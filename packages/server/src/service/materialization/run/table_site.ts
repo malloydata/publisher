@@ -18,14 +18,7 @@ import {
 } from "../domain/storage_table_path";
 import { onWritableConnection } from "./managed_build";
 import { withDestinationSession } from "./materialization_build_session";
-import { TablePath } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
-
-/**
- * A name this server wrote split on its dots as written, in no dialect's
- * lenient reading ({@link TablePath.segments}).
- */
-const pathSegments = (path: string): string[] => TablePath.segments(path, "");
 
 /** A table's site, in its dialect. */
 export interface TableSite {
@@ -47,7 +40,7 @@ export function databaseTableSite(
 ): TableSite {
    return {
       dialect: connection.dialectName,
-      segments: pathSegments,
+      segments: (name) => name.split("."),
       // Runs the ownership mark (`COMMENT ON TABLE`) as well as the probe,
       // which reads a row per place one name resolves: a `rowLimit` would
       // wrap the mark in a SELECT on Trino and Presto.
@@ -69,7 +62,7 @@ export function storageTableSite(
    return {
       dialect: STORAGE_DIALECT,
       segments: (name) =>
-         pathSegments(storageTablePath(destinationName, name, schema)),
+         storageTablePath(destinationName, name, schema).split("."),
       // The mark and the probe, as on a database site; the session reads
       // whole (createIsolatedBuildSession).
       // eslint-disable-next-line no-restricted-syntax

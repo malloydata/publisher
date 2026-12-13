@@ -156,10 +156,9 @@ export function sqlString(value: string, dialect: string): string {
          "quoting.sqlString does not write this dialect's literal; use warehouse_sql.sqlString",
       );
    }
-   if (known === undefined) return stringLiteral(value, QUOTE_DOUBLED);
-   const rule = SQL_STRING_RULES[known] ?? QUOTE_DOUBLED;
+   const rule = (known && SQL_STRING_RULES[known]) ?? QUOTE_DOUBLED;
    return rule === "malloy"
-      ? getDialect(known).sqlLiteralString(value)
+      ? getDialect(dialect).sqlLiteralString(value)
       : stringLiteral(value, rule);
 }
 
@@ -282,11 +281,7 @@ interface TablePathRules {
     * character alone), Snowflake `a`-`z` to UPPER.
     */
    readonly foldUnquoted?: "lower" | "upper";
-   /**
-    * The catalog stores every name lower-cased and compares quoted and bare
-    * names alike (Unity Catalog and the Hive metastore), so a catalog
-    * reading lower-cases every part.
-    */
+   /** The catalog lower-cases every part ({@link catalogTablePath}). */
    readonly catalogLowerCase?: boolean;
    /**
     * BigQuery's quoted identifier: in a backtick part `\` escapes the next
@@ -294,19 +289,11 @@ interface TablePathRules {
     * part cannot hold a dot, a control character or nothing at all.
     */
    readonly backslashQuoting?: boolean;
-   /**
-    * A domain-scoped project ID (`example.com:proj`) is one segment, its own
-    * dots and all, in a lenient {@link TablePath.segments} split, which also
-    * drops the backticks.
-    */
+   /** A domain-scoped project ID is one segment ({@link lenientSegments}). */
    readonly domainScopedProject?: boolean;
    /** The target of a rename is qualified ({@link QUALIFIED_RENAME_TARGET}). */
    readonly qualifiedRenameTarget?: boolean;
-   /**
-    * A strict reading is Malloy's own (`sqlValidateTableName`, then
-    * `decodeDottedTablePath`): SQL Server's bracketed parts (`[my.db]`, `]]`
-    * inside one a `]`).
-    */
+   /** A strict reading is Malloy's own ({@link malloyTablePath}). */
    readonly malloyStrictReading?: boolean;
 }
 
@@ -662,7 +649,11 @@ function catalogTablePath(
    }));
 }
 
-/** A path as Malloy's own dialect reads a `.table()` path ({@link TablePathRules.malloyStrictReading}). */
+/**
+ * A path as Malloy's own dialect reads a `.table()` path
+ * (`sqlValidateTableName`, then `decodeDottedTablePath`): SQL Server's
+ * bracketed parts (`[my.db]`, `]]` inside one a `]`).
+ */
 function malloyTablePath(
    path: string,
    dialect: string,
