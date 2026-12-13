@@ -9,7 +9,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { BadRequestError } from "../../errors";
-import { assertContractLocationAllowed } from "./contract_location";
+import {
+   assertContractLocationAllowed,
+   requestContractLocation,
+} from "./contract_location";
 
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "roots-")));
 const storage = path.join(dir, "storage");
@@ -89,5 +92,20 @@ describe("a contractLocation under a configured root", () => {
       const inside = path.join(hostRoot, "inside.json");
       fs.symlinkSync(target, inside);
       expect(await check(inside)).toBe(target);
+   });
+});
+
+describe("an empty contractLocation on a request", () => {
+   it("is a 400 on every carrier, as the manifest bind answers it; only an absent field names none", () => {
+      for (const empty of ["", null]) {
+         expect(() => requestContractLocation(empty)).toThrow(BadRequestError);
+         expect(() => requestContractLocation(empty)).toThrow(
+            "omit it to name none",
+         );
+      }
+      expect(requestContractLocation(undefined)).toBeUndefined();
+      expect(requestContractLocation("/abs/contract.json")).toBe(
+         "/abs/contract.json",
+      );
    });
 });

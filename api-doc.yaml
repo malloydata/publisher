@@ -2089,10 +2089,12 @@ paths:
             `.` or `..` segment, percent-encoding, or a symlink leading out, is
             refused with 400. It is read now, so one that holds no contract is refused with 400, and
             read in place of a capture at the version's next load
-            (docs/inputs.md, §2).
+            (docs/inputs.md, §2). Only an absent parameter names none: an
+            empty value is refused with 400.
           required: false
           schema:
             type: string
+            minLength: 1
       responses:
         "200":
           description: Package details and metadata
@@ -7895,8 +7897,11 @@ components:
             **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         contractLocation:
           type: string
+          minLength: 1
           writeOnly: true
           description: >-
+            Only an absent field names none: an empty string or a null is
+            refused with 400, as the manifest bind refuses them.
             On a publish (`POST …/packages` with a `location`): where the
             version's host keeps its input contract (docs/inputs.md, §2),
             holding the `contract` an earlier publish of the version returned:
