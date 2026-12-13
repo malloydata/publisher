@@ -929,21 +929,6 @@ async function recordBigQuery(
 /** Most host reads in flight at once, per bind ({@link recordHostBigQuery}). */
 const HOST_READ_CONCURRENCY = 8;
 
-/** `fn` over `items`, at most `limit` at a time. */
-async function eachLimited<T>(
-   items: readonly T[],
-   limit: number,
-   fn: (item: T) => Promise<void>,
-): Promise<void> {
-   let next = 0;
-   const worker = async () => {
-      while (next < items.length) await fn(items[next++]);
-   };
-   await Promise.all(
-      Array.from({ length: Math.min(limit, items.length) }, worker),
-   );
-}
-
 /**
  * What {@link recordBigQuery} records, read from the host a `publisher`
  * proxy forwards to instead: each table the sources read, through the host's
@@ -973,7 +958,7 @@ async function recordHostBigQuery(
       }
    }
    const datasets = new Map<string, Map<string, DatasetTable>>();
-   await eachLimited([...placed.values()], HOST_READ_CONCURRENCY, async (p) => {
+   const readOne = async (p: PlacedTable & { path: string }) => {
       const answered = await read(p.path).then(
          (answer) => ({ answer, collated: hostCollated(answer) }),
          () => undefined,
@@ -995,7 +980,11 @@ async function recordHostBigQuery(
          datasets.set(p.dataset, listed);
       }
       listed.set(p.name, { type: "host", collated });
-   });
+   };
+   await runBounded(
+      [...placed.values()].map((p) => () => readOne(p)),
+      HOST_READ_CONCURRENCY,
+   );
    return { projects, collated: new Map(), types: "host", datasets };
 }
 
