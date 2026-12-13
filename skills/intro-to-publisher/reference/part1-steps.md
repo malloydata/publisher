@@ -314,8 +314,11 @@ the package page until the app's first page exists, then the app, and `show.summ
 app will show. Build it with malloy-html-data-apps, on the model's views. Set the app's title,
 its `<title>` and its first heading, from the data before anything else (for example "Winter birds at
 feeders"), so no template's placeholder title ever shows. Read malloy-html-data-apps once the
-model compiles, not before. Tell the person in one line when it is built, and check it with
-`?check=1` (SKILL.md, "Checking a page yourself").
+model compiles, not before. Include a map of the US states, colored by a count, that a click on a
+state filters (malloy-html-data-apps, `reference/maps.md`). It makes the app more than a
+dashboard. There is no map file for Canadian provinces, so show them in a ranked table beside it.
+Tell the person in one line when it is built, and check it with `?check=1` (SKILL.md, "Checking a
+page yourself").
 
 - `show.url`: the app, http://localhost:4000/environments/default/packages/feederwatch/
 - Name it by its title. Its first page says what the data is in a sentence or two.
