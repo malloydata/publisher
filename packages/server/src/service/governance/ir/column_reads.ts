@@ -171,6 +171,8 @@ export class ColumnReads {
     */
    private readonly resolved = new WeakMap<object, Set<string>>();
    private readonly walkedQueries = new WeakSet<object>();
+   /** How many field resolutions ran, remembered ones not counted again: a test's visit bound. */
+   resolutions = 0;
    private readonly surfaced = new WeakSet<object>();
 
    /** Add the reads of one compiled model. */
@@ -406,6 +408,7 @@ export class ColumnReads {
       sourceName: string,
       depth: number,
    ): void {
+      this.resolutions++;
       let at = struct;
       for (let i = 0; i < path.length; i++) {
          if (at.type === "query_source") {

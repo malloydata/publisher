@@ -20,6 +20,7 @@ import {
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment";
+import * as locations from "./contract_location";
 import { parsePackageName, VersionRef } from "../identity";
 import { withSettings } from "../../test_helpers/settings_env";
 import type { Package } from "../package";
@@ -816,11 +817,19 @@ describe("where a contractLocation may point", () => {
       fs.writeFileSync(inside, JSON.stringify(forms));
       const link = path.join(envPath, "kept-link.json");
       fs.symlinkSync(inside, link);
-      expect((await env.readContractLocationFor(link)).inputs.length).toBe(
-         forms.schema.inputs instanceof Array
-            ? (forms.schema.inputs as unknown[]).length
-            : 0,
-      );
+      const reads = spyOn(locations, "readContractLocation");
+      try {
+         expect((await env.readContractLocationFor(link)).inputs.length).toBe(
+            forms.schema.inputs instanceof Array
+               ? (forms.schema.inputs as unknown[]).length
+               : 0,
+         );
+         // The reader opens the target the check resolved, not the alias.
+         expect(reads).toHaveBeenCalledTimes(1);
+         expect(reads.mock.calls[0][0]).toBe(fs.realpathSync(inside));
+      } finally {
+         reads.mockRestore();
+      }
    });
 });
 
@@ -855,6 +864,10 @@ describe("what a version's binding check reports", () => {
       const status = env.inputFindingsForStatus();
       expect(status).toHaveLength(1);
       expect(status[0].versionId).toBe("1.0.0");
+      // The status projection carries the finding itself, not only an entry.
+      expect(status[0].findings.map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
       for (const f of status[0].findings) {
          expect(f.detail).toBeUndefined();
          expect(f.location).toBeUndefined();
