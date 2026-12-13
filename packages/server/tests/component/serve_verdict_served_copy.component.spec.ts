@@ -623,12 +623,13 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       sourceEntityId: string,
       seconds: number,
       fallback: "live" | "refuse",
+      anchor = new Date(),
    ) {
       return {
          ...database,
          [sourceEntityId]: {
             ...(database as Record<string, object>)[sourceEntityId],
-            dataAsOf: new Date().toISOString(),
+            dataAsOf: anchor.toISOString(),
             freshnessWindowSeconds: seconds,
             freshnessFallback: fallback,
          },
@@ -668,12 +669,17 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
 
    it("arms nothing at the window: past it and within its bound the table serves stale, so the edge is the bound", async () => {
       const { mz, entry, database, copy } = parts();
+      // A 2s window, so a 4s bound: checked 2.5s after the anchor, whatever
+      // the bind took, past the window and 1.5s inside the bound.
+      const anchor = new Date();
       await mz.bindCompiled({
-         database: lapsing(database, entry.sourceEntityId, 1, "live"),
+         database: lapsing(database, entry.sourceEntityId, 2, "live", anchor),
       });
       const compiles = spyOn(copy, "compileOver");
       try {
-         await new Promise((r) => setTimeout(r, 1_500));
+         await new Promise((r) =>
+            setTimeout(r, Math.max(0, anchor.getTime() + 2_500 - Date.now())),
+         );
          expect(compiles).toHaveBeenCalledTimes(0);
       } finally {
          compiles.mockRestore();

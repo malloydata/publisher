@@ -228,9 +228,11 @@ describe("an incremental #(materialize) source on a DuckDB connection", () => {
       expect(entryOf(delta).refresh).toBe("delta");
       expect(columns(entryOf(delta))).toEqual(["id", "loaded_at", "amt"]);
       expect(entryOf(delta).dataAsOf).toBeDefined();
+      // A source with no rows past the stored watermark: the build skips.
+      await sql(`DELETE FROM ev`);
       await tick();
       const skip = await build();
-      expect(entryOf(skip).refresh).not.toBe("full");
+      expect(entryOf(skip).refresh).toBe("none");
       expect(columns(entryOf(skip))).toEqual(["id", "loaded_at", "amt"]);
       expect(entryOf(skip).dataAsOf).toBeDefined();
    });

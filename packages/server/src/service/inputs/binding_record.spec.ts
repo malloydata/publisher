@@ -105,6 +105,28 @@ async function served(): Promise<{
    };
 }
 
+/**
+ * Wait until `reached` (the load got to the point a test holds it at), or
+ * fail at once when `loading` settles first, rather than wait for a signal
+ * that cannot come.
+ */
+async function reachedOrSettled(
+   reached: Promise<void>,
+   loading: Promise<unknown>,
+): Promise<void> {
+   await Promise.race([
+      reached,
+      loading.then(
+         () => {
+            throw new Error("the load finished before it reached the gate");
+         },
+         (error: unknown) => {
+            throw error;
+         },
+      ),
+   ]);
+}
+
 function finding(): LoadFinding {
    return {
       id: "0123456789abcdef",
@@ -367,33 +389,43 @@ describe("a host's push of a version's binding record", () => {
       const made: Package[] = [];
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const reached = new Promise<void>((resolve) => (entered = resolve));
       const creates = spyOn(Package, "create").mockImplementation(
          async (...args: Parameters<typeof Package.create>) => {
             const pkg = await original(...args);
             made.push(pkg);
             // The first compile waits while a push lands.
-            if (made.length === 1) await gate;
+            if (made.length === 1) {
+               entered();
+               await gate;
+            }
             return pkg;
          },
       );
+      const loading = version(env, "1.0.0");
       try {
-         const loading = version(env, "1.0.0");
-         while (made.length === 0) await new Promise((r) => setTimeout(r, 5));
+         await reachedOrSettled(reached, loading);
          // No copy is served while it compiles: the push is kept for the
          // load, and its generation applied.
-         await env.pushBindingRecord(
-            PKG,
-            "1.0.0",
-            record(1, connectionName, handle, "refused"),
-            loaded,
-         );
-         release();
+         try {
+            await env.pushBindingRecord(
+               PKG,
+               "1.0.0",
+               record(1, connectionName, handle, "refused"),
+               loaded,
+            );
+         } finally {
+            release();
+         }
          const now = await loading;
          expect(creates).toHaveBeenCalledTimes(2);
          expect(now).toBe(made[1]);
          expect(now).not.toBe(made[0]);
          expect(versions.cache.peek(PKG, "1.0.0")).toBe(made[1]);
       } finally {
+         release();
+         await loading.catch(() => {});
          creates.mockRestore();
       }
    });
@@ -472,7 +504,8 @@ describe("a push while a load finishes", () => {
       const creates = spyOn(Package, "create");
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
-      let reached = false;
+      let entered!: () => void;
+      const reached = new Promise<void>((resolve) => (entered = resolve));
       const hooks = env as unknown as {
          rebindServeBindingsFromLocalStore(pkg: Package): Promise<void>;
       };
@@ -482,20 +515,23 @@ describe("a push while a load finishes", () => {
          "rebindServeBindingsFromLocalStore",
       ).mockImplementation(async (pkg: Package) => {
          // The load's last await, after its generation check.
-         reached = true;
+         entered();
          await gate;
          return original(pkg);
       });
+      const loading = version(env, "1.0.0");
       try {
-         const loading = version(env, "1.0.0");
-         while (!reached) await new Promise((r) => setTimeout(r, 5));
-         await env.pushBindingRecord(
-            PKG,
-            "1.0.0",
-            record(1, connectionName, handle, "refused"),
-            loaded,
-         );
-         release();
+         await reachedOrSettled(reached, loading);
+         try {
+            await env.pushBindingRecord(
+               PKG,
+               "1.0.0",
+               record(1, connectionName, handle, "refused"),
+               loaded,
+            );
+         } finally {
+            release();
+         }
          const now = await loading;
          expect(creates).toHaveBeenCalledTimes(1);
          expect(now).not.toBe(loaded);
@@ -503,6 +539,8 @@ describe("a push while a load finishes", () => {
          expect(now.refusedInputCount()).toBe(1);
          expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(1);
       } finally {
+         release();
+         await loading.catch(() => {});
          rebind.mockRestore();
          creates.mockRestore();
       }
