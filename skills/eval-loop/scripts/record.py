@@ -1898,20 +1898,18 @@ def cmd_publish_recording(a) -> int:
     if st.get("step"):
         raise Refused(f"step {st['step'].get('seq')} ({st['step'].get('task')}) is still open; the app reads "
                       f"every split's keys, so it is built only after the run ends.", "R end, R push, then this")
-    pkg = a.package or model_setting(a.set_dir, "history_package")
-    try:
-        import config
-        cfg = config.load(a.set_dir)
-        pkg = pkg or (cfg.get("recording", "package") if cfg.path else None)
-    except Exception:  # noqa: BLE001
-        pass
-    if not pkg:
-        raise Refused("no history package to build into.", "R publish-recording --package <editable copy>, "
-                      "or [recording] package = \"...\" in eval.toml")
     try:
         store = storage(a)
     except Refused:
         store = {}
+    # Local rows sit inside the history package, so its server reads them: that package is the default.
+    held = pathlib.Path(store["dir"]).parent if store.get("kind") == "local" else None
+    pkg = a.package or (held if held and (held / "publisher.json").is_file() else None)
+    if not pkg:
+        raise Refused("no history package to build into: --package names none, and [storage] dir is not inside "
+                      "one.", "R publish-recording --package <an editable copy of the history package, the one "
+                      "set.json's truthPackage names>; with [storage] kind = \"local\", its dir inside that "
+                      "copy (<copy>/rows) lets R find it")
     refuse_dangling(a, st, store.get("kind") == "local")
     words = ["SCRIPT", "history_model.py", "--package", str(pkg), "--set", str(a.set_dir)]
     if st.get("workflow"):
@@ -10003,7 +10001,8 @@ def parser() -> argparse.ArgumentParser:
     sh.add_argument("--json", action="store_true")
 
     rec = P("publish-recording", "build the history app over this run's rows, after R end")
-    rec.add_argument("--package", default=None, help="the history package's editable copy; default eval.toml")
+    rec.add_argument("--package", default=None, help="the history package's editable copy; default the package "
+                     "that holds [storage] dir")
     rec.add_argument("--recording", action="store_true", help="mark it a recording: nothing runs live")
 
     ul = P("unlock", "clear this conductor's lock on the run; --force clears another's, when it is gone")

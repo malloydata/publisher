@@ -16,3 +16,15 @@ environment = "truth"
 package_dir = "../../storefront-tour-truth"
 port        = 4881
 mcp_port    = 4882
+
+[paths]
+# Runs, server roots and the rows R stores go here, outside this repository.
+workdir = "~/.malloy-eval/storefront-tour"
+
+[storage]
+# R's rows go inside a copy of the truth package under the workdir, which the
+# history app is built into (README, "Improve the model"). Left to its default,
+# <[truth] package_dir>/rows, they would land in examples/storefront-tour-truth,
+# inside this repository.
+kind = "local"
+dir  = "~/.malloy-eval/storefront-tour/storefront-tour-truth/rows"

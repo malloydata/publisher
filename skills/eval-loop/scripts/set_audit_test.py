@@ -339,6 +339,16 @@ class ShippedQualitySets(unittest.TestCase):
             gaps = stopping_gaps(A.audit(A.read_cases(d))["gaps"])
             self.assertEqual([gap_line(g) for g in gaps], [], d.name)
 
+    def test_the_customer_count_case_credits_no_field_its_rubric_calls_wrong(self):
+        """Its rubric calls customer_count's 974 wrong: the search check must not reward finding that measure."""
+        root = pathlib.Path(__file__).resolve().parents[3] / "examples" / "storefront-evals" / "storefront-tour"
+        (case,) = [c for c in map(json.loads, (root / "cases.jsonl").read_text().splitlines())
+                   if c["qid"] == "storefront-tour-customer-count-basis"]
+        self.assertIn("WRONG if it gives 974", case["golden"]["rubric"])
+        listed = {e for v in case["expectedEntities"].values() for e in (v if isinstance(v, list) else [v])
+                  for e in (e if isinstance(e, list) else [e])}
+        self.assertNotIn("measure:order_items:customer_count", listed)
+
 
 if __name__ == "__main__":
     unittest.main()

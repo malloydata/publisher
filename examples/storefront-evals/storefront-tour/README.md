@@ -17,7 +17,7 @@ of this repository (`evals/.gitignore`).
 | `cases.jsonl` | one case per question: the sealed question text, its golden, and the entities its answer depends on |
 | `gold/` | both derivations of every value-bearing golden, and their agreement |
 | (`examples/storefront-tour-truth/`) | the raw tables the goldens are derived from, with no modelling. It lives OUTSIDE the storefront package on purpose: Publisher serves every `.malloy` under a package directory, so a truth package kept in here is served as one of storefront's own models and the answerer can query the raw tables |
-| `eval.toml` | where each step finds its servers: the model package and its ports, the truth package and the truth server's ports |
+| `eval.toml` | where each step finds its servers (the model package and its ports, the truth package and the truth server's ports), and where runs and stored rows go: `~/.malloy-eval/storefront-tour`, outside this repository |
 
 Every golden is `verified`: derived twice in Malloy over the truth package's
 raw tables, by two queries that reach the number by different routes, and
@@ -186,8 +186,9 @@ python3 $EVAL replay --set $SET --label replay-01
 It scores the six cases that store searches, and prints recall by tag:
 `search-miss` is the low one.
 
-**3. Run the arm.** About $3 for the first twelve cases with sonnet answering and
-judging. It first measures **coverage** -- whether the model can express an
+**3. Run the arm.** About $2.90 for the fifteen cases with sonnet answering and
+judging (measured: the third paid improve run's answer runs cost $2.64 to
+$2.92 each). It first measures **coverage** -- whether the model can express an
 answer to each question at all, read from the model with no answerer and no
 warehouse -- because a question the model cannot express was never winnable,
 and a score that cannot separate those from wrong answers is not worth much.
@@ -197,12 +198,13 @@ and a score that cannot separate those from wrong answers is not worth much.
 python3 $EVAL run --set $SET --label baseline-01 --max-turns 40 --parallel 4
 ```
 
-The run goes to `~/.malloy-eval/storefront-tour-<hash>/runs/baseline-01`,
-outside this repository. The hash is of the set's path. It holds the transcripts, the verdicts and the pins, and the
-path is printed at the start.
+The run goes to `~/.malloy-eval/storefront-tour/runs/baseline-01` (`[paths]
+workdir` in `eval.toml`), outside this repository. It holds the transcripts,
+the verdicts and the pins, and the path is printed at the start.
 
-**4. Diagnose what failed.** About $0.45 and three minutes per failed case: an
-agent reads each failure's transcript, then one more clusters them. A run where
+**4. Diagnose what failed.** About $0.30 per failed case (measured: $0.31 for
+one case in the third paid run): an agent reads each failure's transcript,
+then one more clusters them. A run where
 everything passed records an empty diagnosis, so step 5 still builds.
 
 ```bash
@@ -217,20 +219,55 @@ the case matrix, and the report of aggregate tables.
 python3 $EVAL package --set $SET --label baseline-01
 ```
 
-On the bundled model a run scored about 8 of the first 12, with best customers
-a near match unless the agent says "best" is not modeled. Summer sales and customer
+On the bundled model the paid improve runs' baseline checks scored 11 of 15 on
+both runs, and 11 and 10, with best customers a near match unless the agent
+says "best" is not modeled. Summer sales and customer
 count fail, as the section above says they should. Top customer by spend failed
 or came close in all three runs so far, and it is not one of the designed gaps:
 the package's conventions guide warns that `total_sales` includes cancelled and
 returned lines, and the agent carries that filter into a question that asks for
 total spend. That is a real finding about the guide, so the key stays strict.
 It is also partly a search miss: search does not lead from "spend" to the
-revenue measure. The three `search-miss` questions have not been through a
-paid run yet.
+revenue measure. In the paid runs the agent answered the three `search-miss`
+questions right anyway, by another word: their miss shows in `R measure
+--search`, not in the score.
 Answers vary between runs, so run the arm twice before reading a score.
 
 Then write the run up per `skill:eval-report`. It is your report on your run;
 it does not belong in this directory.
+
+## Improve the model
+
+`skill:eval-loop`'s improve-quality workflow, or `python3 $EVAL optimize --set
+$SET --budget-usd 20` unattended, makes one pass: the baseline check, the judge
+check, the free search phase (description edits checked by search, no answer
+run), one diagnose of what is still wrong, one candidate that carries the
+fixes for every failing question, and one answer check over it and the search
+edits. Estimated from the third paid run's stored costs, one pass costs about
+$14.50:
+
+| Step | Estimate | What it cost in the third paid run, in the old order |
+|---|---|---|
+| baseline check (two runs) | $5.74 | $5.74 |
+| judge check | about $1.00; nothing when a run of this set with the same judge stored one | $2.69 |
+| search phase | $0 | $0, then $5.60 for an answer check of the search edit alone |
+| diagnose, one call | about $1.30 | $1.29, in two calls |
+| one candidate's answer check, with its reruns | about $6.50 | $13.42, two candidates |
+| total | about $14.50 | $28.73 |
+
+A second round, when questions are still wrong, is one more diagnose and one
+more answer check: about $8.
+
+R stores its rows under `~/.malloy-eval/storefront-tour/storefront-tour-truth/rows`
+(`[storage]` in `eval.toml`), never in this repository. That folder is a copy of
+the truth package, which the history app is built into. Make it once:
+
+```bash
+mkdir -p ~/.malloy-eval/storefront-tour && cp -R examples/storefront-tour-truth ~/.malloy-eval/storefront-tour/
+```
+
+`R publish-recording` then builds the app into that copy
+(`skills/eval-loop/workflows/build-history-app.md`).
 
 ## Running it on your own questions
 

@@ -112,6 +112,13 @@ server's packages: `curl -s http://localhost:4881/api/v0/environments/opt/packag
 Leave `[storage]` out and the conductor asks whether you want local files or
 a loader command, and writes the answer here.
 
+**A set whose truth package is in a repository** (the bundled examples, such
+as `examples/storefront-evals/storefront-tour`): the default rows folder,
+`<[truth] package_dir>/rows`, would be inside that repository. Copy the truth
+package outside it and point `[storage] dir` at `<copy>/rows`. The copy is
+the history package: `R publish-recording` builds the app into the package
+that holds `[storage] dir`, or the one `--package` names.
+
 Leave `[published]` out on a local run. Each measurement then prints "no
 [published] in eval.toml: the served model is not compared with the published
 version"; that is expected.

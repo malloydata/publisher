@@ -703,6 +703,27 @@ class PiecesTest(record_test.Base):
         self.assertIn("--recording", w)
         self.assertEqual(w[w.index("--run") + 1], self.state()["workflow"])
 
+    def test_publish_recording_builds_into_the_history_package_that_holds_the_rows(self):
+        # The demo set's layout: local rows inside a copy of the truth package, outside the repository.
+        copy = self.tmp / "work" / "storefront-tour-truth"
+        copy.mkdir(parents=True)
+        (copy / "publisher.json").write_text('{"name": "storefront-tour-truth"}')
+        (self.set / "eval.toml").write_text(f'[storage]\nkind = "local"\ndir = "{copy / "rows"}"\n')
+        with mock.patch.object(record, "watch_guard", lambda a: None), \
+                mock.patch.object(record, "served_guards", lambda a, st, role: None), \
+                mock.patch.object(record, "wait_for_index", lambda a, st: None):
+            self.baseline(task="measure-quality")
+        self.R("end")
+        self.R("publish-recording")
+        [w] = [c for c in self.fake.calls if c[:2] == ["SCRIPT", "history_model.py"]]
+        self.assertEqual((w[w.index("--package") + 1], w[w.index("--local") + 1]),
+                         (str(copy.resolve()), str(copy.resolve() / "rows")))
+        # With no rows folder inside a package, it says which package to name.
+        (self.set / "eval.toml").write_text(f'[storage]\nkind = "local"\ndir = "{self.tmp / "rows"}"\n')
+        said = self.refused("publish-recording")
+        self.assertIn("set.json's truthPackage", said)
+        self.assertNotIn("[recording]", said)
+
     def test_a_second_conductor_is_refused_by_name_until_the_lock_is_cleared(self):
         os.environ["R_HOLDER"] = "first"
         try:

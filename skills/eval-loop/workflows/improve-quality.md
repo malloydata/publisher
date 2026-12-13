@@ -197,8 +197,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    (`R flush` where your host loads once a turn), for the repair agent's
    rows too. If it is refused, report the error; the rows stay in `<out>`.
 
-6. **The history app:** `R publish-recording --package <copy>`, after `R
-   end`, even when the run stopped early. `build-history-app.md` says
+6. **The history app:** `R publish-recording`, after `R end`, even when the
+   run stopped early. It builds into the history package that holds `[storage]
+   dir`, or the copy `--package` names. `build-history-app.md` says
    whether this run needs a rebuild. With a model pull request, rebuild after
    `R pr`.
 
