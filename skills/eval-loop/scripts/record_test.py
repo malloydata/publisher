@@ -1537,6 +1537,17 @@ class SearchFirstTest(Base):
         self.assertEqual(checks[f"s-{wf}-c1"]["state"], "answer_dropped")
         self.assertEqual(checks[f"s-{wf}-c1"]["answer_reason_words"],
                          record.decide_rules.REASON_WORDS["lost_at_confirm"])
+        # The paid run's c7: an answer-phase edit kept on a check of every question is its own confirm
+        # check, so nothing waits for another check of the same model.
+        self.R("candidate", "--targets", "q3", "--title", "a definition")
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "holdout held": {"ok": True}}
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        self.assertEqual(self.state()["candidates"]["3"]["last"], "kept")
+        self.assertEqual(record.confirm_due(record.State.load(self.out)), [])
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertNotIn("confirm check", " ".join(waits))
+        self.assertIn("R end", waits[0])
+        self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
 
     def test_a_candidate_search_cannot_test_waits_for_the_search_findings_or_a_reason(self):
         self.baseline()

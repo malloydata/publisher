@@ -2998,12 +2998,16 @@ def confirm_due(st: State) -> list[str]:
     edit no confirm check decided yet, once any candidate of this run was
     screened (on `focus`, which left most dev questions unanswered, or by
     the search check, which answered none). Empty when none was screened:
-    no confirm check."""
+    no confirm check. Empty too when the newest kept edit was kept on a check
+    of every question: that check measured every kept edit beneath it against
+    the baseline check of every question (base_is_origin), so it is their
+    confirm check."""
     if not (st.get("focus_used") or st.get("search_screened")):
         return []
     cf = st.get("confirm") or {}
     done = set(st.get("confirmed") or []) | (set(cf.get("cids") or []) if cf.get("decided") else set())
-    return [c["id"] for _, c in kept_quality(st) if c["id"] not in done]
+    due = [c for _, c in kept_quality(st) if c["id"] not in done]
+    return [c["id"] for c in due] if due and due[-1].get("selection") in SCREENS else []
 
 
 def base_is_origin(st: State, n: int) -> bool:

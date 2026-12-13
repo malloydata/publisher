@@ -255,8 +255,9 @@ question that passed both baseline runs may fail both confirm runs. Edits
 kept at search showed their gain there, so here they must lose no question.
 Any other edit needs net above 0. The rule is `confirm_quality` in
 `scripts/boxes/decide_rules.py`. A drop drops every kept candidate: their
-edits stack, and nothing tells which one lost. `R pr` refuses until it
-passes. Its test group is the result the pull request reports.
+edits stack, and nothing tells which one lost. A candidate kept on a
+check of every question needs none: that check is its confirm check. `R pr`
+refuses until it passes. Its test group is the result the pull request reports.
 
 ## Recently asked
 
