@@ -8320,6 +8320,94 @@ components:
         `persist` also marks a query-shaped-source extract (`ExtractPlan` says which entry is an extract). v0 reports this
         as a serve verdict's or a refusal's `origin`; v1 calls it `kind`, keeping `origin` for provenance."
 
+    ServeVerdict:
+      type: object
+      description: >-
+        One planned table's serve verdict on THIS server, the same row for
+        every kind: whether readers are answered from its table now and, when
+        not, why. A stored table falls back to live when it cannot serve; an
+        extract never does (its readers fail closed).
+      required: [kind, mechanism, target, modelPath, state]
+      properties:
+        address:
+          type: string
+          description: >-
+            The table's content address: its plan entry's `sourceEntityId`
+            (an extract's `ExtractPlan.address`). Every replica computes the
+            same one for a version. Absent only for a stored source the plan
+            refused before addressing it.
+        kind:
+          $ref: "#/components/schemas/StoredKind"
+          description: What declared it, as its plan entry's `kind` says.
+        mechanism:
+          type: string
+          enum: [stored, extract]
+          description: Which mechanism builds its table, as its plan entry's `mechanism` says.
+        target:
+          type: string
+          description: >-
+            What readers name: an extract's target, `<connection>.<name>` as
+            `into=` names it; a stored table's source, its plan entry's
+            `sourceName`.
+        modelPath:
+          type: string
+          description: Version-relative path of the file that declares it.
+        state:
+          type: string
+          description: |
+            What a reader of it gets here now. An open set: read a value you
+            do not know as "not serving".
+
+            * `serves`: a table is bound (`physicalTableName`) and readers
+              are answered from it.
+            * `awaiting_build`: nothing is bound yet. A stored table's
+              readers are answered live until a build binds one; an
+              extract's fail 409 `EXTRACT_AWAITING_BUILD`.
+            * `live`: a stored table whose readers are answered live, for
+              `reason`, until something changes (never an extract).
+            * `refused`: the plan or the load refused it (`reason`,
+              `problem`). A stored table's readers are answered live; an
+              extract's fail 409 `EXTRACT_REFUSED`.
+            * `expired`: an extract whose bound generation is past its
+              `freshness.max`; readers fail 409 `EXTRACT_EXPIRED` until a
+              newer generation binds.
+            * `catalog_unreadable`: an extract whose destination catalog
+              could not be read here, with nothing served before; readers
+              fail 503, to retry.
+        reason:
+          type: string
+          description: >-
+            Why it does not serve, an open set: a stored table's live reason
+            as v0's `ServeVerdict.reason` names it (`unreachable`,
+            `row_level_gate`, `stale`, `incompatible`, ...), the plan's
+            refusal reason (`RefusedSource.reason`, such as
+            `extract_reader_stored`), or an extract finding's code.
+        problem:
+          type: string
+          description: For a person, why it does not serve, or why the manifest's entry for it was not accepted. Absent while it serves with nothing to report.
+        physicalTableName:
+          type: string
+          description: >-
+            The table readers compile to here: a stored table's bound table,
+            or an extract's bound generation (`<address>__g<generation>` for
+            a full one, its base's table for an incremental one). Present
+            while one is bound.
+        generation:
+          type: integer
+          format: int64
+          description: The generation bound here, for a generational table (today an extract). Present with `physicalTableName`.
+        manifestGeneration:
+          type: integer
+          format: int64
+          description: The generation the bound manifest names for it, for a generational table. Absent when no bound manifest names one.
+        dataAsOf:
+          type: string
+          format: date-time
+          description: The bound table's `dataAsOf`, as its manifest entry carries it. Present when it carries one.
+        extract:
+          $ref: "#/components/schemas/ExtractStatus"
+          description: An extract's full status on this replica, its finding, snapshot and expiry included. Present exactly on an extract's row.
+
     BuildPlanEntry:
       type: object
       required:
@@ -11359,20 +11447,24 @@ components:
         manifestBinding:
           $ref: "#/components/schemas/ManifestBinding"
           readOnly: true
-        extracts:
+        serveVerdicts:
           type: array
+          readOnly: true
           description: >-
-            One entry per extract target the version declares, as THIS
-            server serves it: its state (`bound`, `awaiting_build`, `refused`,
-            `expired`), the generation bound and its `dataAsOf`, why it is
-            refused, and the generation the bound manifest names. Publisher is one replica; a
-            control plane aggregates the entries of every serving replica
-            (`ExtractStatus` says how its activation gate reads them). Present
-            on a loaded version that declares extracts; absent otherwise, and
-            on a version whose load failed on an extract's declaration
-            finding (`loadErrors` names it).
+            One verdict per table the version plans, of every kind and both
+            mechanisms, as THIS server serves it now: a stored table
+            (`#(materialize)`, a persisted view or query, a rollup) and an
+            extract (`#(extract) into=`) alike, refused ones included. Each
+            says whether readers are answered from its table and, when not,
+            why. An extract's row also carries its generation facts
+            (`generation`, `manifestGeneration`, and the full `extract`
+            detail), which a control plane's activation gate reads
+            (`ExtractStatus` says how). Publisher is one replica; a control
+            plane aggregates the rows of every serving replica. Present on a
+            loaded version that plans a table; absent otherwise. Replaces
+            the `extracts` list of earlier drafts.
           items:
-            $ref: "#/components/schemas/ExtractStatus"
+            $ref: "#/components/schemas/ServeVerdict"
         materializationDigest:
           $ref: "#/components/schemas/MaterializationDigest"
           readOnly: true

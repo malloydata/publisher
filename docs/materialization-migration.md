@@ -33,6 +33,8 @@ compared to live.
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
 
+<a id="upgrading-to-0250-persist-on-a-source-is-materialize"></a>
+
 ## Upgrading to 0.25.0: `#@ persist` on a source is `#(materialize)`
 
 From 0.25.0, a `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it

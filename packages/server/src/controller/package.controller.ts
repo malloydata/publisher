@@ -39,6 +39,7 @@ import type { VersionService } from "../service/versions/version_service";
 import { versionManifestLocation } from "./manifest_location";
 import { changedFields } from "./versioned_patch";
 import { admitPatch } from "../service/package_patch";
+import { plansAnyTable } from "../service/materialization";
 import { loadedPackage } from "./loaded_package";
 import {
    parseEnvironmentName,
@@ -139,17 +140,6 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
       "Link",
       '<https://github.com/malloydata/publisher/blob/main/docs/package-versions.md>; rel="deprecation"; type="text/markdown"',
    );
-}
-
-/**
- * Whether `pkg` plans any `#(extract)`. Throws `BuildPlanRefreshingError`
- * while that plan is being made, so the caller retries rather than reading
- * "no extracts".
- */
-function extractsPlanned(pkg: {
-   getExtractPlan(): readonly unknown[];
-}): boolean {
-   return pkg.getExtractPlan().length > 0;
 }
 
 export class PackageController {
@@ -439,7 +429,7 @@ export class PackageController {
             `The build plan of package ${packageName} could not be derived (at load, or after a connection change). Reload the package to derive it again; retrying the read does not.`,
          );
       }
-      return pkg.getServedBuildPlan();
+      return pkg.getBuildPlan();
    }
 
    /**
@@ -690,15 +680,16 @@ export class PackageController {
                   // verdicts, views checked, and the plan they come from.
                   const mz = pkg.materialization();
                   const serveVerdicts = await mz.previewServeVerdicts();
-                  // The served plan: the persist plan with the extracts
-                  // joined, also when extracts are all it stores.
-                  // A persist plan that could not be derived answers no
-                  // plan, never the extracts alone as if it were the whole.
-                  const buildPlan =
-                     (pkg.getBuildPlan() ||
-                        (!pkg.isBuildPlanUnavailable() &&
-                           extractsPlanned(pkg))) &&
-                     pkg.getServedBuildPlan();
+                  // The one plan, stored entries and extracts alike, also
+                  // when extracts are all it stores. Its extracts still
+                  // being planned throws BuildPlanRefreshingError, to
+                  // retry. A plan that could not be derived answers no
+                  // plan, never the extracts alone as if they were the
+                  // whole.
+                  const plan = pkg.isBuildPlanUnavailable()
+                     ? undefined
+                     : pkg.getBuildPlan();
+                  const buildPlan = plan && plansAnyTable(plan) && plan;
                   // Each item as a publish would leave it, over the same
                   // verdicts: the staged copy binds nothing, so none reads
                   // as built or served from a table.
