@@ -717,15 +717,17 @@ class Extracts(unittest.TestCase):
         self.assertIsNone(qr.extract_refusal({"errorReason": "SOURCE_REFUSED"}))
         self.assertEqual(qr.extract_refusal({"errorReason": "EXTRACT_REFUSED"}), "EXTRACT_REFUSED")
 
-    def test_awaiting_build_and_expired_get_one_retry(self):
-        # The first attempt of each call is refused; its retry answers.
-        one, sent = self.answers("EXTRACT_AWAITING_BUILD", None, "EXTRACT_EXPIRED", None, None)
+    def test_awaiting_build_gets_one_retry_and_expired_none(self):
+        # The first attempt is refused awaiting a build; its retry answers.
+        one, sent = self.answers("EXTRACT_AWAITING_BUILD", None, None, None)
         with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
             row = qr.time_one({"qid": "q", "query": "run: orders -> v", "modelPath": "m"}, self.a(), None)
         self.assertIsNone(row["error"])
-        self.assertEqual(len(sent), 5)
-        self.assertEqual([c["role"] for c in row["call_log"]], ["other", "warmup", "other", "timed", "timed"])
+        self.assertEqual(len(sent), 4)
+        self.assertEqual([c["role"] for c in row["call_log"]], ["other", "warmup", "timed", "timed"])
         self.assertEqual(row["call_log"][0]["error_reason"], "EXTRACT_AWAITING_BUILD")
+        # An expired copy is not retried: a retry moments later finds it expired.
+        self.assertNotIn("EXTRACT_EXPIRED", qr.EXTRACT_RETRY_ONCE)
 
     def test_a_refusal_that_outlasts_its_retry_is_a_failed_query_never_slow_or_live(self):
         one, sent = self.answers(*["EXTRACT_AWAITING_BUILD"] * 6)

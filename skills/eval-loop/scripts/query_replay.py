@@ -488,12 +488,13 @@ def served_by(path: Any) -> dict[str, Any]:
 # for the last two. Publisher 0.25.0 answers the first three as 409
 # SOURCE_REFUSED with the old reason on `detail.legacyReason`, which is read
 # in their place (`errorLegacyReason`). Each is a failed query with that reason, never a slow
-# one. EXTRACT_RETRY_ONCE are worth one retry (a newer generation may have
-# landed); the others belong to the version or the query, and no retry
-# answers them.
+# one. EXTRACT_RETRY_ONCE is worth one retry (a first generation may have
+# landed); the others, an expired copy included (it answers again only once a
+# newer build binds, which a retry moments later does not wait for), belong
+# to the build, the version or the query, and no retry answers them.
 EXTRACT_REASONS = ("EXTRACT_AWAITING_BUILD", "EXTRACT_REFUSED", "EXTRACT_EXPIRED",
                    "EXTRACT_REFINEMENT_REFUSED", "EXTRACT_TIMEZONE_REFUSED")
-EXTRACT_RETRY_ONCE = ("EXTRACT_AWAITING_BUILD", "EXTRACT_EXPIRED")
+EXTRACT_RETRY_ONCE = ("EXTRACT_AWAITING_BUILD",)
 
 
 def extract_refusal(got: dict[str, Any]) -> str | None:

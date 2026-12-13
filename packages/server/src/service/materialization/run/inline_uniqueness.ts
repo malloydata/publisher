@@ -81,10 +81,10 @@ export class InlinedJoinNotUniqueError extends Error {
       super(
          unproven
             ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
-                 `but its uniqueness check could not be compiled over the joined ` +
+                 `but its uniqueness check could not be decided or compiled over the joined ` +
                  `source's stored table the build reads, so a duplicate ` +
                  `${keyColumns.map((c) => `'${c}'`).join(", ")} could not be ruled ` +
-                 `out. Build it again; the server log says why the check failed.`
+                 `out. The server log says why; fix that, then build it again.`
             : pairLevel !== undefined
               ? pairKeyMessage(
                    sourceName,

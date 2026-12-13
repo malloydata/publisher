@@ -116,8 +116,9 @@ measured locally", has the rule and its sources.
    run live: an extract never falls back. The replay names its reason: on
    Publisher 0.25.0 the refusal is `SOURCE_REFUSED`, and the reason below is
    its `detail.legacyReason`. `EXTRACT_AWAITING_BUILD` (no copy built yet)
-   and `EXTRACT_EXPIRED` (the copy is past its bound: its `freshness.max`,
-   or twice its window) were each retried once and still refused. `EXTRACT_REFUSED` (refused when the package loaded),
+   was retried once and still refused. `EXTRACT_EXPIRED` (the copy is past
+   its bound: its `freshness.max`, or twice its window; only a newer build
+   clears it), `EXTRACT_REFUSED` (refused when the package loaded),
    `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED` (the copy
    cannot answer this query) are never retried. On a confirm replay, any
    of them means the extract does not answer the workload: say which

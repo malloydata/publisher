@@ -199,7 +199,7 @@ describe("an inlined join_one check that cannot be compiled over the stored side
             (e: unknown) => e,
          );
          expect(String((refused as Error)?.message)).toContain(
-            "its uniqueness check could not be compiled over the joined source's stored table the build reads",
+            "its uniqueness check could not be decided or compiled over the joined source's stored table the build reads",
          );
       },
       { timeout: 60000 },
