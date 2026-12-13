@@ -1214,19 +1214,18 @@ export class RollupVariantServe {
             "the query's source extends one whose `where:` reads a given, which only that source's own rollup re-applies",
          );
       }
-      // What coverage needs no table to decide, from the caller's own
-      // compile, before the table is looked up: a query the rollup could
-      // never answer is no query it covers, so no missing or expired table
-      // of it refuses that query (model_serving.ts, refusingCoveringTable).
+      // With no table to compile over (not built, or past its bound), the
+      // same coverage check the table path runs, on the caller's own compile:
+      // a missing table declines as covering (and so may refuse the query,
+      // model_serving.ts refusingCoveringTable) only for a query the table
+      // would have answered.
       const levels = queryLevelFacts(
          await readPreparedQuery(args.authorRunnable),
       );
-      const tableless = tablelessCoverageDecline(levels);
-      if (tableless) throw tableless;
       const table = this.tableOf(plan, args.pinned);
       if (!table) {
          throw (
-            fanOutDecline(plan, levels, read.declared) ??
+            coverageDeclineOf(plan, levels, read.declared) ??
             this.noFreshTable(plan, args.pinned)
          );
       }
@@ -1289,7 +1288,7 @@ export class RollupVariantServe {
             : undefined;
       if (!table.virtualMap && !databaseTable) {
          throw (
-            fanOutDecline(plan, levels, read.declared) ??
+            coverageDeclineOf(plan, levels, read.declared) ??
             this.noFreshTable(plan, args.pinned, table.sourceEntityId)
          );
       }
@@ -2881,48 +2880,14 @@ function storedReadSkip(refusal: string): LegDecline {
    );
 }
 
-/** The first level of `levels` (or a nest in it) that is not a `reduce`, by its stage word. */
 /**
- * The part of {@link checkCoverage} that needs no compile over the rollup's
- * table, read from the caller's own compile: a `select:` or `index:` stage at
- * any level reads the source's rows, and a `having:` that aggregates reads
- * the rollup's rows, neither of which a rollup keeps. Undefined when neither
- * holds, or the query's levels could not be read (the full check decides).
+ * {@link checkCoverage}'s decline for `levels`, or undefined when it passes
+ * or the levels could not be read (a missing table then refuses, failing
+ * closed). The one coverage check, run on the caller's own compile when the
+ * rollup has no table to compile its variant over, as on the variant's
+ * compile when it has: it reads only the query's levels and the plan.
  */
-function tablelessCoverageDecline(
-   levels: QueryLevelFacts | undefined,
-): LegDecline | undefined {
-   if (!levels) return undefined;
-   const rowLevel = nonReduceLevel(levels);
-   if (rowLevel !== undefined && rowLevel !== "nest") {
-      return new LegDecline(
-         "rollup_count_semantics",
-         `a ${rowLevel} stage reads the source's rows, which the rollup does not keep`,
-      );
-   }
-   const aggregatingHaving = (level: QueryLevelFacts): boolean =>
-      level.havings.some((h) => h.computesAggregate) ||
-      level.fields.some(
-         (f) => f.isNest && !!f.nest && aggregatingHaving(f.nest),
-      );
-   if (aggregatingHaving(levels)) {
-      return new LegDecline(
-         "rollup_count_semantics",
-         "a having: filter aggregates the rollup's rows, not a stored measure",
-      );
-   }
-   return undefined;
-}
-
-/**
- * With no table to compile over (not built, or past its bound): the fan-out
- * rule of {@link checkCoverage}, read from the caller's own compile, so a
- * query that leaves a fan-out dimension of the grain neither grouped nor
- * fixed declines `rollup_grain_too_coarse`, which is not covering, as it
- * would over a table, rather than the missing table's covering decline.
- * Undefined when the levels could not be read, or the rule passes.
- */
-function fanOutDecline(
+function coverageDeclineOf(
    plan: RollupVariantPlan,
    levels: QueryLevelFacts | undefined,
    declared: readonly DerivedMeasure[],
@@ -2931,16 +2896,13 @@ function fanOutDecline(
    try {
       checkCoverage(plan, levels, declared);
    } catch (error) {
-      if (
-         error instanceof LegDecline &&
-         error.code === "rollup_grain_too_coarse"
-      ) {
-         return error;
-      }
+      if (error instanceof LegDecline) return error;
+      throw error;
    }
    return undefined;
 }
 
+/** The first level of `levels` (or a nest in it) that is not a `reduce`, by its stage word. */
 function nonReduceLevel(levels: QueryLevelFacts): string | undefined {
    if (levels.kind !== "reduce") {
       return levels.kind === "project"
