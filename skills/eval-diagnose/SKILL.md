@@ -31,6 +31,10 @@ attempt or an environment failure: those are the harness's or operations'.
   `--include-holdout` there. The script refuses it on a run that already has a
   `candidate`.
 
+**A narrow call adds findings.** `--only` diagnoses the questions it names
+and writes a finding for each, keeping the run's earlier findings about other
+questions; `--no-cluster` makes each diagnosis a finding of its own.
+
 **Say what the clusters do not cover.** `diagnose.py` prints which bucket every
 non-passing case fell in (holdout, contaminated, a verdict outside `--verdicts`,
 unscored, selected and not diagnosed). Quote it whenever you report clusters.

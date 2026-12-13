@@ -1864,9 +1864,9 @@ def cmd_show(a) -> int:
         for q, x in sd["questions"].items():
             if x["standing"] == "wrong":
                 out.append(f"  right on no try: {q}: right on 0 of {x['tries']} tries")
-    if rep["diagnose"] and not rep["clusters"]:
+    if rep["diagnose"] and not rep["clusters"] and undiagnosed_check(a, st):
         out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model: none "
-                   f"stored; its runs were not diagnosed through R ({diagnose_words(st, rep['diagnose'])})")
+                   f"stored; its runs were not diagnosed through R ({diagnose_words(a, st, rep['diagnose'])})")
     if rep["clusters"]:
         out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model (diagnose):")
         for i in rep["clusters"]:
@@ -3284,11 +3284,59 @@ def base_check(st: State) -> tuple[int, list[str]]:
     return n, list(st.get("base_labels") or ck["a"] + ck["b"])
 
 
-def diagnose_words(st: State, n: int) -> str:
-    """The command that diagnoses check `n`'s runs, whole."""
+# The verdicts one diagnose call covers: a wrong answer and a near match. With
+# --both-arms a question wrong or near in either run of the check is covered,
+# so an unstable one is too.
+DIAGNOSE_VERDICTS = ("no_match", "near_match")
+
+
+def diagnose_plan(a, st: State, n: int) -> dict:
+    """The one diagnose call of check `n` (improve-quality.md, step 2.1):
+    every working question not right on every try of its runs, wrong or near,
+    less those an edit kept at search and not yet answer-checked aimed at
+    (that edit may already explain them). {"argv": EVAL's words, "qids",
+    "left": the questions left to the search edits, "usd": its estimate};
+    argv is None when nothing is left to diagnose."""
     ck = st["checks"][str(n)]
-    return (f"R exec -- EVAL diagnose --set <set> --run {(ck.get('a') or ['?'])[0]} "
-            f"--compare-run {(ck.get('b') or ['?'])[0]} --both-arms")
+    a_runs, b_runs = list(ck.get("a") or []), list(ck.get("b") or [])
+    splits = case_splits(a.set_dir)
+    try:
+        va = side_verdicts(a, a_runs, st.get("rows_dir"))
+        vb = side_verdicts(a, b_runs, st.get("rows_dir"))
+    except SystemExit:
+        va, vb = {}, {}
+    wrong = sorted({q for v in (va, vb) for q, x in v.items() if x in DIAGNOSE_VERDICTS
+                    and splits.get(q, "") in WORKING_SPLITS}, key=lambda q: (len(q), q))
+    due = set(confirm_due(st))
+    aimed = {t for _, c in kept_quality(st) if c["id"] in due and c.get("selection") == "search"
+             for t in c.get("targets") or []}
+    qids = [q for q in wrong if q not in aimed]
+    left = [q for q in wrong if q in aimed]
+    run_a, run_b = (run_dir(a, a_runs[0]) if a_runs else None), (run_dir(a, b_runs[0]) if b_runs else None)
+    per = None
+    if run_a is not None and (run_a / "events.jsonl").is_file():
+        from ledger import read_jsonl
+        costs = [float(e.get("cost_usd") or 0) for e in read_jsonl(run_a / "events.jsonl")
+                 if e.get("kind") == "attempt"]
+        costs = [x for x in costs if x > 0]
+        per = sum(costs) / len(costs) if costs else None
+    usd = measure_rules.paid_calls(len(qids) + 1, per)[0] if qids else 0.0
+    argv = None if not qids or run_a is None or run_b is None else [
+        "EVAL", "diagnose", "--set", str(a.set_dir), "--run", str(run_a), "--compare-run", str(run_b), "--both-arms",
+        "--verdicts", ",".join(DIAGNOSE_VERDICTS), "--only", ",".join(qids)]
+    return {"argv": argv, "qids": qids, "left": left, "usd": usd}
+
+
+def diagnose_words(a, st: State, n: int) -> str:
+    """The one command that diagnoses check `n`, with what it covers and costs."""
+    plan = diagnose_plan(a, st, n)
+    if plan["argv"] is None:
+        return ("nothing to diagnose: every question not right on every try is a search edit's target"
+                if plan["left"] else "nothing to diagnose: every working question was right on every try")
+    left = (f" ({', '.join(plan['left'])} {'is' if len(plan['left']) == 1 else 'are'} left to the search edit "
+            f"aimed at {'it' if len(plan['left']) == 1 else 'them'})" if plan["left"] else "")
+    return (f"R exec -- {' '.join(plan['argv'])}; {len(plan['qids'])} questions not right on every try{left}: "
+            f"about ${plan['usd']:.2f}")
 
 
 def confirm_due(st: State) -> list[str]:
@@ -4330,7 +4378,7 @@ def loop_phase(a, st: State) -> dict:
     # The answer phase diagnoses the base's newest valid check once, until an edit is kept.
     undiagnosed = undiagnosed_check(a, st) if phase == "answer" else None
     return {"phase": phase, "why": why, "open": found, "waiting": waiting, "reconfirm": reconfirm, "account": acc,
-            "diagnose": undiagnosed, "diagnose_words": diagnose_words(st, undiagnosed) if undiagnosed else ""}
+            "diagnose": undiagnosed, "diagnose_words": diagnose_words(a, st, undiagnosed) if undiagnosed else ""}
 
 
 def undiagnosed_check(a, st: State) -> int | None:
@@ -4340,7 +4388,7 @@ def undiagnosed_check(a, st: State) -> int | None:
     if not st.get("baseline_check"):
         return None
     n, runs = base_check(st)
-    return n if base_findings(a, runs) is None else None
+    return n if base_findings(a, runs) is None and diagnose_plan(a, st, n)["argv"] else None
 
 
 def stacked_words(ids: list[str]) -> str:
@@ -6438,7 +6486,7 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
     if findings is None and not searching:
         n = base_check(st)[0]
         print(f"# check {n}, the newest valid check of the base model, was not diagnosed, so whether the model "
-              f"or a package skill owns what the targets need is not checked. Diagnose it once ({diagnose_words(st, n)}); "
+              f"or a package skill owns what the targets need is not checked. Diagnose it once ({diagnose_words(a, st, n)}); "
               f"it stays good until an edit is kept (improve-quality.md, step 2.1).", file=sys.stderr)
     repo = model_repo(a)
     diff = None

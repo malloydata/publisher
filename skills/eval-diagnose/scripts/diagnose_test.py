@@ -778,6 +778,61 @@ class CostCap(unittest.TestCase):
         self.assertEqual(diagnose.estimate(3, paid), (1.2, measure_rules.cost_cap(4, 0.3)))
 
 
+class NarrowCallWritesItsFinding(unittest.TestCase):
+    """A call that diagnoses only some questions (--only, --no-cluster)
+    writes a finding for each question it diagnosed, and keeps the run's
+    earlier findings for the others. Paid run 3's narrow call wrote none, so
+    R candidate refused the question it was about."""
+
+    setUp = CostCap.setUp
+
+    def ok(self):
+        code = sorted(c for c, k in diagnose_rules.CODES.items() if k == "quality")[0]
+        return {"component": "get_context/model", "primary_code": code, "owner": "model",
+                "sufficiency": "sufficient", "probes": ["get_context"], "cost_usd": 0, "diagnosis": "d"}
+
+    def main(self, *extra, clusters=None):
+        import contextlib
+        import io
+        grouped = []
+
+        def clustered(issues, *a, **k):
+            grouped.append(sorted(i["qid"] for i in issues))
+            return {"clusters": clusters or []}
+        with mock.patch.object(diagnose, "diagnose_one", lambda q, *a, **k: {"qid": q, **self.ok()}), \
+                mock.patch.object(diagnose, "cluster", clustered), contextlib.redirect_stdout(io.StringIO()):
+            rc = diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
+                                "--parallel", "1", *extra])
+        self.assertEqual(rc, 0)
+        return grouped
+
+    def open_issues(self):
+        import ledger
+        sys.path.insert(0, str(pathlib.Path(diagnose.__file__).resolve().parents[2] / "eval-loop" / "scripts"))
+        from boxes import propose_rules
+        return {q: f["owner"] for f in propose_rules.open_findings(ledger.read_findings(self.run), kind="quality")
+                for q in f["qids"]}
+
+    def test_a_narrow_call_with_no_grouping_writes_one_finding_per_question(self):
+        self.assertEqual(self.main("--only", "q2", "--no-cluster"), [])
+        self.assertEqual(self.open_issues(), {"q2": "model"})
+        self.assertTrue((self.run / "clusters.jsonl").is_file())
+        # A second narrow call adds its own and keeps the first.
+        self.main("--only", "q3", "--no-cluster")
+        self.assertEqual(self.open_issues(), {"q2": "model", "q3": "model"})
+
+    def test_a_narrow_call_keeps_the_findings_a_whole_call_wrote_for_other_questions(self):
+        whole = [{"cluster_id": "both", "qids": ["q1", "q2"], "owner": "model", "component": "get_context/model",
+                  "rootCause": "r", "codes": []}]
+        self.main(clusters=whole)
+        # The question no group named is a group of its own.
+        self.assertEqual(self.open_issues(), {"q1": "model", "q2": "model", "q3": "model"})
+        self.main("--only", "q3", "--no-cluster")
+        self.assertEqual(self.open_issues(), {"q1": "model", "q2": "model", "q3": "model"})
+        lines = [json.loads(l) for l in (self.run / "clusters.jsonl").read_text().splitlines()]
+        self.assertEqual(sorted(q for c in lines for q in c["qids"]), ["q1", "q2", "q3"])
+
+
 class VocabularyAndSetDenial(unittest.TestCase):
     """Two fixes that had no test: a reply outside the skill's vocabulary is not
     grouped, and every diagnosing agent is denied Read on the set's folder."""

@@ -86,10 +86,13 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       - (person-run) Read the dropped candidates for this target (the
         history's `rejected_candidates` view and `<out>/notes/`). The search
         phase reads only the free findings `R measure --search` wrote.
-        Once in the answer phase (phase 2 above), run the paid `R exec --
-        EVAL diagnose --set <set> --run <base run a> --compare-run <base run
-        b> --both-arms` on the newest valid check of the current base model,
-        which `R show` names; it stays good until an edit is kept.
+        Once in the answer phase (phase 2 above), run the one paid diagnose
+        command `R show` prints for the newest valid check of the base
+        model, with its estimate. It covers every working question not right
+        on every try of that check (wrong, near or unstable), less those an
+        edit kept at search aimed at, and writes a finding `R candidate`
+        accepts for each. It stays good until an edit is kept. A narrower
+        call (`--only <qid>`) adds the finding for its question.
       - Route by cause, by phase (above). A search the agent never asked,
         or a wrong answer built from every field it needed, waits for the
         answer phase.

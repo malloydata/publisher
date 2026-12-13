@@ -279,9 +279,11 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
         # and no answer check of the search edit alone ran before the answer edit.
         self.assertEqual(len(set(self.answer_runs_at[:4])), 1)
         self.assertEqual(list(self.work.glob(f"runs/q-{wf}-*-k")), [])
-        # Diagnose ran after the search phase, on the base check's runs; then again once an edit was kept.
-        diagnosed = [w[w.index("--run") + 1] for w in self.fake.calls if w[:2] == ["EVAL", "diagnose"]]
-        self.assertEqual([pathlib.Path(r).name for r in diagnosed], [f"q-{wf}-1a", f"q-{wf}-2a"])
+        # No paid diagnose of the base check: the search edit kept there aimed at both questions it got wrong.
+        # Once the answer edit was kept, its check's runs were diagnosed, for the one question still wrong.
+        diagnosed = [w for w in self.fake.calls if w[:2] == ["EVAL", "diagnose"]]
+        self.assertEqual([(pathlib.Path(w[w.index("--run") + 1]).name, w[w.index("--only") + 1]) for w in diagnosed],
+                         [(f"q-{wf}-2a", "q2")])
         # The answer edit stands on the search edit, and its one answer check covered it: both kept.
         self.assertEqual((c3["base_candidate"], c3["covers"]), (c2["id"], [c2["id"]]))
         self.assertEqual((c2["last"], c3["last"], st["confirmed"]), ("kept", "kept", [f"{wf}_c2"]))

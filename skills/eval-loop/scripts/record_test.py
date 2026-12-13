@@ -1609,7 +1609,8 @@ class SearchFirstTest(Base):
         # The search phase ended, and no paid check of the edits kept there is forced: the answer phase is next,
         # and its answer check covers them. With no answer edit wanted, they get that check alone.
         self.assertIn("phase: answer (search finds every working item", self.err)
-        self.assertIn(f"Next: the answer phase: diagnose check 1", self.err)
+        # Every question passed both runs of the base check: nothing to diagnose, so none is asked for.
+        self.assertIn(f"Next: the answer phase: edits", self.err)
         self.assertIn(f"stacked on the edits kept at search ({wf}_c2, {wf}_c3)", self.err)
         self.assertEqual(len(self.answer_runs()), paid)
         waits = json.loads(self.R("show", "--json")[1])["waiting_for"][0]
@@ -1759,6 +1760,7 @@ class SearchFirstTest(Base):
         # check, so nothing waits for another check of the same model.
         self.R("candidate", "--targets", "q3", "--title", "a definition")
         self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "no held-out question broke": {"ok": True}}
+        self.fake.verdicts[f"q-{wf}-3a"] = {**self.fake.default, "q6": "no_match"}
         self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
         self.assertEqual(self.state()["candidates"]["3"]["last"], "kept")
         self.assertEqual(record.confirm_due(record.State.load(self.out)), [])
@@ -1800,6 +1802,32 @@ class SearchFirstTest(Base):
                                   "net": (1 if kept else 0) - len(lost)}
         self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
         return self.state()
+
+    def test_one_diagnose_covers_every_question_not_right_on_every_try_but_what_a_search_edit_explains(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        # q0 (a search edit's target) and q4 wrong in both runs; q5 near in both; q6 wrong in one run only.
+        self.fake.verdicts[f"q-{wf}-1a"] = {**self.fake.default, "q0": "no_match", "q4": "no_match",
+                                            "q5": "near_match", "q6": "no_match"}
+        self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q0": "no_match", "q4": "no_match",
+                                            "q5": "near_match"}
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.R("measure", "--search")
+        for title, targets, served in (("good", "q0,q1,q2", "good"), ("city", "q3", "best")):
+            self.R("candidate", "--targets", targets, "--title", title)
+            self.served = served
+            self.R("measure", "--search")
+        shown = self.R("show")[1]
+        runs = self.work / "runs"
+        cmd = (f"R exec -- EVAL diagnose --set {self.set} --run {runs / f'q-{wf}-1a'} --compare-run "
+               f"{runs / f'q-{wf}-1b'} --both-arms --verdicts no_match,near_match --only q4,q5,q6")
+        self.assertIn(cmd, shown)
+        # It names what it leaves out and why, and what it costs before it spends.
+        self.assertIn("3 questions not right on every try (q0 is left to the search edit aimed at it): about $1.00",
+                      shown)
+        self.R("exec", "--", *cmd.split()[3:])
+        # Diagnosed once, R show stops asking.
+        self.assertNotIn("EVAL diagnose", self.R("show")[1])
 
     def test_an_answer_edit_stacks_on_the_search_edits_and_one_answer_check_covers_them(self):
         wf = self.kept_at_search()

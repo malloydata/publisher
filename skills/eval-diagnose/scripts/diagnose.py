@@ -747,13 +747,32 @@ def gap_issues(events: list[dict[str, Any]], cases: dict[str, dict[str, Any]],
     return out
 
 
-def write_gap_issues(run: pathlib.Path, gaps: list[dict[str, Any]]) -> None:
-    """Replace this run's model-gap issues with `gaps`, leaving every other issue."""
+def write_gap_issues(run: pathlib.Path, gaps: list[dict[str, Any]], only: set[str] = frozenset()) -> None:
+    """Replace this run's model-gap issues with `gaps`, leaving every other
+    issue; with `only`, only those about these questions."""
     ledger.replace_findings(
-        run,
-        keep=lambda e: (e.get("kind") not in ("issue", "issue_status")
-                        or not str(e.get("issue_id", "")).startswith(f"{run.name}:model-gap-")),
-        new=gaps)
+        run, keep=kept_findings(run, ledger.read_findings(run), only, gaps_only=True), new=gaps)
+
+
+def kept_findings(run: pathlib.Path, events: list[dict[str, Any]], diagnosed: set[str],
+                  gaps_only: bool = False) -> Any:
+    """Which of the run's findings a diagnosis keeps when it writes its own:
+    every finding of another run, and, when the call was narrowed to
+    `diagnosed` (empty: a whole call, which keeps none of this run's), this
+    run's findings about other questions. A narrow call adds to the run's
+    findings; it never deletes the ones about questions it did not look at.
+    `gaps_only`: only the judge's model-gap issues are replaced."""
+    mine = f"{run.name}:"
+    qids = {e.get("issue_id"): set(e.get("qids") or []) for e in events if e.get("kind") == "issue"}
+
+    def keep(e: dict[str, Any]) -> bool:
+        if e.get("kind") not in ("issue", "issue_status"):
+            return True
+        iid = str(e.get("issue_id", ""))
+        if not iid.startswith(mine) or (gaps_only and not iid.startswith(f"{mine}model-gap-")):
+            return True
+        return bool(diagnosed) and not (qids.get(iid) or set()) & diagnosed
+    return keep
 
 
 def both_arms(failed: list[str], passed: list[str], retrieval_only: list[str],
@@ -996,7 +1015,10 @@ def main(argv: list[str] | None = None) -> int:
               and (cases.get(q) or {}).get("split") not in ("test", "holdout")}
     effort = {q: v for q, v in effort.items() if q not in other_only}
     to_diagnose = failed + other_only + retrieval_only + sorted(effort)
-    gaps = [] if a.only or a.limit is not None else gap_issues(events, cases, a.run.name)
+    # A call narrowed by --only writes the judge's gaps for its own questions; one cut by --limit writes none.
+    only = {q.strip() for q in (a.only or "").split(",") if q.strip()}
+    gaps = [] if a.limit is not None else gap_issues(
+        [e for e in events if not only or e.get("qid") in only], cases, a.run.name)
     if gaps:
         print(f"{len(gaps) // 2} term(s) the model does not define, from the judge's model_gap "
               f"(one UNDEFINED-TERM issue each, owner model):")
@@ -1008,7 +1030,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {g['issue_id']}  {', '.join(g['qids'])}")
     if not to_diagnose:
         if gaps:
-            write_gap_issues(a.run, gaps)
+            write_gap_issues(a.run, gaps, only)
         print("no diagnosable failures in this run")
         # An empty clusters.jsonl records "diagnosed, nothing to cluster", so
         # the report builder does not refuse a run where everything passed.
@@ -1134,6 +1156,10 @@ def main(argv: list[str] | None = None) -> int:
             cost_usd=round(spent[0], 4), at=ledger.now())])
         print(f"cost ${spent[0]:.2f}")
         return 1
+    if good and a.no_cluster:
+        # Not grouped: each diagnosis is a finding of its own (diagnose_rules.check_groups makes a group of one
+        # for a question no group names), so the loop can act on it.
+        clusters["clusters"], _ = diagnose_rules.check_groups([], good)
     if good and not a.no_cluster:
         # The control group. Diagnosis only ever reads failures, so any
         # behaviour common to the whole run looks causal from inside it. On one
@@ -1212,13 +1238,10 @@ def main(argv: list[str] | None = None) -> int:
         new.append(ledger.event("issue_status", issue_id=issue_id,
                                 status="open", at=ledger.now()))
 
+    # A narrowed call (--only, --limit) adds to the run's findings and keeps the ones about other questions.
+    narrowed = set(to_diagnose) | only if (a.only or a.limit is not None) else set()
     ledger.replace_findings(
-        a.run,
-        keep=lambda e: (e.get("kind") == "issue_status" and not str(e.get("issue_id", ""))
-                        .startswith(f"{a.run.name}:")) or (
-                        e.get("kind") == "issue" and not str(e.get("issue_id", ""))
-                        .startswith(f"{a.run.name}:")),
-        new=new + gaps)
+        a.run, keep=kept_findings(a.run, ledger.read_findings(a.run), narrowed), new=new + gaps)
     (a.run / "diagnoses.jsonl").write_text(
         "".join(json.dumps(i) + "\n" for i in issues))
 
@@ -1234,7 +1257,12 @@ def main(argv: list[str] | None = None) -> int:
     # under one name, with the column's own doc matching neither.
     where = cluster_failures.WHERE_BY_OWNER
     lever = cluster_failures.LEVER_BY_OWNER
+    earlier = [] if not narrowed or not (a.run / "clusters.jsonl").is_file() else [
+        line for line in (a.run / "clusters.jsonl").read_text().splitlines()
+        if line.strip() and not set(json.loads(line).get("qids") or []) & narrowed]
     with (a.run / "clusters.jsonl").open("w") as fh:
+        for line in earlier:
+            fh.write(line + "\n")
         for n, c in enumerate(clusters.get("clusters", []), 1):
             qids = [q for q in c.get("qids", []) if q in by_qid]
             if not qids:

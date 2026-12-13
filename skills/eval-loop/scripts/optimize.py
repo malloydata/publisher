@@ -287,14 +287,17 @@ def after_search(run: Run, cid: str, base_tree: str | None) -> None:
 
 
 def diagnose(run: Run) -> None:
-    """Diagnose the runs of the base's newest valid check: the findings the conductor chooses from."""
+    """The one diagnose call of the base's newest valid check, as R show
+    prints it (record.diagnose_plan): every working question not right on
+    every try, less those an edit kept at search aimed at. Its runs are named
+    by path: a bare name is looked up in eval.toml's workdir, which is not
+    this run's when --workdir names another."""
     st = run.st()
     n, _ = record.base_check(st)
-    ck = st["checks"][str(n)]
-    # The runs by path: a bare name is looked up in eval.toml's workdir,
-    # which is not this run's when --workdir names another.
-    run.R("exec", "--", "EVAL", "diagnose", "--set", str(run.a.set_dir), "--run", str(record.run_dir(run.ns, ck["a"][0])),
-          "--compare-run", str(record.run_dir(run.ns, ck["b"][0])), "--both-arms")
+    plan = record.diagnose_plan(run.ns, st, n)
+    if plan["argv"]:
+        run.say(f"diagnose check {n}: {len(plan['qids'])} questions, about ${plan['usd']:.2f}")
+        run.R("exec", "--", *plan["argv"])
 
 
 def candidates(run: Run, why_gate: list[str]) -> None:
