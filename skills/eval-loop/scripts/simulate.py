@@ -4066,7 +4066,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {g['error_ms_per_day']:+g}  {g['guess']}")
         for line in read_speed_lines(got):
             print(line)
-        print(f"next: simulate --from <replay> --calibrate {out}")
+        # Not a next step: after a keep the workflow proposes the candidate (R prints that step).
+        print(f"a later simulation reads this calibration: simulate --from <replay> --calibrate {out} (or copy its "
+              f"values into [performance])")
         for c in got["coverage_wrong"]:
             print(f"  {c['qid']}: predicted {'a table' if c['predicted_covered'] else 'live'}, "
                   f"measured {'a table' if c['answered_by_table'] else 'live'}"

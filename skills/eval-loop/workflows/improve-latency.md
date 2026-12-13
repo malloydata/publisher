@@ -20,6 +20,9 @@ depends on the model server's connection:
 An extract needs a managed DuckLake destination
 (`../reference/optimizing-locally.md`, "An extract, dry-run locally").
 
+`R show` names the next step, command and all, and each `R` command
+prints it as `Next:`.
+
 **Goal:** materialization annotations that lower the target's latency (the
 share over 1 second, the p95, the p50) with every answer unchanged, within
 the refresh cadence and the build budget, each query's predicted time before
@@ -173,10 +176,11 @@ simulated time as a table's.
         open at once, run `python3 <eval-loop>/scripts/surface_load.py --set
         <set> --queries <workload.jsonl> --surface <name> --users 1,4` on
         the base and the candidate, and report time to last tile.
-      Kept: go to step 4. Dropped or undecided: put the model back (the
-      watched package still holds the edit; `R measure` refuses until it is
-      back and prints the command), then back to 3.1, until the stop rules
-      end the loop.
+      Kept: calibrate (above), then go to step 4. A keep ends the loop: do
+      not simulate or open another candidate. Dropped or undecided: put the
+      model back (the watched package still holds the edit; `R measure`
+      refuses until it is back and prints the command), then back to 3.1,
+      until the stop rules end the loop.
 4. **Propose it** (`predicted`, or measured in step 7; one refused in step 7
    is not proposed). Write up the diff; every option with p50 and p95 before
    and after, build time a refresh and a day against the budget, cadence,
@@ -185,7 +189,8 @@ simulated time as a table's.
    body and `R pr --url <url>`; never merge it. Where sending the edit
    publishes it, do not send it: leave it in the copy, skip `R pr`, and put
    the write-up in the reply. Never build on a host or through a proxy.
-5. `R end` (it gives back the lock).
+5. `R end` (it gives back the lock), with no `--reason` after a keep:
+   `nothing_to_do` is only for a run that ends at step 3.2.
 6. **The history app:** `R publish-recording` after `R end`, even when the
    run stopped early (`R end` prints it as it works for this set: with
    `--package <copy>` only when no history package holds `[storage] dir`);

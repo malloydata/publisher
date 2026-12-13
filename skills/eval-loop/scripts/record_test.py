@@ -965,6 +965,151 @@ class LatencyRetryTest(ModelRepoBase):
         self.assertEqual((row["gates"], row["why"]), ("repeated_edit", "the base is replayed right beside it this time"))
 
 
+
+class LatencyNextStepsTest(ModelRepoBase):
+    """R show's "next" and each latency command's "Next:" line name the step
+    improve-latency.md (and measure-latency.md) takes, at every state from R
+    begin to after R end (FeederWatch run 3: R begin, R measure, R candidate
+    and R predict printed none, and after a keep simulate --check and R
+    options pointed away from step 4)."""
+    option, edit = OptionMatchTest.option, OptionMatchTest.edit
+
+    def first_next(self) -> str:
+        """R show's first "waiting for" line; what the command before it printed is kept in `said`."""
+        self.said = self.err
+        return json.loads(self.R("show", "--json")[1])["waiting_for"][0]
+
+    def said_next(self, first: str) -> None:
+        """The command run before R show printed the same first step."""
+        self.assertIn(f"# Next: {first}", self.said)
+
+    def simulation(self, name: str, fastest_kind: str = "materialized") -> pathlib.Path:
+        sim = self.work / "simulations" / name
+        sim.mkdir(parents=True)
+        (sim / "options.csv").write_text(f"option,kind,source,grain\nfastest,{fastest_kind},s,\nbaseline,none,,\n")
+        (sim / "predictions.csv").write_text("option,qid,source,count,covered\nfastest,w0,s,4,yes\n")
+        return sim
+
+    def to_options(self) -> tuple[str, pathlib.Path]:
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        nxt = self.first_next()
+        self.assertEqual(nxt, "the baseline, two replays of the unchanged model (improve-latency.md, step 1): "
+                              "R measure, then R measure again; the second is the base")
+        self.said_next(nxt)
+        self.R("measure")
+        nxt = self.first_next()
+        self.assertEqual(nxt, "the second replay of the unchanged model (improve-latency.md, step 1): R measure; "
+                              "it is the base")
+        self.said_next(nxt)
+        self.R("measure")
+        base = self.work / "runs" / f"l-{wf}-2"
+        nxt = self.first_next()
+        self.assertEqual(nxt, f"the options (improve-latency.md, steps 2 and 3.1): the goal and limits in eval.toml "
+                              f"[performance], then R exec -- EVAL simulate --set {self.set} --from {base} "
+                              f"--count-rows, then R options --simulation {self.work / 'simulations' / f'sim-l-{wf}-2'}")
+        self.said_next(nxt)
+        return wf, base
+
+    def test_a_kept_run_walks_the_workflow_from_begin_to_after_end(self):
+        wf, base = self.to_options()
+        sim = self.simulation(f"sim-l-{wf}-2")
+        self.R("options", "--simulation", str(sim))
+        nxt = self.first_next()
+        self.assertEqual(nxt, 'choose fastest (improve-latency.md, step 3.2): R candidate --option fastest --title '
+                              '"<what the edit does>" --what "<why this option>"')
+        self.said_next(nxt)
+        self.R("candidate", "--option", "fastest", "--title", "t", "--targets", "w0")
+        cid = f"{wf}_c1"
+        nxt = self.first_next()
+        self.assertEqual(nxt, f"edit the copy (improve-latency.md, step 3.4), then its dry run (step 3.5): R exec -- "
+                              f"EVAL simulate --set {self.set} --from {base} --candidate {self.where} --count-rows; "
+                              f"then R predict --metric p95_ms --before <x> --after <y> --basis predicted --dry-run "
+                              f"serves (step 3.6), or R reject --reason <why>")
+        self.said_next(nxt)
+        self.R("predict", "--metric", "p95_ms", "--before", "7250", "--after", "1140", "--basis", "predicted",
+               "--dry-run", "serves")
+        # R predict says what it stored, then what comes next.
+        self.assertIn(f"# {cid} predicted: p95_ms 7250 -> 1140 (predicted; dry run: serves), stored.", self.err)
+        build = "malloy-pub" if shutil.which("malloy-pub") else "npx @malloy-publisher/cli@latest"
+        nxt = self.first_next()
+        self.assertEqual(nxt, f"build and confirm (improve-latency.md, step 3.7): {build} materialize --url "
+                              f"<model server> --environment <environment> --package {TARGET} --wait, then R measure "
+                              f"--confirm {cid} --workload {self.set / 'workload.jsonl'}")
+        self.said_next(nxt)
+        # The other way on: a proxy to a host proposes it instead.
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertTrue(waits[1].startswith("on a proxy to a host: propose it instead (improve-latency.md, step 4)"),
+                        waits)
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]}}
+        self.R("measure", "--confirm", cid)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        nxt = self.first_next()
+        self.assertEqual(nxt, f"calibrate (improve-latency.md, step 3.7): R exec -- EVAL simulate --set {self.set} "
+                              f"--check sim-l-{wf}-2 --against l-{wf}-3 --option fastest; then propose it (step 4)")
+        self.said_next(nxt)
+        # A simulation run after the keep, and R options, still lead to step 4, not to another candidate.
+        after = self.simulation(f"sim-l-{wf}-3")
+        self.R("options", "--simulation", str(after))
+        self.assertEqual(self.first_next(), nxt)
+        self.said_next(nxt)
+        (sim / f"check-l-{wf}-3.json").write_text("{}")
+        nxt = self.first_next()
+        self.assertEqual(nxt, f"propose it (improve-latency.md, step 4): a pull request of {cid} opened from the copy, "
+                              f"then R pr --url <url>; where sending the edit publishes it, put the write-up in the "
+                              f"reply and skip R pr. Then R end, with no --reason")
+        # A kept latency candidate takes its pull request.
+        self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
+        nxt = self.first_next()
+        self.assertEqual(nxt, "R end, with no --reason (improve-latency.md, step 5)")
+        self.said_next(nxt)
+        self.R("end")
+        self.assertTrue(self.first_next().startswith("the step is ended: R push"))
+
+    def test_fastest_the_model_as_it_is_ends_the_run(self):
+        wf, _ = self.to_options()
+        self.R("options", "--simulation", str(self.simulation(f"sim-l-{wf}-2", fastest_kind="none")))
+        nxt = self.first_next()
+        self.assertEqual(nxt, "fastest is the model as it is (improve-latency.md, step 3.2): say why for each table "
+                              "(the simulate report does) and what would change it, then R end --reason nothing_to_do")
+        self.said_next(nxt)
+
+    def test_a_dropped_candidate_puts_the_model_back_and_replays_the_base_first(self):
+        wf, _ = self.to_options()
+        self.R("options", "--simulation", str(self.simulation(f"sim-l-{wf}-2")))
+        self.R("candidate", "--option", "fastest", "--title", "t", "--targets", "w0")
+        self.R("predict", "--metric", "p95_ms", "--before", "7250", "--after", "1140", "--basis", "predicted")
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]},
+                                  1: {"median_ms": 9000.0}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
+        nxt = self.first_next()
+        self.assertEqual(nxt, f"put the model back (R measure prints the command while the edit of {wf}_c1 is in the "
+                              f"watched package), then R measure: the unchanged model again, so the next candidate's "
+                              f"base is beside it (improve-latency.md, steps 3.7 and 3.3)")
+        self.fake.replay_extra = {}
+        self.git("restore", "--staged", "--worktree", "--", ".")
+        self.R("measure")
+        self.assertTrue(self.first_next().startswith(f"the options (improve-latency.md, steps 2 and 3.1): the goal and "
+                                                     f"limits in eval.toml [performance], then R exec -- EVAL simulate "
+                                                     f"--set {self.set} --from {self.work / 'runs' / f'l-{wf}-4'} "))
+
+    def test_measure_latency_names_its_replay_then_r_end(self):
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        nxt = self.first_next()
+        self.assertEqual(nxt, "the workload, then its replay (measure-latency.md, steps 2 and 3): R measure "
+                              "--workload <file>, or R measure alone for the set's workload.jsonl")
+        self.said_next(nxt)
+        self.R("measure")
+        nxt = self.first_next()
+        self.assertEqual(nxt, "R end (measure-latency.md, step 5)")
+        self.said_next(nxt)
+        self.R("end")
+        self.assertTrue(self.first_next().startswith("the step is ended: R push"))
+
+
 class ModelChangeTest(ModelRepoBase):
     """A candidate's change to the model's files, stored when its run decides it."""
 
@@ -3366,7 +3511,7 @@ class LatencyTest(Base):
                       self.refused("candidate", "--option", "o9", "--title", "t"))
         self.R("candidate", "--option", "o1", "--title", "t")
         self.assertIn("measured only over its built tables", self.refused("measure"))
-        self.assertIn("kept (quality) or predicted", self.refused("pr", "--url", "u"))
+        self.assertIn("kept (quality) or kept or predicted (latency)", self.refused("pr", "--url", "u"))
         self.R("predict", "--metric", "p95_ms", "--before", "2600", "--after", "300", "--basis", "predicted")
         # A hosted run sends the draft for review like any other: the pull
         # request waits for a person before anything is published.

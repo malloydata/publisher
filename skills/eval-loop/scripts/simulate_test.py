@@ -1084,6 +1084,33 @@ class CheckAgainstAnotherBuild(unittest.TestCase):
             sim.main(["--set", str(root / "set"), "--check", "s1", "--against", "perf-sim"])
         self.assertIn("simulated materialization", str(e.exception))
 
+    def test_a_check_says_a_later_simulation_reads_it_and_names_no_next_step(self):
+        # FeederWatch run 3: after a keep it printed "next: simulate --from <replay> --calibrate", while the
+        # workflow goes on to propose the kept candidate (improve-latency.md, step 4; R prints that step).
+        import contextlib
+        import io
+        import shutil
+        import tempfile
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "set").mkdir()
+        (root / "set" / "eval.toml").write_text(f'[paths]\nworkdir = "{root / "w"}"\n')
+        (root / "w" / "simulations" / "s1").mkdir(parents=True)
+        (root / "w" / "simulations" / "s1" / "options.json").write_text(json.dumps(self.sim()))
+        d = root / "w" / "runs" / "perf-1"
+        d.mkdir(parents=True)
+        (d / "run.json").write_text(json.dumps({"phase": "query-replay"}))
+        (d / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in (
+            {"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "rollup"}},
+            {"qid": "q2", "source": "fw", "median_ms": 45, "min_ms": 45, "served_by": {"kind": "materialized"}})))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sim.main(["--set", str(root / "set"), "--check", "s1", "--against", "perf-1", "--option", "A"])
+        said = out.getvalue()
+        self.assertNotIn("next:", said)
+        self.assertIn(f"a later simulation reads this calibration: simulate --from <replay> --calibrate "
+                      f"{root / 'w' / 'simulations' / 's1' / 'check-perf-1.json'}", said)
+
     def test_a_table_the_replay_never_built_is_left_out_not_wrong(self):
         rows = [{"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "rollup"}},
                 {"qid": "q2", "source": "fw", "median_ms": 900, "served_by": {"kind": "live"}}]

@@ -4554,6 +4554,138 @@ def end_steps(a, st: State, why: str) -> list[str]:
     return [f"{why}: R end"]
 
 
+LATENCY_TASKS = ("improve-latency", "measure-latency")
+IL = "improve-latency.md"
+
+
+def model_setting_or(a, key: str, placeholder: str) -> str:
+    """A [model] value of the set's eval.toml, or `placeholder` when none is set."""
+    return model_setting(a.set_dir, key) or placeholder
+
+
+def build_words(a, st: State) -> str:
+    """The build command of improve-latency.md step 3.7, whole: malloy-pub, or
+    its npx form when malloy-pub is not installed."""
+    import shutil
+    tool = "malloy-pub" if shutil.which("malloy-pub") else "npx @malloy-publisher/cli@latest"
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        url = cfg.model_publisher() if cfg.path else "<model server>"
+    except Exception:  # noqa: BLE001 -- no readable eval.toml: the placeholder
+        url = "<model server>"
+    return (f"{tool} materialize --url {url} --environment {model_setting_or(a, 'environment', '<environment>')} "
+            f"--package {model_setting_or(a, 'package', st.get('target') or '<target>')} --wait")
+
+
+def fastest_unchanged(a, st: State) -> bool:
+    """Whether the stored simulation's `fastest` is the model as it is: its
+    row stores no table (kind none)."""
+    rows = [o for o in stored_rows(a, "option") if o.get("workflow_run_id") == st.wf
+            and o.get("simulation_id") == st.get("simulation_id")]
+    fastest = [o for o in rows if o.get("option") == "fastest"]
+    return bool(fastest) and all((o.get("kind") or "none") == "none" for o in fastest)
+
+
+def has_fastest(a, st: State) -> bool:
+    """Whether the stored simulation names an option `fastest` (objective = "latency")."""
+    return any(o.get("option") == "fastest" for o in stored_rows(a, "option")
+               if o.get("workflow_run_id") == st.wf and o.get("simulation_id") == st.get("simulation_id"))
+
+
+def calibrated(a, c: dict) -> bool:
+    """Whether simulate --check wrote its file for this candidate's confirm replay."""
+    label = c.get("confirm_replay")
+    return bool(label) and any((workdir(a) / "simulations").glob(f"*/check-{label}.json"))
+
+
+def latency_steps(a, st: State) -> list[str]:
+    """What comes next in a latency workflow, in the order improve-latency.md
+    (or measure-latency.md) gives, each command whole: the first is the one
+    to do, each after it the way on when the first does not apply. A kept
+    candidate ends the loop: calibrate, propose it (step 4), then R end with
+    no reason. `R end --reason nothing_to_do` is for a run whose fastest
+    option is the model as it is."""
+    if st.task() == "measure-latency":
+        if not st.get("replay_n"):
+            return ["the workload, then its replay (measure-latency.md, steps 2 and 3): R measure --workload <file>, "
+                    "or R measure alone for the set's workload.jsonl"]
+        return ["R end (measure-latency.md, step 5)"]
+    cands = [c for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])) if c.get("kind") == "latency"]
+    last = cands[-1] if cands else None
+    end = f"R end, with no --reason ({IL}, step 5)"
+    kept = next((c for c in reversed(cands) if c.get("last") in KEPT_STATES), None)
+    if kept:
+        if kept.get("pr_url"):
+            return [end]
+        propose = (f"propose it ({IL}, step 4): a pull request of {kept['id']} opened from the copy, then R pr --url "
+                   f"<url>; where sending the edit publishes it, put the write-up in the reply and skip R pr. Then "
+                   f"R end, with no --reason")
+        if kept.get("last") == "kept" and kept.get("confirm_replay") and not calibrated(a, kept):
+            return [f"calibrate ({IL}, step 3.7): R exec -- EVAL simulate --set {a.set_dir} --check "
+                    f"{kept.get('simulation') or '<the simulation>'} --against {kept['confirm_replay']} --option "
+                    f"{kept.get('option') or '<option>'}; then propose it (step 4)", propose]
+        return [propose]
+    base = st.get("base_replays") or []
+    if len(base) < 2 and not st.get("baseline_replay"):
+        return [f"the baseline, two replays of the unchanged model ({IL}, step 1): R measure, then R measure again; "
+                f"the second is the base"]
+    if len(base) < 2:
+        return [f"the second replay of the unchanged model ({IL}, step 1): R measure; it is the base"]
+    base_dir = run_dir(a, st["baseline_replay"])
+    if last and last.get("last") == "open":
+        copy = model_repo(a) or "<copy dir>"
+        return [f"edit the copy ({IL}, step 3.4), then its dry run (step 3.5): R exec -- EVAL simulate --set "
+                f"{a.set_dir} --from {base_dir} --candidate {copy} --count-rows; then R predict --metric p95_ms "
+                f"--before <x> --after <y> --basis predicted --dry-run serves (step 3.6), or R reject --reason <why>"]
+    if last and last.get("last") == "predicted":
+        propose = (f"propose it instead ({IL}, step 4): a pull request of {last['id']}, then R pr --url <url>; then "
+                   f"R end")
+        hosted = (st.get("workflow_row") or {}).get("origin") == "hosted"
+        if hosted or last.get("dry_run") in ("not_checkable", "load_fails"):
+            return [propose.replace("propose it instead", "propose it")]
+        workload = f" --workload {last['workload']}" if last.get("workload") else ""
+        return [f"build and confirm ({IL}, step 3.7): {build_words(a, st)}, then R measure --confirm "
+                f"{last['id']}{workload}", f"on a proxy to a host: {propose}"]
+    if last and int(st.get("confirm_n") or 0) > int(st.get("base_n") or 0):
+        again = [f"or, once what R measure --confirm printed is fixed, confirm it again: R measure --confirm "
+                 f"{last['id']}" + (f" --workload {last['workload']}" if last.get("workload") else "")] \
+            if last.get("last") == "undecided" else []
+        return [f"put the model back (R measure prints the command while the edit of {last['id']} is in the watched "
+                f"package), then R measure: the unchanged model again, so the next candidate's base is beside it "
+                f"({IL}, steps 3.7 and 3.3)", *again]
+    if int(st.get("options_at") or -1) < int(st.get("base_n") or 0):
+        return [f"the options ({IL}, steps 2 and 3.1): the goal and limits in eval.toml [performance], then R exec -- "
+                f"EVAL simulate --set {a.set_dir} --from {base_dir} --count-rows, then R options --simulation "
+                f"{workdir(a) / 'simulations' / ('sim-' + st['baseline_replay'])}"]
+    if fastest_unchanged(a, st):
+        return [f"fastest is the model as it is ({IL}, step 3.2): say why for each table (the simulate report does) "
+                f"and what would change it, then R end --reason nothing_to_do"]
+    if not has_fastest(a, st):
+        return [f'choose the lead option ({IL}, step 3.2): R candidate --option <name> --title "<what the edit does>" '
+                f'--what "<why this option>"; no option is named fastest, so set objective = "latency" in '
+                f'[performance] (step 2) and simulate again']
+    return [f'choose fastest ({IL}, step 3.2): R candidate --option fastest --title "<what the edit does>" --what '
+            f'"<why this option>"']
+
+
+LATENCY_NEXT_VERBS = ("begin", "measure", "candidate", "predict", "reject", "options", "exec", "pr")
+
+
+def print_latency_next(a) -> None:
+    """After a latency command: the step improve-latency.md (or
+    measure-latency.md) takes next, as R show names it."""
+    try:
+        st = State.load(a.out)
+    except (OSError, ValueError, Refused, SystemExit):
+        return
+    if not st.get("step") or st.get("step", {}).get("task") not in LATENCY_TASKS:
+        return
+    steps = latency_steps(a, st)
+    if steps:
+        print(f"# Next: {steps[0]}" + "".join(f"\n#   or: {s}" for s in steps[1:]), file=sys.stderr)
+
+
 def next_steps(a, st: State, ph: dict) -> list[str]:
     """What comes next, in the order improve-quality.md gives, each command
     whole: the first is the one to do; each after it is the way on when the
@@ -4570,10 +4702,12 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
     phase = ph["phase"]
     if not st.get("step"):
         return [f"the step is ended: {after_end_words(a, st)}"] if st.get("workflow") else []
+    task = st.task()
+    if task in LATENCY_TASKS:
+        return latency_steps(a, st)
     first = open_step(a, st, phase)
     if first:
         return first
-    task = st.task()
     if task != "improve-quality":
         return []
     if not st.get("baseline_check"):
@@ -5093,6 +5227,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         if role == "confirm" else (None, None)
     if role == "confirm":
         st["confirm_n"] = st["replay_n"]
+        if mine is not None:
+            mine["confirm_replay"] = label
     if role == "baseline":
         st["baseline_replay"] = label
         if st.task() == "improve-latency":
@@ -5316,7 +5452,7 @@ def kept_tree(st: State) -> tuple[str | None, str]:
     newest kept latency candidate's model, else the model the run started
     from. None when no repository records it."""
     kept = [c for _, c in sorted(st.cands().items(), key=lambda x: int(x[0]))
-            if c.get("kind") == "latency" and c.get("last") == "kept" and c.get("cand_tree")]
+            if c.get("kind") == "latency" and c.get("last") in KEPT_STATES and c.get("cand_tree")]
     if kept:
         return kept[-1]["cand_tree"], f"the model with {kept[-1]['id']} kept"
     return st.get("start_tree"), "the model this run started from"
@@ -5336,7 +5472,7 @@ def kept_model_guard(a, st: State) -> None:
     added = (git(repo, "diff-tree", "-r", "--name-only", "--diff-filter=A", "--relative", want, now_tree,
                  "--", *paths) or "").split()
     dropped = [c["id"] for _, c in sorted(st.cands().items(), key=lambda x: int(x[0]))
-               if c.get("kind") == "latency" and c.get("last") not in ("kept", "open")]
+               if c.get("kind") == "latency" and c.get("last") not in (*KEPT_STATES, "open")]
     past_gate(a, "unkept_model",
               f"the model's files are not the model this run keeps ({what}, tree {want[:12]})"
               + (f": the edit of {dropped[-1]} is still in them, and a base replay would measure it" if dropped
@@ -6461,7 +6597,8 @@ def cmd_candidate(a) -> int:
                           "option": a.option or "", "baseline": base_runs[0], "base_labels": base_runs,
                           "baseline_check": st.get("baseline_check"), "base_candidate": base_cand or "",
                           **({"skip_search": skip} if skip else {}),
-                          **({"noise_runs": noise, "workload": (st.get("replay_workloads") or {}).get(base_runs[0])}
+                          **({"noise_runs": noise, "workload": (st.get("replay_workloads") or {}).get(base_runs[0]),
+                              "simulation": st.get("simulation_id") or ""}
                              if kind == "latency" else {})}
     # Where the edit starts: its change is the diff from here (record_change).
     record_commits(a, st)
@@ -7846,8 +7983,11 @@ def cmd_predict(a) -> int:
     event(a, st, oc[1]["id"], "predicted", metric=a.metric, before=a.before, after=a.after, basis=a.basis,
           **extra)
     oc[1]["last"] = "predicted"
+    oc[1]["dry_run"] = a.dry_run or ""
     record_change(a, st, oc[1])
     st.save()
+    print(f"# {oc[1]['id']} predicted: {a.metric} {a.before:g} -> {a.after:g} ({a.basis}"
+          + (f"; dry run: {a.dry_run}" if a.dry_run else "; no dry run named") + "), stored.", file=sys.stderr)
     return 0
 
 
@@ -7881,16 +8021,16 @@ def cmd_pr(a) -> int:
     st = State.load(a.out)
     st.wf
     ready = [(int(k), c) for k, c in st.cands().items()
-             if c.get("last") == ("kept" if c.get("kind") == "quality" else "predicted")]
+             if c.get("last") in (("kept",) if c.get("kind") == "quality" else ("kept", "predicted"))]
     if not ready:
-        raise Refused("no candidate is kept (quality) or predicted (latency).",
-                      "R decide (quality) or R predict (latency) first")
+        raise Refused("no candidate is kept (quality) or kept or predicted (latency).",
+                      "R decide (quality), or R predict or R measure --confirm (latency), first")
     if ready[0][1].get("kind") == "quality" and confirm_due(st):
         raise Refused("the kept edits were screened on focus questions and their confirm check has not "
                       "passed: no check has answered every question with them.",
                       "R measure, R measure, R check, R decide: the confirm check of every question")
     # One pull request carries every kept quality edit (they stack); a
-    # latency one carries the newest predicted candidate.
+    # latency one carries the newest kept or predicted candidate.
     if ready[0][1].get("kind") != "quality":
         ready = [max(ready, key=lambda x: x[0])]
     num = a.number
@@ -9668,6 +9808,8 @@ def cmd_options(a) -> int:
                       "R exec -- EVAL simulate --from <replay> again and read its report")
     st["option_n"] = int(st.get("option_n", 0)) + 1
     st["simulation_id"] = a.simulation.name
+    # The base replay these options were chosen beside (latency_steps).
+    st["options_at"] = int(st.get("replay_n") or 0)
     # The replay the options were simulated against: --run, else the one the
     # simulation names (its options.json `from`), else the baseline replay.
     try:
@@ -9719,8 +9861,7 @@ def cmd_options(a) -> int:
     st.save()
     names = [r.get("option") or "?" for r in rows]
     print(f"# recorded {len(rows)} option{'s' if len(rows) != 1 else ''} from {a.simulation.name} "
-          f"({', '.join(names)}), against replay {replay or '(none)'}. "
-          f"Next: R candidate --option <name> --title ...", file=sys.stderr)
+          f"({', '.join(names)}), against replay {replay or '(none)'}.", file=sys.stderr)
     return 0
 
 
@@ -10565,7 +10706,10 @@ def main(argv: list[str]) -> int:
     a = parser().parse_args(argv)
     if a.command not in LOCK_FREE and a.command != "begin":
         check_lock(a)
-    return VERBS[a.command](a)
+    rc = VERBS[a.command](a)
+    if a.command in LATENCY_NEXT_VERBS:
+        print_latency_next(a)
+    return rc
 
 
 if __name__ == "__main__":
