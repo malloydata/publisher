@@ -9,26 +9,14 @@ import type {
 import type { MarkRule } from "../service/materialization/domain/watermark";
 import type { TransactionQueries } from "./duckdb/DuckDBConnection";
 
-// The materialization domain types moved to service/materialization/domain/types.ts;
-// re-exported here so the store and its repositories keep compiling unchanged.
+// The materialization domain types live in service/materialization/domain/types.ts;
+// the ones the store's callers import from here are re-exported.
 export type {
-   BuildInstruction,
-   BuildManifest,
-   BuildManifestEntry,
    BuildManifestResult,
-   BuildPlan,
-   FreshnessAwareManifestEntry,
-   FreshnessManifest,
    IncrementalStrategy,
-   LedgerEntry,
    ManifestEntry,
-   ManifestReference,
    MaterializationStatus,
-   Realization,
-   RefusedSource,
-   SourceFailure,
 } from "../service/materialization/domain/types";
-export { isLegacyFailedEntry } from "../service/materialization/domain/types";
 
 /**
  * A published version's input contract as `version_contracts` keeps it
