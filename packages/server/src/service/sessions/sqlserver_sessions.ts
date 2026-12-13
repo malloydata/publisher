@@ -864,6 +864,7 @@ export class BrokeredSqlServerPool extends MssqlPool {
                                  ),
                               boundMs,
                            );
+                           (timer as { unref?: () => void }).unref?.();
                         }),
                      ]);
                   } catch (err) {

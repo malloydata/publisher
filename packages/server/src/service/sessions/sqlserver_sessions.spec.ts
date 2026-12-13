@@ -646,6 +646,49 @@ describe("a SQL Server login that Azure SQL could not serve", () => {
    });
 });
 
+describe("a SQL Server error that is not a statement timeout", () => {
+   it("is never read as one (no 504): a connect timeout, the login deadline, a lock wait (1222)", async () => {
+      const mssql = createRequire(import.meta.url)("mssql") as {
+         ConnectionError: new (e: Error) => Error;
+         RequestError: new (e: Error) => Error;
+      };
+      const tedious = createRequire(import.meta.url)("tedious") as {
+         ConnectionError: new (m: string, c: string) => Error;
+         RequestError: new (m: string, c: string) => Error;
+      };
+      // tedious's connect timeout, as mssql wraps it.
+      const connectTimeout = new mssql.ConnectionError(
+         new tedious.ConnectionError(
+            "Failed to connect to db.example:1433 in 15000ms",
+            "ETIMEOUT",
+         ),
+      );
+      // The broker driver's own login deadline.
+      const loginDeadline = Object.assign(
+         new Error("The SQL Server login did not finish within 30 s"),
+         { name: "ConnectionError", code: "ETIMEOUT" },
+      );
+      // SQL Server's own lock wait (SET LOCK_TIMEOUT on the catalog lane).
+      const lockWait = new mssql.RequestError(
+         Object.assign(
+            new tedious.RequestError(
+               "Lock request time out period exceeded.",
+               "EREQUEST",
+            ),
+            { number: 1222 },
+         ),
+      );
+      for (const error of [connectTimeout, loginDeadline, lockWait]) {
+         expect(isDatabaseStatementTimeout(error)).toBe(false);
+         const wrapped = new Error("Malloy query failed", { cause: error });
+         const answered = await runWithQueryTimeout(async () => {
+            throw wrapped;
+         }, 60_000).catch((e: Error) => e);
+         expect(answered).not.toBeInstanceOf(QueryTimeoutError);
+      }
+   });
+});
+
 describe("a SQL Server login that does not finish", () => {
    it("is closed at its deadline, its retries with it, and reported as a connect timeout", async () => {
       let observed: FakeTds | undefined;
@@ -673,6 +716,8 @@ describe("a SQL Server login that does not finish", () => {
       expect(Date.now() - started).toBeLessThan(1_000);
       expect(err.code).toBe("ETIMEOUT");
       expect(classifyDriverError(err)).toBe("unreachable");
+      // A login that did not finish is no statement timeout: never a 504.
+      expect(isDatabaseStatementTimeout(err)).toBe(false);
       // Closed before the broker could free its slot.
       expect(observed?.closed).toBe(true);
    });

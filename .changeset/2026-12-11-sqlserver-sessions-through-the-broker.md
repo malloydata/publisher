@@ -18,7 +18,7 @@ monitoring that matches the program name `node-mssql`.
 
 What changes for an operator:
 
-- **SQL Server connections share one cap per database.** The driver's pool held up to 4 sessions
+- **[breaking] SQL Server connections share one cap per database.** The driver's pool held up to 4 sessions
   per connection; now every connection and environment that names one database (the server, then
   the instance name when one is set or else the port, then the database name, folded to lower case)
   shares `sessions.perDatabase` (default 5). A named instance and its port count as two databases,
