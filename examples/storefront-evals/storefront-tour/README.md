@@ -89,8 +89,9 @@ really sent. Both report the three as missed.
 
 Each is fixed by a description edit alone. Finding that edit is the exercise.
 Check again after it: the question should now be found, and no other question
-should lose its field. `R measure --search` also misses one of the first
-twelve, top customer by spend, for the same kind of reason.
+should lose its field. Beyond the three, what `R measure --search` reports
+depends on the searches the run's answerer sent, so it varies from run to
+run.
 
 Do not fix these by hand before a run either. The miss is the measurement.
 
