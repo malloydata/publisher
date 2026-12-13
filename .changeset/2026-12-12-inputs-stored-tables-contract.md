@@ -10,4 +10,8 @@ Stored tables serve within their freshness bound, `freshness.fallback="refuse"` 
 
 **[api] New.** `QueryPathServer.stale`; `ManifestEntry.freshnessMaxSeconds`; `PersistSourcePlan.freshnessMaxSeconds` on every kind; `freshness.fallback` value `refuse`.
 
-**Metrics.** `publisher_materialization_pin_excluded_total{reason}` reads `expired` where it read `stale`; `publisher_extract_refusals_total` no longer emits `reason="expired"`. See [docs/upgrading-to-0.25.md](docs/upgrading-to-0.25.md).
+**Breaking: the `*_stale` codes mean past the bound.** `rollup_stale`, `view_stale`, `query_stale`, `served_copy_stale`, the serve verdict's `stale` reason and the path report's `STALE` skip reason now mean past the table's bound (its `freshness.max=`, or twice its window), not past its window: a table between the two serves, marked `stale: true`.
+
+**Breaking: an extract with a window and no `freshness.max=` now expires** at twice its window, where it never expired before: past it, its readers answer `409 SOURCE_REFUSED` with `load-table-expired`. Declare `freshness.max=` to choose its bound.
+
+**Metrics (breaking).** `publisher_materialization_pin_excluded_total{reason}` reads `expired` where it read `stale`; `publisher_extract_refusals_total` no longer emits `reason="expired"`. See [docs/upgrading-to-0.25.md](docs/upgrading-to-0.25.md).
