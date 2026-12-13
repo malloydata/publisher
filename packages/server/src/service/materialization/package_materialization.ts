@@ -110,7 +110,7 @@ type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
 /** A plan that plans nothing, as the build-plan route answers for none. */
 const EMPTY_PLAN: BuildPlan = { graphs: [], sources: {} };
 
-/** The served plan of a package that declares no persist source. */
+/** The one plan's base for a package that declares no stored table. */
 const EMPTY_SERVED_PLAN: BuildPlan = Object.freeze({
    graphs: [],
    sources: {},
@@ -119,7 +119,7 @@ const EMPTY_SERVED_PLAN: BuildPlan = Object.freeze({
    omittedFiles: [],
 });
 
-import type { BoundTables } from "./host";
+import type { BoundTables, StoredEntriesOnly } from "./host";
 import {
    BindingLifecycle,
    type BindUpdate,
@@ -285,18 +285,24 @@ export class PackageMaterialization {
 
    // ---- The plan (PlanLifecycle) ------------------------------------------
 
-   getBuildPlan(): BuildPlan | null {
-      return this.plan.buildPlan;
-   }
-
    /**
-    * The build plan as a host reads it (`GET …/build-plan`): the persist
-    * plan with the package's extracts joined, and each `#(index)`
-    * dimension's upstreams rendered against both. A package that declares
-    * no persist source answers an empty persist plan, its indexes listed all
-    * the same.
+    * The package's one build plan, as a host reads it (`GET …/build-plan`):
+    * every table it plans, stored entries and extracts alike (an extract's
+    * entry carries `extract`), and each `#(index)` dimension's upstreams
+    * rendered against it. A package that plans nothing answers an empty
+    * plan, its indexes listed all the same. While the extracts are still
+    * being planned, a BuildPlanRefreshingError (extract_plan_state.ts).
+    *
+    * Code that must skip extracts says so: with `{ mechanism: "stored" }`,
+    * the stored entries alone, the plan as the load derived it before its
+    * extracts were planned (the same object while it stands); null when
+    * the package declares no stored table or the plan could not be derived.
+    * That form never waits on the extract planning, so never throws.
     */
-   getServedBuildPlan(): BuildPlan {
+   getBuildPlan(): BuildPlan;
+   getBuildPlan(only: StoredEntriesOnly): BuildPlan | null;
+   getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null {
+      if (only?.mechanism === "stored") return this.plan.buildPlan;
       return this.withIndexUpstreams(
          this.plan.servedBuildPlan(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
       );
@@ -763,7 +769,7 @@ export class PackageMaterialization {
    /** The served plan's `indexes`; undefined while it cannot be read. */
    private servedIndexes(): BuildPlan["indexes"] | undefined {
       try {
-         return this.getServedBuildPlan().indexes;
+         return this.getBuildPlan().indexes;
       } catch {
          return undefined;
       }
@@ -851,9 +857,17 @@ export class PackageMaterialization {
 
    // ---- Verdicts (ServeVerdicts) ------------------------------------------
 
-   /** See {@link ServeVerdicts.verdicts}. */
+   /**
+    * One verdict per table of every kind: each stored table's
+    * ({@link ServeVerdicts.verdicts}) and each `#(extract)`'s its load did
+    * not refuse ({@link withExtractVerdicts}), the same rows a dry run's
+    * preview judges.
+    */
    serveVerdicts(): ServeVerdict[] {
-      return this.withAsOfBuild(this.verdicts.verdicts());
+      return this.withExtractVerdicts(
+         this.withAsOfBuild(this.verdicts.verdicts()),
+         this.plannedExtracts(),
+      );
    }
 
    // ---- The materialization summary ---------------------------------------

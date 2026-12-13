@@ -207,7 +207,7 @@ describe("a package whose only stored sources are extracts", () => {
    });
 
    it("M-15: joins its extracts into the served build plan, with no persist plan", async () => {
-      const served = (await planned()).getServedBuildPlan();
+      const served = (await planned()).getBuildPlan();
       expect(Object.keys(served.sources ?? {})).toEqual([
          "orders_extract@a.malloy",
       ]);
@@ -352,5 +352,48 @@ describe("an extract on a curated surface", () => {
       expect(summary?.items.map((i) => [i.name, i.source])).toEqual([
          ["orders.v", "orders"],
       ]);
+   });
+});
+
+describe("one plan, one status (materialization-architecture divergences 1 and 7)", () => {
+   it("the one build plan holds every kind; the stored form, an explicit skip, holds none of the extracts", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         extract("orders"),
+         extract("geo", true),
+      ]);
+      const plan = m.getBuildPlan();
+      // Each extract at the address its planner gave it, refused or not.
+      expect(
+         Object.values(plan.sources).map((s) => [
+            s.sourceEntityId,
+            s.extract?.address,
+            s.neverLive,
+         ]),
+      ).toEqual([
+         ["orders__x0123456789abcdef", "orders__x0123456789abcdef", true],
+      ]);
+      expect(Object.keys(plan.refusedSources ?? {})).toEqual([
+         "geo_extract@a.malloy",
+      ]);
+      // The package declares no stored table.
+      expect(m.getBuildPlan({ mechanism: "stored" })).toBeNull();
+   });
+
+   it("the live serveVerdicts has a row for each extract its load did not refuse, as the preview and the summary do", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         extract("orders"),
+         extract("geo", true),
+      ]);
+      const live = m.serveVerdicts();
+      expect(
+         live.map((v) => [v.sourceName, v.origin, v.tier, v.verdict]),
+      ).toEqual([["orders_extract", "extract", "extract", "awaiting_build"]]);
+      expect(live).toEqual(await m.previewServeVerdicts());
+      // The summary judges over the same rows, never twice.
+      expect(
+         m.materializationSummary(undefined, live)?.items.map((i) => i.name),
+      ).toEqual(["orders_extract", "geo_extract"]);
    });
 });
