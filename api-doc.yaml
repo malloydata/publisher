@@ -17811,10 +17811,16 @@ components:
         or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
-        source), never a physical table. A router may retry a refusal whose
-        `detail.legacyReason` is `EXTRACT_AWAITING_BUILD` once on another
-        replica, which may hold a newer generation; one whose legacy reason
-        is `EXTRACT_REFUSED` is the version's own and is not retried, nor are
+        source), never a physical table. A `SOURCE_REFUSED` is not retried on
+        another replica, with one exception: a router may retry once, on
+        another replica, which may hold a newer generation, a refusal whose
+        finding's code is `load-table-unbuilt` and that carries this object
+        (an extract with no generation bound or visible here). Branch on
+        those two, not on `detail.legacyReason`, which is kept for one minor
+        only. Nothing else is retried: one past its bound
+        (`load-table-expired`) is not retried, since every replica computes
+        the same instant; one refused when the package loaded (an `extract-*`
+        finding) is the version's own and is not retried, nor are
         `EXTRACT_REFINEMENT_REFUSED`
         and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
         refinement of the target that the stored copy cannot answer, and a
