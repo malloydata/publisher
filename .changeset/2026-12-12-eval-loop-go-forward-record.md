@@ -13,7 +13,9 @@ The eval skills use one rule per step, and a new record format
 - The answer a question is scored against is a "golden" everywhere. Flags and files that said "key" say "golden": `--goldens-from`, `golden_audit.py`, the reasons `doubted_golden` and `golden_read`. The set files keep their `golden` field and the `dev` split value.
 - Findings are written to `<run>/findings.jsonl`. A run's `events.jsonl` holds only what the measurement and the judge wrote. `review_transcripts.py --ledger FILE` is now `--findings RUN_DIR`.
 - A golden names who has the authority over its answer, and the ways to reach it in the model (its routes) are stored beside the set in `routes.jsonl`, per model version. Convert a set once: `python3 skills/eval-import/scripts/convert_set.py --set <set folder> --write`.
-- A quality candidate states the kind of edit: `R candidate --edit-kind <describe|structure|define|curate|index>`. An edit that defines a business term names who says so with `--attested-by`, or is flagged and asks for a reason.
+- A quality candidate states the kind of edit: `R candidate --edit-kind <describe|structure|define|curate|index>`. An edit that defines a business term names who says so with `--attested-by` (once for each source), or is flagged and asks for a reason.
+- An edit that adds a field to the model is sent the searches earlier answerers sent, free, before its answer check is paid for. `R measure` stops when a new field is neither returned nor named in a description that comes back; `--why` goes past it. `--skip-search` is no longer part of the usual command: it is only for an edit that changes a guide or a convention while search findings are open.
+- A question the model has no definition for has no route. In `routes.jsonl` the query that gives its golden's value is kept as `derivation`; `convert_set.py --write` moves an old line.
 - `score_targets.py`, `box.py score --credits` and `history_model.py --materialize` are removed.
 - A latency replay times each query 3 times by default (was 5 when the replay was run directly), and its typical time is weighted by how often each query runs.
 
