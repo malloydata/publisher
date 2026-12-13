@@ -3307,7 +3307,7 @@ def diagnose_plan(a, st: State, n: int) -> dict:
                  if e.get("kind") == "attempt"]
         costs = [x for x in costs if x > 0]
         per = sum(costs) / len(costs) if costs else None
-    usd = measure_rules.paid_calls(len(qids) + 1, per)[0] if qids else 0.0
+    usd = measure_rules.diagnose_cost(len(qids), per)[0] if qids else 0.0
     argv = None if not qids or run_a is None or run_b is None else [
         "EVAL", "diagnose", "--set", str(a.set_dir), "--run", str(run_a), "--compare-run", str(run_b), "--both-arms",
         "--verdicts", ",".join(DIAGNOSE_VERDICTS), "--only", ",".join(qids)]

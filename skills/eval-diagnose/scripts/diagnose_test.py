@@ -762,20 +762,25 @@ class CostCap(unittest.TestCase):
         with mock.patch.object(diagnose, "diagnose_one", lambda *a, **k: self.fail("an agent started")), \
                 contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             rc = diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
-                                "--max-cost-usd", "0.6"])
-        # Three questions and the grouping agent at $0.25 each: $1.00, past $0.6; two calls fit.
+                                "--max-cost-usd", "1.2"])
+        # Three questions and the grouping agent at $0.50 each (twice $0.25): $2.00, past $1.2; two calls fit.
         self.assertEqual(rc, 2)
-        self.assertIn("refused: the diagnosis expects about $1.00 for 4 agent call(s), past its cost cap $0.6, so "
+        self.assertIn("refused: the diagnosis expects about $2.00 for 4 agent call(s), past its cost cap $1.2, so "
                       "it would stop part way and store nothing. Fix: run it again with --limit 1 or "
-                      "--max-cost-usd 2", said.getvalue())
+                      "--max-cost-usd 3", said.getvalue())
 
-    def test_it_prices_its_agents_at_what_one_answer_of_the_run_cost(self):
+    def test_it_prices_each_agent_at_twice_what_one_answer_of_the_run_cost(self):
         from boxes import measure_rules
-        # No measured cost: Measure's default price.
-        self.assertEqual(diagnose.estimate(3, []), measure_rules.paid_calls(4))
-        self.assertEqual(diagnose.estimate(3, []), (1.0, measure_rules.calls_cap(4)))
+        # No measured cost: Measure's default price, twice, for each diagnosis and the grouping agent.
+        self.assertEqual(diagnose.estimate(3, []), (2.0, measure_rules.cost_cap(4, 0.5)))
         paid = [{"kind": "attempt", "cost_usd": 0.2}, {"kind": "attempt", "cost_usd": 0.4}, {"kind": "score"}]
-        self.assertEqual(diagnose.estimate(3, paid), (1.2, measure_rules.cost_cap(4, 0.3)))
+        self.assertEqual(diagnose.estimate(3, paid), (2.4, measure_rules.cost_cap(4, 0.6)))
+
+    def test_paid_run_4s_diagnose_is_estimated_near_what_it_cost(self):
+        # Three failed questions at $0.107 an answer: it said about $0.43, and cost $0.90 (three diagnoses
+        # $0.19 to $0.23, the grouping agent $0.25).
+        answers = [{"kind": "attempt", "cost_usd": 0.107}]
+        self.assertEqual(diagnose.estimate(3, answers)[0], 0.86)
 
 
 class NarrowCallWritesItsFinding(unittest.TestCase):

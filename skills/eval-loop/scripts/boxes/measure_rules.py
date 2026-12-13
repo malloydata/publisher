@@ -88,6 +88,24 @@ def paid_calls(calls: int, per_call_usd: float | None = None) -> tuple[float, fl
     return round(calls * per, 2), cost_cap(calls, per)
 
 
+# A diagnosis (eval-diagnose) is one agent per failed question and one
+# grouping agent. Each reads far more than an answer does, so each is priced
+# at DIAGNOSE_CALL_ANSWERS answers of the run (diagnose_cost). Measured, paid
+# run 4: an answer cost $0.107; the three diagnoses $0.19 to $0.23 and the
+# grouping agent $0.25. Priced at one answer each, the estimate said $0.43
+# for $0.90.
+DIAGNOSE_CALL_ANSWERS = 2.0
+
+
+def diagnose_cost(questions: int, per_answer_usd: float | None = None) -> tuple[float, float]:
+    """(expected dollars, cost cap) of diagnosing `questions` failed questions:
+    paid_calls for one agent each and the grouping agent, each at
+    DIAGNOSE_CALL_ANSWERS times what one answer of the run cost (else
+    DEFAULT_ANSWER_USD)."""
+    per = per_answer_usd if per_answer_usd and per_answer_usd > 0 else DEFAULT_ANSWER_USD
+    return paid_calls(questions + 1, per * DIAGNOSE_CALL_ANSWERS)
+
+
 # The judge check before the first paid candidate (R judge-check): by
 # default a sample of the base's answers that costs about JUDGE_CHECK_USD,
 # each judged JUDGE_CHECK_REPEAT times, the fewest that can disagree. Chosen

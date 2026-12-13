@@ -27,7 +27,7 @@ HOMES = {
                       "SEARCH_TIMEOUT_S", "QUERY_TIMEOUT_S", "ROWS_KEPT", "repeats", "weighted_percentile",
                       "typical_ms", "VOID_KINDS", "TURN_CAP_ERROR", "void_kind", "void_kind_of_score",
                       "voided_in_run", "VOID_SHARE_LIMIT", "too_void", "run_status", "JUDGE_CHECK_USD",
-                      "JUDGE_CHECK_REPEAT", "judge_check_sample"],
+                      "JUDGE_CHECK_REPEAT", "judge_check_sample", "DIAGNOSE_CALL_ANSWERS", "diagnose_cost"],
     "score_rules": ["JUDGE_VERDICTS", "NEITHER", "WRONG_KEY", "judge_doubt", "golden_doubted", "row_outcome", "pass_rate",
                     "JUDGE_VOTES", "LOW_CONFIDENCE", "UNSURE_CONFIDENCE", "CODE_SCORE_MAX_VALUES", "states_value",
                     "rejudge_reason", "MAX_UNSCORED_SHARE", "MAX_DOUBTED", "JUDGE_MIXED_MAX", "check_failures",

@@ -1915,7 +1915,7 @@ class SearchFirstTest(Base):
                f"{runs / f'q-{wf}-1b'} --both-arms --verdicts no_match,near_match --only q4,q5,q6")
         self.assertIn(cmd, shown)
         # It names what it leaves out and why, and what it costs before it spends.
-        self.assertIn("3 questions not right on every try (q0 is left to the search edit aimed at it): about $1.00",
+        self.assertIn("3 questions not right on every try (q0 is left to the search edit aimed at it): about $2.00",
                       shown)
         self.R("exec", "--", *cmd.split()[3:])
         # Diagnosed once, R show stops asking.

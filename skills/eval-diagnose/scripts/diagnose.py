@@ -254,12 +254,12 @@ dropped.
 
 def estimate(questions: int, events: list[dict[str, Any]]) -> tuple[float, float]:
     """(expected dollars, default cost cap): one agent per question to
-    diagnose and one for the grouping agent, each priced at what one answer of
-    the run cost (measure_rules.paid_calls)."""
+    diagnose and one for the grouping agent, priced from what one answer of
+    the run cost (measure_rules.diagnose_cost)."""
     from boxes import measure_rules
     costs = [float(e.get("cost_usd") or 0) for e in events if e.get("kind") == "attempt"]
     costs = [x for x in costs if x > 0]
-    return measure_rules.paid_calls(questions + 1, sum(costs) / len(costs) if costs else None)
+    return measure_rules.diagnose_cost(questions, sum(costs) / len(costs) if costs else None)
 
 
 def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
@@ -1086,9 +1086,9 @@ def main(argv: list[str] | None = None) -> int:
     # already running finishes), as run_baseline's --max-cost-usd stops answerers.
     expected, default = estimate(len(to_diagnose), events)
     cap = a.max_cost_usd if a.max_cost_usd is not None else default
-    print(f"  {len(to_diagnose) + 1} agent call(s): expected about ${expected:.2f} at what one answer of this "
-          f"run cost; cost cap ${cap:g}")
     from boxes import measure_rules
+    print(f"  {len(to_diagnose) + 1} agent call(s): expected about ${expected:.2f}, each at "
+          f"{measure_rules.DIAGNOSE_CALL_ANSWERS:g} times what one answer of this run cost; cost cap ${cap:g}")
     too_much = measure_rules.over_cap(expected, cap, len(to_diagnose) + 1, "agent call", "--limit")
     if too_much:
         # --limit counts questions; the grouping agent is one more call.
