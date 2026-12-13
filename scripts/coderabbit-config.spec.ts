@@ -15,10 +15,8 @@
 // matches nothing is valid to CodeRabbit, so an instruction whose code moved
 // stops applying and nothing says so.
 //
-// `.coderabbit.yaml` is in configuration format 3, which refuses an unknown key
-// and stops the review. The check here is narrow: the file parses, says
-// `version: 3`, and carries none of the format 2 keys format 3 refuses. Check a
-// wider edit against the schema the file names.
+// `.coderabbit.yaml` stays in configuration format 2 and leaves path-scoped
+// rules to the documents. Check a wider edit against the schema the file names.
 
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -64,45 +62,20 @@ const tracked = execFileSync("git", ["ls-files"], {
   .split("\n")
   .filter(Boolean);
 
-/** Format 2 keys that format 3 refuses at any depth. */
-const FORMAT_2_KEYS = new Set([
-  "path_instructions",
-  "pre_merge_checks",
-  "high_level_summary",
-  "high_level_summary_instructions",
-  "auto_incremental_review",
-  "auto_pause_after_reviewed_commits",
-  "finishing_touches",
-]);
-
-/** Format 2 top-level sections whose settings moved under `reviews` or `fun`. */
-const FORMAT_2_SECTIONS = new Set([
-  "chat",
-  "knowledge_base",
-  "tone_instructions",
-]);
-
-function keysOf(value: unknown): string[] {
-  if (Array.isArray(value)) return value.flatMap(keysOf);
-  if (value === null || typeof value !== "object") return [];
-  return Object.entries(value).flatMap(([k, v]) => [k, ...keysOf(v)]);
-}
-
 describe(".coderabbit.yaml", () => {
-  const config = Bun.YAML.parse(readFileSync(CONFIG, "utf8")) as Record<
-    string,
-    unknown
-  >;
+  const config = Bun.YAML.parse(readFileSync(CONFIG, "utf8")) as {
+    version?: unknown;
+    reviews?: Record<string, unknown>;
+  };
 
-  it("is configuration format 3", () => {
-    expect(config.version).toBe(3);
+  it("stays on configuration format 2", () => {
+    // Format 3 moves settings this file pins into CodeRabbit's web app.
+    expect(config.version === undefined || config.version === 2).toBe(true);
   });
 
-  it("carries no format 2 key", () => {
-    expect(keysOf(config).filter((k) => FORMAT_2_KEYS.has(k))).toEqual([]);
-    expect(Object.keys(config).filter((k) => FORMAT_2_SECTIONS.has(k))).toEqual(
-      [],
-    );
+  it("leaves path-scoped rules to the instruction documents", () => {
+    // Both apply, so a rule kept in both reads twice.
+    expect(config.reviews?.path_instructions).toBeUndefined();
   });
 });
 

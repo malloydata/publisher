@@ -1,172 +1,88 @@
-# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v3.json
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 #
-# CodeRabbit review settings for malloydata/publisher, in configuration format 3
-# (docs.coderabbit.ai/reference/configuration-v3): `version: 3` selects it, not the schema
-# comment above. Format 3 is strict: an unknown or misspelled key is an error that stops
-# reviews, so check an edit against the schema (an editor with the YAML language server
-# does it from the comment above). Settings not named here keep CodeRabbit's defaults.
+# CodeRabbit review settings for malloydata/publisher, in configuration format 2.
+# Settings not named here keep CodeRabbit's defaults; the schema above lists them all.
 # Reviews are advisory: nothing here approves, blocks or requests changes on a PR.
+#
+# Format 3 (docs.coderabbit.ai/reference/configuration-v3) moves the walkthrough
+# checkboxes that push commits, web search and the learnings settings into CodeRabbit's
+# web app, and turns sequence diagrams off with no key. This file stays on format 2 so
+# they are set here, in the repository.
 #
 # CodeRabbit reviews a pull request once on its own, when it opens ready or is marked ready
 # (a draft counts from then), and raises everything it finds in that review. Then it
 # pauses: `@coderabbitai review` checks the fixes pushed since, and `@coderabbitai full
 # review` reads the whole pull request again (REVIEW.md, "One complete review").
-#
-# What the review checks is in REVIEW.md (read as a guideline by default) and in the
-# path-scoped instruction documents in `.coderabbit/instructions/`, one Markdown file
-# each, matched by the `paths` in its front matter
-# (docs.coderabbit.ai/configuration/documents). One invalid document stops every
-# review, so `scripts/coderabbit-config.spec.ts` checks them, and that this file
-# says `version: 3` and carries none of the format 2 keys format 3 refuses.
-#
-# Format 3 has no key for some settings format 2 had. Fixed by CodeRabbit: it answers a
-# reply under one of its own review comments without being tagged, so a reply that says
-# why a finding does not apply is read and can become a learning that stops the same
-# finding next time, and a reply that confirms a fix gets a reaction (a top-level comment
-# still needs `@coderabbitai`); no poem, effort estimate or sequence diagram in the
-# walkthrough. Set in CodeRabbit's web app, not here: web search, learnings, and the
-# walkthrough checkboxes that push commits to the branch (unit tests, autofix, fix CI,
-# merge conflicts), which stay off because changes here are made by the author.
 
-version: 3
 language: en-US
 
+# The voice of every review comment.
+# This changes wording only; how much is posted is set by `profile` and REVIEW.md.
+tone_instructions: >-
+  Crisp and clear. Open each comment with a REVIEW.md label written exactly, such as
+  `Must fix (blocking) · introduced`, `Nit · introduced` or `Follow-up · pre-existing`.
+  Cite file and line; give the failure and the fix.
+
 reviews:
-  behavior:
-    # assertive: every finding is posted inline, whatever its severity. chill moves
-    # lower-priority findings into collapsed sections, and quiet posts only Critical and
-    # Major inline.
-    profile: assertive
+  # assertive: every finding is posted inline, whatever its severity. chill moves
+  # lower-priority findings into collapsed sections, and quiet posts only Critical and
+  # Major inline.
+  profile: assertive
 
-    # Excluded from review. These are also left out of CodeRabbit's sparse checkout, so
-    # list only files nobody edits by hand: dependencies, build output, lockfiles,
-    # vendored third-party code, generated bundles, binary data and recorded test output.
-    path_filters:
-      - "!**/node_modules/**"
-      - "!**/dist/**"
-      - "!**/build/**"
-      - "!**/*.tsbuildinfo"
-      - "!**/bun.lock"
-      - "!**/package-lock.json"
-      - "!**/vendor/**"
-      - "!**/*.min.js"
-      - "!packages/server/src/service/skills/skills_bundle.json"
-      - "!packages/server/src/mcp/tools/docs_search/malloy_docs_index.json"
-      - "!packages/server/tests/goldens/**"
-      # Release output: changesets, release notes and changelogs are written for the release
-      # and checked by the Release workflow, not reviewed here.
-      - "!.changeset/**"
-      - "!changelog/**"
-      - "!**/CHANGELOG.md"
-      - "!**/*.parquet"
-      - "!**/*.xlsx"
-      - "!**/*.gif"
-      - "!**/*.png"
+  # A summary that opens with a verdict, so the outcome is clear at a glance (REVIEW.md,
+  # "The summary"). The PR description is the author's: the title and body drive the
+  # release, so the summary goes in CodeRabbit's walkthrough comment, never into it.
+  high_level_summary: true
+  high_level_summary_in_walkthrough: true
+  high_level_summary_instructions: >-
+    The summary is written from the change itself, before the review's inline comments
+    exist, so it neither counts nor quotes them, and does not speak for them. First line:
+    "No blocker seen in the change itself." when nothing in the change breaks, loses data,
+    leaks or misleads if it ships, followed by "Read the inline comments for the review's
+    findings."; "Needs changes before merge", naming what, when something does; or "Needs
+    a closer look", naming the question the change raises and where to look. Then short bullets: what the
+    pull request does, in two sentences; the run modes and public surfaces it touches;
+    whether it is breaking, with its `!` title and deprecation path; decisions that are
+    hard to undo; anything done notably well; and, when the `@malloydata/*` version
+    changes, a short "Malloy upgrade" list of what changed between the two versions that
+    could affect packages. List a check to run only when the change needs one that CI
+    does not already run. No file-by-file restatement of the diff.
 
-    # Advisory only: never approve or request changes, and never fail a commit status.
-    auto_approvals:
+  in_progress_fortune: false
+  poem: false
+  auto_apply_labels: false
+  auto_assign_reviewers: false
+
+  # Keep the comments and the walkthrough to what the author acts on: no "Prompt for
+  # AI agents" block in each comment, no effort score or label suggestions, and no
+  # offer to generate tests. Sequence diagrams stay on: they show how a change moves
+  # through the code, which is the hard part of reviewing a read path or a workflow.
+  # The walkthrough is open, not folded, so its summary is read; the review details
+  # inside it stay collapsed and show which guidelines and files a review used. Status
+  # messages stay on: when a review is skipped or paused, the walkthrough says why.
+  enable_prompt_for_ai_agents: false
+  sequence_diagrams: true
+  estimate_code_review_effort: false
+  suggested_labels: false
+  collapse_walkthrough: false
+  review_status: true
+  review_details: true
+  finishing_touches:
+    unit_tests:
       enabled: false
-    status:
-      fail_on_error: false
+    # These push commits to the pull request's branch from a walkthrough checkbox; changes
+    # here are made by the author.
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
 
-    # No `.coderabbit/pre-merge-checks/`: on per-review (consumption) billing CodeRabbit
-    # refused the whole review with "Consumption pre-merge execution is not available
-    # yet". The title rule it would have checked is in CLAUDE.md, a guideline below.
-
-    # Each design doc below is mapped on purpose to the code it governs (`applyTo`), so a
-    # review reads only the docs for the files a pull request changes. That keeps reviews
-    # fast and inside CodeRabbit's per-review limit on guideline text; a doc listed
-    # without `applyTo` would be read for every file.
-    #
-    # CLAUDE.md and AGENTS.md are read by default (the root AGENTS.md is user
-    # documentation; the `**` path instruction above says so); these add to them. Only
-    # docs that describe what ships are listed. Plans such as docs/publisher-v1.md describe
-    # intended behavior and run to hundreds of kilobytes, so they are read when a pull
-    # request implements one (the `**` and `docs/**` instructions say so) rather than
-    # mapped here. docs/materialization.md is too long to read whole, so its deployment
-    # rules are a path instruction instead.
-    code_guidelines:
-      enabled: true
-      filePatterns:
-        - "CONTRIBUTING.md"
-        - "RELEASING.md"
-        # The CI and release guide, for changes to the workflows it describes.
-        - files: ".github/workflows/CONTEXT.md"
-          applyTo: ".github/workflows/**"
-        # How Malloy, the server, the Console and the SDK fit together.
-        - files: "docs/architecture.md"
-          applyTo: "packages/**,examples/**,skills/**"
-        # Who Publisher trusts, and what holds only behind a gateway.
-        - files: "docs/security-posture.md"
-          applyTo: "packages/server/src/**"
-        # The served REST API (/api/v0) and the server's lifecycle and probes.
-        - files: "docs/api-overview.md"
-          applyTo: "packages/server/src/controller/**,packages/server/src/routes/**,packages/server/src/server*.ts,api-doc.yaml,admin-api-doc.yaml"
-        - files: "docs/deployment.md"
-          applyTo: "packages/server/src/health.ts,packages/server/src/main_server.ts,packages/server/src/server.ts"
-        # The package format authors write: publisher.json, versions and annotations.
-        - files: "docs/packages.md,docs/package-versions.md"
-          applyTo: "packages/server/src/service/package*.ts,packages/server/src/service/package_sources/**,packages/server/src/service/versions/**,packages/server/src/service/deprecated/**"
-        - files: "docs/annotation-rules.md"
-          applyTo: "packages/server/src/service/annotation_reader.ts,packages/server/src/service/deprecated/**"
-        # MCP tools and retrieval, including the get_context shape shared with the hosted API.
-        - files: "docs/ai-agents.md"
-          applyTo: "packages/server/src/mcp/**,packages/server/src/retrieval/**"
-        - files: "docs/access-record.md"
-          applyTo: "packages/server/src/service/access_record*.ts"
-        - files: "docs/classification.md"
-          applyTo: "packages/server/src/service/classification*.ts"
-        - files: "docs/console.md"
-          applyTo: "packages/app/**"
-        # Each published package's own README, for changes to that package.
-        - files: "packages/sdk/README.md"
-          applyTo: "packages/sdk/**"
-        - files: "packages/cli/README.md"
-          applyTo: "packages/cli/**"
-        - files: "packages/create-malloy-package/README.md"
-          applyTo: "packages/create-malloy-package/**"
-        # The store: forward-only migrations, and every file the server writes under its root.
-        - files: "docs/migrations.md,docs/local-state.md"
-          applyTo: "packages/server/src/storage/**,packages/server/src/package_load/**"
-        - files: "docs/connections.md"
-          applyTo: "packages/server/src/service/connection*.ts,packages/server/src/service/dialects/**"
-        - files: "docs/ducklake.md"
-          applyTo: "packages/server/src/service/dialects/ducklake*.ts"
-        - files: "docs/extracts.md"
-          applyTo: "packages/server/src/service/extracts/**"
-        # Who may query, and which rows.
-        - files: "docs/authorize.md,docs/givens.md,docs/row-level-access.md,packages/server/src/service/governance/ir/README.md"
-          applyTo: "packages/server/src/service/governance/**,packages/server/src/service/authorize*.ts,packages/server/src/service/given*.ts,packages/server/src/service/secure_givens.ts,packages/server/src/service/composite_row_filter.ts,packages/server/src/service/caller_joins.ts"
-        - files: "docs/authorize-bypass-deployment.md"
-          applyTo: "packages/server/src/authorize_bypass_header.ts"
-        # Materialization's domain model of record (its rules are also ESLint allowlists).
-        - files: "packages/server/src/service/materialization/README.md"
-          applyTo: "packages/server/src/service/materialization/**"
-        - files: "docs/reports.md"
-          applyTo: "packages/server/src/controller/report*.ts,packages/server/src/routes/report*.ts,packages/server/src/mcp/tools/report*.ts,packages/server/src/service/legacy_report_views.ts,packages/server/src/service/report*.ts"
-        - files: "docs/theming.md"
-          applyTo: "packages/sdk/src/theme/**"
-        # Malloy's own architecture guide (dialects, database adapters, the two-phase
-        # compiler), for the server code that drives them. Read from malloydata/malloy,
-        # where the CodeRabbit App is also installed.
-        - files: "malloydata/malloy:CONTEXT.md"
-          applyTo: "packages/server/src/service/**,packages/server/src/package_load/**"
-
-    # The upstream repository, so a change can be checked against the code it calls.
-    multi_repo_analysis:
-      linked_repositories:
-        - repository: "malloydata/malloy"
-          instructions: >-
-            Upstream of Publisher. Holds the Malloy language and compiler (packages/malloy,
-            SQL generation per dialect in packages/malloy/src/dialect), the database
-            connections (packages/malloy-db-bigquery, -snowflake, -postgres, -duckdb,
-            -mysql, -trino, -databricks, -sqlserver, -publisher), the renderer
-            (packages/malloy-render) and the tag, filter and malloy-sql libraries. Publisher
-            depends on these as the @malloydata/* npm packages, pinned together at one
-            version in packages/server/package.json. When a Publisher change calls into
-            them, check the upstream signature and behavior at that version; when a problem
-            is in them, it is fixed upstream and picked up by a version bump, not worked
-            around in Publisher.
+  # Advisory only: never approve or request changes, and never fail a commit status.
+  auto_approvals:
+    enabled: false
+  fail_commit_status: false
 
   # A pull request into the default branch is reviewed once, when it opens ready or is
   # marked ready, and then pauses: a later push is not reviewed until someone comments
@@ -176,58 +92,50 @@ reviews:
   # `@coderabbitai full review` after each fix did the same: a full review reads the
   # whole pull request again and finds new things on lines earlier reviews had read, so
   # it is for a pull request that changed most of its diff, not for checking fixes.
-  # (With `incremental_review: false` CodeRabbit reviews only the first open, so a pull
-  # request opened as a draft and marked ready later was never reviewed; the pause keeps
-  # that case covered.)
+  # (With `auto_incremental_review: false` CodeRabbit
+  # reviews only the first open, so a pull request opened as a draft and marked ready
+  # later was never reviewed; the pause keeps that case covered.)
   auto_review:
     enabled: true
     drafts: false
-    incremental_review: true
-    pause_after_reviewed_commits: 1
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 1
 
-  output:
-    # A summary that opens with a verdict, so the outcome is clear at a glance (REVIEW.md,
-    # "Summary format"). The PR description is the author's: the title and body drive the
-    # release, so the summary goes in CodeRabbit's walkthrough comment, never into it.
-    summary:
-      placement: walkthrough
-      instructions: >-
-        The summary is written from the change itself, before the review's inline comments
-        exist, so it neither counts nor quotes them, and does not speak for them. First
-        line: "No blocker seen in the change itself." when nothing in the change breaks,
-        loses data, leaks or misleads if it ships, followed by "Read the inline comments for
-        the review's findings."; "Needs changes before merge", naming what, when something
-        does; or "Needs a closer look", naming the question the change raises and where to
-        look. Then short bullets: what the pull request does, in two sentences; the run
-        modes and public surfaces it touches; whether it is breaking, with its `!` title and
-        deprecation path; decisions that are hard to undo; anything done notably well; and,
-        when the `@malloydata/*` version changes, a short "Malloy upgrade" list of what
-        changed between the two versions that could affect packages. List a check to run
-        only when the change needs one that CI does not already run. No file-by-file
-        restatement of the diff.
+  # No `pre_merge_checks` block: on per-review (consumption) billing CodeRabbit refuses
+  # the whole review with "Consumption pre-merge execution is not available yet". The
+  # title rule it would have checked is in CLAUDE.md, which is read as a guideline below.
 
-    # Keep the comments and the walkthrough to what the author acts on: no coding-agent
-    # prompt or one-off fix action on each finding, and no label or reviewer suggestions.
-    # The walkthrough is open, not folded, so its summary is read; the review details
-    # inside it show which guidelines and files a review used. Status messages stay on:
-    # when a review is skipped or paused, the walkthrough says why.
-    agent_fixes: false
-    review_details: true
-    walkthrough:
-      collapse: false
-      review_status: true
+  # Excluded from review. These are also left out of CodeRabbit's sparse checkout, so
+  # list only files nobody edits by hand: dependencies, build output, lockfiles,
+  # vendored third-party code, generated bundles, binary data and recorded test output.
+  path_filters:
+    - "!**/node_modules/**"
+    - "!**/dist/**"
+    - "!**/build/**"
+    - "!**/*.tsbuildinfo"
+    - "!**/bun.lock"
+    - "!**/package-lock.json"
+    - "!**/vendor/**"
+    - "!**/*.min.js"
+    - "!packages/server/src/service/skills/skills_bundle.json"
+    - "!packages/server/src/mcp/tools/docs_search/malloy_docs_index.json"
+    - "!packages/server/tests/goldens/**"
+    # Release output: changesets, release notes and changelogs are written for the release
+    # and checked by the Release workflow, not reviewed here.
+    - "!.changeset/**"
+    - "!changelog/**"
+    - "!**/CHANGELOG.md"
+    - "!**/*.parquet"
+    - "!**/*.xlsx"
+    - "!**/*.gif"
+    - "!**/*.png"
 
-    # Anyone can ask for a review or talk to CodeRabbit in a comment: most people who open
-    # pull requests here are repository collaborators rather than malloydata organization
-    # members, and CodeRabbit can only allow organization members or everyone.
-    chat:
-      allow_non_org_members: true
-
-    metadata:
-      labels:
-        mode: "off"
-      reviewers:
-        mode: "off"
+  # Path-scoped rules (the invariant that holds in that code, and what to flag) are
+  # instruction documents in `.coderabbit/instructions/`, one Markdown file each, matched
+  # by the `paths` in its front matter (docs.coderabbit.ai/configuration/documents).
+  # REVIEW.md holds the method. One invalid document stops every review, so
+  # `scripts/coderabbit-config.spec.ts` checks them in CI, and that this file has no
+  # `path_instructions`: both apply, so a rule kept in both reads twice.
 
   # CI lints and formats (`build.yml`, "Lint and check formatting": ESLint, Prettier and
   # the typecheck), so CodeRabbit runs no linter of its own on top: ESLint also cannot
@@ -253,12 +161,109 @@ reviews:
     languagetool:
       enabled: false
 
-# The voice of every review comment. This changes wording only; how much is posted is set
-# by `profile` and REVIEW.md.
-fun:
-  tone_instructions: >-
-    Crisp and clear. Open each comment with a REVIEW.md label written exactly, such as
-    `Must fix (blocking) · introduced`, `Nit · introduced` or `Follow-up · pre-existing`.
-    Cite file and line; give the failure and the fix.
-  in_progress_fortune: false
+# Anyone can ask for a review or talk to CodeRabbit in a comment: most people who open pull requests here
+# are repository collaborators rather than malloydata organization members, and CodeRabbit
+# can only allow organization members or everyone. It answers a reply under one of its own
+# review comments without being tagged, so a reply that says why a finding does not apply
+# is read and can become a learning that stops the same finding next time, and a reply
+# that confirms a fix gets a reaction and a resolved thread. A top-level comment needs
+# `@coderabbitai`.
+chat:
   art: false
+  allow_non_org_members: true
+  auto_reply: true
+
+knowledge_base:
+  web_search:
+    enabled: true
+  # Each design doc below is mapped on purpose to the code it governs (`applyTo`), so a
+  # review reads only the docs for the files a pull request changes. That keeps reviews
+  # fast and inside CodeRabbit's per-review limit on guideline text; a doc listed
+  # without `applyTo` would be read for every file.
+  #
+  # CLAUDE.md and AGENTS.md are read by default (the root AGENTS.md is user
+  # documentation; the `**` path instruction above says so); these add to them. Only
+  # docs that describe what ships are listed. Plans such as docs/publisher-v1.md describe
+  # intended behavior and run to hundreds of kilobytes, so they are read when a pull
+  # request implements one (the `**` and `docs/**` instructions say so) rather than
+  # mapped here. docs/materialization.md is too long to read whole, so its deployment
+  # rules are a path instruction instead.
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "CONTRIBUTING.md"
+      - "RELEASING.md"
+      # The CI and release guide, for changes to the workflows it describes.
+      - files: ".github/workflows/CONTEXT.md"
+        applyTo: ".github/workflows/**"
+      # How Malloy, the server, the Console and the SDK fit together.
+      - files: "docs/architecture.md"
+        applyTo: "packages/**,examples/**,skills/**"
+      # Who Publisher trusts, and what holds only behind a gateway.
+      - files: "docs/security-posture.md"
+        applyTo: "packages/server/src/**"
+      # The served REST API (/api/v0) and the server's lifecycle and probes.
+      - files: "docs/api-overview.md"
+        applyTo: "packages/server/src/controller/**,packages/server/src/routes/**,packages/server/src/server*.ts,api-doc.yaml,admin-api-doc.yaml"
+      - files: "docs/deployment.md"
+        applyTo: "packages/server/src/health.ts,packages/server/src/main_server.ts,packages/server/src/server.ts"
+      # The package format authors write: publisher.json, versions and annotations.
+      - files: "docs/packages.md,docs/package-versions.md"
+        applyTo: "packages/server/src/service/package*.ts,packages/server/src/service/package_sources/**,packages/server/src/service/versions/**,packages/server/src/service/deprecated/**"
+      - files: "docs/annotation-rules.md"
+        applyTo: "packages/server/src/service/annotation_reader.ts,packages/server/src/service/deprecated/**"
+      # MCP tools and retrieval, including the get_context shape shared with the hosted API.
+      - files: "docs/ai-agents.md"
+        applyTo: "packages/server/src/mcp/**,packages/server/src/retrieval/**"
+      - files: "docs/access-record.md"
+        applyTo: "packages/server/src/service/access_record*.ts"
+      - files: "docs/classification.md"
+        applyTo: "packages/server/src/service/classification*.ts"
+      - files: "docs/console.md"
+        applyTo: "packages/app/**"
+      # Each published package's own README, for changes to that package.
+      - files: "packages/sdk/README.md"
+        applyTo: "packages/sdk/**"
+      - files: "packages/cli/README.md"
+        applyTo: "packages/cli/**"
+      - files: "packages/create-malloy-package/README.md"
+        applyTo: "packages/create-malloy-package/**"
+      # The store: forward-only migrations, and every file the server writes under its root.
+      - files: "docs/migrations.md,docs/local-state.md"
+        applyTo: "packages/server/src/storage/**,packages/server/src/package_load/**"
+      - files: "docs/connections.md"
+        applyTo: "packages/server/src/service/connection*.ts,packages/server/src/service/dialects/**"
+      - files: "docs/ducklake.md"
+        applyTo: "packages/server/src/service/dialects/ducklake*.ts"
+      - files: "docs/extracts.md"
+        applyTo: "packages/server/src/service/extracts/**"
+      # Who may query, and which rows.
+      - files: "docs/authorize.md,docs/givens.md,docs/row-level-access.md,packages/server/src/service/governance/ir/README.md"
+        applyTo: "packages/server/src/service/governance/**,packages/server/src/service/authorize*.ts,packages/server/src/service/given*.ts,packages/server/src/service/secure_givens.ts,packages/server/src/service/composite_row_filter.ts,packages/server/src/service/caller_joins.ts"
+      - files: "docs/authorize-bypass-deployment.md"
+        applyTo: "packages/server/src/authorize_bypass_header.ts"
+      # Materialization's domain model of record (its rules are also ESLint allowlists).
+      - files: "packages/server/src/service/materialization/README.md"
+        applyTo: "packages/server/src/service/materialization/**"
+      - files: "docs/reports.md"
+        applyTo: "packages/server/src/controller/report*.ts,packages/server/src/routes/report*.ts,packages/server/src/mcp/tools/report*.ts,packages/server/src/service/legacy_report_views.ts,packages/server/src/service/report*.ts"
+      - files: "docs/theming.md"
+        applyTo: "packages/sdk/src/theme/**"
+      # Malloy's own architecture guide (dialects, database adapters, the two-phase
+      # compiler), for the server code that drives them. Read from malloydata/malloy,
+      # where the CodeRabbit App is also installed.
+      - files: "malloydata/malloy:CONTEXT.md"
+        applyTo: "packages/server/src/service/**,packages/server/src/package_load/**"
+  # The upstream repository, so a change can be checked against the code it calls.
+  linked_repositories:
+    - repository: "malloydata/malloy"
+      instructions: >-
+        Upstream of Publisher. Holds the Malloy language and compiler
+        (packages/malloy, SQL generation per dialect in packages/malloy/src/dialect), the
+        database connections (packages/malloy-db-bigquery, -snowflake, -postgres, -duckdb,
+        -mysql, -trino, -databricks, -sqlserver, -publisher), the renderer
+        (packages/malloy-render) and the tag, filter and malloy-sql libraries. Publisher
+        depends on these as the @malloydata/* npm packages, pinned together at one version
+        in packages/server/package.json. When a Publisher change calls into them, check the
+        upstream signature and behavior at that version; when a problem is in them, it is
+        fixed upstream and picked up by a version bump, not worked around in Publisher.
