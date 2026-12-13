@@ -1404,17 +1404,44 @@ class EditKindTest(ModelRepoBase):
         self.assertEqual(self.state()["candidates"]["1"]["edit_kind"], "structure")
         self.assertIn("Kind of edit: structure.", (self.out / "notes" / f"{row['candidate_id']}.md").read_text())
 
-    def test_a_define_edit_with_no_attested_source_is_refused(self):
+    def test_a_define_edit_with_no_attested_source_asks_for_a_reason_and_is_flagged(self):
         self.baseline()
-        msg = self.refused("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define",
-                           "--why", "no reason goes past it")
+        msg = self.refused("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define")
         self.assertIn("names no attested source. The loop cannot invent what the business means", msg)
-        self.assertIn("ask the set's owner", msg)
+        self.assertIn("With a reason it goes ahead flagged", msg)
+        self.assertIn('--why "<the reason>"', msg)
+        self.assertEqual(self.rows("opt_candidate__"), [])
+        # Something said that names nobody is an invalid value, and no reason passes it.
+        msg = self.refused("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define",
+                           "--attested-by", "me", "--why", "the owner said so")
+        self.assertIn("Invalid --attested-by 'me'", msg)
+        self.assertEqual(self.rows("opt_candidate__"), [])
+        # With a reason it is stored with no source and the flag, and R show and R end name it.
+        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define",
+               "--why", "the owner said delivered means Complete, in chat")
+        (row,) = self.rows("opt_candidate__")
+        self.assertEqual((row["edit_kind"], row["attested_source"], row["gates"], row["why"]),
+                         ("define", "", "source_missing", "the owner said delivered means Complete, in chat"))
+        c = self.state()["candidates"]["1"]
+        self.assertEqual((c["attested_source"], c["unattested_why"], c["kind_gates"]),
+                         ("", "the owner said delivered means Complete, in chat", ["source_missing"]))
+        self.assertIn("No attested source: flagged for a person to confirm",
+                      (self.out / "notes" / f"{row['candidate_id']}.md").read_text())
+        shown = self.R("show")[1]
+        self.assertIn(f"flagged for a person: {row['candidate_id']} (open): a define edit that names no attested "
+                      f"source. It went ahead because: the owner said delivered means Complete, in chat.", shown)
+        self.assertEqual(len(json.loads(self.R("show", "--json")[1])["flagged"]), 1)
+        self.assertIn("Flagged for a person: " + row["candidate_id"],
+                      record.end_words(record.State.load(self.out), "improve-quality", "completed", ""))
+
+    def test_a_define_edit_names_its_attested_source(self):
+        self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define", "--attested-by", "summer")
         (row,) = self.rows("opt_candidate__")
-        self.assertEqual((row["edit_kind"], row["attested_source"]),
-                         ("define", "the set's convention summer: as-received/questions.md, 2026-09-21"))
+        self.assertEqual((row["edit_kind"], row["attested_source"], row["gates"] or ""),
+                         ("define", "the set's convention summer: as-received/questions.md, 2026-09-21", ""))
         self.assertEqual(self.state()["candidates"]["1"]["attested_source"], row["attested_source"])
+        self.assertNotIn("flagged for a person", self.R("show")[1])
 
     def test_a_define_edit_only_in_a_guide_asks_for_a_reason(self):
         self.baseline()

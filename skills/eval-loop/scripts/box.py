@@ -247,16 +247,21 @@ def cmd_candidate(a: argparse.Namespace) -> int:
             raise SystemExit(f"Refused: {why}.\nFix: --edit-kind <"
                              + "|".join(k["name"] for k in propose_rules.KINDS_OF_EDIT.values()) + ">.")
         source, why = propose_rules.attested_source(kind, a.attested_by)
-        if why:
+        said = " ".join((a.why or "").split())
+        if why and ((a.attested_by or "").strip() or not said):
+            # Something said that names nobody is refused; nothing said asks for a reason and is flagged.
             raise SystemExit(f"Refused: {why}.\nFix: --attested-by \"<the person or the document that says "
-                             f"so>\"; with none, ask the set's owner.")
+                             f"so>\"; or, with none, --why \"<why the edit goes ahead>\": it is stored flagged "
+                             f"for a person.")
         c = values.Candidate(base_subject_id=a.subject, diff=a.diff.read_text(), aims=sorted(a.aim or []),
-                             title=a.title or "", edit_kind=kind, attested_source=source)
+                             title=a.title or "", edit_kind=kind, attested_source=source,
+                             unattested_why=said if propose_rules.unattested(kind, source) else "")
     else:
         raise SystemExit("Refused: a candidate is a diff (--diff) or a simulate option (--options, --option).")
     st.write_candidate(c)
     print(f"candidate {c.id} on subject {a.subject}: {c.title or 'untitled'}, aims "
-          f"{', '.join(c.aims) or 'none'}")
+          f"{', '.join(c.aims) or 'none'}"
+          + (f". {propose_rules.UNATTESTED_WORDS}" if getattr(c, "unattested_why", "") else ""))
     return 0
 
 
@@ -489,6 +494,7 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--title", default=None)
     x.add_argument("--edit-kind", default="", help="a diff: describe, structure, define, curate or index")
     x.add_argument("--attested-by", default="", help="a define edit: the person or document that says so")
+    x.add_argument("--why", default="", help="a define edit with no --attested-by: why it goes ahead (it is flagged)")
     x = p("compare")
     x.add_argument("--base", required=True, action="append", help="repeat to pool tries (answer)")
     x.add_argument("--candidate", required=True, action="append", help="repeat to pool tries (answer)")

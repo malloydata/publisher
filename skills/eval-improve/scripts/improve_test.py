@@ -600,10 +600,18 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         r = self.improve("  #(doc) Sales means net sales unless gross is asked for.", reply={"editKind": "define"})
         self.assertIn("names no attested source", r["kindStops"][0]["said"])
         self.assertEqual(len(improve.blocking([r])), 1)
-        # No reason passes a define edit with no source.
-        a = argparse.Namespace(leak_ok=set(), repeat_ok=set(), kind_ok={"r:c1"}, why="it reads well")
-        improve.record_overrides(r, a, self.root / "run" / "artifacts")
-        self.assertEqual(len(improve.blocking([r])), 1)
+        # A define edit that names no source is flagged, not refused: a reason passes it.
+        self.assertEqual([(x["check"], x["passable"]) for x in r["kindStops"]], [("source_missing", True)])
+        a = argparse.Namespace(leak_ok=set(), repeat_ok=set(), kind_ok={"r:c1"},
+                               why="the owner said so in chat and will confirm")
+        with contextlib.redirect_stdout(io.StringIO()):
+            improve.record_overrides(r, a, self.root / "run" / "artifacts")
+        self.assertEqual(improve.blocking([r]), [])
+        shutil.rmtree(self.root / "run")
+        # A source that names nobody is an invalid value: no reason passes it.
+        r = self.improve("  #(doc) Sales means net sales unless gross is asked for.",
+                         reply={"editKind": "define", "attestedBy": "me"})
+        self.assertEqual([(x["check"], x["passable"]) for x in r["kindStops"]], [("source_missing", False)])
         shutil.rmtree(self.root / "run")
         r = self.improve("  #(doc) Sales means net sales unless gross is asked for.",
                          reply={"editKind": "define", "attestedBy": "the question list, 2026-09-21"})

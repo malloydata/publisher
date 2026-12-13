@@ -233,7 +233,12 @@ class EditChecks(unittest.TestCase):
         kind, source, got = pr.stated_edit(None, "", diff=DIFF_MODEL)
         self.assertEqual((kind, self.checks(got)), ("", [("kind_unstated", False)]))
         kind, source, got = pr.stated_edit("define", "", diff=DIFF_MODEL)
-        self.assertEqual((kind, source, self.checks(got)), ("define", "", [("source_missing", False)]))
+        # A define edit that names no source is flagged: a reason passes it. One that names nobody is refused.
+        self.assertEqual((kind, source, self.checks(got)), ("define", "", [("source_missing", True)]))
+        self.assertTrue(pr.unattested(kind, source))
+        self.assertEqual(self.checks(pr.stated_edit("define", "me", diff=DIFF_MODEL)[2]), [("source_missing", False)])
+        self.assertFalse(pr.unattested("define", "the finance handbook"))
+        self.assertFalse(pr.unattested("describe", ""))
         kind, source, got = pr.stated_edit("define", "the finance handbook", diff=DIFF_GUIDE)
         self.assertEqual((source, self.checks(got)), ("the finance handbook", [("define_outside_model", True)]))
 

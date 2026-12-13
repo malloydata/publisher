@@ -601,7 +601,9 @@ def _framework_words() -> dict[str, Any]:
             "answer_search": {k: dict(v) for k, v in score_rules.ANSWER_SEARCH_WORDS.items()},
             "rests_on": dict(golden_rules.RESTS_ON_WORDS),
             "failure_groups": {k: diagnose_rules.FAILURE_GROUPS[k]["words"] for k in diagnose_rules.GROUP_ORDER},
-            "kinds_of_edit": named(propose_rules.KINDS_OF_EDIT)}
+            "kinds_of_edit": named(propose_rules.KINDS_OF_EDIT),
+            # A define edit that names no attested source: the gate on its row, and what a reader is told.
+            "unattested": {"gate": propose_rules.UNATTESTED_GATE, "words": propose_rules.UNATTESTED_WORDS}}
 
 
 def _score_line() -> dict[str, Any]:

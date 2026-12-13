@@ -265,7 +265,7 @@ wrong, put a rule in the source, make values searchable) is in the malloy-model 
 |---|---|---|---|---|
 | K1 | Describe | Says what exists, in more or better words | No | The free search check |
 | K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles |
-| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none the edit is refused, and the question is flagged to a person. | The source is recorded with the edit |
+| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none the edit states why it goes ahead, and is flagged to a person. | The source is recorded with the edit |
 | K4 | Curate | Removes a wrong route from reach: a private field, a source the package does not publish | Lightly: "always wrong" is a business claim | The whole package still compiles, and the queries people really ran still work (the latency loop's workload) |
 | K5 | Index | Makes a field's values searchable | No | The free search check |
 <!-- end table -->
@@ -286,8 +286,9 @@ afterwards, before it is measured and again before it is decided (`propose_rules
 | Every kind | the set's sign-off setting is as it was when the run began |
 <!-- end table -->
 
-A define edit with no attested source and a curate edit that does not compile are refused. The other checks
-ask for a written reason.
+A curate edit that does not compile is refused. The other checks ask for a written reason. A define edit
+that names no attested source asks for one too, and is then flagged: the run's report and the change's page
+name it for a person to confirm.
 
 ## What is scored
 

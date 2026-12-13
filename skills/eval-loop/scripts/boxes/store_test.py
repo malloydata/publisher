@@ -37,6 +37,13 @@ class RoundTrip(unittest.TestCase):
             self.assertEqual(st.candidate(define.id), define)
             self.assertNotEqual(define.id, cand.id)
             self.assertEqual(dataclasses.replace(cand, edit_kind="").id, cand.id)
+            # A define edit with no attested source is stored flagged, with why it went ahead.
+            flagged = dataclasses.replace(cand, edit_kind="define", unattested_why="the owner said so in chat")
+            st.write_candidate(flagged)
+            row = st.rows("candidate", candidate_id=flagged.id)[0]
+            self.assertEqual((row["gates"], row["why"], row["attested_source"]),
+                             ("source_missing", "the owner said so in chat", ""))
+            self.assertEqual(st.candidate(flagged.id), flagged)
             self.assertEqual(st.comparison(c.id), c)
             self.assertEqual(st.decision(d.id), d)
             self.assertEqual(st.decision(d.id).id, d.id)

@@ -318,8 +318,9 @@ CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target
                    "search_open",
                    # A target an earlier kept edit aimed at, which the base now passes every try.
                    "right_target",
-                   # The checks an edit's kind adds that a reason may pass (propose_rules.edit_refusals).
-                   "define_outside_model", "curate_workload")
+                   # The checks an edit's kind adds that a reason may pass (propose_rules.edit_refusals),
+                   # and a define edit that names no attested source: flagged, with the reason.
+                   "define_outside_model", "curate_workload", propose_rules.UNATTESTED_GATE)
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
               "max_tries": f"more than {MAX_TRIES} candidates that cost an answer check in one workflow run",
@@ -331,6 +332,7 @@ GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "repeated_edit": "an edit that repeats one already dropped",
               "search_first": "an edit search cannot test, before the search phase ended",
               "define_outside_model": "a define edit that changes no model file",
+              propose_rules.UNATTESTED_GATE: "a define edit that names no attested source, flagged for a person",
               "curate_workload": "a curate edit not shown to leave the queries people ran working",
               "search_open": "the answer check of the kept edits, while search findings were open",
               "max_repairs": f"more than {golden_rules.MAX_REPAIRS_PER_RUN} repairs in one workflow run",
@@ -1855,6 +1857,7 @@ def show_report(a, st: State) -> dict:
     for c, k in zip(rep["candidates"], sorted(st.cands(), key=int)):
         c["search"] = (st.cands()[k].get("search") or {}).get("result") or (
             "skipped" if st.cands()[k].get("skip_search") else None)
+    rep["flagged"] = flagged_edits(st)
     rep["search"] = search_show(a, st, splits)
     ph = loop_phase(a, st)
     steps = next_steps(a, st, ph)
@@ -1962,6 +1965,7 @@ def cmd_show(a) -> int:
                    + "".join(f"; held for repair {q}: {repair_words(st, q)}" for q in c["held_for_repair"])
                    + (f"; can be decided again ({'; '.join(c['reopen'])}): R candidate --reopen {c['id']}"
                       if c["reopen"] else ""))
+    out += [f"flagged for a person: {x}" for x in rep.get("flagged") or []]
     out += rep["search"]
     ph = rep["phase"]
     if ph["phase"]:
@@ -3106,6 +3110,23 @@ def overfit_words(a, st: State) -> str:
     return " Overfit: " + "; ".join(out) + "."
 
 
+def flagged_edits(st: State) -> list[str]:
+    """A line for each quality edit of this workflow run that a person must
+    look at before anyone relies on it: a define edit that names no attested
+    source (propose_rules.unattested), with the reason it went ahead. A
+    dropped edit changed nothing, so it is not listed. `R show` and `R end`
+    print them; the change's page reads the same from the candidate's row."""
+    out = []
+    for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
+        if c.get("kind", "quality") != "quality" or c.get("last") == "dropped":
+            continue
+        if propose_rules.unattested(c.get("edit_kind"), c.get("attested_source")):
+            out.append(f"{c['id']} ({c.get('last') or 'open'}): a {c['edit_kind']} edit that names no attested "
+                       f"source. It went ahead because: {c.get('unattested_why') or 'no reason stored'}. A person "
+                       f"confirms the definition before anyone relies on it")
+    return out
+
+
 def end_words(st: State, task: str, status: str, reason: str, standing: str = "",
               after: str = "R push, then R publish-recording, then your reply") -> str:
     """What `R end` says: how the step ended, where the model stands (standing_words),
@@ -3117,8 +3138,10 @@ def end_words(st: State, task: str, status: str, reason: str, standing: str = ""
     kept_pr = [c for c in st.cands().values() if c.get("last") == "kept" and c.get("pr_url")]
     pr = "" if not by.get("kept") or kept_pr else (
         " A kept edit has no pull request recorded: open one and run R pr --url <url>, or report where the edits are.")
+    flagged = flagged_edits(st)
     return (f"# {task} ended {status}" + (f" ({STEP_REASON_LABEL.get(reason, reason.replace('_', ' '))})" if reason else "")
-            + f".{' ' + standing if standing else ''} Candidates: {came}.{pr} Next: {after}.")
+            + f".{' ' + standing if standing else ''} Candidates: {came}.{pr}"
+            + (f" Flagged for a person: {'; '.join(flagged)}." if flagged else "") + f" Next: {after}.")
 
 
 # Where a golden read is in the conductor's own transcript, a new run in the same
@@ -6728,7 +6751,8 @@ def cmd_candidate(a) -> int:
         if not st.get("baseline_check"):
             raise Refused("there is no VALID baseline check.", "R measure, R measure, R check on the published model")
         signoff_guard(a, st)
-        edit_kind, attested = stated_kind(a)
+        edit_kind, attested, kind_gates0 = stated_kind(a)
+        gates += kind_gates0
     else:
         edit_kind = attested = ""
         if not a.option:
@@ -6877,6 +6901,8 @@ def cmd_candidate(a) -> int:
                           "baseline_check": st.get("baseline_check"), "base_candidate": base_cand or "",
                           **({"skip_search": skip} if skip else {}),
                           **({"edit_kind": edit_kind, "attested_source": attested} if edit_kind else {}),
+                          **({"unattested_why": why_given(a)}
+                             if propose_rules.unattested(edit_kind, attested) else {}),
                           **({"kind_gates": sorted(g for g in gates if g in propose_rules.KIND_CHECKS)}
                              if kind == "quality" and any(g in propose_rules.KIND_CHECKS for g in gates) else {}),
                           **({"curate_check": {**kind_found, "when": "when it was opened"}}
@@ -6893,13 +6919,16 @@ def cmd_candidate(a) -> int:
                                   base_tree=getattr(a, "base_tree", None) or snapshot_tree(a))
     notes(a, cid, f"# {a.title}\n\n{a.what or ''}" + (
         f"\n\nKind of edit: {edit_kind}" + (f". Attested source: {attested}" if attested else "") + "."
+        + (f" {propose_rules.UNATTESTED_WORDS}." if propose_rules.unattested(edit_kind, attested) else "")
         if edit_kind else "") + (
         f"\n\nWent past: {'; '.join(GATE_WORDS[g] for g in gates)}. Why: {why_given(a)}" if gates else "")
           + (f"\n\nNo search check: {skip}" if skip else ""))
     st.save()
     print(f"# candidate {cid} open; notes in {a.out / 'notes' / (cid + '.md')}", file=sys.stderr)
     if edit_kind:
-        print(f"# {cid} is a {edit_kind} edit" + (f", attested by: {attested}" if attested else "") + ". "
+        print(f"# {cid} is a {edit_kind} edit" + (f", attested by: {attested}" if attested else "")
+              + (f". {propose_rules.UNATTESTED_WORDS}: R show and R end name it"
+                 if propose_rules.unattested(edit_kind, attested) else "") + ". "
               + edit_kind_next(edit_kind), file=sys.stderr)
     if skip:
         print(f"# {cid} skips the free search check: {skip}. Next: edit, then its answer check (R measure)",
@@ -6914,12 +6943,16 @@ def cmd_candidate(a) -> int:
     return 0
 
 
-def stated_kind(a) -> tuple[str, str]:
+def stated_kind(a) -> tuple[str, str, list[str]]:
     """A quality candidate's kind of edit and, for a kind that adds business
     meaning, its attested source, as `R candidate` was told
-    (propose_rules.edit_kind, attested_source). Both are refused when missing:
-    every edit states its kind, and the loop cannot invent what the business
-    means. The agent states them; nothing here reads the edit to guess."""
+    (propose_rules.edit_kind, attested_source), and the gates it went past.
+    Every edit states its kind: with none it is refused. A define edit names
+    its attested source or is flagged (PR1): with no `--attested-by` it asks
+    for `--why`, and is stored with no source and the gate
+    propose_rules.UNATTESTED_GATE, so `R show`, `R end` and the change's page
+    name it for a person. The agent states them; nothing here reads the edit
+    to guess."""
     names = "|".join(k["name"] for k in propose_rules.KINDS_OF_EDIT.values())
     name, why = propose_rules.edit_kind(getattr(a, "edit_kind", ""))
     if why:
@@ -6928,12 +6961,20 @@ def stated_kind(a) -> tuple[str, str]:
         conventions = json.loads((a.set_dir / "set.json").read_text()).get("conventions") or []
     except (OSError, ValueError, AttributeError):
         conventions = []
-    src, why = propose_rules.attested_source(name, getattr(a, "attested_by", ""), conventions)
+    said = " ".join((getattr(a, "attested_by", "") or "").split())
+    src, why = propose_rules.attested_source(name, said, conventions)
+    named = ('--attested-by "<a convention id of the set (set.json), or the person or the document that '
+             'says so>"')
+    if why and said:
+        raise Refused(f"Invalid --attested-by {said!r}: {why}.",
+                      f"{named}; or leave --attested-by out and say why the edit goes ahead (--why): it is "
+                      f"then stored flagged for a person")
     if why:
-        raise Refused(why + ".", '--attested-by "<a convention id of the set (set.json), or the person or the '
-                      'document that says so>". With none, ask the set\'s owner and stop: say so in your reply. '
-                      "An edit that adds no business meaning is another kind")
-    return name, src
+        past_gate(a, propose_rules.UNATTESTED_GATE,
+                  why + ". With a reason it goes ahead flagged: a person confirms the definition before "
+                        "anyone relies on it.", named)
+        return name, "", [propose_rules.UNATTESTED_GATE]
+    return name, src, []
 
 
 def edit_kind_next(kind: str) -> str:

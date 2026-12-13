@@ -148,9 +148,10 @@ how you follow it.
 - A `define` edit adds business meaning: a definition, or which of several
   similar terms a plain word means. The loop cannot invent that. Name who or
   what says so (`--attested-by`, or `attestedBy`): a convention of the set by
-  its id, or the person or the document. With no source, make no define edit:
-  say what is missing so a person can supply it. A script refuses a define
-  edit with no source, and no reason passes that.
+  its id, or the person or the document. With no source, say why the edit
+  should go ahead (`--why`, or `--kind-ok <issue> --why`): it is stored
+  flagged, and the run's report names it for a person to confirm. A source
+  that names nobody is refused.
 - A default among several defined terms goes in the field's `#(doc)` in the
   model, where every agent reads it, not only in a package guide. A script
   flags a define edit that changes no `.malloy` file.

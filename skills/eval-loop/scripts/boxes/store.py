@@ -20,7 +20,7 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import instruments, keep_answer, measure_replay, measure_search, search_loop, values
+from boxes import instruments, keep_answer, measure_replay, measure_search, propose_rules, search_loop, values
 from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
@@ -340,7 +340,10 @@ class Store:
                                       "kind": "latency" if c.tables else "quality", "title": c.title,
                                       "base_subject_id": c.base_subject_id,
                                       "tables_json": j(c.tables) if c.tables else "",
-                                      "edit_kind": c.edit_kind, "attested_source": c.attested_source}])
+                                      "edit_kind": c.edit_kind, "attested_source": c.attested_source,
+                                      # A define edit with no attested source: flagged, with its reason.
+                                      **({"gates": propose_rules.UNATTESTED_GATE, "why": c.unattested_why}
+                                         if propose_rules.unattested(c.edit_kind, c.attested_source) else {})}])
         self.put("candidate_target", c.id, [{"candidate_id": c.id, "target": self.target, "qid": q}
                                             for q in c.aims])
         self.put("model_edit", c.id, [{
@@ -555,7 +558,9 @@ class Store:
         aims = [x["qid"] for x in self.rows("candidate_target", candidate_id=cid)]
         return values.Candidate(base_subject_id=r["base_subject_id"], diff=e["diff"], aims=aims, title=r["title"],
                                 tables=json.loads(r["tables_json"]) if r.get("tables_json") else [],
-                                edit_kind=r.get("edit_kind") or "", attested_source=r.get("attested_source") or "")
+                                edit_kind=r.get("edit_kind") or "", attested_source=r.get("attested_source") or "",
+                                unattested_why=(r.get("why") or "") if propose_rules.unattested(
+                                    r.get("edit_kind"), r.get("attested_source")) else "")
 
     def comparison(self, cid: str) -> values.Comparison:
         r = self.one("comparison", "comparison", comparison_id=cid)

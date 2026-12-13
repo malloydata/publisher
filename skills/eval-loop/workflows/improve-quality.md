@@ -159,7 +159,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       the kind of your edit", says how to follow them. A `define` edit also
       names who or what says the business means it (`--attested-by "<a
       convention id of the set, or the person or document>"`): with none it
-      is refused, and the question waits for a person. It runs Propose's
+      asks for `--why`, and the edit is stored flagged; `R show`, `R end` and
+      the change's page name it for a person to confirm. It runs Propose's
       checks (`scripts/boxes/propose_rules.py`); a refusal names its fix
       (`--target-ok`, `--why`).
    3. **Edit,** in an editable copy, starting from the base (the published

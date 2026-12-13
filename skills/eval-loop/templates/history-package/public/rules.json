@@ -142,6 +142,10 @@
    "right_other_route": "Right, by another route",
    "wrong": "Wrong"
   },
+  "unattested": {
+   "gate": "source_missing",
+   "words": "No attested source: flagged for a person to confirm"
+  },
   "unclear_policies": {
    "answer_and_state": "Answer, and state the assumption",
    "ask": "Do not answer, and ask",
@@ -170,6 +174,7 @@
   "right_target": "a target an earlier kept edit aimed at, which the base now gets right on every try",
   "search_first": "an edit search cannot test, before the search phase ended",
   "search_open": "the answer check of the kept edits, while search findings were open",
+  "source_missing": "a define edit that names no attested source, flagged for a person",
   "unkept_model": "a base replay of a model other than the one this run keeps"
  },
  "kept_words": {

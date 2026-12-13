@@ -824,10 +824,11 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                          "cluster result")
     ap.add_argument("--kind-ok", default="", metavar="ISSUE_IDS",
                     help="go on past a check of the edit's kind that a reason may pass for these "
-                         "clusters (a define edit outside the model's files, a curate edit whose "
-                         "workload check failed or could not run). Needs --why; recorded on the "
-                         "cluster result. An edit with no kind, a define edit with no attested "
-                         "source and a curate edit that does not compile cannot be passed")
+                         "clusters (a define edit that names no attested source, which is then "
+                         "flagged for a person; a define edit outside the model's files; a curate "
+                         "edit whose workload check failed or could not run). Needs --why; recorded "
+                         "on the cluster result. An edit with no kind, a source that names nobody "
+                         "and a curate edit that does not compile cannot be passed")
     ap.add_argument("--why", default="",
                     help="the reason for --leak-ok, --repeat-ok or --kind-ok")
     ap.add_argument("--no-isolate", dest="isolate", action="store_false",

@@ -79,7 +79,7 @@ KINDS_OF_EDIT = {
            "source": "No, unless the rule itself is new", "checks": "The package compiles"},
     "K3": {"name": "define", "words": "Define",
            "does": "Adds business meaning: a definition, or the default among similar terms",
-           "source": "Yes. With none the edit is refused, and the question is flagged to a person.",
+           "source": "Yes. With none the edit states why it goes ahead, and is flagged to a person.",
            "checks": "The source is recorded with the edit"},
     "K4": {"name": "curate", "words": "Curate",
            "does": "Removes a wrong route from reach: a private field, a source the package does not publish",
@@ -89,8 +89,14 @@ KINDS_OF_EDIT = {
     "K5": {"name": "index", "words": "Index", "does": "Makes a field's values searchable",
            "source": "No", "checks": "The free search check"},
 }
-# The kinds that need an attested source before they are kept.
+# The kinds that name an attested source. An edit of such a kind with none is
+# flagged, not refused (PR1): it states why it goes ahead (`--why`), and is
+# kept in the record with no source and the gate UNATTESTED_GATE, so a person
+# confirms the definition before anyone relies on it. A script flags and asks
+# for a reason; it never decides what the business means.
 NEEDS_ATTESTED_SOURCE = ("define",)
+UNATTESTED_GATE = "source_missing"
+UNATTESTED_WORDS = "No attested source: flagged for a person to confirm"
 # What a script checks once an agent made an edit of a kind, by name (EDIT_CHECK_WORDS).
 EDIT_CHECKS = {"define": ("in_the_model",), "curate": ("package_compiles", "workload_runs")}
 EDIT_CHECK_WORDS = {
@@ -119,12 +125,16 @@ def edit_kind(said: str | None) -> tuple[str | None, str | None]:
 
 
 def attested_source(kind: str, said: str | None, conventions: Any = ()) -> tuple[str, str | None]:
-    """(the attested source kept with the edit, None), or ("", why it is
-    refused). A kind in NEEDS_ATTESTED_SOURCE adds business meaning, which the
+    """(the attested source kept with the edit, None), or ("", why there is
+    none). A kind in NEEDS_ATTESTED_SOURCE adds business meaning, which the
     loop cannot invent: it names who or what says the business means it. That
     is one of the set's conventions, by its `id` (set.json `conventions`,
     whose own source must say who or which document, and when), or the person
-    or the document in words. Another kind needs none; one it gives is kept."""
+    or the document in words. Another kind needs none; one it gives is kept.
+
+    With nothing said the edit is flagged (`unattested`): a reason lets it go
+    ahead. Something said that names no source is an invalid value: it is
+    refused, and never kept as a source."""
     text = " ".join((said or "").split())
     if kind not in NEEDS_ATTESTED_SOURCE:
         return text, None
@@ -144,21 +154,29 @@ def attested_source(kind: str, said: str | None, conventions: Any = ()) -> tuple
     return text, None
 
 
+def unattested(kind: str | None, source: str | None) -> bool:
+    """Is this an edit of a kind that names an attested source, with none?
+    Then it is flagged to a person (UNATTESTED_WORDS, UNATTESTED_GATE)."""
+    return kind in NEEDS_ATTESTED_SOURCE and not (source or "").strip()
+
+
 def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any = (),
                 **found: Any) -> tuple[str, str, list[dict[str, Any]]]:
     """(the kind, the attested source, every refusal) for an edit whose
     author states both with the finished edit (improve.py's improver, in its
     reply): `edit_kind`, `attested_source` and `edit_refusals` (`found` is
-    its arguments) in one call. An edit with no kind, or a define edit with
-    no source, cannot be passed."""
+    its arguments) in one call. An edit with no kind cannot be passed. A
+    define edit that names no source asks for a reason and is then flagged; a
+    source that names nobody is refused."""
     kind, why = edit_kind(kind_said)
     if why:
         return "", "", [refusal("kind_unstated", why + ".", "state `editKind` in the reply: one of "
                                 + ", ".join(k["name"] for k in KINDS_OF_EDIT.values()), passable=False)]
     source, why = attested_source(kind, source_said, conventions)
-    out = [refusal("source_missing", why + ".", "state `attestedBy` in the reply: a convention id of the set, "
-                   "or the person or the document that says so; with none, make no define edit and say so "
-                   "in `disagreement`", passable=False)] if why else []
+    out = [refusal(UNATTESTED_GATE, why + ".", "state `attestedBy` in the reply: a convention id of the set, "
+                   "or the person or the document that says so; with none, the edit goes ahead only with a "
+                   "reason, and is flagged for a person to confirm",
+                   passable=not " ".join((source_said or "").split()))] if why else []
     return kind, source, out + edit_refusals(kind, **found)
 
 
