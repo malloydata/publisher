@@ -724,4 +724,24 @@ query: q1 is orders -> { group_by: category; aggregate: total }
          ),
       ).toBe("answered");
    });
+
+   it("answers from the base a query the unbuilt rollup does not cover, though it names only its grain", async () => {
+      const pkg = await load(`${HEAD}
+source: orders is ${ROWS} extend {
+   #(rollup) grain=["category"] freshness.window="1h" freshness.fallback="refuse"
+   measure: total is amount.sum()
+}
+`);
+      // A `select:` reads the source's rows, which no rollup keeps.
+      expect(await outcome(pkg, "run: orders -> { select: category }")).toBe(
+         "answered",
+      );
+      // A covered query is still refused.
+      expect(
+         await outcome(
+            pkg,
+            "run: orders -> { group_by: category; aggregate: total }",
+         ),
+      ).toBe("load-table-unbuilt");
+   });
 });

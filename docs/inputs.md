@@ -616,7 +616,9 @@ when the broken binding is upstream, the input a build reads:
   - an **extract or ingest** source, whose data lives only in its copy, has no warehouse to fall
     back to, and is refused: `409 SOURCE_REFUSED` with `load-table-expired` or the finding.
 - **A rollup** follows the same rule for the queries it covers. A query the rollup cannot answer
-  falls to its base source, which follows the same rule.
+  (a `select:` or `index:` stage, or a `having:` that aggregates, say) falls to its base source,
+  which follows the same rule under its own fallback, whether or not the rollup's table is built:
+  an unbuilt or expired `refuse` rollup refuses only a query it covers.
 - **A plain source with no stored table** over a broken upstream is refused, whole-source with its
   dependents.
 - **During a dbt run,** [dbt roadmap S7](dbt-roadmap.md#the-open-source-primitives) applies: within

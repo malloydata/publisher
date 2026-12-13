@@ -1203,6 +1203,14 @@ export class RollupVariantServe {
             "the query's source extends one whose `where:` reads a given, which only that source's own rollup re-applies",
          );
       }
+      // What coverage needs no table to decide, from the caller's own
+      // compile, before the table is looked up: a query the rollup could
+      // never answer is no query it covers, so no missing or expired table
+      // of it refuses that query (model_serving.ts, refusingCoveringTable).
+      const tableless = tablelessCoverageDecline(
+         queryLevelFacts(await readPreparedQuery(args.authorRunnable)),
+      );
+      if (tableless) throw tableless;
       const table = this.tableOf(plan, args.pinned);
       if (!table) {
          throw this.noFreshTable(plan, args.pinned);
@@ -2856,6 +2864,38 @@ function storedReadSkip(refusal: string): LegDecline {
 }
 
 /** The first level of `levels` (or a nest in it) that is not a `reduce`, by its stage word. */
+/**
+ * The part of {@link checkCoverage} that needs no compile over the rollup's
+ * table, read from the caller's own compile: a `select:` or `index:` stage at
+ * any level reads the source's rows, and a `having:` that aggregates reads
+ * the rollup's rows, neither of which a rollup keeps. Undefined when neither
+ * holds, or the query's levels could not be read (the full check decides).
+ */
+function tablelessCoverageDecline(
+   levels: QueryLevelFacts | undefined,
+): LegDecline | undefined {
+   if (!levels) return undefined;
+   const rowLevel = nonReduceLevel(levels);
+   if (rowLevel !== undefined && rowLevel !== "nest") {
+      return new LegDecline(
+         "rollup_count_semantics",
+         `a ${rowLevel} stage reads the source's rows, which the rollup does not keep`,
+      );
+   }
+   const aggregatingHaving = (level: QueryLevelFacts): boolean =>
+      level.havings.some((h) => h.computesAggregate) ||
+      level.fields.some(
+         (f) => f.isNest && !!f.nest && aggregatingHaving(f.nest),
+      );
+   if (aggregatingHaving(levels)) {
+      return new LegDecline(
+         "rollup_count_semantics",
+         "a having: filter aggregates the rollup's rows, not a stored measure",
+      );
+   }
+   return undefined;
+}
+
 function nonReduceLevel(levels: QueryLevelFacts): string | undefined {
    if (levels.kind !== "reduce") {
       return levels.kind === "project"
