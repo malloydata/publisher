@@ -320,7 +320,7 @@ export class MaterializationScheduler {
     * manifest, or bound by one before (`hostOwned`), is the host's to build
     * (Guard 2). Publishing refuses an invalid
     * persistence policy, so an unloaded version needs only the schedule's own
-    * conditions: `scope: version`, and a cron that parses.
+    * condition: a cron that parses.
     */
    private async versionCron(
       env: MaterializationEnvironment,
@@ -358,21 +358,22 @@ export class MaterializationScheduler {
          | undefined;
       const schedule = materialization?.schedule;
       if (typeof schedule !== "string" || schedule === "") return null;
-      let scope: string;
+      // A scope a publish would refuse arms nothing; either valid scope
+      // takes a schedule (freshness design v1).
       try {
-         scope = resolvePackageScope(manifest?.scope, materialization).scope;
+         resolvePackageScope(manifest?.scope, materialization);
       } catch {
          return null;
       }
-      if (scope !== "version" || !this.cron.isValid(schedule)) return null;
+      if (!this.cron.isValid(schedule)) return null;
       return schedule;
    }
 
    /**
     * The package's schedulable cron, or null when it must be skipped: no
     * `materialization.schedule`; a `manifestLocation` (control-plane-driven —
-    * Guard 2); an invalid persistence policy (e.g. schedule without
-    * `scope: version`, or schedule + freshness — the publish-gate rules); or an
+    * Guard 2); an invalid persistence policy (e.g. a schedule beside a
+    * freshness window — the publish-gate rules); or an
     * unparseable cron. Skips are debug-logged (the policy issues are already
     * warned at package load), not warned each tick.
     */

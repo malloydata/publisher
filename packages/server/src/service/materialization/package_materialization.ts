@@ -69,6 +69,7 @@ import type { PersistNameProblem } from "./domain/package_plan";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
+import { tableFreshnessStatus } from "./freshness_status";
 import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
@@ -234,6 +235,12 @@ export class PackageMaterialization {
     * failure is forgotten ({@link pruneSupersededExtractFailures}).
     */
    private extractFailureGenerations = new Map<string, number>();
+   /**
+    * Why this server's last run skipped each table's due refresh, by
+    * sourceEntityId: a run that builds a table clears it
+    * (skip_unchanged_inputs.ts).
+    */
+   private skippedRefreshes: Record<string, string> = {};
    /** {@link materializationDigest}, briefly kept for `/status` polls. */
    private digestMemo:
       | {
@@ -865,24 +872,53 @@ export class PackageMaterialization {
     */
    serveVerdicts(): ServeVerdict[] {
       return this.withExtractVerdicts(
-         this.withAsOfBuild(this.verdicts.verdicts()),
+         this.withFreshnessStatus(this.withAsOfBuild(this.verdicts.verdicts())),
          this.plannedExtracts(),
       );
+   }
+
+   /**
+    * Each planned table's verdict with its freshness status
+    * (freshness_status.ts): its window and where it came from, its state
+    * while bound, when it is next due, and why its last refresh was skipped.
+    */
+   private withFreshnessStatus(verdicts: ServeVerdict[]): ServeVerdict[] {
+      const sources = this.plan.buildPlan?.sources ?? {};
+      const bound = this.binding.boundDatabaseEntries() ?? {};
+      const materialization = this.owner.metadata().materialization;
+      const now = new Date();
+      return verdicts.map((verdict) => {
+         const source = sources[verdict.sourceID];
+         if (!source) return verdict;
+         const status = tableFreshnessStatus({
+            window: source.freshness?.window,
+            packageWindow: materialization?.freshness?.window,
+            schedule: materialization?.schedule,
+            bound: bound[source.sourceEntityId],
+            skipReason: this.skippedRefreshes[source.sourceEntityId],
+            now,
+         });
+         return { ...verdict, ...status };
+      });
    }
 
    // ---- The materialization summary ---------------------------------------
 
    /**
     * Record a run's outcome for the summary: the addresses it built clear
-    * any failure recorded for them, and its failures are recorded.
+    * any failure or skip recorded for them, and its failures and skips are
+    * recorded.
     */
    noteRunOutcome(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
+      skipped: Readonly<Record<string, string>> = {},
    ): void {
       const next = { ...this.buildFailures };
+      const skips = { ...this.skippedRefreshes, ...skipped };
       for (const sourceEntityId of built) {
          delete next[sourceEntityId];
+         delete skips[sourceEntityId];
          this.extractFailureGenerations.delete(sourceEntityId);
       }
       const extracts = Object.keys(failures).length
@@ -901,6 +937,7 @@ export class PackageMaterialization {
          }
       }
       this.buildFailures = next;
+      this.skippedRefreshes = skips;
    }
 
    /**

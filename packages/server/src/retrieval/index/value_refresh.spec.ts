@@ -1,0 +1,123 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * When a live-source value index re-reads a dimension (freshness design v1,
+ * docs/freshness.md §3.5): its own window, else the package default window,
+ * else the package schedule, else the 24-hour built-in default for indexes.
+ */
+
+import { beforeAll, describe, expect, it } from "bun:test";
+import { createCatalogTables } from "../../storage/duckdb/schema";
+import {
+   compileFcjFixture,
+   openTempDb,
+   type FcjFixture,
+} from "../../test_helpers/fcj_fixture";
+import type { DocParts } from "./doc_parts";
+import {
+   readDueAt,
+   UNDECLARED_LIVE_INDEX_REFRESH_SECONDS,
+   valueRefreshOf,
+} from "./value_refresh";
+import { buildValueIndex, type IndexValueFetcher } from "./values_index";
+
+describe("a live-source index's refresh rule", () => {
+   it("is the index's own window first, then the package default, then the schedule", () => {
+      const pkg = { window: "24h", schedule: "0 6 * * *" };
+      expect(valueRefreshOf("1h", pkg)).toEqual({
+         kind: "window",
+         seconds: 3600,
+         origin: "index",
+      });
+      expect(valueRefreshOf(undefined, pkg)).toEqual({
+         kind: "window",
+         seconds: 86400,
+         origin: "package",
+      });
+      expect(valueRefreshOf(undefined, { schedule: "0 6 * * *" })).toEqual({
+         kind: "schedule",
+         cron: "0 6 * * *",
+      });
+   });
+
+   it("re-reads an undeclared live index every 24 hours, an index-only default", () => {
+      expect(UNDECLARED_LIVE_INDEX_REFRESH_SECONDS).toBe(24 * 60 * 60);
+      expect(valueRefreshOf(undefined, {})).toEqual({
+         kind: "window",
+         seconds: 24 * 60 * 60,
+         origin: "default",
+      });
+   });
+
+   it("is due a window after a read, or at the schedule's next fire after it", () => {
+      const at = Date.parse("2026-12-13T12:00:00.000Z");
+      expect(
+         readDueAt({ kind: "window", seconds: 60, origin: "index" }, at),
+      ).toBe(at + 60_000);
+      expect(
+         new Date(
+            readDueAt({ kind: "schedule", cron: "0 6 * * *" }, at),
+         ).toISOString(),
+      ).toBe("2026-12-14T06:00:00.000Z");
+   });
+});
+
+describe("a value index build under a refresh rule", () => {
+   let fixture: FcjFixture;
+   beforeAll(async () => {
+      fixture = await compileFcjFixture();
+   });
+   const asked: string[] = [];
+   const fetcher: IndexValueFetcher = async (req) => {
+      asked.push(req.source);
+      return { values: [{ value: "x", count: 1 }], truncated: false };
+   };
+   const build = (
+      db: Parameters<typeof buildValueIndex>[0]["db"],
+      seconds: number,
+   ) =>
+      buildValueIndex({
+         catalog: fixture.catalog,
+         parts: new Map<string, DocParts>(),
+         cap: 100,
+         db,
+         read: {
+            environmentStore: {
+               getEnvironment: async () => ({
+                  listApiConnections: () => [
+                     { name: "duckdb", type: "duckdb" },
+                  ],
+               }),
+            } as never,
+            environmentName: "env",
+            packageName: "fixture",
+            fetcher,
+            // `cities` reads a stored table, `flights` reads none (live).
+            boundData: (node) => (node.source === "cities" ? "g1" : ""),
+         },
+         refresh: () => ({ kind: "window", seconds, origin: "index" }),
+      });
+
+   it("re-reads a live dimension once its window passes, keeps a stored one, and says when it is next due", async () => {
+      const { db, close } = await openTempDb(createCatalogTables);
+      try {
+         const before = Date.now();
+         const first = await build(db, 3600);
+         expect(asked.sort()).toEqual(["cities", "flights"]);
+         expect(first.report.nextDueAt).toBeGreaterThanOrEqual(
+            before + 3600_000,
+         );
+         // Inside the window: both reads reused.
+         asked.length = 0;
+         await build(db, 3600);
+         expect(asked).toEqual([]);
+         // A window that has passed: only the live dimension is read again.
+         asked.length = 0;
+         await build(db, 0);
+         expect(asked).toEqual(["flights"]);
+      } finally {
+         await close();
+      }
+   });
+});

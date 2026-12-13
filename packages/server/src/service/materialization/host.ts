@@ -217,11 +217,14 @@ export interface MaterializationPackage extends BuildPlanPackage {
    setUnprovenGenerations?(list: readonly UnprovenGeneration[]): void;
    /**
     * A run's outcome, for the materialization summary: the addresses it
-    * built, and the failures it reports, by sourceEntityId.
+    * built, the failures it reports, and the refreshes it skipped, by
+    * sourceEntityId.
     */
    noteRunOutcome?(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
+      /** Tables that came due and were skipped, with why, by sourceEntityId. */
+      skipped?: Readonly<Record<string, string>>,
    ): void;
    /**
     * Re-derive the package's plan when a run's own plan (`planned`, its

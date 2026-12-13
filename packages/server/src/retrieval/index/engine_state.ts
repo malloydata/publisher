@@ -66,6 +66,7 @@ import type { CredentialLack, FcjState } from "./fcj_state";
 import { buildFcjIndex, type FcjIndex } from "./index_build";
 import type { VectorProgress } from "./vectors";
 import { indexValueFetcherFor } from "./values_index";
+import { valueRefreshOf } from "./value_refresh";
 
 export function fcjStateOf(
    registry: RetrievalRegistry,
@@ -297,7 +298,8 @@ export function valueRetryDelayMs(failures: number): number {
 }
 
 /**
- * The ready state for a new index, due for a rebuild when value reads failed.
+ * The ready state for a new index, due for a rebuild when value reads failed,
+ * and once its earliest live-source value read comes due.
  * `failuresBefore` counts the builds in a row before this one that left
  * values unread.
  */
@@ -313,11 +315,13 @@ function readyState(
    // when its vectors went live.
    const lastSyncedAt =
       index.vectors.size > 0 ? (lastWrite ?? Date.now()) : undefined;
+   const values = index.report.values;
+   const valuesDueAt = "nextDueAt" in values ? values.nextDueAt : undefined;
    const synced = {
       ...(lastSyncedAt !== undefined ? { lastSyncedAt } : {}),
       ...(lacked && (lacked.embedding || lacked.llm) ? { lacked } : {}),
+      ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
    };
-   const values = index.report.values;
    const failed = "failed" in values ? values.failed : [];
    if (failed.length === 0) return { status: "ready", index, ...synced };
    const valueFailures = failuresBefore + 1;
@@ -624,6 +628,13 @@ async function buildFor(
                sourceName: node.source,
                fieldName: node.name,
             }) ?? "",
+         // A live-source dimension re-reads on its own window, else the
+         // package's, else its schedule, else daily (value_refresh.ts).
+         refresh: (node) =>
+            valueRefreshOf(node.indexWindow, {
+               window: pkg.getMaterializationConfig?.()?.freshness?.window,
+               schedule: pkg.getMaterializationConfig?.()?.schedule,
+            }),
       },
       budget,
       // A package removed mid-build stops reading values and embedding.
@@ -758,7 +769,12 @@ function rebuildDue(
    let now: CredentialLack | undefined;
    const current = () => (now ??= credentialLack(registry));
    const cooledDown =
-      state.rebuildAt !== undefined && Date.now() >= state.rebuildAt;
+      (state.rebuildAt !== undefined && Date.now() >= state.rebuildAt) ||
+      // A live-source dimension's values came due (value_refresh.ts); a
+      // failed rebuild's cool-down still ahead waits first.
+      (state.valuesDueAt !== undefined &&
+         Date.now() >= state.valuesDueAt &&
+         (state.rebuildAt === undefined || Date.now() >= state.rebuildAt));
    const arrived =
       arrivedSince(state.lacked, current) &&
       (state.rebuildError === undefined ||

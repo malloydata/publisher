@@ -24,6 +24,7 @@ import { mkSourceID, parseSourceID } from "../../service/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import { createHash } from "crypto";
 import { isIndexNote, marksSecure } from "../../service/annotation_reader";
+import { indexPolicyOf } from "../../service/index_note";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import { compareText as comparePaths } from "../../compare_text";
 import { forEachFieldPath } from "../../service/governance/ir/array_query";
@@ -101,6 +102,12 @@ export interface CatalogNode {
     * carries the tag.
     */
    indexed: boolean;
+   /**
+    * A source's own `#(index)` dimension's `freshness.window=`, when it
+    * declares one: how often a live-source index re-reads its values
+    * (retrieval/index/value_refresh.ts).
+    */
+   indexWindow?: string;
    /**
     * On a joined copy the join walk reached: the field's reference, one
     * unquoted segment per join and per field name (`["species",
@@ -570,6 +577,16 @@ export function referencedPaths(e: unknown): string[][] {
 const REFERENCED_PATH_SKIPPED_KEYS = new Set(["at", "path"]);
 
 /** Whether a field's annotations carry an `#(index)` tag. */
+/** The `freshness.window=` a field's `#(index)` declares, if any. */
+function indexWindowOf(field: {
+   annotations?: Array<string | { value: string }>;
+}): string | undefined {
+   const lines = (field.annotations ?? []).map((a) =>
+      typeof a === "string" ? a : a.value,
+   );
+   return indexPolicyOf(lines)?.freshness?.window;
+}
+
 function hasIndexTag(field: {
    annotations?: Array<string | { value: string }>;
 }): boolean {
@@ -1143,7 +1160,11 @@ export function buildCatalog(input: CatalogInput): Catalog {
                const node = nodes.get(
                   nodeKeyOf("dimension", sourceKey, field.name),
                );
-               if (node) node.indexed = true;
+               if (node) {
+                  node.indexed = true;
+                  const window = indexWindowOf(field);
+                  if (window !== undefined) node.indexWindow = window;
+               }
             }
             if (field.kind === "view") {
                const view = nodes.get(nodeKeyOf("view", sourceKey, field.name));

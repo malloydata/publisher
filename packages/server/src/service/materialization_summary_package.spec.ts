@@ -123,6 +123,53 @@ describe("a package's materialization summary", () => {
       expect(after?.counts.failed).toBe(1);
    });
 
+   it("reports each table's freshness window, origin and last skip reason (names pending: Kyle)", async () => {
+      loaded = await loadTempPackage(
+         {
+            "orders.malloy": `##! experimental.persistence
+#(materialize) name="orders_t" freshness.window="1h"
+source: orders is ${ROWS} -> { select: * }
+
+#(materialize) name="staging_t"
+source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum() }
+`,
+         },
+         {
+            manifest: {
+               name: "pkg",
+               materialization: { freshness: { window: "24h" } },
+            },
+         },
+      );
+      const mz = loaded.pkg.materialization();
+      const item = (name: string) =>
+         mz.materializationSummary()?.items.find((i) => i.name === name);
+      expect(item("orders")).toMatchObject({
+         freshnessWindow: "1h",
+         freshnessOrigin: "table",
+      });
+      expect(item("staging")).toMatchObject({
+         freshnessWindow: "24h",
+         freshnessOrigin: "package",
+      });
+      // Nothing bound: no state, and nothing to age a due time by.
+      expect(item("orders")?.freshnessState).toBeUndefined();
+      expect(item("orders")?.nextDueAt).toBeUndefined();
+
+      const address = Object.values(
+         loaded.pkg.getBuildPlan()?.sources ?? {},
+      ).find((source) => source.name === "staging")?.sourceEntityId;
+      loaded.pkg.noteRunOutcome([], {}, { [address!]: "inputs_unchanged" });
+      expect(item("staging")?.lastSkipReason).toBe("inputs_unchanged");
+      expect(
+         mz.serveVerdicts().find((v) => v.sourceName === "staging")
+            ?.lastSkipReason,
+      ).toBe("inputs_unchanged");
+      // A run that builds it clears the reason.
+      loaded.pkg.noteRunOutcome([address!], {});
+      expect(item("staging")?.lastSkipReason).toBeUndefined();
+   });
+
    it("names no server path in a recorded failure", async () => {
       loaded = await loadTempPackage({ "orders.malloy": ORDERS });
       const mz = loaded.pkg.materialization();

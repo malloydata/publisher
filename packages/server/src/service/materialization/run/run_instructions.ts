@@ -88,6 +88,13 @@ import {
 } from "./materialization_instructed_run";
 import { selfAssignTableName, STAGING_ID_LEN } from "./build_table_names";
 import { hasAuthorTableName } from "./table_ownership";
+import {
+   builtFromEach,
+   SKIP_INPUTS_UNCHANGED,
+   type SkipReason,
+   storedInputsOnly,
+   unskipUnsettled,
+} from "./skip_unchanged_inputs";
 
 /**
  * Whose tables an auto-run names (see deriveSelfInstructions). Absent: the
@@ -751,6 +758,13 @@ interface SelfInstructions {
     * as it keeps a carried table's (see deriveHoldingCarried).
     */
    advanced: Record<string, ManifestEntry>;
+   /**
+    * Tables that came due this run (a scheduled fire, or past their window)
+    * and were carried instead, by content address, with why
+    * (skip_unchanged_inputs.ts): built only from the package's stored
+    * tables, none of which has new data.
+    */
+   skipped: Record<string, SkipReason>;
 }
 
 /**
@@ -989,6 +1003,13 @@ export function deriveSelfInstructions(
    const carriedInstructions = new Map<string, BuildInstruction>();
    // Readable names this run writes, by where they live, and whose.
    const derived = new Map<string, string>();
+   // Due tables held back because only stored inputs feed them: address ->
+   // the addresses of those inputs (skipCandidateInputs).
+   const skipCandidates = new Map<string, string[]>();
+   const addressOf = new Map(
+      sources.map((s) => [s.persistSource.sourceID, s.sourceEntityId]),
+   );
+   const edges = edgesBySourceID(compiled.builds);
 
    for (const { persistSource, sourceEntityId } of sources) {
       if (seen.has(sourceEntityId)) continue;
@@ -1052,22 +1073,26 @@ export function deriveSelfInstructions(
       );
       // A source whose name or place changed is rebuilt, the old table
       // reclaimed once the run commits (supersededTable).
-      if (
-         carries({
-            compiled,
-            persistSource,
-            prior,
-            logicalName: tableName,
-            sourceEntityId,
-            sameDestination,
-            mustRebuild,
-            deltaEligible,
-            // A pulled-in upstream: only what was named is forced.
-            options: pulledIn.has(persistSource.sourceID)
-               ? { ...options, forceRefresh: false }
-               : options,
-         })
-      ) {
+      const carryFacts = {
+         compiled,
+         persistSource,
+         prior,
+         logicalName: tableName,
+         sourceEntityId,
+         sameDestination,
+         mustRebuild,
+         deltaEligible,
+         // A pulled-in upstream: only what was named is forced.
+         options: pulledIn.has(persistSource.sourceID)
+            ? { ...options, forceRefresh: false }
+            : options,
+      };
+      const carry = carries(carryFacts);
+      const skipInputs = carry
+         ? undefined
+         : skipCandidateInputs(carryFacts, edges, addressOf);
+      if (skipInputs) skipCandidates.set(sourceEntityId, skipInputs);
+      if (carry || skipInputs) {
          carried[sourceEntityId] = prior!;
          carriedInstructions.set(sourceEntityId, instruction);
          // A table at the author's `name=` may have been written by
@@ -1110,6 +1135,13 @@ export function deriveSelfInstructions(
    }
 
    rebuildReaders(instructions, carried, carriedInstructions, recheck);
+   const skipped = settleSkips(
+      skipCandidates,
+      instructions,
+      carried,
+      carriedInstructions,
+      recheck,
+   );
 
    if (
       refusals.length > 0 &&
@@ -1129,7 +1161,73 @@ export function deriveSelfInstructions(
       renamed: notWrittenThisRun(renamed, instructions, carried, sources),
       advanced,
       rebuiltToVerify,
+      skipped,
    };
+}
+
+/**
+ * The addresses of the stored tables a due table is built from, when it is
+ * a skip candidate (skip_unchanged_inputs.ts): it is due only because of a
+ * scheduled fire or its window (every other reason to carry it holds), its
+ * prior entry has an anchor, it is built only from the package's stored
+ * tables, and its prior entry records which build of each it read.
+ * Undefined otherwise.
+ */
+function skipCandidateInputs(
+   facts: Parameters<typeof carries>[0],
+   edges: ReadonlyMap<string, readonly string[]>,
+   addressOf: ReadonlyMap<string, string>,
+): string[] | undefined {
+   const { prior, options } = facts;
+   if (prior?.dataAsOf === undefined) return undefined;
+   const notDue = {
+      ...facts,
+      options: { ...options, forceRefresh: false, pastWindow: undefined },
+   };
+   if (!carries(notDue)) return undefined;
+   const inputs = storedInputsOnly(
+      facts.compiled,
+      facts.persistSource.sourceID,
+      edges,
+   );
+   const addresses = inputs?.map((id) => addressOf.get(id));
+   if (!addresses?.every((a): a is string => a !== undefined)) {
+      return undefined;
+   }
+   return builtFromEach(prior, addresses) ? addresses : undefined;
+}
+
+/**
+ * The skips that stand once the run knows what it rebuilds: a candidate
+ * whose inputs are not all carried unchanged is rebuilt, and so are its own
+ * readers ({@link rebuildReaders}), until nothing moves. Each candidate
+ * still carried is skipped, `inputs_unchanged`.
+ */
+function settleSkips(
+   candidates: ReadonlyMap<string, readonly string[]>,
+   instructions: BuildInstruction[],
+   carried: Record<string, ManifestEntry>,
+   carriedInstructions: ReadonlyMap<string, BuildInstruction>,
+   recheck: Record<string, BuildInstruction>,
+): Record<string, SkipReason> {
+   while (
+      unskipUnsettled(
+         candidates,
+         carried,
+         carriedInstructions,
+         recheck,
+         instructions,
+      ).length > 0
+   ) {
+      rebuildReaders(instructions, carried, carriedInstructions, recheck);
+   }
+   const skipped: Record<string, SkipReason> = {};
+   for (const address of candidates.keys()) {
+      if (carried[address] !== undefined) {
+         skipped[address] = SKIP_INPUTS_UNCHANGED;
+      }
+   }
+   return skipped;
 }
 
 /**

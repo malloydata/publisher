@@ -15,13 +15,13 @@ import { parsePackageName } from "./identity";
 /**
  * The publish gate for the package's Malloy Persistence policy (persistence.md
  * §3.1, §9.2–§9.5). Scope is a single package-level mode (`Package.scope`) and a
- * materialization cron is package-root-only + version-scope-only:
+ * materialization cron is package-root-only:
  *
  *  - per-source `#@ persist ... sharing=`/`schedule=` are retired keys
  *    (`persist-retired-key`, which fails the load);
- *  - `materialization.schedule` is legal only when `scope: version`;
- *  - `materialization.schedule` and freshness (package or source) are mutually
- *    exclusive.
+ *  - `materialization.schedule` holds in either scope;
+ *  - `materialization.schedule` and a freshness window (package or source)
+ *    are mutually exclusive; a fallback or max beside a schedule is allowed.
  *
  * These tests run a real `Environment` + `Package.create` over temp dirs, so
  * they also prove end-to-end that the pinned compiler still ACCEPTS the
@@ -147,17 +147,15 @@ source: f is duckdb.sql("SELECT 1 as x")
       { timeout: 30000 },
    );
 
-   // ── Rule 2: schedule requires scope: version ──────────────────────────
+   // ── A schedule holds in either scope (freshness design v1) ────────────
 
    it(
-      "rejects a package schedule when scope is package (the default)",
+      "accepts a package schedule when scope is package (the default)",
       async () => {
          const pkg = await loadPackage(PLAIN_MODEL, {
             materialization: { schedule: "0 6 * * *" },
          });
-         const joined = pkg.formatInvalidPersistencePolicy();
-         expect(joined).toContain("materialization.schedule");
-         expect(joined).toContain('"scope": "version"');
+         expect(pkg.persistencePolicyWarnings()).toEqual([]);
       },
       { timeout: 30000 },
    );
@@ -168,6 +166,43 @@ source: f is duckdb.sql("SELECT 1 as x")
          const pkg = await loadPackage(PLAIN_MODEL, {
             scope: "version",
             materialization: { schedule: "0 6 * * *" },
+         });
+         expect(pkg.persistencePolicyWarnings()).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
+
+   // ── Under a schedule, fallback and max are allowed, max with no default ─
+
+   it(
+      "accepts a schedule beside a source's freshness.max and freshness.fallback, with no window",
+      async () => {
+         const pkg = await loadPackage(
+            `##! experimental.persistence
+
+#(materialize) name="m_table" freshness.max="3d" freshness.fallback="refuse"
+source: m is duckdb.sql("SELECT 1 as x")
+`,
+            { materialization: { schedule: "0 6 * * *" } },
+         );
+         expect(pkg.persistencePolicyWarnings()).toEqual([]);
+         const m = sourceByName(pkg, "m");
+         // `max` is the table's own, and nothing defaults it: no window,
+         // so no twice-the-window bound.
+         expect(m.freshnessMaxSeconds).toBe(3 * 24 * 3600);
+         expect(m.freshness?.window).toBeUndefined();
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "accepts a schedule beside a package-level freshness.fallback with no window",
+      async () => {
+         const pkg = await loadPackage(PLAIN_MODEL, {
+            materialization: {
+               schedule: "0 6 * * *",
+               freshness: { fallback: "refuse" },
+            },
          });
          expect(pkg.persistencePolicyWarnings()).toEqual([]);
       },

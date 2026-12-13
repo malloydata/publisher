@@ -59,6 +59,7 @@ import {
    type IndexValueFetcher,
    type ValueBuildReport,
 } from "./values_index";
+import type { ValueRefresh } from "./value_refresh";
 import {
    syncVectors,
    type Facet,
@@ -167,6 +168,8 @@ export async function buildFcjIndex(args: {
       fetcher: IndexValueFetcher;
       /** See buildValueIndex's `read.boundData`. */
       boundData?: (node: CatalogNode) => string;
+      /** See buildValueIndex's `refresh`. */
+      refresh?: (node: CatalogNode) => ValueRefresh;
    };
    /**
     * The build's LLM request budget, shared with the steps that ran before
@@ -276,6 +279,9 @@ export async function buildFcjIndex(args: {
                        : {}),
                  },
               }
+            : {}),
+         ...(args.valueRead?.refresh
+            ? { refresh: args.valueRead.refresh }
             : {}),
          ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
          ...(valueGivens ? { givens: valueGivens } : {}),

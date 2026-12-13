@@ -1,0 +1,88 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * What status reports of each stored table's freshness (freshness design
+ * v1): its window and origin, its state, when it is next due, and why its
+ * last refresh was skipped. Field names pending Kyle.
+ */
+
+import { describe, expect, it } from "bun:test";
+import { tableFreshnessStatus } from "./freshness_status";
+
+const NOW = new Date("2026-12-13T12:00:00.000Z");
+const hoursAgo = (h: number) =>
+   new Date(NOW.getTime() - h * 3600_000).toISOString();
+
+/** A bound table with a 1h window (bound 2h), its data `age` hours old. */
+const bound = (age: number) => ({
+   tableName: "t",
+   dataAsOf: hoursAgo(age),
+   freshnessWindowSeconds: 3600,
+});
+
+describe("a stored table's freshness status", () => {
+   it("is fresh inside its window, due when its data is a window old", () => {
+      expect(
+         tableFreshnessStatus({ window: "1h", bound: bound(0.5), now: NOW }),
+      ).toEqual({
+         freshnessWindow: "1h",
+         freshnessOrigin: "table",
+         freshnessState: "fresh",
+         nextDueAt: "2026-12-13T12:30:00.000Z",
+      });
+   });
+
+   it("is stale past its window and inside its bound, already due", () => {
+      const status = tableFreshnessStatus({
+         window: "1h",
+         bound: bound(1.5),
+         now: NOW,
+      });
+      expect(status.freshnessState).toBe("stale");
+      expect(status.nextDueAt).toBe("2026-12-13T11:30:00.000Z");
+   });
+
+   it("is expired past its bound", () => {
+      expect(
+         tableFreshnessStatus({ window: "1h", bound: bound(3), now: NOW })
+            .freshnessState,
+      ).toBe("expired");
+   });
+
+   it("names the package default as its window's origin", () => {
+      expect(
+         tableFreshnessStatus({
+            window: "1d",
+            packageWindow: "24h",
+            now: NOW,
+         }),
+      ).toEqual({ freshnessWindow: "1d", freshnessOrigin: "package" });
+   });
+
+   it("is due at the schedule's next fire under a schedule, with no window", () => {
+      expect(
+         tableFreshnessStatus({
+            schedule: "0 6 * * *",
+            bound: { tableName: "t", dataAsOf: hoursAgo(1) },
+            now: NOW,
+         }),
+      ).toEqual({
+         freshnessState: "fresh",
+         nextDueAt: "2026-12-14T06:00:00.000Z",
+      });
+   });
+
+   it("is never due with no window and no schedule, and reports its last skip", () => {
+      expect(
+         tableFreshnessStatus({
+            bound: { tableName: "t", dataAsOf: hoursAgo(100) },
+            skipReason: "inputs_unchanged",
+            now: NOW,
+         }),
+      ).toEqual({
+         freshnessState: "fresh",
+         lastSkipReason: "inputs_unchanged",
+      });
+   });
+});

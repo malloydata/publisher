@@ -875,30 +875,21 @@ export function persistencePolicyWarnings(
    // so it must reach the cron rule rather than skip every rule.
    const packageSchedule = metadata.materialization?.schedule ?? null;
    const packageFreshness = metadata.materialization?.freshness ?? null;
-   const scope = metadata.scope ?? "package";
+   // A schedule holds in either scope (freshness design v1,
+   // docs/freshness.md §3.3): a fire rebuilds everything the package builds.
 
-   // A package-level cron is legal only with scope: version.
-   if (packageSchedule !== null && scope !== "version") {
-      warnings.push(
-         `materialization.schedule (cron) in ${PACKAGE_MANIFEST_NAME} requires ` +
-            `"scope": "version": a package-scoped lineage is reused across ` +
-            `versions, so a single per-version cadence is meaningless. Set ` +
-            `"scope": "version", or remove the schedule.`,
-      );
-   }
-
-   // Schedule and freshness are mutually exclusive. The message names where
-   // the freshness is declared: the package's manifest, or a source in a
+   // Schedule and a freshness WINDOW are mutually exclusive: a package uses
+   // one of the two modes (freshness design v1). Under a schedule,
+   // `freshness.fallback` and `freshness.max` are allowed: what answers once
+   // a table expires, and when, with no default bound. The message names
+   // where the window is declared: the package's manifest, or a source in a
    // model file (a refused source's window counts too, R-06).
    if (packageSchedule !== null) {
-      const packageDeclares = !!(
-         packageFreshness &&
-         (packageFreshness.window || packageFreshness.fallback)
-      );
+      const packageDeclares = !!packageFreshness?.window;
       const sourceDeclaring = [
          ...sources,
          ...Object.values(plan?.refusedSources ?? {}),
-      ].find((s) => s.freshness != null);
+      ].find((s) => !!s.freshness?.window);
       if (packageDeclares) {
          warnings.push(
             `materialization.schedule and freshness are mutually exclusive in ` +

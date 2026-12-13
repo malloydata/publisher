@@ -5661,8 +5661,7 @@ components:
       description: >-
         One database's sessions under the session broker
         (`GET /api/v0/status` `databases`).
-      required:
-        [connections, open, inUse, waiting, cap, capEffective, breaker]
+      required: [connections, open, inUse, waiting, cap, capEffective, breaker]
       properties:
         connections:
           type: array
@@ -5853,7 +5852,15 @@ components:
             refusal and sends it to every replica.
           items:
             type: object
-            required: [environment, package, versionId, refused, hiddenRefused, refusedInputs]
+            required:
+              [
+                environment,
+                package,
+                versionId,
+                refused,
+                hiddenRefused,
+                refusedInputs,
+              ]
             properties:
               environment:
                 type: string
@@ -6514,6 +6521,45 @@ components:
         failures and the serve verdicts are joined into.
       required: [name, kind, sourceID, tier, mode, state, serves]
       properties:
+        freshnessWindow:
+          type: string
+          description: >-
+            (name pending: Kyle) A planned table's freshness window, as
+            declared (`"1h"`). Absent when it has none. Freshness design v1
+            resolves it from the table's own `freshness.window`, else the
+            package default (`materialization.freshness.window`).
+        freshnessOrigin:
+          type: string
+          enum: [table, package]
+          description: >-
+            (name pending: Kyle) Where `freshnessWindow` came from: the
+            table's own declaration (`table`) or the package default
+            (`package`). Absent with no window.
+        freshnessState:
+          type: string
+          enum: [fresh, stale, expired]
+          description: >-
+            (name pending: Kyle) The bound table's state now: `fresh` inside
+            its window, `stale` past it and inside its bound, `expired` past
+            its bound (docs/freshness.md). Absent while no table is bound.
+        nextDueAt:
+          type: string
+          format: date-time
+          description: >-
+            (name pending: Kyle) When the table's next refresh is due: the
+            package schedule's next fire, else the instant its data's age
+            reaches its window (in the past when it is due now). Absent when
+            nothing makes it due: no window and no schedule, a table built
+            once.
+        lastSkipReason:
+          type: string
+          description: >-
+            (name pending: Kyle) Why this server's last run skipped the
+            table's due refresh: `inputs_unchanged`, a table built only from
+            the package's own stored tables, none of which had new data since
+            its build. An open string: a later release may add a reason.
+            Cleared once a run builds the table; absent when no refresh was
+            skipped. Kept in memory, so a restart clears it.
         name:
           type: string
           description: >-
@@ -6789,7 +6835,15 @@ components:
                 enum: [bound, refused]
               reason:
                 type: string
-                enum: [fixture, provider, environment, runtime-default, refused, healed]
+                enum:
+                  [
+                    fixture,
+                    provider,
+                    environment,
+                    runtime-default,
+                    refused,
+                    healed,
+                  ]
                 description: >-
                   `refused` with `verdict: refused`. With `bound`, only
                   `runtime-default` or `healed` in this release: the runtime
@@ -6818,7 +6872,8 @@ components:
         format with `scope`, `cause`, `phase`, `detectedAt` and `id` added.
         `message` names sources as the model writes them; physical names are
         only in the operator-only `detail`.
-      required: [id, scope, cause, code, severity, message, why, phase, detectedAt]
+      required:
+        [id, scope, cause, code, severity, message, why, phase, detectedAt]
       properties:
         id:
           type: string
@@ -7037,6 +7092,45 @@ components:
         one; treat an unknown value as `live` for an unnamed cause.
       required: [sourceName, sourceID, origin, tier, verdict, message]
       properties:
+        freshnessWindow:
+          type: string
+          description: >-
+            (name pending: Kyle) A planned table's freshness window, as
+            declared (`"1h"`). Absent when it has none. Freshness design v1
+            resolves it from the table's own `freshness.window`, else the
+            package default (`materialization.freshness.window`).
+        freshnessOrigin:
+          type: string
+          enum: [table, package]
+          description: >-
+            (name pending: Kyle) Where `freshnessWindow` came from: the
+            table's own declaration (`table`) or the package default
+            (`package`). Absent with no window.
+        freshnessState:
+          type: string
+          enum: [fresh, stale, expired]
+          description: >-
+            (name pending: Kyle) The bound table's state now: `fresh` inside
+            its window, `stale` past it and inside its bound, `expired` past
+            its bound (docs/freshness.md). Absent while no table is bound.
+        nextDueAt:
+          type: string
+          format: date-time
+          description: >-
+            (name pending: Kyle) When the table's next refresh is due: the
+            package schedule's next fire, else the instant its data's age
+            reaches its window (in the past when it is due now). Absent when
+            nothing makes it due: no window and no schedule, a table built
+            once.
+        lastSkipReason:
+          type: string
+          description: >-
+            (name pending: Kyle) Why this server's last run skipped the
+            table's due refresh: `inputs_unchanged`, a table built only from
+            the package's own stored tables, none of which had new data since
+            its build. An open string: a later release may add a reason.
+            Cleared once a run builds the table; absent when no refresh was
+            skipped. Kept in memory, so a restart clears it.
         sourceName:
           type: string
           description: >-
@@ -10827,7 +10921,20 @@ components:
           properties:
             window:
               type: string
-              description: The note's `freshness.window=`, such as `1d`.
+              description: >-
+                The note's `freshness.window=`, such as `1d`. On a dimension
+                over a live source (one that reads no stored table), how
+                often its value index re-reads the dimension's values. With
+                none, the package default window applies, else the package
+                schedule (a read is due once the cron has fired since it was
+                made), else a built-in default of 24 hours. The 24-hour
+                default is the value index's alone: a stored table with no
+                window is built once. A dimension over a stored table is
+                re-read when that table is rebuilt. The re-read happens when
+                the index is next used after the read comes due: the request
+                that finds it due is answered from the index it has, and the
+                index is rebuilt behind it, re-reading only the dimensions
+                that are due.
             fallback:
               type: string
               enum: [live, refuse, stale_ok]
@@ -15687,8 +15794,7 @@ components:
             `string`).
         markRule:
           type: string
-          enum:
-            [zoned_clock, zoneless_clock_minus_12h, newest_value, unknown]
+          enum: [zoned_clock, zoneless_clock_minus_12h, newest_value, unknown]
           description: >-
             Which rule placed `coveredThrough`, so an operator can tell why it
             sits where it does: `zoneless_clock_minus_12h`, a date or

@@ -214,6 +214,20 @@ export interface ServeVerdict {
     * Read off the compiled served copies and the plan, never a query.
     */
    readsThrough?: ReadThroughBase;
+   /**
+    * A planned table's freshness, as status reports it (freshness_status.ts).
+    * Every name is a placeholder: (name pending: Kyle).
+    */
+   /** Its freshness window, as declared. (name pending: Kyle) */
+   freshnessWindow?: string;
+   /** Where the window came from. (name pending: Kyle) */
+   freshnessOrigin?: "table" | "package";
+   /** Its state now, while a table is bound. (name pending: Kyle) */
+   freshnessState?: "fresh" | "stale" | "expired";
+   /** When its next refresh is due. (name pending: Kyle) */
+   nextDueAt?: string;
+   /** Why its last refresh was skipped. (name pending: Kyle) */
+   lastSkipReason?: string;
 }
 
 /** The stored source a refused refinement is read through, and its table. */

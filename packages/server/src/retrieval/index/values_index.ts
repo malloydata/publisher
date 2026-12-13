@@ -53,6 +53,7 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
+import { readDueAt, type ValueRefresh } from "./value_refresh";
 import { createHash } from "crypto";
 import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
@@ -733,6 +734,13 @@ export interface ValueBuildReport {
     * the same way.
     */
    failed: Array<{ dimension: string; reason: string }>;
+   /**
+    * When the earliest read of a dimension over a live source comes due
+    * again (value_refresh.ts), in epoch ms: the engine rebuilds the index
+    * behind itself once it has passed (engine_state.ts). Absent when no
+    * live-source dimension was read or kept.
+    */
+   nextDueAt?: number;
    ms: number;
 }
 
@@ -829,6 +837,13 @@ export async function buildValueIndex(args: {
    /** Test seam for {@link VALUE_REUSE_MAX_AGE_MS}. */
    reuseMaxAgeMs?: number;
    /**
+    * When a dimension over a live source re-reads (value_refresh.ts): a
+    * stored read of one is reused only until it comes due. Absent, such a
+    * read is reused for {@link VALUE_REUSE_MAX_AGE_MS}, as one over a stored
+    * table is, whose re-read follows the table's builds.
+    */
+   refresh?: (node: CatalogNode) => ValueRefresh;
+   /**
     * `retrieval.dimensionValues.givens` for this package: every dimension is
     * read once per combination of these values, with that combination as
     * its givens.
@@ -896,6 +911,7 @@ export async function buildValueIndex(args: {
       if (args.shouldStop?.()) break;
       const source = args.catalog.sources.get(node.sourceKey);
       const partitionKey = source?.partitionKey;
+      const boundData = args.read.boundData?.(node) ?? "";
       const readKey = source?.readDefinition
          ? readKeyOf(
               source.readDefinition,
@@ -903,9 +919,17 @@ export async function buildValueIndex(args: {
               args.cap,
               partitionKey,
               connections,
-              args.read.boundData?.(node) ?? "",
+              boundData,
            )
          : undefined;
+      // A dimension over a live source re-reads on its refresh rule; one
+      // over a stored table follows the table's builds (its read key).
+      const rule =
+         boundData === "" && args.reuseMaxAgeMs === undefined
+            ? args.refresh?.(node)
+            : undefined;
+      const dueAt = (readAt: number) =>
+         rule ? readDueAt(rule, readAt) : readAt + maxAgeMs;
       const combinations = combinationsFor(
          givenCombinations,
          source?.readGivens,
@@ -915,12 +939,18 @@ export async function buildValueIndex(args: {
       const now = Date.now();
       const kept = givenIds.map((id) => {
          const old = stored.get(`${node.key}\u0000${id}`);
-         return readKey &&
-            old?.readKey === readKey &&
-            now - old.readAt < maxAgeMs
+         return readKey && old?.readKey === readKey && now < dueAt(old.readAt)
             ? old
             : undefined;
       });
+      // The earliest of this dimension's reads to come due again.
+      if (rule) {
+         const readAts = kept.map((k) => k?.readAt ?? now);
+         const due = Math.min(...readAts.map(dueAt));
+         if (report.nextDueAt === undefined || due < report.nextDueAt) {
+            report.nextDueAt = due;
+         }
+      }
       const allKept = kept.every((k) => k !== undefined);
       if (!allKept && Date.now() - started >= budgetMs) {
          report.failed.push({

@@ -224,6 +224,7 @@ const ENTRY_EXPORTS = [
    "./plan_lifecycle:reportRefusedLoadPlan",
    "./reads/gate_reads:gateReadsOfSource",
    "./reads/gate_reads:queryFilterReadsOfQuery",
+   "./run/cron_evaluator:CronEvaluator",
    "./run/extract_catalog:snapshotsChangingTables",
    "./run/manifest_loader:isUsableTableName",
    "./run/manifest_loader:LocationTooLargeError",

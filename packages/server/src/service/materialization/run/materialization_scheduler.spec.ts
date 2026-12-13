@@ -626,12 +626,23 @@ describe("MaterializationScheduler: published versions", () => {
       expect(service.calls.map((c) => c.opts.versionId)).toEqual(["1.0.0"]);
    });
 
-   it("skips a version with no schedule, outside scope version, bound to a host's manifest, or bound by a host before", async () => {
+   it("fires a version whose schedule is in scope package (freshness design v1)", async () => {
+      const service = fakeService();
+      const sched = versionScheduler(
+         [fakeVersion("2.0.0", scheduled("package"))],
+         service,
+      );
+      await sched.tick(t0);
+      await sched.tick(dueLater);
+      expect(service.calls.map((c) => c.opts.versionId)).toEqual(["2.0.0"]);
+      expect(service.calls[0].opts.forceRefresh).toBe(true);
+   });
+
+   it("skips a version with no schedule, with conflicting scopes, bound to a host's manifest, or bound by a host before", async () => {
       const service = fakeService();
       const sched = versionScheduler(
          [
             fakeVersion("1.0.0", { name: "v" }),
-            fakeVersion("2.0.0", scheduled("package")),
             fakeVersion("3.0.0", scheduled(), {
                manifestPath: "gs://bucket/m.json",
             }),

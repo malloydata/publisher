@@ -1,0 +1,90 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * What status reports of each stored table's freshness (freshness design
+ * v1, docs/freshness.md §3.3): its window and where it came from, its state,
+ * when it is next due, and why its last refresh was skipped. Reported on
+ * every serve verdict and materialization summary item of a planned table.
+ *
+ * Every field name here is a placeholder: (name pending: Kyle).
+ *
+ * The window is the plan entry's resolved `freshness.window`.
+ * `freshnessOrigin` reads `package` when that window is the package
+ * default's, and `table` otherwise.
+ *
+ * Pure: the caller passes the instant.
+ */
+
+import { freshnessOf, freshnessWindowSeconds } from "./domain/freshness";
+import type { FreshnessAwareManifestEntry } from "./domain/types";
+import { CronEvaluator } from "./run/cron_evaluator";
+import type { ServeVerdict } from "./serve/serve_verdict";
+
+/** One stored table's freshness, as status reports it. */
+export type TableFreshnessStatus = Pick<
+   ServeVerdict,
+   | "freshnessWindow"
+   | "freshnessOrigin"
+   | "freshnessState"
+   | "nextDueAt"
+   | "lastSkipReason"
+>;
+
+/** What {@link tableFreshnessStatus} reads. */
+export interface TableFreshnessInput {
+   /** The plan entry's resolved window. */
+   window?: string | null;
+   /** The package default window (`materialization.freshness.window`). */
+   packageWindow?: string | null;
+   /** The package schedule (`materialization.schedule`). */
+   schedule?: string | null;
+   /** The table's bound entry, if a table is bound. */
+   bound?: FreshnessAwareManifestEntry;
+   /** Why this server's last run skipped its refresh, if it did. */
+   skipReason?: string;
+   now: Date;
+}
+
+const cron = new CronEvaluator();
+
+/** Whether two windows are one duration (`24h` and `1d`). */
+function sameWindow(a: string, b: string): boolean {
+   const x = freshnessWindowSeconds(a);
+   return x !== undefined && x === freshnessWindowSeconds(b);
+}
+
+/** One table's freshness status. */
+export function tableFreshnessStatus(
+   input: TableFreshnessInput,
+): TableFreshnessStatus {
+   const out: TableFreshnessStatus = {};
+   const window = input.window ?? undefined;
+   if (window) {
+      out.freshnessWindow = window;
+      out.freshnessOrigin =
+         input.packageWindow && sameWindow(window, input.packageWindow)
+            ? "package"
+            : "table";
+   }
+   if (input.bound) out.freshnessState = freshnessOf(input.bound, input.now);
+   const nextDue = nextDueOf(input, window);
+   if (nextDue !== undefined) out.nextDueAt = new Date(nextDue).toISOString();
+   if (input.skipReason) out.lastSkipReason = input.skipReason;
+   return out;
+}
+
+/** When the table next comes due, in epoch ms; undefined when never. */
+function nextDueOf(
+   input: TableFreshnessInput,
+   window: string | undefined,
+): number | undefined {
+   if (input.schedule && cron.isValid(input.schedule)) {
+      return cron.nextAfter(input.schedule, input.now).getTime();
+   }
+   const seconds = window ? freshnessWindowSeconds(window) : undefined;
+   const anchor = input.bound?.dataAsOf;
+   if (seconds === undefined || anchor === undefined) return undefined;
+   const at = Date.parse(anchor);
+   return Number.isNaN(at) ? undefined : at + seconds * 1000;
+}

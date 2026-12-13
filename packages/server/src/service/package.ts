@@ -3006,8 +3006,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public noteRunOutcome(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
+      skipped?: Readonly<Record<string, string>>,
    ): void {
-      this.mz.noteRunOutcome(built, failures);
+      this.mz.noteRunOutcome(built, failures, skipped);
    }
 
    /**
