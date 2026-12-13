@@ -459,6 +459,52 @@ describe("a version's input contract, behind a host", () => {
       expect(await repo.getVersion(ENV_ID, PKG, "1.4.0")).toBeNull();
    });
 
+   it("never answers a placement with a cold load that read the location before it", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const env = await newEnvironment();
+      const hosted = path.join(envPath, "hosted-cold.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      // A cold read reads the version's contract state, then waits.
+      const internals = env as unknown as {
+         versionContractFor(...args: unknown[]): Promise<unknown>;
+      };
+      const original = internals.versionContractFor.bind(env);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let read!: () => void;
+      const hasRead = new Promise<void>((resolve) => (read = resolve));
+      let calls = 0;
+      const spy = spyOn(internals, "versionContractFor").mockImplementation(
+         async (...args: unknown[]) => {
+            const answer = await original(...args);
+            if (calls++ === 0) {
+               read();
+               await gate;
+            }
+            return answer;
+         },
+      );
+      try {
+         const cold = version(env, "1.0.0").catch(() => undefined);
+         await hasRead;
+         const placing = publish(env, source("1.0.0"), hosted);
+         // Let the placement record its location and reach the cache first.
+         await new Promise((resolve) => setTimeout(resolve, 200));
+         release();
+         const placed = await placing;
+         expect(placed.getLoadedContractLocation()).toBe(hosted);
+         await cold;
+      } finally {
+         spy.mockRestore();
+      }
+      expect(
+         env
+            .getVersionService()!
+            .cache.peek(PKG, "1.0.0")
+            ?.getLoadedContractLocation(),
+      ).toBe(hosted);
+   });
+
    it("checks a repeat placement against the contract it names, not the copy served", async () => {
       const env = await newEnvironment();
       const first = await publish(env, source("1.0.0"));

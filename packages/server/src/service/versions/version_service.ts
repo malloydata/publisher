@@ -979,12 +979,15 @@ export class VersionService<P = unknown> {
       // A copy served now that was not checked against the contract this
       // placement names is not what the placement answers: it leaves the
       // cache, and the load below checks the version against that contract
-      // (docs/inputs.md, §2), as a cold replica's would.
+      // (docs/inputs.md, §2), as a cold replica's would. With no copy served,
+      // a load in flight may have read the location before this one: it is
+      // overtaken, so the load below never joins it.
       const resident = this.cache.peek(packageName, versionId);
       if (
-         resident !== undefined &&
          options.contractLocation !== undefined &&
-         host.loadedContractLocationOf?.(resident) !== options.contractLocation
+         (resident === undefined ||
+            host.loadedContractLocationOf?.(resident) !==
+               options.contractLocation)
       ) {
          this.cache.evict(packageName, versionId);
       }
@@ -1605,7 +1608,12 @@ export class VersionService<P = unknown> {
          );
          // Not loaded: load it (through memory admission, like any load).
          // A load already running read the row before this write and binds
-         // the previous manifest, so it is brought up to the row after.
+         // the previous manifest, so it is brought up to the row after; one
+         // that may have read the contract location before this bind's is
+         // overtaken instead, so this load reads the new one.
+         if (resident === undefined && contractLocation !== undefined) {
+            this.cache.evict(packageName, versionId);
+         }
          loaded ??= await this.loadOrRefuse(packageName, versionId);
          if (
             resident !== undefined ||
