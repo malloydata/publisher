@@ -95,6 +95,32 @@ describe("an attach whose connection lists several hosts", () => {
       ]);
    });
 
+   it("keeps an empty host entry's position in a URI's host list", () => {
+      expect(
+         attachDatabaseKeys({
+            connectionString: "postgres://u@a:5432,:6543/db",
+         }),
+      ).toEqual([
+         postgresDatabaseKey({ host: "a", port: 5432, database: "db" }),
+         postgresDatabaseKey({ host: "localhost", port: 6543, database: "db" }),
+      ]);
+   });
+
+   it("keeps the client's resolved database over the user name", () => {
+      const before = process.env.PGDATABASE;
+      process.env.PGDATABASE = "sales";
+      try {
+         expect(
+            attachDatabaseKeys({ connectionString: "host=h user=u" }),
+         ).toEqual([
+            postgresDatabaseKey({ host: "h", port: 5432, database: "sales" }),
+         ]);
+      } finally {
+         if (before === undefined) delete process.env.PGDATABASE;
+         else process.env.PGDATABASE = before;
+      }
+   });
+
    it("reserves a slot on every listed host while it lasts, so no host's cap is exceeded", async () => {
       const reservation = await reservePostgresAttach({
          connectionName: "duck_hosts",

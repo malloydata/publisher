@@ -175,23 +175,25 @@ export function attachDatabaseKeys(target: {
          ""
       ).split(",");
       ports = (params?.get("port") ?? String(target.port ?? "")).split(",");
-      if (hosts.filter((h) => h.trim() !== "").length <= 1) {
-         // One host: the client's resolution, with what libpq reads from
-         // the string over it.
+      // libpq pairs hosts and ports by position, an empty entry (the
+      // default host) included: only a true single entry is one host.
+      if (hosts.length <= 1) {
+         // One host: the client's resolution, which applies the
+         // environment's defaults, with what libpq reads from the string
+         // over it.
          const one = resolved();
          return [
             postgresDatabaseKey({
-               host: hosts.find((h) => h.trim() !== "")?.trim() ?? one.host,
+               host: hosts[0]?.trim() || one.host,
                port: Number(params?.get("port")) || one.port,
-               database:
-                  params?.get("dbname") ?? params?.get("user") ?? one.database,
+               database: params?.get("dbname") ?? one.database,
             }),
          ];
       }
       database =
          params?.get("dbname") ??
-         params?.get("user") ??
          resolvedDatabase(resolved) ??
+         params?.get("user") ??
          target.databaseName ??
          target.userName ??
          "";
