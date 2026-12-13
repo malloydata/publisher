@@ -693,7 +693,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("overfit", "varchar", (*compare_rules.OVERFIT_WORDS, "")), ("overfit_siblings", "varchar", V),
         # Why the note reads as it does, in a sentence (compare_rules.overfit_reason): what the edit
         # changed that no asked question rests on, and that it was kept at an answer check.
-        ("overfit_why", "varchar", V)]),
+        ("overfit_why", "varchar", V),
+        # The questions whose routes the golden agent wrote again on this edit (routes_on_edit), qids
+        # comma-joined: their routes on the edit's model version are the ones written for it. Empty for
+        # an edit that changed none of the model's fields.
+        ("routes_written", "varchar", V)]),
     # `beside_confirm`: the baseline replayed beside a confirm replay on the
     # same host, which that confirm (`paired_with`) is compared with.
     "candidate_run": (("candidate_id", "run_id"), [
@@ -5921,6 +5925,8 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
             cand["routes"] = {"asked": got["asked"], "written": got["written"], "model": content_hash,
                               "not_written": got["not_written"], "work": str(work),
                               "cost_usd": round(float(earlier) + float(got.get("cost_usd") or 0), 4)}
+            if cand.get("id"):
+                candidate_update(a, cand["id"], routes_written=",".join(sorted(got["written"])))
         st.save()
     print(f"# golden routes on the edit: {len(res['carried'])} carried over"
           + (f", {len(res['settled'])} already settled on this model version" if res["settled"] else "")

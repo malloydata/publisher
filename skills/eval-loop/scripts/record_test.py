@@ -2413,6 +2413,8 @@ class SearchFirstTest(Base):
             self.assertIn("q3: reached (found)", self.err)
             self.assertEqual(len(self.answer_runs()), paid + 1)
             self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "search_first")
+            # The change's page names the routes written for it: the candidate's row says for which questions.
+            self.assertEqual(self.rows("opt_candidate__")[0]["routes_written"], "q3")
             # Run b of the same check asks nothing again.
             n = len(calls)
             self.assertEqual(self.R("measure")[0], 0)
