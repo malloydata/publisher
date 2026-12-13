@@ -154,20 +154,76 @@ SERIES_READINGS = {
                    "when": "Some tries right and some wrong"},
     "steady_wrong": {"words": "Steady wrong", "failure": True, "when": "No try right"},
 }
-# The overfit note on a kept define or structure edit (O6): a report line, never a rule.
+# The overfit note on a kept edit (O6): a report line, never a rule.
+#   overfit      a sibling question failed at the final check
+#   held         every sibling asked at the final check was right
+#   not_checked  a define or structure edit with no sibling asked: nothing says it holds beyond its questions
+#   no_check     an edit of a kind that gets no overfit check (describe, index, curate)
 OVERFIT_WORDS = {"overfit": "overfit: a sibling question failed at the final check",
                  "held": "a sibling question was right at the final check",
-                 "not_checked": "not checked for overfit"}
+                 "not_checked": "not checked for overfit",
+                 "no_check": "no overfit check: this kind of edit adds no definition and builds no field"}
 
-
-# The edit kinds the overfit note is for (propose_rules.KINDS_OF_EDIT names):
+# The kinds of edit (propose_rules.KINDS_OF_EDIT, by name) the note covers:
 # a define or structure edit can fit only the question it was aimed at.
 OVERFIT_KINDS = ("define", "structure")
 
 
-def siblings_of(targets: Iterable[str], cases: Iterable[dict]) -> list[str]:
-    """The sibling questions of an edit's targets: a question that shares a
-    `patterns` name with a target and sits in another `family` (O6)."""
+def edit_touched(added_fields: Iterable[tuple[str, str]], targets: Iterable[str],
+                 cases: Iterable[dict]) -> dict[str, set]:
+    """What an edit changed that another question can rest on:
+      fields       the fields it added to the model, as (source, name): those
+                   in its model version and not in the one it stands on;
+      conventions  the set's conventions its targets rest on by attestation
+                   (a `definitions` entry with `source: attested`), by id:
+                   the business definitions the edit puts into the model.
+    A source the edit added is its fields."""
+    targets = set(targets)
+    return {"fields": {(str(s), str(n)) for s, n in added_fields},
+            "conventions": {d.get("convention") for c in cases if c.get("qid") in targets
+                            for d in (c.get("golden") or {}).get("definitions") or []
+                            if isinstance(d, dict) and d.get("source") == "attested" and d.get("convention")}}
+
+
+def rests_on_edit(case: dict, routes: dict | None, touched: dict[str, set]) -> list[str]:
+    """What a question rests on that an edit changed (`edit_touched`), in
+    words; empty when nothing. The test, the only one:
+      - one of its routes for the final check's model version reads a field
+        the edit added, on that field's source (`routes` is the question's
+        item of the Routes value, None when it has none); or
+      - its golden names, as a model definition, a field the edit added; or
+      - its golden rests by attestation on a convention the edit's targets
+        rest on.
+    Sharing a pattern name, a source, or a field the edit only described does
+    not count: a sibling that never reads what the edit added says nothing
+    about whether the edit holds beyond its questions."""
+    fields, conventions = touched.get("fields") or set(), touched.get("conventions") or set()
+    out: list[str] = []
+    for r in (routes or {}).get("routes") or []:
+        for f in r.get("fields") or []:
+            if (str(r.get("source")), str(f)) in fields and f"the field {f}" not in out:
+                out.append(f"the field {f}")
+    for d in (case.get("golden") or {}).get("definitions") or []:
+        if not isinstance(d, dict):
+            continue
+        parts = str(d.get("field") or "").split(":")
+        if d.get("source") == "model" and len(parts) >= 3 and (parts[1], ":".join(parts[2:])) in fields:
+            name = f"the field {':'.join(parts[2:])}"
+            out += [name] if name not in out else []
+        if d.get("source") == "attested" and d.get("convention") in conventions:
+            out.append(f"the definition {d['convention']}")
+    return out
+
+
+def siblings_of(targets: Iterable[str], cases: Iterable[dict], touched: dict[str, set] | None = None,
+                routes: dict[str, dict] | None = None) -> list[str]:
+    """The sibling questions of an edit's targets (O6): a question that
+    shares a `patterns` name with a target, sits in another `family`, and
+    rests on something the edit changed (`rests_on_edit`; `routes` is each
+    question's routes item for the final check's model version). With no
+    `touched` the last test is not applied: the questions that share a
+    pattern, which is where a set's author looks for a sibling to write."""
+    targets = list(targets)
     by = {c.get("qid"): c for c in cases}
     out: list[str] = []
     for t in targets:
@@ -176,17 +232,24 @@ def siblings_of(targets: Iterable[str], cases: Iterable[dict]) -> list[str]:
         for q, c in by.items():
             if q in targets or q in out or not pats & set(c.get("patterns") or []):
                 continue
-            if c.get("family") != fam or not fam:
+            if (c.get("family") != fam or not fam) and (
+                    touched is None or rests_on_edit(c, (routes or {}).get(q), touched)):
                 out.append(q)
     return sorted(out)
 
 
-def overfit_note(targets: Iterable[str], cases: Iterable[dict],
-                 readings: dict[str, str | None]) -> tuple[str, list[str]]:
-    """(an OVERFIT_WORDS key, the siblings asked) for a kept define or
-    structure edit: `readings` are the final check's series readings. A
-    report line, never a rule: a set with no sibling asked is not checked."""
-    asked = [q for q in siblings_of(targets, cases) if readings.get(q) is not None]
+def overfit_note(kind: str | None, targets: Iterable[str], cases: Iterable[dict],
+                 readings: dict[str, str | None], touched: dict[str, set],
+                 routes: dict[str, dict] | None = None) -> tuple[str, list[str]]:
+    """(an OVERFIT_WORDS key, the siblings it rests on) for a kept edit:
+    `readings` are the final check's series readings. An edit of a kind
+    outside OVERFIT_KINDS gets no check (`no_check`); one whose kind was never
+    stated is checked. A report line, never a rule: with no sibling that
+    rests on what the edit changed and was asked at the final check, the edit
+    is not checked for overfit."""
+    if kind and kind not in OVERFIT_KINDS:
+        return "no_check", []
+    asked = [q for q in siblings_of(targets, cases, touched, routes) if readings.get(q) is not None]
     if not asked:
         return "not_checked", []
     bad = [q for q in asked if SERIES_READINGS[readings[q]]["failure"]]

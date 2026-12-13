@@ -31,7 +31,7 @@ names them: `../reference/framework.md`.
   of it and awaits sign-off (`R show` lists it with who signs). A rename the
   model made is the exception: `R repair` applies it and nobody waits.
 - Each edit states its kind (step 2.2).
-- `R end` closes with the overfit note for each kept define or structure edit.
+- `R end` closes with the overfit note for each kept edit (step 5).
 Never open a run's folder, `held-out/`, or the stored golden or answer rows
 (`concepts.md`, "Who reads which golden").
 
@@ -239,10 +239,16 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    report where they are.
 
 5. `R end`. It says where the model stands, the questions awaiting
-   sign-off, and the overfit note for each kept define or structure edit:
-   whether a sibling question (one that shares a `patterns` name, in another
-   family) was asked at the final check, or "not checked for overfit". A
-   note, never a rule. Stopping before every candidate is decided: `R end --status
+   sign-off, each edit flagged for a person, and the overfit note for each
+   kept edit. A define or structure edit is checked: a sibling question
+   shares a `patterns` name with a target, sits in another family, and rests
+   on what the edit changed, which is a field it added or a convention of
+   the set its targets rest on (`rests_on_edit` in
+   `scripts/boxes/compare_rules.py`). The note says what the siblings asked
+   at the final check showed, or "not checked for overfit" with none. A
+   describe, index or curate edit gets no overfit check, and the note says
+   so. A note, never a rule; it is stored with the edit, so the app says the
+   same. Stopping before every candidate is decided: `R end --status
    stopped --reason budget_reached` or `--reason turn_limit`. Then `R push`
    (`R flush` where your host loads once a turn), for the repair agent's
    rows too. If it is refused, report the error; the rows stay in `<out>`.

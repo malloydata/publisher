@@ -74,6 +74,7 @@
   },
   "overfit": {
    "held": "a sibling question was right at the final check",
+   "no_check": "no overfit check: this kind of edit adds no definition and builds no field",
    "not_checked": "not checked for overfit",
    "overfit": "overfit: a sibling question failed at the final check"
   },

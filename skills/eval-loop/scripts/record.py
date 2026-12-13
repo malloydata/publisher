@@ -676,7 +676,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # by name), and, for a define edit, who or what says the business
         # means it (propose_rules.attested_source). Empty for a latency one.
         ("edit_kind", "varchar", (*(k["name"] for k in propose_rules.KINDS_OF_EDIT.values()), "")),
-        ("attested_source", "varchar", V)]),
+        ("attested_source", "varchar", V),
+        # The overfit note of a kept quality edit, written by `R end` (compare_rules.overfit_note): a key
+        # of compare_rules.OVERFIT_WORDS, and the sibling questions it rests on (qids, comma-joined).
+        # Empty until the run ends, and for an edit that was not kept.
+        ("overfit", "varchar", (*compare_rules.OVERFIT_WORDS, "")), ("overfit_siblings", "varchar", V)]),
     # `beside_confirm`: the baseline replayed beside a confirm replay on the
     # same host, which that confirm (`paired_with`) is compared with.
     "candidate_run": (("candidate_id", "run_id"), [
@@ -3091,6 +3095,8 @@ def cmd_end(a) -> int:
     if unaudited:
         raise Refused(f"the golden audit could not run, so nothing shows this run left the held-out goldens alone: "
                       f"{unaudited} The step is ended as stopped, golden_audit_failed.", unaudited.fix)
+    if step["task"] == "improve-quality":
+        store_overfit(a, st)
     print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
     return 0
 
@@ -3149,27 +3155,68 @@ def standing_words(a, st: State) -> str:
                if sd["unstable"] else "") + overfit_words(a, st))
 
 
-def overfit_words(a, st: State) -> str:
-    """The overfit note (O6, compare_rules.overfit_note) for each kept quality edit of a define or structure
-    kind, or whose kind is not stated: whether a sibling question was asked at the final check and what it
-    showed, or "not checked for overfit". A note, never a rule: no run is invalid without a sibling."""
+def overfit_notes(a, st: State) -> list[dict]:
+    """The overfit note (O6, compare_rules.overfit_note) for each quality edit this run kept: {"id", "kind",
+    "note" (a compare_rules.OVERFIT_WORDS key), "siblings", "touched" (what the edit changed, in words)}.
+    A define or structure edit, or one whose kind is not stated, is checked: a sibling question shares a
+    pattern with a target, sits in another family, and rests on what the edit changed, which is a field it
+    added to the model or a convention its targets rest on (compare_rules.rests_on_edit); the note says
+    what the siblings asked at the final check showed, or "not checked for overfit" with none. Another
+    kind gets no check, and the note says so. A note, never a rule: no run is invalid without a sibling.
+    Empty when the final check cannot be read."""
     import set_store
-    kept = [c for c in st.cands().values() if c.get("last") == "kept" and c.get("kind", "quality") == "quality"
-            and (c.get("edit_kind") or "") in (*compare_rules.OVERFIT_KINDS, "")]
+    kept = [c for _, c in kept_quality(st)]
     if not kept:
-        return ""
+        return []
     try:
         n, labels = current_check(st)
         readings = {q: compare_rules.series_reading(o) for q, o in tries_of(a, st, labels).items()}
         cases = set_store.read_cases(a.set_dir)
-    except (Refused, OSError, ValueError):
-        return ""
+    except (Refused, OSError, ValueError, KeyError):
+        return []
+    store = record_store(a, st)
+    final = next((sc for sc in (store.run_scorecard(lab) for lab in reversed(labels)) if sc is not None), None)
+    routes = store.routes_of(None, final.subject_id) if final is not None else None
+    by_q = {i["qid"]: i for i in routes.items} if routes is not None else {}
+    key = lambda fs: {(str(f.get("source")), str(f.get("name"))) for f in fs or []}  # noqa: E731
     out = []
     for c in kept:
-        key, qs = compare_rules.overfit_note(c.get("targets") or [], cases, readings)
-        out.append(f"{c['id']}" + (f" ({c['edit_kind']} edit)" if c.get("edit_kind") else "") + ": "
-                   + compare_rules.OVERFIT_WORDS[key] + (f" ({', '.join(qs)})" if qs else ""))
-    return " Overfit: " + "; ".join(out) + "."
+        added = set()
+        if c.get("subject") and c.get("stands_on"):
+            added = key(store.subject_fields(c["subject"])) - key(store.subject_fields(c["stands_on"]))
+        touched = compare_rules.edit_touched(added, c.get("targets") or [], cases)
+        note, qs = compare_rules.overfit_note(c.get("edit_kind") or "", c.get("targets") or [], cases, readings,
+                                              touched, by_q)
+        words = [*(f"the field {n}" for _, n in sorted(touched["fields"])),
+                 *(f"the definition {x}" for x in sorted(touched["conventions"]))]
+        out.append({"id": c["id"], "kind": c.get("edit_kind") or "", "note": note, "siblings": qs,
+                    "touched": words})
+    return out
+
+
+def overfit_words(a, st: State) -> str:
+    """The overfit note of each kept quality edit (overfit_notes), as `R end` closes with it. A held-out
+    sibling is counted, never named."""
+    splits = case_splits(a.set_dir)
+    out = []
+    for x in overfit_notes(a, st):
+        work = [q for q in x["siblings"] if splits.get(q, "") in WORKING_SPLITS]
+        held = len(x["siblings"]) - len(work)
+        named = ", ".join([*work, *([f"{held} held out"] if held else [])])
+        said = compare_rules.OVERFIT_WORDS[x["note"]]
+        if x["note"] == "not_checked":
+            said += (": no question asked at the final check rests on what it changed ("
+                     + (", ".join(x["touched"]) or "no field it added and no definition of the set") + ")")
+        out.append(f"{x['id']}" + (f" ({x['kind']} edit)" if x["kind"] else "") + f": {said}"
+                   + (f" ({named})" if named else ""))
+    return " Overfit: " + "; ".join(out) + "." if out else ""
+
+
+def store_overfit(a, st: State) -> None:
+    """Keep each kept edit's overfit note on its candidate row (`overfit`, `overfit_siblings`), so the
+    app's pages say what `R end` said."""
+    for x in overfit_notes(a, st):
+        candidate_update(a, x["id"], overfit=x["note"], overfit_siblings=",".join(x["siblings"]))
 
 
 def flagged_edits(st: State) -> list[str]:
@@ -7316,6 +7363,18 @@ def edit_checks(a, st: State, c: dict, when: str) -> None:
         candidate_gate(a, c["id"], r["check"])
         notes(a, c["id"], f"Went past a check of its kind ({GATE_WORDS[r['check']]}): {r['said']} "
                           f"Reason: {why_given(a)}")
+
+
+def candidate_update(a, cid: str, **cols) -> None:
+    """Write a candidate's stored row again with some of its columns changed."""
+    path = a.out / f"{table_name('candidate', cid)}.csv"
+    if not path.is_file():
+        return
+    with path.open(newline="") as f:
+        rows = [{k: (v if v != "" else None) for k, v in r.items() if k != "key"} for r in csv.DictReader(f)]
+    for r in rows:
+        r.update(cols)
+    write(a.out, "candidate", cid, rows)
 
 
 def candidate_gate(a, cid: str, gate: str) -> None:

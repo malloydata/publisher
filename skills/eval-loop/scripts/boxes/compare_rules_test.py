@@ -43,22 +43,72 @@ class SeriesLine(unittest.TestCase):
 
 
 class Overfit(unittest.TestCase):
-    """O6: a note on a kept define or structure edit, never a rule."""
-    CASES = [{"qid": "gross", "family": "spend", "patterns": ["top-n", "spend"]},
-             {"qid": "net", "family": "net-spend", "patterns": ["spend"]},
-             {"qid": "same-family", "family": "spend", "patterns": ["spend"]},
-             {"qid": "other", "family": "x", "patterns": ["count"]}]
+    """O6: a note on a kept edit, never a rule. A sibling counts only when it rests on what the edit changed."""
+    ATTESTED = {"term": "customer", "source": "attested", "convention": "customer"}
+    CASES = [
+        # The edit's target: a count of customers, by the set's convention `customer`.
+        {"qid": "count", "family": "count", "patterns": ["distinct-count", "convention"],
+         "golden": {"definitions": [ATTESTED]}},
+        # Shares a pattern and rests on the same convention: a sibling.
+        {"qid": "by-region", "family": "region", "patterns": ["distinct-count"],
+         "golden": {"definitions": [ATTESTED]}},
+        # Shares a pattern, and its "customer" is the model's own count, which the edit did not add.
+        {"qid": "per-customer", "family": "ratio", "patterns": ["distinct-count"],
+         "golden": {"definitions": [{"term": "customer", "source": "model",
+                                     "field": "measure:order_items:customer_count"}]}},
+        # Shares a pattern, and its route on the final model reads the field the edit added.
+        {"qid": "repeat", "family": "repeat", "patterns": ["distinct-count"], "golden": {"definitions": []}},
+        # Rests on the same convention, in the target's own family: a variant of it, not a sibling.
+        {"qid": "same-family", "family": "count", "patterns": ["distinct-count"],
+         "golden": {"definitions": [ATTESTED]}},
+        {"qid": "other", "family": "x", "patterns": ["revenue-sum"], "golden": {"definitions": [ATTESTED]}}]
+    ROUTES = {"repeat": {"routes": [{"source": "order_items", "fields": ["delivered_customer_count", "status"]}]},
+              "per-customer": {"routes": [{"source": "customers", "fields": ["delivered_customer_count"]}]}}
 
-    def test_a_sibling_shares_a_pattern_in_another_family(self):
-        self.assertEqual(cr.siblings_of(["gross"], self.CASES), ["net"])
+    def touched(self):
+        return cr.edit_touched([("order_items", "delivered_customer_count")], ["count"], self.CASES)
+
+    def test_what_an_edit_changed(self):
+        self.assertEqual(self.touched(), {"fields": {("order_items", "delivered_customer_count")},
+                                          "conventions": {"customer"}})
+
+    def test_a_question_rests_on_the_edit_by_a_field_it_added_or_a_convention_it_defines(self):
+        by = {c["qid"]: c for c in self.CASES}
+        t = self.touched()
+        self.assertEqual(cr.rests_on_edit(by["by-region"], None, t), ["the definition customer"])
+        self.assertEqual(cr.rests_on_edit(by["repeat"], self.ROUTES["repeat"], t),
+                         ["the field delivered_customer_count"])
+        # The same name on another source is another field; a model definition the edit did not add is not it.
+        self.assertEqual(cr.rests_on_edit(by["per-customer"], self.ROUTES["per-customer"], t), [])
+        added = {**by["per-customer"], "golden": {"definitions": [{
+            "source": "model", "field": "measure:order_items:delivered_customer_count"}]}}
+        self.assertEqual(cr.rests_on_edit(added, None, t), ["the field delivered_customer_count"])
+
+    def test_a_sibling_shares_a_pattern_in_another_family_and_rests_on_the_edit(self):
+        # With nothing said of the edit: the questions that share a pattern, in another family.
+        self.assertEqual(cr.siblings_of(["count"], self.CASES), ["by-region", "per-customer", "repeat"])
+        self.assertEqual(cr.siblings_of(["count"], self.CASES, self.touched(), self.ROUTES), ["by-region", "repeat"])
 
     def test_each_note(self):
-        self.assertEqual(cr.overfit_note(["gross"], self.CASES, {"net": "steady_right"}), ("held", ["net"]))
-        self.assertEqual(cr.overfit_note(["gross"], self.CASES, {"net": "some_tries"}), ("overfit", ["net"]))
-        # Not asked at the final check, or no sibling at all: not checked.
-        self.assertEqual(cr.overfit_note(["gross"], self.CASES, {}), ("not_checked", []))
-        self.assertEqual(cr.overfit_note(["other"], self.CASES, {"net": "steady_right"}), ("not_checked", []))
+        note = lambda readings, kind="define", targets=("count",): cr.overfit_note(  # noqa: E731
+            kind, list(targets), self.CASES, readings, self.touched(), self.ROUTES)
+        right = {"by-region": "steady_right", "repeat": "steady_other_route", "per-customer": "steady_right"}
+        self.assertEqual(note(right), ("held", ["by-region", "repeat"]))
+        self.assertEqual(note({**right, "repeat": "some_tries"}), ("overfit", ["repeat"]))
+        # Not asked at the final check, or no sibling that rests on the edit: not checked. Paid run 6, item
+        # 7: nine questions shared a pattern with the edit's targets, none used what it added, and the note
+        # read "a sibling question was right".
+        self.assertEqual(note({}), ("not_checked", []))
+        self.assertEqual(note({"per-customer": "steady_right"}), ("not_checked", []))
+        self.assertEqual(note(right, targets=("other",)), ("not_checked", []))
         self.assertEqual(cr.OVERFIT_WORDS["not_checked"], "not checked for overfit")
+        # A describe, index or curate edit gets no overfit check, and the note says so. One whose kind
+        # was never stated is checked.
+        for kind in ("describe", "index", "curate"):
+            self.assertEqual(note(right, kind=kind), ("no_check", []))
+        self.assertEqual(note(right, kind="structure")[0], "held")
+        self.assertEqual(note(right, kind="")[0], "held")
+        self.assertIn("no overfit check", cr.OVERFIT_WORDS["no_check"])
 
 
 class ChangedSinceTheFirstPin(unittest.TestCase):

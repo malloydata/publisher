@@ -51,7 +51,8 @@ reason; key_read becomes undecided with reason golden_read, and the prose it hel
 
 Candidates and overrides. An old candidate never stated its kind of edit:
 `edit_kind` and `attested_source` stay empty, and the run's overfit note
-reads it as a kind not stated. An old override said pass or fail: its
+reads it as a kind not stated. Its `overfit` and `overfit_siblings` stay
+empty too: `R end` printed the note of an old run and never stored it. An old override said pass or fail: its
 `try_outcome` is right or wrong, with no tag (it never said by which route,
 or how it was wrong).
 

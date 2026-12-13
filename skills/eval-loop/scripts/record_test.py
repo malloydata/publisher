@@ -525,6 +525,45 @@ class ImproveQualityTest(Base):
         self.R("end")
         self.assertIsNone(self.state()["step"])
 
+    def overfit_run(self, kind, sibling_rests=True):
+        """A run whose one edit, of `kind`, aims at q1 and is kept. q1 rests on the set's convention
+        `customer`; q2 shares its pattern in another family and, with `sibling_rests`, rests on it too."""
+        attested = [{"term": "customer", "source": "attested", "convention": "customer"}]
+        golden = {"kind": "rubric", "rubric": "anything", "status": "verified"}
+        extra = {"q1": {"patterns": ["count"], "family": "count", "golden": {**golden, "definitions": attested}},
+                 "q2": {"patterns": ["count"], "family": "by-region",
+                        "golden": {**golden, "definitions": attested if sibling_rests else []}},
+                 "q3": {"patterns": ["count"], "family": "ratio"}}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "split": "dev", "golden": golden, **extra.get(q, {})}) + "\n" for q in QIDS))
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", kind,
+               *(["--attested-by", "the finance handbook, section 3"] if kind == "define" else []))
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        self.R("end")
+        (row,) = self.rows("opt_candidate__")
+        return row, self.err
+
+    def test_r_end_stores_and_says_the_overfit_note_of_each_kept_edit(self):
+        """CO3, paid run 6 item 7: a sibling counts only when it rests on what the edit changed."""
+        row, said = self.overfit_run("define")
+        self.assertEqual((row["overfit"], row["overfit_siblings"]), ("held", "q2"))
+        self.assertIn(f"Overfit: {row['candidate_id']} (define edit): a sibling question was right at the final "
+                      f"check (q2).", said)
+
+    def test_a_define_edit_with_no_sibling_that_rests_on_it_is_not_checked_for_overfit(self):
+        # q2 and q3 share the target's pattern and rest on nothing the edit changed.
+        row, said = self.overfit_run("define", sibling_rests=False)
+        self.assertEqual((row["overfit"], row["overfit_siblings"] or ""), ("not_checked", ""))
+        self.assertIn(f"Overfit: {row['candidate_id']} (define edit): not checked for overfit: no question asked "
+                      f"at the final check rests on what it changed (the definition customer).", said)
+
+    def test_a_describe_edit_gets_no_overfit_check_and_the_note_says_so(self):
+        row, said = self.overfit_run("describe")
+        self.assertEqual((row["overfit"], row["overfit_siblings"] or ""), ("no_check", ""))
+        self.assertIn(f"Overfit: {row['candidate_id']} (describe edit): no overfit check: this kind of edit adds "
+                      f"no definition and builds no field.", said)
+
     def test_check_prints_the_number_without_repaired_keys(self):
         # q1's key was repaired by an agent and no person has reviewed it.
         golden = {"kind": "rubric", "rubric": "anything"}

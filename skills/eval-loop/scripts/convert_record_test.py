@@ -384,6 +384,10 @@ class NearMatch(unittest.TestCase):
         c = cr.convert_row("candidate", {"candidate_id": "c1", "kind": "quality", "title": "t"}, ctx)
         self.assertFalse(c.get("edit_kind") or c.get("attested_source"))
         self.assertIn("edit_kind", record.columns("candidate"))
+        # The overfit note of an old run was printed and never stored: both columns stay empty.
+        self.assertFalse(c.get("overfit") or c.get("overfit_siblings"))
+        self.assertIn("overfit", record.columns("candidate"))
+        self.assertIn("overfit_siblings", record.columns("candidate"))
 
 
 if __name__ == "__main__":
