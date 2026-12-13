@@ -14,6 +14,7 @@ import {
 } from "../errors";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { ConnectionService } from "./connection_service";
+import { sessionBroker } from "./sessions/instance";
 import { Environment } from "./environment";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { ConnectionAdmin } from "./environment_ports";
@@ -173,6 +174,47 @@ describe("service/connection_service", () => {
             (mockEnvironmentStore.addConnection as sinon.SinonStub).called,
          ).toBe(true);
          expect(mockProject.updateConnections.called).toBe(true);
+      });
+
+      it("releases the candidate's session registrations when storing it fails", async () => {
+         (mockRepository.getEnvironmentByName as sinon.SinonStub).resolves({
+            id: "project-123",
+            name: "test-project",
+            path: "/test/path",
+         });
+         (mockRepository.getConnectionByName as sinon.SinonStub).resolves(null);
+         (mockEnvironmentStore.getEnvironment as sinon.SinonStub).resolves({
+            listApiConnections: sinon.stub().returns([]),
+            listStorageDestinations: sinon.stub().returns([]),
+            updateConnections: sinon.stub(),
+            metadata: { location: "/test/path" },
+         });
+         (mockEnvironmentStore.addConnection as sinon.SinonStub).rejects(
+            new Error("store failed"),
+         );
+         const err = await connectionService
+            .addConnection("test-project", "limited", {
+               name: "limited",
+               type: "postgres",
+               sessionLimit: 1,
+               postgresConnection: {
+                  host: "127.0.0.1",
+                  port: 1,
+                  databaseName: "candidate_db",
+                  userName: "u",
+               },
+            })
+            .catch((e) => e);
+         expect((err as Error).message).toBe("store failed");
+         await new Promise((r) => setTimeout(r, 20));
+         // Its sessionLimit no longer lowers the database's cap.
+         expect(
+            sessionBroker()
+               .status()
+               .some((d) =>
+                  d.connections.some((c) => c.connection === "limited"),
+               ),
+         ).toBe(false);
       });
 
       it("should add a connection whose name a storage destination also holds", async () => {

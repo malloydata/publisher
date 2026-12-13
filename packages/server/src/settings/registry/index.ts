@@ -9,6 +9,7 @@ import { mcp } from "./mcp";
 import { query } from "./query";
 import { retrieval } from "./retrieval";
 import { server } from "./server";
+import { sessions } from "./sessions";
 import { storage } from "./storage";
 
 /**
@@ -22,6 +23,7 @@ export const REGISTRY = [
    ...mcp,
    ...admin,
    ...query,
+   ...sessions,
    ...storage,
    ...access,
    ...retrieval,
