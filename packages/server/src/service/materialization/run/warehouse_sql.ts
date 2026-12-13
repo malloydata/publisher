@@ -33,7 +33,6 @@ import {
    type DeltaRange,
 } from "../domain/watermark";
 import {
-   doubledQuoteString,
    duckdbLiteral,
    quoteIdentifier,
    sqlString as dialectString,
@@ -82,16 +81,13 @@ function unregistered(knownDialect: undefined): void {
 // ---------------------------------------------------------------------------
 
 /**
- * A SQL string for `dialect`, as the marks and their probes write one: a
- * literal, except a MySQL value holding a backslash, which is an expression
- * (see {@link mysqlString}). Databricks keeps main's literal form, a
- * backslash-escaped quote; every other dialect takes the one owner's
- * literal ({@link dialectString}).
+ * A SQL string for `dialect`, as the marks and their probes write one: the
+ * one owner's literal ({@link dialectString}; on MySQL an expression when
+ * the value holds a backslash), except Databricks, which keeps main's
+ * literal form, a backslash-escaped quote.
  */
 export function sqlString(value: string, dialect: string): string {
    switch (registeredDialect(dialect)) {
-      case "mysql":
-         return mysqlString(value);
       case "databricks":
          return stringLiteral(value, BACKSLASH);
       default:
@@ -116,26 +112,15 @@ export function escapeSqlString(value: string, dialect?: string): string {
       case "standardsql":
          return escapeStringBody(value, BACKSLASH_LINE_BREAKS);
       case "snowflake":
+      case "mysql":
+         // MySQL: every session reads `\` as an escape (MYSQL_SESSION_SETUP_SQL
+         // clears NO_BACKSLASH_ESCAPES, and a session that keeps it is
+         // refused), so a backslash is doubled, or a value ending in one
+         // swallows the closing quote.
          return escapeStringBody(value, QUOTE_DOUBLED_BACKSLASH);
       default:
          return escapeStringBody(value, QUOTE_DOUBLED);
    }
-}
-
-/**
- * A MySQL string that reads the same whatever the session's sql_mode. MySQL
- * reads `\` as an escape unless NO_BACKSLASH_ESCAPES is set, so no one
- * spelling of a backslash in a literal is right in both modes: `'a\\b'` is
- * `a\b` in one and `a\\b` in the other, and a probe written that way misses
- * the table it is looking for. A value holding one is therefore written as
- * `CONCAT('a', CHAR(92 USING utf8mb4), 'b')`, an expression, whose pieces hold
- * no backslash; any other value is a plain literal with its quotes doubled,
- * which both modes read alike.
- */
-function mysqlString(value: string): string {
-   if (!value.includes("\\")) return doubledQuoteString(value);
-   const pieces = value.split("\\").map(doubledQuoteString);
-   return `CONCAT(${pieces.join(", CHAR(92 USING utf8mb4), ")})`;
 }
 
 /** A column of a result row, whatever case the driver reports it in; `key` is lower-case. */
@@ -378,7 +363,7 @@ export function tableCommentSql(
          return `ALTER TABLE ${table} SET OPTIONS(description = ${literal})`;
       case "mysql":
          // The table option takes a literal, not the CONCAT a backslash needs
-         // (see mysqlString). Publisher's marks are percent-encoded, so none
+         // (see quoting.ts mysqlString). Publisher's marks are percent-encoded, so none
          // holds one.
          if (comment.includes("\\")) {
             throw new Error(
