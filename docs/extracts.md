@@ -934,7 +934,7 @@ its place. On a view or a named query `storage=` already fails the load, as
   written inside `persist { … }` is shown as `persist.<path>`, and one with sub-keys but no value
   as `<path> { … }`.
   A generated extract on an origin with no describer (every dialect but Postgres, BigQuery,
-  Snowflake, DuckDB, SQL Server and a `publisher` proxy) fails its load (`extract-origin-unsupported`).
+  Snowflake, DuckDB, SQL Server, MySQL, Databricks and a `publisher` proxy) fails its load (`extract-origin-unsupported`).
 - **Upgrade.** An extract cannot adopt a `storage=` table, so on the release that brings the rewrite
   each rewritten declaration answers 409 `EXTRACT_AWAITING_BUILD` until its first generation binds. There
   is no pre-build. A host builds each first generation once it plans the new release; a standalone
