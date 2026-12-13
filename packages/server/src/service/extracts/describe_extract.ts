@@ -11,8 +11,9 @@
  *
  * Each dialect that describes is one {@link OriginDescriber} in
  * {@link ORIGIN_DESCRIBERS} (Postgres, BigQuery, DuckDB, Snowflake, SQL Server,
- * MySQL, Trino): it reads the origin's types, and {@link judgeExtractColumns}
- * judges them the same for every dialect. A `publisher` proxy is described by its remote
+ * MySQL, Databricks, Trino): it reads the
+ * origin's types, and {@link judgeExtractColumns} judges them the same for
+ * every dialect. A `publisher` proxy is described by its remote
  * (`proxy_describe.ts`). MotherDuck and any other origin is refused with
  * `extract-origin-unsupported`, and an origin that cannot describe the
  * query with `extract-origin-unreachable`, so an extract never falls back
@@ -32,6 +33,11 @@ import {
    BIGQUERY_CAST_TYPES,
    describeBigQueryColumns,
 } from "./bigquery_describe";
+import {
+   DATABRICKS_CAST_TYPES,
+   DATABRICKS_TEMPLATES,
+   describeDatabricksColumns,
+} from "./databricks_describe";
 import { describeDuckdbColumns, DUCKDB_CAST_TYPES } from "./duckdb_describe";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
@@ -143,6 +149,11 @@ export const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
       castTypes: SQLSERVER_CAST_TYPES,
    },
    mysql: { describe: describeMysqlColumns, castTypes: MYSQL_CAST_TYPES },
+   databricks: {
+      describe: describeDatabricksColumns,
+      castTypes: DATABRICKS_CAST_TYPES,
+      templates: DATABRICKS_TEMPLATES,
+   },
    trino: { describe: describeTrinoColumns, castTypes: TRINO_CAST_TYPES },
 };
 

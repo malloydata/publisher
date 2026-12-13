@@ -19,7 +19,7 @@
  * | bigquery   | the data project: `defaultProjectId`, else the key's `project_id` |
  * | postgres   | host, port, database (a connection string's, its userinfo and query dropped) |
  * | trino      | the coordinator's host and port, catalog, schema                |
- * | databricks | host, defaultCatalog, defaultSchema                             |
+ * | databricks | host, defaultCatalog, defaultSchema. One with any `setupSQL` has none |
  * | mysql      | host, port, database                                            |
  * | sqlserver  | server and port, or instance; database                          |
  * | ducklake   | the data path (bucketUrl), metadataSchema, the catalog database's host, port and name |
@@ -48,7 +48,14 @@
  * carry a secret (`CREATE SECRET … KEY_ID …`) and sets session state, not
  * which dataset a fully named table is. On DuckDB it can also attach or
  * select the data a name reads, and it is not read yet, so a DuckDB
- * connection with any `setupSQL` has no identity.
+ * connection with any `setupSQL` has no identity. Nor has a Databricks one:
+ * a `USE SCHEMA` in it changes which table an unqualified name in a
+ * `.sql()` read is, which the full-name check (`.table()` reads only) does
+ * not see, and a `SET TIME ZONE` or an ANSI-mode setting changes the values
+ * a query computes. The HTTP path is left out as compute, though a classic
+ * cluster's own Hive metastore (`hive_metastore`) is reached through it: a
+ * table there is named by the workspace host and its catalog, not the
+ * cluster.
  *
  * Refused, with the field to set, rather than guessed: a connection whose
  * identity would not tell one dataset from another (BigQuery with neither a
@@ -63,6 +70,7 @@
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { toPublicConnection } from "../connection_public_view";
+import { databricksHostName, databricksSettingName } from "./databricks_names";
 import { snowflakeSettingName } from "./snowflake_table_path";
 import { trinoPathPrefix } from "./trino_session";
 
@@ -417,13 +425,27 @@ function locatingFields(
       }
       case "databricks": {
          const d = config.databricksConnection;
+         // A statement in setupSQL can change what a query reads with no
+         // change to the fields below: a `USE SCHEMA` moves an unqualified
+         // name in a `.sql()` read to another table, and `SET TIME ZONE` or
+         // an ANSI-mode setting changes the values it computes. Only a blank
+         // setupSQL leaves the identity readable.
+         const setupSQL = d?.setupSQL;
+         if (typeof setupSQL === "string" && setupSQL.trim()) {
+            return {
+               unread: `whose setupSQL is not read for an extract's identity yet: an extract cannot read a Databricks connection that has setupSQL, since a statement in it can change what a query reads with no change to the extract's table name (a USE moves an unqualified name to another table; SET TIME ZONE or an ANSI-mode setting changes the values a query computes); set defaultCatalog and defaultSchema instead, or extract from a connection without setupSQL`,
+            };
+         }
+         // As Databricks resolves them, so two spellings of one dataset
+         // (`https://ADB-1.net/` and `adb-1.net`; `Sales` and `sales`)
+         // name one extract.
          const fields = {
-            host: d?.host,
-            catalog: d?.defaultCatalog,
-            schema: d?.defaultSchema,
+            host: databricksHostName(d?.host),
+            catalog: databricksSettingName(d?.defaultCatalog),
+            schema: databricksSettingName(d?.defaultSchema),
          };
          return (
-            requires({ host: d?.host }, "databricks", "set its host") ?? {
+            requires({ host: fields.host }, "databricks", "set its host") ?? {
                fields,
             }
          );

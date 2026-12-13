@@ -34,7 +34,10 @@ import * as path from "path";
 import { connectionTypeOf } from "../connection_type";
 import type { QueryMetadata } from "../query_metadata";
 import { quoteIdentifier, sqlString } from "../quoting";
+import { databricksRowStream } from "./databricks_build_session";
 import { trinoRowStream } from "./trino_row_stream";
+
+export { StagedOriginRefusedError } from "./staged_origin_refusal";
 
 /** One column a staged read loads, and the DuckDB type it is stored as. */
 export interface StagedColumn {
@@ -188,6 +191,12 @@ export type OriginRowStream = {
  * double (trino_row_stream.ts).
  */
 export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map([
+   // Counted (no `endsExplicitly`): the driver's apache-arrow 13 reads a
+   // payload cut at an IPC message boundary as a clean end, and the driver
+   // checks no batch against its declared row count, so only the read's own
+   // total catches a truncated transfer. The unpartitioned count runs on
+   // one task, which a very large read pays for.
+   ["databricks", databricksRowStream],
    // Trino's protocol ends a statement only by its last page (no `nextUri`)
    // or an `error`, and trino_session.ts fails a last page that is not
    // FINISHED.

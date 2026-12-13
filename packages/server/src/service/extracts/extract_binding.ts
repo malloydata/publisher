@@ -195,6 +195,7 @@ import {
 } from "./extract_target_shape";
 import { extractPhysicalName, scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
+import { databricksNameParts } from "./databricks_names";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
 import { trinoNameParts } from "./trino_table_path";
@@ -764,7 +765,7 @@ function partsRequired(type: string | undefined): {
  * message), or undefined when it does. A file names itself only by URL or
  * absolute path.
  */
-function unqualifiedRead(
+export function unqualifiedRead(
    queryName: string,
    connection: string,
    path: string | undefined,
@@ -772,11 +773,12 @@ function unqualifiedRead(
    packageRoot: string,
 ): ExtractRefusal | { file: string } | { url: string } | undefined {
    if (type === "mysql") return mysqlUnqualified(queryName, connection, path);
-   // A Snowflake or Trino table is never a file or a URL, and its parts are
-   // split by the dialect's identifier rules: `"my.db".orders` names two
-   // parts, not three, and a quoted part may hold a `/`.
+   // A Snowflake, Databricks or Trino table is never a file or a URL, and
+   // its parts are split by its identifier rules: `"my.db".orders` names two
+   // parts on Snowflake, not three, `` `my.cat`.s.t `` three on Databricks,
+   // and a quoted part may hold a `/`.
    const snowflake = type === "snowflake";
-   const tableOnly = snowflake || type === "trino";
+   const tableOnly = snowflake || type === "databricks" || type === "trino";
    const outside = (): ExtractRefusal => ({
       code: "extract-file-outside-package",
       message: `${queryName} reads the file ${path} on ${connection}, outside the package: an extract reads a file by a path inside the package or by a URL`,
@@ -816,17 +818,19 @@ function unqualifiedRead(
    const { parts, part, prefixes } = partsRequired(type);
    // A Snowflake path that is not a well-formed name names no table: it is
    // refused as such (an empty part, a character a bare name cannot hold),
-   // never split on its dots. A malformed Trino path names no part.
+   // never split on its dots. A malformed Databricks or Trino path names no part.
    const named =
       path === undefined
          ? []
          : snowflake
            ? snowflakeNameParts(path)
-           : type === "trino"
-             ? trinoNameParts(path)
-             : type === "sqlserver"
-               ? (sqlserverTableParts(path) ?? [])
-               : path.split(".");
+           : type === "databricks"
+             ? (databricksNameParts(path) ?? [])
+             : type === "trino"
+               ? trinoNameParts(path)
+               : type === "sqlserver"
+                 ? (sqlserverTableParts(path) ?? [])
+                 : path.split(".");
    if (named === undefined) {
       return {
          code: "extract-table-unqualified",
