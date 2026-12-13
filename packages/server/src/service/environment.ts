@@ -4624,9 +4624,18 @@ export class Environment {
          });
          // A query the warehouse rejects (a column or table gone) checks the
          // version's inputs again (docs/inputs.md, §4, "At query time").
-         loaded.setInputRecheck(() =>
-            this.recheckAfterQueryRejection(packageName, version.versionId),
-         );
+         // Only while this copy is the one served: a late failure of a
+         // retired copy says nothing of the copy that replaced it.
+         loaded.setInputRecheck(() => {
+            if (
+               this.versionService?.cache.peek(
+                  packageName,
+                  version.versionId,
+               ) === loaded
+            ) {
+               this.recheckAfterQueryRejection(packageName, version.versionId);
+            }
+         });
          // Only a location this request named: one read from the store is
          // already recorded, and writing it back could undo a newer one.
          await this.keepVersionContract(

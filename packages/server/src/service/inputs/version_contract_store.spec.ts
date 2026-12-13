@@ -1249,6 +1249,30 @@ describe("what a version's binding check reports", () => {
       ]);
    });
 
+   it("re-checks on a query's warehouse rejection only from the copy served", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      const retired = await version(env, "1.0.0");
+      env.unloadVersionForMemory(PKG, "1.0.0");
+      const served = await version(env, "1.0.0");
+      expect(served).not.toBe(retired);
+      const recheckOf = (pkg: Package) =>
+         (pkg as unknown as { inputRecheck: () => void }).inputRecheck;
+      const recheck = spyOn(
+         env,
+         "recheckAfterQueryRejection",
+      ).mockImplementation(() => undefined);
+      try {
+         // A late failure from the retired copy.
+         recheckOf(retired)();
+         expect(recheck).not.toHaveBeenCalled();
+         recheckOf(served)();
+         expect(recheck).toHaveBeenCalledTimes(1);
+      } finally {
+         recheck.mockRestore();
+      }
+   });
+
    it("forgets a version's last verdicts when its whole package is deleted", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       fs.writeFileSync(
