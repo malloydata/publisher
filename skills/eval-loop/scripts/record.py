@@ -1843,7 +1843,7 @@ def cmd_show(a) -> int:
                       if c["net"] is not None else "")
                    + (f"; search check {c['search']}" if c.get("search") else "")
                    + (f"; failed {', '.join(c['failed_rules'])}" if c["failed_rules"] else "")
-                   + (f"; held for repair {', '.join(c['held_for_repair'])}" if c["held_for_repair"] else "")
+                   + "".join(f"; held for repair {q}: {repair_words(st, q)}" for q in c["held_for_repair"])
                    + (f"; can be decided again ({'; '.join(c['reopen'])}): R candidate --reopen {c['id']}"
                       if c["reopen"] else ""))
     out += rep["search"]
@@ -4453,6 +4453,27 @@ def doubted_unsettled(a, st: State) -> tuple[list[str], int]:
     splits = case_splits(a.set_dir)
     work = [q for q in left if splits.get(q, "") in WORKING_SPLITS]
     return work, len(left) - len(work)
+
+
+REPAIR_CHANGED = {"key": "its golden changed", "rubric": "its rubric changed", "question": "the question was reworded"}
+REVIEW_WAITS = "waiting for a person's review (R review --accept or --reject, in a review-set run)"
+
+
+def repair_words(st: State, qid: str) -> str:
+    """What this run's repair of one held golden decided, and what waits
+    now: a person's review when the golden changed, a person's decision
+    when it was held, nothing when the doubt was cleared, or the repair
+    agent while nothing is stored."""
+    last = next((r for r in reversed(st.get("repairs") or []) if r.get("qid") == qid), None)
+    if qid in (st.get("held") or []):
+        return "held for a person, not scored until a person decides it (the run ends incomplete)"
+    if last and last.get("changed") == "cleared":
+        return "the doubt was cleared: the golden stands, and nothing waits"
+    if last and last.get("changed") in REPAIR_CHANGED:
+        return f"repaired ({REPAIR_CHANGED[last['changed']]}): {REVIEW_WAITS}"
+    if qid in (st.get("repaired") or []):
+        return f"repaired: {REVIEW_WAITS}"
+    return "waiting for the repair agent"
 
 
 def held_unsettled(a, st: State) -> dict[str, str]:

@@ -1970,8 +1970,13 @@ class SearchFirstTest(Base):
         self.assertEqual(self.state()["candidates"]["3"]["last"], "kept")
         self.assertTrue(self.first_next().startswith(f"the repair agent for each golden {wf}_c3's decision held for "
                                                      f"repair (q6): start it if R decide did not"))
+        self.assertIn(f"{wf}_c3: kept, targets q4, q5; gained 2, lost 0, net +2; search check skipped; held for "
+                      f"repair q6: waiting for the repair agent", self.R("show")[1])
         self.R("repair", "--qid", "q6", "--hold", "--reason", "the evidence picks no reading of the question, so a "
                "person decides")
+        # Once a repair is stored, the line says what it decided and what waits now.
+        self.assertIn("; held for repair q6: held for a person, not scored until a person decides it (the run ends "
+                      "incomplete)", self.R("show")[1])
         # 4 and 5: every working question right on every try, so the pull request, then R end.
         nxt = self.first_next()
         self.assertTrue(nxt.startswith("every working question is right on every try of check 2, the newest of the "
@@ -2503,6 +2508,29 @@ class SelectionTest(SelectionBase):
         self.assertIn("confirm check", self.refused("pr", "--url", "https://x/pull/9"))
         self.R("measure")
         self.assertEqual(self.runs()[-1][self.runs()[-1].index("--label") + 1], f"q-{wf}-3a-k")
+
+
+class RepairWordsTest(unittest.TestCase):
+    def test_each_repair_says_what_it_decided_and_what_waits(self):
+        # Paid run 5: after the repair agent changed orders-per-customer's golden, R show still said c3 was
+        # "held for repair" it.
+        st = record.State({"repairs": [{"qid": "k", "changed": "key"}, {"qid": "r", "changed": "rubric"},
+                                       {"qid": "w", "changed": "question"}, {"qid": "c", "changed": "cleared"}],
+                           "repaired": ["k", "r", "w", "o"], "held": ["h"]})
+        said = {q: record.repair_words(st, q) for q in ("k", "r", "w", "c", "o", "h", "n")}
+        self.assertEqual(said["k"], "repaired (its golden changed): waiting for a person's review (R review "
+                                    "--accept or --reject, in a review-set run)")
+        self.assertEqual(said["r"], "repaired (its rubric changed): waiting for a person's review (R review "
+                                    "--accept or --reject, in a review-set run)")
+        self.assertEqual(said["w"], "repaired (the question was reworded): waiting for a person's review (R review "
+                                    "--accept or --reject, in a review-set run)")
+        self.assertEqual(said["c"], "the doubt was cleared: the golden stands, and nothing waits")
+        # A run resumed from its rows keeps which questions were repaired, not how.
+        self.assertEqual(said["o"], "repaired: waiting for a person's review (R review --accept or --reject, in a "
+                                    "review-set run)")
+        self.assertEqual(said["h"], "held for a person, not scored until a person decides it (the run ends "
+                                    "incomplete)")
+        self.assertEqual(said["n"], "waiting for the repair agent")
 
 
 class HeldOutFailuresTest(unittest.TestCase):
