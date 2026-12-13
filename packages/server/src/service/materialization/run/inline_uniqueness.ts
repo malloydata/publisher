@@ -71,21 +71,38 @@ export class InlinedJoinNotUniqueError extends Error {
        * repeats or is null, 0 for the source's own (`join` is then empty).
        */
       readonly pairLevel?: number,
+      /**
+       * True when the check could not be compiled over the joined stored
+       * table the build reads: refused, never checked against the origin
+       * beside it.
+       */
+      readonly unproven = false,
    ) {
       super(
-         pairLevel !== undefined
-            ? pairKeyMessage(sourceName, join, keyColumns.join(", "), unchecked)
-            : keyColumns.length > 1
-              ? tupleKeyMessage(sourceName, join, keyColumns, unchecked)
-              : unchecked
-                ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
-                  `and its build plan carries no uniqueness check for it, so a ` +
-                  `duplicate '${keyColumns[0]}' could not be ruled out. Reload the ` +
-                  `package to plan the check.`
-                : `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
-                  `but the joined source holds a '${keyColumns[0]}' value more than once, ` +
-                  `so a row would be stored once per match. Make '${keyColumns[0]}' ` +
-                  `unique in the joined source, or leave '${join}' out of inline=.`,
+         unproven
+            ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+                 `but its uniqueness check could not be compiled over the joined ` +
+                 `source's stored table the build reads, so a duplicate ` +
+                 `${keyColumns.map((c) => `'${c}'`).join(", ")} could not be ruled ` +
+                 `out. Build it again; the server log says why the check failed.`
+            : pairLevel !== undefined
+              ? pairKeyMessage(
+                   sourceName,
+                   join,
+                   keyColumns.join(", "),
+                   unchecked,
+                )
+              : keyColumns.length > 1
+                ? tupleKeyMessage(sourceName, join, keyColumns, unchecked)
+                : unchecked
+                  ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+                    `and its build plan carries no uniqueness check for it, so a ` +
+                    `duplicate '${keyColumns[0]}' could not be ruled out. Reload the ` +
+                    `package to plan the check.`
+                  : `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+                    `but the joined source holds a '${keyColumns[0]}' value more than once, ` +
+                    `so a row would be stored once per match. Make '${keyColumns[0]}' ` +
+                    `unique in the joined source, or leave '${join}' out of inline=.`,
       );
       this.name = "InlinedJoinNotUniqueError";
    }

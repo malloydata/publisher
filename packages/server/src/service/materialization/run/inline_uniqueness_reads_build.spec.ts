@@ -103,6 +103,7 @@ async function hostDriven(model = MODEL, orchestrated = true) {
    expect(regions.failures).toEqual({});
    return {
       duckdb,
+      compiled,
       buildOrders: () =>
          run(
             "orders",
@@ -179,4 +180,28 @@ describe("an inlined join_one check over a joined incremental stored side", () =
          { timeout: 60000 },
       );
    }
+});
+
+describe("an inlined join_one check that cannot be compiled over the stored side", () => {
+   it(
+      "refuses the build rather than check the origin in its place",
+      async () => {
+         const s = await hostDriven();
+         const compilers = s.compiled.keyCheckCompilers as Map<string, unknown>;
+         expect(compilers.size).toBeGreaterThan(0);
+         for (const key of [...compilers.keys()]) {
+            compilers.set(key, async () => {
+               throw new Error("the check did not compile");
+            });
+         }
+         const refused = await s.buildOrders().then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(String((refused as Error)?.message)).toContain(
+            "its uniqueness check could not be compiled over the joined source's stored table the build reads",
+         );
+      },
+      { timeout: 60000 },
+   );
 });
