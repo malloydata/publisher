@@ -3,6 +3,7 @@
 
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { EnvironmentChange, NamedSettings } from "../DatabaseInterface";
+import { deleteSecret, writeSettings } from "../secrets";
 import { newId } from "./rows";
 
 /**
@@ -75,6 +76,7 @@ async function replaceList(
    const wanted = new Set(next.map((item) => item.name));
    for (const row of prune ? rows : []) {
       if (!wanted.has(row.name)) {
+         await deleteSecret(tx, table, row.id);
          await tx.run(`DELETE FROM ${table} WHERE id = ?`, [row.id]);
       }
    }
@@ -83,15 +85,18 @@ async function replaceList(
       const config = JSON.stringify(item.config);
       const row = byName.get(item.name);
       if (!row) {
+         const id = newId();
          await tx.run(
             `INSERT INTO ${table} (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [newId(), environmentId, item.name, item.type, config, now, now],
+            [id, environmentId, item.name, item.type, config, now, now],
          );
+         await writeSettings(tx, table, id, item.config, now);
       } else if (row.type !== item.type || sameJson(row.config) !== config) {
          await tx.run(
             `UPDATE ${table} SET type = ?, config = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
             [item.type, config, now, row.id],
          );
+         await writeSettings(tx, table, row.id, item.config, now);
       }
    }
 }

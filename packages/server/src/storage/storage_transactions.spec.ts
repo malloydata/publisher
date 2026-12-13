@@ -50,10 +50,6 @@ const ALLOWED: Array<{ delete: string; why: string }> = [
    // cascade (deleteEnvironmentCascade, deletePackage) runs them on `tx`
    // instead; these are for a caller that removes only that table's rows.
    ...[
-      "storage/duckdb/ConnectionRepository.ts :: DELETE FROM connections WHERE id = ?",
-      "storage/duckdb/ConnectionRepository.ts :: DELETE FROM connections WHERE environment_id = ?",
-      "storage/duckdb/StorageDestinationRepository.ts :: DELETE FROM storage_destinations WHERE id = ?",
-      "storage/duckdb/StorageDestinationRepository.ts :: DELETE FROM storage_destinations WHERE environment_id = ?",
       "storage/duckdb/MaterializationRepository.ts :: DELETE FROM materializations WHERE id = ?",
       // One version's contract row: a single statement, nothing to keep in step.
       "storage/duckdb/VersionContractRepository.ts :: DELETE FROM version_contracts WHERE ${KEY}",
@@ -88,6 +84,16 @@ const ALLOWED: Array<{ delete: string; why: string }> = [
       delete: "storage/duckdb/schema.ts :: DELETE FROM ${table}",
       why: "the per-table fallback of the delete above",
    },
+   // A row's secret goes on the transaction its caller hands in (`q`): the
+   // one that writes or deletes the owning connection or destination row.
+   ...[
+      "storage/secrets.ts :: DELETE FROM secrets WHERE ref = ?",
+      "storage/secrets.ts :: DELETE FROM secrets WHERE ref = ?",
+      "storage/secrets.ts :: DELETE FROM secrets WHERE ref IN (SELECT ? || id FROM ${table} WHERE environment_id = ?)",
+   ].map((statement) => ({
+      delete: statement,
+      why: "runs on the transaction that writes or deletes the row owning the secret",
+   })),
 ];
 
 const STORAGE_DIR = __dirname;
