@@ -53,8 +53,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    (`../reference/boxes.md`, "The search loop").
 
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),
-   every question passed both runs of the base's check, or diagnose finds no
-   cluster owned by `model` or `package-skill`.
+   every working question is right on every try of the newest check of the
+   current model (an unstable one is not right), or no finding owned by
+   `model` or `package-skill` is open.
 
    **Three phases, in order.** `R show` names the phase and what comes next.
    1. Search: only edits for findings search can test (not returned, low
@@ -88,20 +89,14 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         `UNDEFINED-TERM` issues (define the term: a dimension, a filter, or a
         doc that names the default). Diagnose's owner decides, not the flip's
         class.
-      - Take unstable questions first (the base check's two runs disagree;
-        `question_stability` has them over every run). Usually they have two
-        readings: a doc that picks the default, or a dimension that makes one
-        reading obvious, fixes it. With several valid versions and no
-        default, the docs say what each counts and a right answer gives each,
-        labelled. Never reword the question.
-      - Say why each target fails before changing anything:
-        - the judge is inconsistent (same answer, different verdicts): the
-          rubric; start the repair agent;
-        - the answerer flips between readings: make the model state the
-          default, or what each version counts;
-        - an ambiguous question meets a rigid rubric (labelled readings, one
-          accepted): widen the rubric, through the repair agent;
-        - consistently wrong: fix the model.
+      - Work unstable questions like any other failure, and first. `R show`
+        lists each with its tries and its finding, which names the flaky half
+        (eval-diagnose, "A question unstable across tries"). The answer is
+        flaky: an edit (eval-improve says which). The judge is flaky: repair
+        the golden, through the repair agent, so its rubric says what counts.
+        An ambiguous question's golden expects each reading, labelled, or a
+        caveat that says it is ambiguous; widen a rigid one the same way.
+        Never reword the question.
       - A question owned by `agent-skill` or `retrieval`: target it when
         you can say what a model doc would change for the agent, such as a
         term the model leaves undefined (`R candidate` leaves it out unless

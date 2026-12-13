@@ -22,18 +22,19 @@ passed or failed at least once, targets included. Per question, after the
 rule's reruns (`boxes/compare_rules.py`, `counted`):
 
 - **lost:** it passed every try of the base the record holds, and fails 2 or
-  more tries with the candidate. One fail is noise;
+  more tries with the candidate. One fail is not yet a loss;
 - **gained:** it never passed at the base and passes a larger share with the
   candidate, or it passed only some base tries and passes every candidate try;
 - **unstable before the edit:** it passed only some base tries and not every
   candidate try. It is set aside: neither gained nor lost, and out of the
-  pooled rate. The decision names it;
+  pooled rate. The decision names it and its finding: it is still a failure
+  to aim an edit at;
 - **net:** gained minus lost.
 
 Every lost question is listed, in the result, the decision row and the history
 app. A **stable pass** passed every one of 3 or more base tries. It
 **regresses** when it fails 2 or more candidate tries. One that fails once is
-rerun to 6 tries, and one failure in 6 is noise (`boxes/compare_rules.py`).
+rerun to 6 tries, and one failure in 6 is not a regression (`boxes/compare_rules.py`).
 
 A question whose wording or golden changed since the baseline is set aside and
 listed, never counted as fixed or lost.
@@ -117,16 +118,17 @@ a read of a held-out golden. Started by `R decide` with a request (unattended),
 judge from the request alone and reply with the prompt's JSON: an explanation,
 or a rejection, which `R` records as `R reject --reason trade`. Then decide:
 
-- **Is the loss real,** or noise (a cut-off answer, a judge that flips) or a
-  wrong golden? Say which, from the verdicts and the diagnosis.
+- **Is the loss the edit's,** or a cut-off answer, a question with its own
+  unstable finding, or a wrong golden? Say which, from the verdicts and the
+  diagnosis.
 - **Is the trade worth it?** A large net with a few real losses usually is.
   An edit that reshuffles which questions pass usually is not:
   `R reject --reason trade`.
 - **Does it flip an earlier edit?** Edits that fix and break one question in
   turn oscillate. Usually reject, or say what is different this time.
 - **Did it lose a critical question?** A strong reason to reject, even with a
-  positive net. Keep it only when you can say why the loss is not real: noise,
-  or a wrong golden.
+  positive net. Keep it only when you can say why the loss is not the edit's:
+  a cut-off answer, or a wrong golden.
 
 Losses below the triggers need no explanation; they are still listed. When
 candidates tried the same targets, prefer the best net, all else equal:

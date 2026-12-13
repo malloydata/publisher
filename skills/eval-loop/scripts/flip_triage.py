@@ -20,7 +20,8 @@ boxes/diagnose_rules.py; this script gathers the evidence and asks:
                       Decided from the run's own record, before any agent is
                       asked.
   answerer_slip       same reading, one answer simply got it wrong. Owner:
-                      agent-skill.
+                      model: the answer changed between tries, which the
+                      model's documentation is meant to prevent.
 
 A separate agent judges each other flip, holding the question, its golden,
 both answers, both final queries and the target model's text (its .malloy

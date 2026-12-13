@@ -21,10 +21,10 @@ twice, compared with `scripts/flip_table.py`. Record it with the set in
 - One A/A is one sample. It can show a band is too low, never that it is high
   enough: treat it as a floor.
 - For acceptance, the band is what untargeted flips must sit under. For
-  diagnosis, it warns that one run's failure list is partly luck: pick what to
-  fix from failures that fail in both A/A runs.
-- A band driven by the judge rereading an ambiguous rubric is not answerer
-  noise. Sharpen those rubrics.
+  diagnosis, a question that fails in one A/A run and not the other is
+  unstable: a failure with a finding of its own (below), never luck.
+- A band driven by the judge rereading an ambiguous rubric is the rubric's to
+  fix. Sharpen those rubrics.
 
 `eval.py accept` looks for a second run of the baseline by itself: another
 complete run with the baseline's exact pins, the model's included. Two nights
@@ -43,15 +43,15 @@ by sorting and diagnosing the flip (below), not by the flip itself.
 `flip_table.py` prints the two final queries side by side for every flipped
 case, and `diagnose.py --compare-run <other run>` hands the pair to the
 diagnosing agent. Add `--both-arms` when both runs are of the same model: it
-also diagnoses the working cases that failed only in the other run, and those
-that were `near_match` in both. A `near_match` in both runs is a finding; in
-one run only, it is the judge hedging. Call these the **disagreement set** or
-**unstable cases**, not "noise", until you have read them.
+also diagnoses the working cases that did not pass in only one run, a
+`near_match` beside a pass included, and those that were `near_match` in both.
+Each is a finding: these are the **unstable cases**.
 
 ## A question that changes result between tries
 
-An unstable question passes on one run and fails on the next with the model
-unchanged. Sort each one before you call it noise:
+An unstable question passes on one run and does not on the next with the
+model unchanged. It is a failure: `R check` writes its finding, naming the
+flaky half (eval-diagnose, "A question unstable across tries"). Sort each one:
 
 | Case | How you know | What to do |
 |---|---|---|
@@ -88,9 +88,8 @@ The order `R` applies, first match wins:
    (`skill:eval-diagnose`) decides whether the question is a target, not the
    class.
 
-Triage often says `answerer_slip` when two answers took different populations
-or measures. When a doc line would have prevented the wrong query, the owner
-is `model`.
+An `answerer_slip` is evidence the answer is flaky: its owner is `model`, as
+for any unstable question.
 
 ### Fixing a rubric the judge split on
 

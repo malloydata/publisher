@@ -190,7 +190,7 @@ this column.
 | `question_or_rubric` | The question is open, or the rubric too strict or vague | dataset |
 | `golden_wrong` | The golden is wrong | dataset |
 | `run_failed` | Timeout, error, turn limit or contamination, read from the record | none: not a finding |
-| `answerer_slip` | The model says which reading is right (a quoted line) and one answer ignored it | agent-skill |
+| `answerer_slip` | The model says which reading is right (a quoted line) and one answer ignored it | model: the answer changed between tries |
 
 ## What counts as scored
 
@@ -208,9 +208,14 @@ each question is **always pass**, **always fail**, **unstable** (passed some
 tries, failed others) or **held** (no scored try, or its golden in doubt).
 The history app leads with these counts; `question_stability` has them per
 question. They mean something only after two or more runs of one model.
+An unstable question is a failure with a finding (eval-diagnose, "A question
+unstable across tries"). A question is **right** only when every try of the
+newest check of the current model was right: `R show`, `R end` and the loop's
+stop count it so, and say an unstable one apart.
 `improve-quality` makes unstable questions stable before it tries one that
-failed every try. A baseline check (two runs, nothing changed) is the set's
-**measured noise** (`set_noise`).
+failed every try. A baseline check (two runs, nothing changed) measures how
+many questions flip with nothing changed (`set_noise`); each one is still a
+failure to fix.
 
 ## How sure a pass rate is
 

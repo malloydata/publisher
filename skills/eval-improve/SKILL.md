@@ -49,6 +49,18 @@ the easiest edit to overfit: the expert test in Step 1 applies word for word.
 
 Do not edit for `BAD-GOLDEN` or `AMBIGUOUS-GOLDEN` (the conductor repairs or
 holds the golden), or for an `agent-skill`, `retrieval` or `dataset` owner.
+
+A question unstable across tries is a failure, and its finding names the half
+that is flaky (eval-diagnose, "A question unstable across tries"):
+
+- `UNSTABLE-ANSWER`: the tries gave different answers. Make one answer the
+  model's: a doc that names the default, a dimension or measure that settles
+  the term, or a doc saying which of two fields answers. With several valid
+  readings and no default, a doc that says what each counts, so a right answer
+  gives each, labelled.
+- `UNSTABLE-JUDGE`: the same answer got different verdicts. No model edit: the
+  conductor repairs the golden so its rubric says what counts.
+- `UNSTABLE-UNSORTED`: diagnose both runs first; then one of the two above.
 `agent-skill` is the shared skill, not in this repo: editing one package's copy
 hides the gap from every other package.
 
