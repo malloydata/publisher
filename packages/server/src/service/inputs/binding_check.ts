@@ -207,7 +207,7 @@ function wording(
       case "load-check-incomplete":
          return {
             message: `The input of source ${source} was not fully checked.`,
-            why: "The binding check could not read all of the input by the load's deadline. What it did not read is unknown: the source keeps the verdict it had (a refused source stays refused), and the next check reads it again.",
+            why: "The binding check could not read all of the input: the load's deadline passed, or the database turned the read away for now (busy, out of sessions, or its statement timeout). What it did not read is unknown: the source keeps the verdict it had (a refused source stays refused), and the next check reads it again.",
          };
       case "load-input-type-unchecked":
          return {

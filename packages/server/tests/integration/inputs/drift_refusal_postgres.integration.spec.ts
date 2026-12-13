@@ -139,9 +139,9 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
       const libpq = (v: string | number) =>
          `'${String(v).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
       const literal = (v: string) => `'${v.replace(/'/g, "''")}'`;
-      const catalog = `ducklake:postgres:host=${libpq(pg.host)} port=${libpq(pg.port)} dbname=${libpq(catalogDb)} user=${libpq(pg.userName)} password=${libpq(pg.password)}`;
+      const lakeCatalog = `ducklake:postgres:host=${libpq(pg.host)} port=${libpq(pg.port)} dbname=${libpq(catalogDb)} user=${libpq(pg.userName)} password=${libpq(pg.password)}`;
       await w.run(
-         `ATTACH ${literal(catalog)} AS lake (DATA_PATH ${literal(dataPath)})`,
+         `ATTACH ${literal(lakeCatalog)} AS lake (DATA_PATH ${literal(dataPath)})`,
       );
       await w.run("CREATE SCHEMA lake.extracts");
       w.closeSync();

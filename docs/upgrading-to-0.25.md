@@ -419,7 +419,7 @@ file); with it unset or `0` nothing here changes.
 - **A contract that cannot be read is never captured again on its own.** It reports
   `load-contract-unreadable` and the version compiles live, unchecked; a reload with `strict=true`
   captures it again, a recorded `contractLocation` that cannot be read included.
-- **A check that cannot finish by the load's deadline** reports `load-check-incomplete` and keeps
+- **A check that cannot finish by the load's deadline, or that a busy database turns away,** reports `load-check-incomplete` and keeps
   the input's verdict: a refused source stays refused until a check completes.
 - **A query the warehouse rejects** because a column or table it read is gone starts a re-check of
   the version in the background, at most once a minute per version.
