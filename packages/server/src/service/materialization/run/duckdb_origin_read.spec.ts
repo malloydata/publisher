@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { lost } from "../../../test_helpers/conformance/dialect_origin_read";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { describeExtractColumns } from "../../extracts/describe_extract";
 import { duckdbOriginRead } from "./duckdb_origin_read";
@@ -144,33 +145,18 @@ describe("a DuckDB origin's exact read", () => {
             "tsns",
             "rec",
          ]);
-         expect(findings[0]).toEqual({
-            code: "extract-precision-lost",
-            severity: "error",
-            location: {
-               file: "a.malloy",
-               line: 3,
-               queryName: "q",
+         expect(findings[0]).toEqual(
+            lost(planned, {
                column: "tsn",
-            },
-            message:
-               "q.tsn holds 2026-01-02 03:04:05.123456789 on duck, a TIMESTAMP_NS with a digit past the microsecond; the extract stores timestamps to the microsecond",
-            why: "an extract must hold every value exactly, and its timestamps hold microseconds",
-            fix: [
-               {
-                  requiresConfirmation: true,
+               message:
+                  "q.tsn holds 2026-01-02 03:04:05.123456789 on duck, a TIMESTAMP_NS with a digit past the microsecond; the extract stores timestamps to the microsecond",
+               why: "an extract must hold every value exactly, and its timestamps hold microseconds",
+               cast: {
+                  expression: "tsn::timestamp",
                   note: "truncates to the microsecond at the origin",
-                  edits: [
-                     {
-                        kind: "set_query_column",
-                        queryName: "q",
-                        column: "tsn",
-                        expression: "tsn::timestamp",
-                     },
-                  ],
                },
-            ],
-         });
+            }),
+         );
          // A member inside a list or a struct has no cast to offer.
          expect(findings.slice(1).map((f) => f.fix)).toEqual([[], []]);
          expect(findings[2].message).toContain(
