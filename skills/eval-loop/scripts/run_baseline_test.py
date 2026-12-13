@@ -1805,6 +1805,29 @@ class NothingIsDefinedBelowTheMainGuard(unittest.TestCase):
         self.assertEqual(below, [], f"defined below the main guard: {below}")
 
 
+class ATaggedVerdictIsWritten(unittest.TestCase):
+    """The judge says how a wrong answer was wrong (`wrong_tag`) and whether an
+    unclear question was handled as the set asks (`policy`). Both ride on the
+    score event the run writes; the ledger refused them as unknown fields, so
+    a run with one tagged answer raised after every answer and verdict was
+    paid for."""
+
+    def event(self, reply: str) -> dict:
+        v = sa.tally_votes([sa.parse_verdict(reply)])
+        sc = {k: x for k, x in v.items() if k not in sa.VOTE_ONLY_KEYS}
+        return rb.ledger.event("score", qid="q", sample=None, phase="baseline", **sc)
+
+    def test_a_wrong_answers_tag_reaches_the_score_event(self):
+        e = self.event('{"why": "x", "verdict": "no_match", "wrong_tag": "another_population", '
+                       '"policy": null, "confidence": 9}')
+        self.assertEqual((e["verdict"], e["wrong_tag"]), ("no_match", "another_population"))
+
+    def test_a_policy_reply_reaches_the_score_event(self):
+        e = self.event('{"why": "x", "verdict": "match", "wrong_tag": null, "policy": "followed", '
+                       '"confidence": 9}')
+        self.assertEqual(e["policy"], "followed")
+
+
 class RoutesLint(unittest.TestCase):
     """Before a dollar is spent, the run says which questions have no route on
     the served model version. What an answer needs is its routes for that

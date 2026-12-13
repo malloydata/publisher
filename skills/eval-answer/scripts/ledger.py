@@ -173,9 +173,11 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # `judge_doubt` word outside the judge's four, dropped
                      # from `judge_doubt` and kept here so it is reported.
                      "golden_status", "judge_doubt_unknown",
-                     # How a wrong answer was wrong, and how an unclear
-                     # question was handled: the judge's words, as
-                     # score_answer.parse_verdict keeps them.
+                     # The judge's words for how a wrong answer was wrong
+                     # (score_rules.WRONG_TAGS), and whether an unclear
+                     # question was handled as the set's policy asks
+                     # (score_rules.POLICY_REPLIES). Score reads both for the
+                     # try's outcome (score_rules.try_outcome).
                      "wrong_tag", "policy"},
     },
     "retrieval_score": {
