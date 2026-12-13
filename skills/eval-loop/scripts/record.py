@@ -969,7 +969,13 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("request_json", "varchar", V), ("event_json", "varchar", V),
         # A search check's item (boxes/measure_search.item_summary): the
         # searches it sent, how many, and the first fields that came back.
-        ("searches", "varchar", V), ("searches_sent", "integer", V), ("first_hits", "varchar", V)]),
+        ("searches", "varchar", V), ("searches_sent", "integer", V), ("first_hits", "varchar", V),
+        # An answer's item (boxes/measure_answer.item_summary): its final query
+        # and answer, its time in seconds and turns, its tool calls, what the
+        # answerer cost, and its tokens read and written.
+        ("final_query", "varchar", V), ("answer_text", "varchar", V), ("seconds", "double", V),
+        ("turns", "integer", V), ("tool_calls", "integer", V), ("cost_usd", "double", V),
+        ("input_tokens", "bigint", V), ("output_tokens", "bigint", V)]),
     # A Scorecard: the Measurement and Golden it read, what they measured, and
     # its totals (`totals_json` whole; the search check's as columns too).
     "scorecard": (("scorecard_id",), [
@@ -1065,7 +1071,18 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("seq", "integer", V), ("status", "varchar", V), ("score", "double", V), ("flags", "varchar", V),
         ("item_sha", "varchar", V), ("golden_sha", "varchar", V), ("detail_json", "varchar", V),
         # A search verdict: whether search found the item (boxes/search_loop.FOUND).
-        ("found", "boolean", V)]),
+        ("found", "boolean", V),
+        # An answer verdict (boxes/score_answer.verdict_columns): its split,
+        # the judge's verdict, outcome, reason, votes, scorer and cost, whether
+        # it counts, the golden revision, the model gaps the judge named, what
+        # search delivered, and the answer's search group.
+        ("split", "varchar", V), ("judge_verdict", "varchar", V), ("outcome", "varchar", V),
+        ("golden_revision", "varchar", V), ("no_golden", "boolean", V), ("judge_reason", "varchar", V),
+        ("counts", "boolean", V), ("judge_cost_usd", "double", V), ("model_gap", "varchar", V),
+        ("scorer", "varchar", V), ("judge_votes", "varchar", V), ("judge_agree", "boolean", V),
+        ("entities_required", "varchar", V), ("entities_delivered", "varchar", V), ("retrieval", "varchar", V),
+        ("retrieval_recall", "double", V), ("retrieval_recall_exact", "double", V),
+        ("retrieval_needed", "integer", V), ("retrieval_found", "integer", V), ("search_group", "varchar", V)]),
     # How far two Scorecards of the same items agree (boxes/agree.py): each
     # side's instrument, Scorer and the reading that reduced its verdicts to
     # pass, fail or undecided, the counts, and the share that agree over the
@@ -1117,7 +1134,10 @@ STORED_TEXT = {("candidate", "title"): 200, ("candidate", "summary"): 2000, ("st
                ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000,
                ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
                ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000,
-               ("step", "why"): 1000, ("measurement_void", "why"): 1000}
+               ("step", "why"): 1000, ("measurement_void", "why"): 1000,
+               # An answer's own text, beside its item and verdict (the whole is in their JSON).
+               ("measurement_item", "final_query"): 16000, ("measurement_item", "answer_text"): 16000,
+               ("verdict", "judge_reason"): 4000}
 CUT = " […]"
 
 

@@ -708,40 +708,23 @@ NOT_A_BOX_RUN = """select * from ({stored}) where run_id not in ({box_runs})"""
 # Scorecard box.py made of it later is its own), with what the answerer did
 # from the Measurement's item. One row per answer, in the columns the answer
 # table had, so every view over answers reads them unchanged. The tries are
-# separate runs, so `attempt` is 0. An empty text is null, as a stored
-# empty column reads.
-def _j(doc: str, path: str) -> str:
-    return f"nullif(json_extract_string({doc}, '$.{path}'), '')"
-
-
-def _sum(doc: str, *paths: str) -> str:
-    """The sum of the numbers that are there; null when none is (record.total)."""
-    xs = [f"try_cast({_j(d, p)} as double)" for d, p in ((doc, x) if isinstance(x, str) else x for x in paths)]
-    return f"(case when {' and '.join(f'{x} is null' for x in xs)} then null else {' + '.join(f'coalesce({x}, 0)' for x in xs)} end)"
-
-
-_D, _E = "v.detail_json", "i.event_json"
+# separate runs, so `attempt` is 0. The verdict's and the item's facts are
+# their own columns (score_answer.verdict_columns, measure_answer.item_summary).
 ANSWER_FACTS = {
-    "split": _j(_D, "split"), "verdict": _j(_D, "verdict"),
-    "passed": (f"(case when {_j(_D, 'counts')} = 'false' then null else "
-               f"(case {_j(_D, 'outcome')} when 'pass' then true when 'fail' then false end) end)"),
-    "outcome": _j(_D, "outcome"), "golden_revision": _j(_D, "golden_revision"),
-    "doubted": "coalesce(v.flags, '') like '%doubted%'", "no_golden": _j(_D, "no_golden"),
-    "final_query": _j(_E, "final_query"), "answer_text": _j(_E, "answer_text"), "judge_reason": _j(_D, "reason"),
-    "seconds": _j(_E, "wall_seconds"), "turns": _j(_E, "num_turns"),
-    "tool_calls": (f"coalesce(try_cast({_j(_E, 'host_tool_uses')} as integer), "
-                   f"{_sum(_E, 'n_get_context', 'n_execute')})"),
-    "cost_usd": f"round({_sum(_E, 'cost_usd', (_D, 'judge.judge_cost_usd'))}, 6)",
-    "input_tokens": _sum(_E, "input_tokens", "cache_read_tokens", "cache_write_tokens"),
-    "output_tokens": _sum(_E, "output_tokens"),
-    **{c: _j(_D, "search." + c) for c in ("entities_required", "entities_delivered", "retrieval",
-                                         "retrieval_recall", "retrieval_recall_exact", "retrieval_needed",
-                                         "retrieval_found")},
-    "model_gap": f"nullif(array_to_string(json_extract_string({_D}, '$.judge.model_gap[*]'), '; '), '')",
-    "scorer": (f"coalesce({_j(_D, 'judge.scorer')}, "
-               f"case when {_j(_D, 'verdict')} is not null then 'llm' else '' end)"),
-    "judge_votes": _j(_D, "judge.judge_votes"), "judge_agree": _j(_D, "judge.judge_agree"),
-    "counts": _j(_D, "counts"), "search_group": _j(_D, "search.group")}
+    "split": "v.split", "verdict": "v.judge_verdict",
+    "passed": "(case when v.counts = false then null else (case v.outcome when 'pass' then true when 'fail' then false end) end)",
+    "outcome": "v.outcome", "golden_revision": "v.golden_revision",
+    "doubted": "coalesce(v.flags, '') like '%doubted%'", "no_golden": "v.no_golden",
+    "final_query": "i.final_query", "answer_text": "i.answer_text", "judge_reason": "v.judge_reason",
+    "seconds": "i.seconds", "turns": "i.turns", "tool_calls": "i.tool_calls",
+    # what the answer cost, the answerer's and the judge's: none when neither is known (record.total)
+    "cost_usd": ("round(case when i.cost_usd is null and v.judge_cost_usd is null then null "
+                 "else coalesce(i.cost_usd, 0) + coalesce(v.judge_cost_usd, 0) end, 6)"),
+    "input_tokens": "i.input_tokens", "output_tokens": "i.output_tokens",
+    **{c: "v." + c for c in ("entities_required", "entities_delivered", "retrieval", "retrieval_recall",
+                             "retrieval_recall_exact", "retrieval_needed", "retrieval_found", "model_gap",
+                             "judge_votes", "judge_agree", "counts", "search_group")},
+    "scorer": "coalesce(v.scorer, '')"}
 # The Scorecard the workflow made of each Measurement it named: its first.
 WORKFLOW_SCORECARDS = """select * from (select s.*, m.run_id as named_run, row_number() over (
         partition by s.measurement_id order by s."at", s.scorecard_id) as nth
@@ -799,6 +782,10 @@ TIMING_COLUMNS = (
     ("measured_on", "varchar"), ("served_by_stable", "boolean"), ("as_of_form", "varchar"),
     ("skipped", "varchar"), ("data_as_of", "varchar"), ("error_reason", "varchar"))
 _R = "i.event_json"
+
+
+def _j(doc: str, path: str) -> str:
+    return f"nullif(json_extract_string({doc}, '$.{path}'), '')"
 
 
 def _list(doc: str, path: str) -> str:

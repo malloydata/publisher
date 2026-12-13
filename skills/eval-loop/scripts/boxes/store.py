@@ -75,6 +75,13 @@ def typed(table: str, row: dict[str, str]) -> dict[str, Any]:
 FLIP_ITEM = ("check_n", "run_a", "run_b", "split", "verdict_a", "verdict_b", "dimension")
 
 
+def answer_item(event: dict[str, Any] | None) -> dict[str, Any]:
+    """An answer item's columns (boxes/measure_answer.item_summary), imported
+    here: measure_answer reads the answerer's harness, which no other row needs."""
+    from boxes import measure_answer
+    return measure_answer.item_summary(event)
+
+
 def try_runs(k: values.Check, bookkeeping: dict[str, Any], target: str) -> list[dict[str, Any]]:
     """A Check's runs, one row each: its tries' runs in order (record.SCHEMA["check_try_run"])."""
     return [{"workflow_run_id": bookkeeping.get("workflow_run_id"), "target": target,
@@ -201,7 +208,7 @@ class Store:
             "run_id": rid, "target": self.target, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
             "error": it["error"], "request_json": j(it["request"]), "event_json": j(it["event"]),
             **(measure_search.item_summary(it["request"], it["event"]) if m.instrument == measure_search.INSTRUMENT
-               else {})}
+               else answer_item(it["event"]) if m.instrument == "answer" else {})}
             for n, it in enumerate(m.items, 1)])
         if not searches:
             return m.id
@@ -240,7 +247,8 @@ class Store:
             "flags": ",".join(f for f in FLAGS if v.get(f)), "item_sha": v.get("item_sha"),
             "golden_sha": v.get("golden_sha"),
             "detail_json": j({k: x for k, x in inst.detail_out(v).items() if k not in VERDICT_COLUMNS}),
-            "found": v["status"] in search_loop.FOUND if sc.instrument == measure_search.INSTRUMENT else None}
+            "found": v["status"] in search_loop.FOUND if sc.instrument == measure_search.INSTRUMENT else None,
+            **inst.columns(v)}
             for n, v in enumerate(sc.items, 1)])
         for table, rows in inst.extra_rows(sc).items():
             self.put(table, sc.id, [{**r, "target": self.target} for r in rows])

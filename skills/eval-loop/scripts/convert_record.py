@@ -96,8 +96,10 @@ group with their outcome; and each search decision's standing of the search
 loop (search_loop.bar): for a change kept at search, its loop's base is the
 newest base search check of its workflow run before it, read as R measure
 --search reads it. A check's runs and splits per try, which it held only as
-JSON, as check_try_run and check_try_split rows; and a flip's item (its check,
-runs, verdicts, split and dimension) on its finding_item row.
+JSON, as check_try_run and check_try_split rows; a flip's item (its check,
+runs, verdicts, split and dimension) on its finding_item row; and an answer's
+facts, as columns of its verdict (score_answer.verdict_columns) and of its
+item (measure_answer.item_summary).
 
 Findings, simulations. issue codes renamed since (COVERAGE, NO-DISAMBIG,
 CONVENTION, PERSIST-NOT-BUILT, PERSIST-REFUSED) take their new names; a code
@@ -436,6 +438,23 @@ def fill_check_values(out: dict[pathlib.Path, tuple[str, list[dict]]],
                 r.update({c: item.get(c) for c in store.FLIP_ITEM})
 
 
+def fill_answer_values(out: dict[pathlib.Path, tuple[str, list[dict]]],
+                       new_files: dict[pathlib.Path, tuple[str, list[dict]]]) -> None:
+    """What an answer held only as JSON, as the columns Store writes now: an
+    answer verdict's (score_answer.verdict_columns, from its detail_json) and
+    an answer item's (measure_answer.item_summary, from its event_json)."""
+    from boxes import measure_answer, score_answer
+    placed = [*out.items(), *new_files.items()]
+    answer_runs = {r.get("run_id") for _, (t, rows) in placed if t == "measurement" for r in rows
+                   if r.get("instrument") == "answer"}
+    for _, (t, rows) in placed:
+        for r in rows:
+            if t == "verdict" and r.get("instrument") == "answer" and r.get("outcome") in (None, ""):
+                r.update(score_answer.verdict_columns(json.loads(r.get("detail_json") or "{}") or {}))
+            elif t == "measurement_item" and r.get("run_id") in answer_runs and r.get("turns") in (None, ""):
+                r.update(measure_answer.item_summary(json.loads(r.get("event_json") or "null")))
+
+
 def first_answer_scorecards(meas: list[dict], cards: list[dict]) -> dict[str, str]:
     """Each run R named: the answer Scorecard the workflow made of it, its first (the history model's rule)."""
     named = {m.get("measurement_id"): m.get("run_id") for m in meas
@@ -555,7 +574,7 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
     What an old row never held stays empty: the question, the judge's own
     word on the golden (read back from whether it counts and was doubted), and
     the judge's cost apart from the answerer's (the row held their sum)."""
-    from boxes import score_answer, values
+    from boxes import measure_answer, score_answer, values
     by_q: dict[str, list[dict]] = {}
     for n in needs:
         by_q.setdefault(n.get("qid") or "", []).append(
@@ -607,7 +626,8 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
     return {
         "measurement_item": [{**base, "run_id": run_id, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
                               "error": None, "request_json": j(it["request"], sort_keys=True),
-                              "event_json": j(it["event"], sort_keys=True, ensure_ascii=False)}
+                              "event_json": j(it["event"], sort_keys=True, ensure_ascii=False),
+                              **measure_answer.item_summary(it["event"])}
                              for n, it in enumerate(items, 1)],
         "scorer": [{**base, "scorer_id": by.id, "instrument": "answer", "judge_model": m.get("judge_model") or "",
                     "settings_json": j(by.settings, sort_keys=True), "at": m.get("ended_at") or ""}],
@@ -619,7 +639,7 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
                      "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
                      "flags": "doubted" if v["doubted"] else "",
                      "detail_json": j({k: x for k, x in v.items() if k not in ("qid", "status", "score")},
-                                      sort_keys=True, ensure_ascii=False)}
+                                      sort_keys=True, ensure_ascii=False), **score_answer.verdict_columns(v)}
                     for n, v in enumerate(verdicts, 1)],
         "search_need": [{**base, "scorecard_id": sc.id, "measurement_id": ms.id, "qid": v["qid"], **n}
                         for v in verdicts for n in v["need_rows"]],
@@ -1031,6 +1051,7 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         if made:
             new_files.setdefault(sibling(f, "finding_item"), ("finding_item", []))[1].extend(made)
     fill_check_values(out, new_files)
+    fill_answer_values(out, new_files)
     tables: dict[str, list[dict]] = {}
     for t, rows in [*out.values(), *new_files.values()]:
         tables.setdefault(t, []).extend(rows)

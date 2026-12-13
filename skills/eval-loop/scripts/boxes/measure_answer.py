@@ -48,6 +48,38 @@ SETTINGS = ("answererModel", "answererManifest", "maxTurns", "effort", "target",
             "retrievalJudgeModel")
 
 
+def _num(x: Any) -> float | None:
+    try:
+        return None if x in (None, "") or isinstance(x, bool) else float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _sum(*xs: Any) -> float | None:
+    """The numbers that are there, added up; None when none is."""
+    have = [n for n in map(_num, xs) if n is not None]
+    return sum(have) if have else None
+
+
+def item_summary(event: dict[str, Any] | None) -> dict[str, Any]:
+    """One answer as the history app shows it, stored beside its item: the
+    final query and answer, how long it took in seconds and turns, its tool
+    calls (the host's count, else its searches and queries added up), what
+    the answerer cost, and its tokens (read, cache included, and written).
+    None for what the attempt did not record."""
+    import record  # here: record imports the boxes
+    e = event or {}
+    calls = _num(e.get("host_tool_uses"))
+    whole = lambda x: None if x is None else int(x)  # noqa: E731
+    return {"final_query": record.clip("measurement_item", "final_query", e.get("final_query")),
+            "answer_text": record.clip("measurement_item", "answer_text", e.get("answer_text")),
+            "seconds": _num(e.get("wall_seconds")), "turns": whole(_num(e.get("num_turns"))),
+            "tool_calls": whole(calls if calls is not None else _sum(e.get("n_get_context"), e.get("n_execute"))),
+            "cost_usd": _num(e.get("cost_usd")),
+            "input_tokens": whole(_sum(e.get("input_tokens"), e.get("cache_read_tokens"), e.get("cache_write_tokens"))),
+            "output_tokens": whole(_sum(e.get("output_tokens")))}
+
+
 def run_json(run_dir: pathlib.Path) -> dict[str, Any]:
     p = run_dir / "run.json"
     return json.loads(p.read_text()) if p.is_file() else {}

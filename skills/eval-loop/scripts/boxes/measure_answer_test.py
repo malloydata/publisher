@@ -543,3 +543,19 @@ class ProgressLine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ItemSummary(unittest.TestCase):
+    """What the history reads of an answer, stored beside its item."""
+
+    def test_tool_calls_are_the_hosts_count_else_searches_and_queries(self):
+        self.assertEqual(ma.item_summary({"host_tool_uses": 3, "n_get_context": 9})["tool_calls"], 3)
+        self.assertEqual(ma.item_summary({"n_get_context": 2, "n_execute": 1})["tool_calls"], 3)
+        self.assertIsNone(ma.item_summary({})["tool_calls"])
+
+    def test_tokens_read_count_the_cache_and_none_is_unknown(self):
+        got = ma.item_summary({"input_tokens": 10, "cache_read_tokens": 5, "output_tokens": 7})
+        self.assertEqual((got["input_tokens"], got["output_tokens"]), (15, 7))
+        self.assertEqual(ma.item_summary(None), {"final_query": None, "answer_text": None, "seconds": None,
+                                                 "turns": None, "tool_calls": None, "cost_usd": None,
+                                                 "input_tokens": None, "output_tokens": None})

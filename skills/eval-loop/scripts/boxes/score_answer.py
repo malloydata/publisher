@@ -314,6 +314,29 @@ def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Sco
     return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by, ctx.get("saved"))
 
 
+# What search delivered, as an answer verdict's columns (record.SCHEMA["verdict"]).
+SEARCH_COLUMNS = ("entities_required", "entities_delivered", "retrieval", "retrieval_recall",
+                  "retrieval_recall_exact", "retrieval_needed", "retrieval_found")
+
+
+def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
+    """An answer verdict as the history reads it, stored beside its detail:
+    its split, the judge's verdict and reason, its outcome and whether it
+    counts, the golden revision, the judge's votes, scorer and cost, the
+    model gaps it named, what search delivered and the answer's search group.
+    `v` is a verdict as Score makes it or as detail_json holds it."""
+    import record  # here: record imports the boxes
+    j, found = v.get("judge") or {}, v.get("search") or {}
+    gaps = [str(g) for g in (j.get("model_gap") or []) if g not in (None, "")]
+    return {"split": v.get("split"), "judge_verdict": v.get("verdict"), "outcome": v.get("outcome"),
+            "golden_revision": v.get("golden_revision"), "no_golden": v.get("no_golden"),
+            "judge_reason": record.clip("verdict", "judge_reason", v.get("reason")), "counts": v.get("counts"),
+            "judge_cost_usd": j.get("judge_cost_usd"), "model_gap": "; ".join(gaps) or None,
+            "scorer": j.get("scorer") or ("llm" if v.get("verdict") else None),
+            "judge_votes": j.get("judge_votes"), "judge_agree": j.get("judge_agree"),
+            **{c: found.get(c) for c in SEARCH_COLUMNS}, "search_group": found.get("group")}
+
+
 def keep_rule(a: Any) -> dict[str, Any]:
     from boxes import decide
     return decide.answer_rule(final=bool(getattr(a, "final", False)),
@@ -350,7 +373,7 @@ def _spec():
         # A failure is any verdict that is not a pass, near included, as accept.py counts it.
         readings={"passed": by_status(("pass",), ("near", "fail"))}, redo_refusal=redo_refusal,
         # Each need search had to deliver, keyed by the Scorecard, as the search check's are.
-        extra_rows=need_rows)
+        extra_rows=need_rows, columns=verdict_columns)
 
 
 SPEC = _spec()

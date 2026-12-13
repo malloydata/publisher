@@ -61,6 +61,13 @@ class Convert(unittest.TestCase):
         self.assertEqual(len(cards), 2)
         self.assertEqual(len([i for i in rows(self.rows, "measurement_item") if "answer_text" in i["event_json"]]), 3)
         self.assertFalse((self.rows / "answer").exists())
+        # The verdict's and the item's facts are columns of their own, as Store writes them now.
+        self.assertEqual({(r["judge_verdict"], r["outcome"], r["counts"]) for r in rows(self.rows, "verdict")},
+                         {("needs_human", "unsure", "true"), ("near_match", "near", "true"), ("match", "pass", "true")})
+        for i in rows(self.rows, "measurement_item"):
+            if "answer_text" in i["event_json"]:
+                e = json.loads(i["event_json"])
+                self.assertEqual((i["turns"], i["final_query"]), (str(e["num_turns"]), e["final_query"] or ""))
 
     def test_a_replay_s_timings_become_its_measurement_and_read_back_the_same(self):
         """The old timing and timing_call rows (a real replay's) are gone; the

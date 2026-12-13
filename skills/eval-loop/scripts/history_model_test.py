@@ -541,7 +541,7 @@ class BeforeAndAfter(unittest.TestCase):
             if (rows[0]["measurement_id"], rows[0]["qid"]) == (mid, "q4"):
                 # try 1a's wrong answer becomes one the judges were not sure of
                 detail = {**json.loads(rows[0]["detail_json"]), "outcome": "unsure"}
-                record.write_csv(f, list(rows[0]), [{**rows[0], "detail_json": json.dumps(detail)}])
+                record.write_csv(f, list(rows[0]), [{**rows[0], "detail_json": json.dumps(detail), "outcome": "unsure"}])
         out = run_sql(self.d, "quality_history", "select check_n, right_avg, near_avg, unsure_avg, wrong_avg,"
                       " decided_avg from {x} order by check_n")
         self.assertEqual(out.splitlines()[0], "1,1.5,1.0,0.5,1.0,2.5")

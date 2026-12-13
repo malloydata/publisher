@@ -77,6 +77,8 @@ class Instrument:
     rest_totals: Callable[[list[dict[str, Any]], dict[str, Any]], dict[str, Any]] | None = None
     # Rows of other tables the store writes beside the Scorecard (the search check's needs).
     extra_rows: Callable[[values.Scorecard], dict[str, list[dict[str, Any]]]] = no_extra_rows
+    # What a verdict stores as columns of its own beside detail_json, for the history to read.
+    columns: Callable[[dict[str, Any]], dict[str, Any]] = lambda v: {}
     # How a verdict's detail is written to `verdict.detail_json` and read back.
     detail_out: Callable[[dict[str, Any]], dict[str, Any]] = detail_out
     detail_in: Callable[[dict[str, Any]], dict[str, Any]] = detail_in
