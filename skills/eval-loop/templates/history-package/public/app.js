@@ -2847,7 +2847,7 @@ function howPage() {
   whenNamed().then(() => {
     const kinds = new Set([...names.measurement.values()].map((m) => m.kind))
     const held = { quality: kinds.has('quality'), latency: kinds.has('latency') }
-    story.replaceChildren(...storyLines({ target: TARGET, ...held }).map((t) => h('p', { text: t })))
+    story.replaceChildren(...storyLines({ target: TARGET, ...held, recording: Boolean(document.documentElement.dataset.recording) }).map((t) => h('p', { text: t })))
     const ex = examplesLine(held)
     if (ex) {
       examples.replaceChildren(ex.say, ...ex.links.flatMap((k, i) => [i ? ' and ' : '', pages[k]()]), '.')

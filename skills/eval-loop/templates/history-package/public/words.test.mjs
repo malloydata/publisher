@@ -518,7 +518,7 @@ test('a voided measurement says why it does not count, and who set it aside', as
 test('the rules are read from the recorded run, and a value not recorded is left out', () => {
   const rules = latencyRules({ slow_query_ms: 1000, max_build_ms_per_day: 3600000, refreshes_per_day: 1 }, [{ freshness_hours: 24, tail_ms: 1000 }, { freshness_hours: 24, tail_ms: 1000 }])
   assert.deepEqual(rules, [
-    'Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over 1 second.',
+    'Goal: lower the share of runs over 1 second, then the slowest 5% (p95), then the typical query (p50), in that order.',
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
     'Slower queries: a change is not kept when any one query it could touch gets slower by more than 20% and 30 ms and, for a query answered live, its own measured noise. A query answered live whose SQL did not change cannot have been touched: its move is the machine’s noise. Nothing requires a query to get faster.',
     'Build budget: at most 1 hour of table builds a day.',
@@ -1034,7 +1034,10 @@ test('the Latency cards say two or three numbers and one sentence', async () => 
   // Named by the change that chose it, and said in the number it was chosen on (N-25).
   const o95 = optionsCard({ option: 'fastest', p95_before_ms: 2017, p95_after_ms: 464 }, 15, '2.02 s → 823 ms', 'p95', 'Latency change 3')
   assert.deepEqual(o95.numbers, [['Chosen', 'Latency change 3’s tables'], ['Forecast, slowest 5%', '2.02 s → 464 ms'], ['Measured', '2.02 s → 823 ms']])
-  assert.match(o95.say, /cut the slowest 5% most/)
+  // FeederWatch run 3: it said "cut the slowest 5% most" while the objective's first aim is the share of runs over
+  // 1 s. The aims and their order are the simulator's (rules.json latency_objective).
+  assert.match(o95.say, /chose the one predicted to lower the share of runs over 1 second, then the slowest 5% \(p95\), then the typical query \(p50\), in that order, within the build budget\./)
+  assert.equal(o.say, o95.say.replace('15 sets', '21 sets'))
   assert.deepEqual(tablesCard([{ build_ms: 14044, rows: 4072905 }, { build_ms: 3190, rows: 109 }, { build_ms: 1, status: 'failed' }]).numbers, [['Tables', '2'], ['Build time', '17 s'], ['Rows stored', '4.1M']])
   assert.deepEqual(tablesCard([{ build_ms: 1000, stored_bytes: 12400 }]).numbers[2], ['Size', '12 KB'])
   const r = latencyResult([pair('a', 2000, 20), pair('b', 1500, 1490), pair('c', 100, 99)], new Set(['a']))
@@ -1175,12 +1178,19 @@ test('How it works tells the story first, and every step of both loops opens a p
 // and queries." The story says what the record holds, of its own package.
 test('How it works says which loops this record holds, of its own package', () => {
   assert.deepEqual(storyLines(), [storyLines({ quality: true })[0]])
-  assert.equal(storyLines({ target: 'storefront', quality: true, latency: false })[1],
-    'This is a recording of quality only of storefront: whether its answers were right. It holds no latency measurement, so the latency loop below is how one would run.')
-  assert.equal(storyLines({ target: 'feederwatch', quality: true, latency: true })[1],
-    'This is a recording of both of feederwatch: whether its answers were right, and how long they took.')
-  assert.match(storyLines({ target: 't', quality: false, latency: true })[1], /^This is a recording of latency only of t: how long its answers took\. It holds no quality measurement/)
-  assert.match(storyLines({ target: 't', quality: false, latency: false })[1], /with no measurement in it yet/)
+  // FeederWatch run 3: a live install said "This is a recording of latency only of feederwatch-slow". A page is
+  // called a recording only when it is one (index.html's data-recording).
+  assert.equal(storyLines({ target: 'storefront', quality: true, latency: false, recording: true })[1],
+    'This recording of storefront holds quality only: whether its answers were right. It has no latency measurement, so the latency loop below shows how one would run.')
+  assert.equal(storyLines({ target: 'feederwatch', quality: true, latency: true, recording: true })[1],
+    'This recording of feederwatch holds both: whether its answers were right, and how long they took.')
+  assert.equal(storyLines({ target: 'feederwatch-slow', quality: false, latency: true })[1],
+    'This history of feederwatch-slow holds latency only: how long its queries took. It has no quality measurement, so the quality loop below shows how one would run.')
+  assert.match(storyLines({ target: 't', quality: false, latency: false })[1], /^This history of t has no measurement in it yet/)
+  for (const q of [true, false]) for (const l of [true, false]) assert.doesNotMatch(storyLines({ target: 'x', quality: q, latency: l }).join(' '), /recording/)
+  // A workload may be written by hand: the loop never says the logs chose it (FeederWatch run 3).
+  assert.doesNotMatch(LATENCY_LOOP[0].say + LATENCY_LOOP[0].more, /logs say|really ran/)
+  assert.match(LATENCY_LOOP[0].more, /read from Publisher’s logs or written by hand/)
   for (const q of [true, false]) for (const l of [true, false]) assert.doesNotMatch(storyLines({ target: 'x', quality: q, latency: l }).join(' '), /FeederWatch/)
   // The examples line links only the loops the record measured.
   assert.deepEqual(examplesLine({ quality: true, latency: false }), { say: 'The quality loop with a real example from this record: ', links: ['question'] })

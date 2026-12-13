@@ -102,17 +102,18 @@ export const plainOf = (term) => GLOSSARY.find((g) => g.term === term)?.plain ??
 // ---- How it works: the two loops ----
 /**
  * What the app is, before any number: said first on the How it works page, of the record it shows. `target` is the
- * package the record is of; `quality` and `latency` say which it measured. With neither known yet (the names are not
- * in), only the first line.
+ * package the record is of; `quality` and `latency` say which it measured; `recording` that the page is a recording
+ * (index.html's data-recording), else it is the history of a live install. With neither measurement known yet (the
+ * names are not in), only the first line.
  */
-export function storyLines({ target = '', quality = null, latency = null } = {}) {
+export function storyLines({ target = '', quality = null, latency = null, recording = false } = {}) {
   const first = 'In real use, people and agents ask your model questions and run queries. You need the answers to be right (quality) and fast (latency): how long each answer takes.'
   if (quality === null && latency === null) return [first]
-  const of = target ? ` of ${target}` : ''
-  const said = quality && latency ? `This is a recording of both${of}: whether its answers were right, and how long they took.`
-    : quality ? `This is a recording of quality only${of}: whether its answers were right. It holds no latency measurement, so the latency loop below is how one would run.`
-      : latency ? `This is a recording of latency only${of}: how long its answers took. It holds no quality measurement, so the quality loop below is how one would run.`
-        : `This is a recording${of} with no measurement in it yet: the loops below are how one would run.`
+  const self = `This ${recording ? 'recording' : 'history'}${target ? ` of ${target}` : ''}`
+  const said = quality && latency ? `${self} holds both: whether its answers were right, and how long they took.`
+    : quality ? `${self} holds quality only: whether its answers were right. It has no latency measurement, so the latency loop below shows how one would run.`
+      : latency ? `${self} holds latency only: how long its queries took. It has no quality measurement, so the quality loop below shows how one would run.`
+        : `${self} has no measurement in it yet: the loops below show how one would run.`
   return [first, said]
 }
 /**
@@ -141,7 +142,8 @@ export const QUALITY_LOOP = [
   { say: 'Ask again, and keep only what holds up', page: ['quality'], from: 'quality-run', more: 'The same questions are asked again with every change in place, twice over. A search fix stays if no answer got worse. The other fixes stay only when more answers come out right and no holdout question that passed every try before starts to fail (the keep rule). What does not hold up is undone, and the loop goes round again for what is still wrong.' },
 ]
 export const LATENCY_LOOP = [
-  { say: 'The queries people really ran', page: ['latency-workload'], more: 'Publisher’s logs say which queries people and dashboards ran, and how often. That list is the workload.' },
+  // The record does not store where a workload came from, so this never says the logs chose it.
+  { say: 'The queries to time', page: ['latency-workload'], more: 'The workload is the list of queries to time, each with how often it runs a day. It is read from Publisher’s logs or written by hand; this history does not say which.' },
   { say: 'Pick results worth storing as tables', page: ['latency-options'], more: 'A simulator forecasts which results, stored ahead of time as tables, would save the most time, within a budget for building them.' },
   { say: 'Build the tables', page: ['latency-tables'], more: 'Publisher builds each chosen table, from a line in the model that asks for it.' },
   { say: 'Run the queries again', page: ['latency-replays'], from: 'latency-run', get more() { return `The workload runs again, with and without the tables, on the same server, ${numberWord(rule('timed_repeats'))} times each.` } },
@@ -1092,12 +1094,11 @@ export const hoursWords = (ms) => (Number(ms) % 3600000 === 0 ? plural(Number(ms
  */
 export function latencyRules(o, domains = [], row = null) {
   const { band, minDelta } = noiseAllowance(row)
-  const slow = o?.slow_query_ms != null ? secs(o.slow_query_ms).replace(/^1\.00 s$/, '1 second') : '1 second'
   const cadence = cadenceWords(o?.refreshes_per_day)
   const fresh = [...new Set((domains || []).map((d) => d.freshness_hours).filter((v) => v != null).map(Number))]
   const tails = [...new Set((domains || []).map((d) => d.tail_ms).filter((v) => v != null).map(Number))]
   return [
-    `Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over ${slow}.`,
+    `Goal: lower ${latencyAimsWords(o?.slow_query_ms ?? null)}, in that order.`,
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
     `Slower queries: a change is not kept when any one query it could touch gets slower by more than ${Math.round(band * 100)}% and ${minDelta} ms and, for a query answered live, its own measured noise. A query answered live whose SQL did not change cannot have been touched: its move is the machine’s noise. Nothing requires a query to get faster.`,
     o?.max_build_ms_per_day != null ? `Build budget: at most ${hoursWords(o.max_build_ms_per_day)} of table builds a day.` : null,
@@ -1829,7 +1830,19 @@ export function optionsCard(o, scored, measured, k = 'p50', changeName = null) {
   const metric = k === 'p95' ? 'slowest 5%' : 'typical query'
   const f = secsChange(o[`${k}_before_ms`], o[`${k}_after_ms`])
   return { numbers: [['Chosen', changeName ? `${changeName}’s tables` : o.option], [`Forecast, ${metric}`, f || 'none'], ['Measured', measured || 'not yet']],
-    say: `The simulator scored ${plural(scored, 'set of tables', 'sets of tables')} and chose the one predicted to cut the ${metric} most within the build budget.` }
+    say: `The simulator scored ${plural(scored, 'set of tables', 'sets of tables')} and chose the one predicted to lower ${latencyAimsWords()}, in that order, within the build budget.` }
+}
+/** A slow-query line in words: "1 second", else "1.50 s". */
+const slowWords = (ms) => secs(ms).replace(/^1\.00 s$/, '1 second')
+/**
+ * What the simulator's latency objective lowers, in its order (rules.json latency_objective, from simulate.py
+ * LATENCY_AIMS). `slowMs` is the slow-query line a simulation used, else rules.json's.
+ */
+export function latencyAimsWords(slowMs = null) {
+  const o = RULES?.latency_objective
+  if (!o) throw new Error('rules.json has no latency_objective')
+  const aim = { slow_share: `the share of runs over ${slowWords(slowMs ?? o.slow_query_ms)}`, p95: 'the slowest 5% (p95)', p50: 'the typical query (p50)' }
+  return o.aims.map((k) => aim[k] || k).join(', then ')
 }
 /** Latency › Tables built: how many, the build time, and their size (rows when no size was reported). */
 export function tablesCard(builds) {

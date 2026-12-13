@@ -122,6 +122,14 @@
    "repaired"
   ]
  },
+ "latency_objective": {
+  "aims": [
+   "slow_share",
+   "p95",
+   "p50"
+  ],
+  "slow_query_ms": 1000.0
+ },
  "left_out": {
   "data_moved": "its source's data moved between the replays",
   "not_timed": "it has no time on one side",

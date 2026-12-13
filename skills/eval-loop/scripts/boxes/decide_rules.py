@@ -504,6 +504,15 @@ def _other_numbers(cfg: Any = None) -> dict[str, Any]:
             "judge_mixed_max": score_rules.JUDGE_MIXED_MAX}
 
 
+def _latency_objective(cfg: Any = None) -> dict[str, Any]:
+    """What the simulator's `latency` objective lowers, in order, and the
+    time a run counts as slow over (simulate.py LATENCY_AIMS, where the
+    objective is)."""
+    import simulate  # here: simulate imports this module
+    slow = (cfg.get("performance", "slow_query_ms") if cfg is not None else None) or simulate.SLOW_QUERY_MS
+    return {"aims": list(simulate.LATENCY_AIMS), "slow_query_ms": slow}
+
+
 def _key_rules() -> dict[str, Any]:
     """Golden's rules the app shows: the statuses a run scores, and why a golden
     needs a review, in words (boxes/golden_rules.py)."""
@@ -588,6 +597,7 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
         "triggers": dict(TRIGGER_WORDS),
         "unstable_at_base": UNSTABLE_WORDS,
         "left_out": dict(LEFT_OUT_WORDS),
+        "latency_objective": _latency_objective(cfg),
         "keys": _key_rules(),
         "owners": _owner_words(),
         "gates": _gate_words(),

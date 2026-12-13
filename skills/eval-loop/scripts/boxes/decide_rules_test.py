@@ -133,6 +133,15 @@ class LatencyKeep(unittest.TestCase):
         # The app reads the same words.
         self.assertEqual(dr.app_rules()["left_out"], dr.LEFT_OUT_WORDS)
 
+
+    def test_the_app_reads_the_latency_objective_from_the_simulator(self):
+        # FeederWatch run 3: the Options card said the simulator cut the slowest 5% most, while its first aim
+        # is the share of runs over one second.
+        import simulate
+        self.assertEqual(dr.app_rules()["latency_objective"],
+                         {"aims": list(simulate.LATENCY_AIMS), "slow_query_ms": simulate.SLOW_QUERY_MS})
+        self.assertEqual(simulate.LATENCY_AIMS, ("slow_share", "p95", "p50"))
+
     def test_a_query_s_noise_is_the_largest_move_measured_with_nothing_changed(self):
         # FeederWatch run 2: state-season-top3 moved 968 ms between two base
         # replays, but its three timed calls in the confirm ranged 7487 to

@@ -2395,15 +2395,21 @@ def price_basis_lines(o: dict[str, Any]) -> list[str]:
     return []
 
 
+# What the `latency` objective lowers, most important first: the share of
+# runs over `slow_query_ms`, the p95, the p50. latency_key reads them in this
+# order; the report's goal line and the app's Options card (rules.json) say it.
+LATENCY_AIMS = ("slow_share", "p95", "p50")
+
+
 def latency_key(o: dict[str, Any]) -> tuple[float, float, float, float]:
-    """What the `latency` objective lowers, most important first: the share
-    of runs over `slow_query_ms`, the p95, the p50, then the mean (so a table
-    that speeds up a query between the two percentiles still counts)."""
+    """What the `latency` objective lowers, LATENCY_AIMS in order, then the
+    mean (so a table that speeds up a query between the two percentiles
+    still counts)."""
     inf = math.inf
-    return (o["slow_share_after"],
-            o["p95_after_ms"] if o["p95_after_ms"] is not None else inf,
-            o["p50_after_ms"] if o["p50_after_ms"] is not None else inf,
-            o["mean_after_ms"])
+    after = {"slow_share": o["slow_share_after"],
+             "p95": o["p95_after_ms"] if o["p95_after_ms"] is not None else inf,
+             "p50": o["p50_after_ms"] if o["p50_after_ms"] is not None else inf}
+    return (*(after[k] for k in LATENCY_AIMS), o["mean_after_ms"])
 
 
 def option_label(t: dict[str, Any]) -> str:
@@ -3353,8 +3359,10 @@ def report(sim: dict[str, Any]) -> str:
     latency = o["objective"] == "latency"
     if latency:
         stale = o["max_staleness_hours"]
-        lines = [f"goal: lower the latency of each query, with every answer unchanged: the share of runs over "
-                 f"{span(o.get('slow_query_ms') or SLOW_QUERY_MS)}, then the p95, then the p50. Limits, not costs "
+        aim = {"slow_share": f"the share of runs over {span(o.get('slow_query_ms') or SLOW_QUERY_MS)}",
+               "p95": "the p95", "p50": "the p50"}
+        lines = [f"goal: lower the latency of each query, with every answer unchanged: "
+                 f"{', then '.join(aim[k] for k in LATENCY_AIMS)}. Limits, not costs "
                  f"to net against the time saved: tables refresh "
                  + ("daily" if stale == 24 else "hourly" if stale == 1 else f"every {stale:g} h" if stale
                     else "hourly")
