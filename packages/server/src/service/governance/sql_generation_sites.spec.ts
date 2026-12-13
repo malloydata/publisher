@@ -98,7 +98,7 @@ beforeAll(() => {
 
 /** Whether `type` (or a member of its union) compiles a query, or is `any`. */
 function compilesOrAny(type: ts.Type, member: string): boolean {
-   if (type.flags & ts.TypeFlags.Any) return member !== "run";
+   if (type.flags & ts.TypeFlags.Any) return true;
    const parts = type.isUnion() ? type.types : [type];
    return parts.some((t) =>
       COMPILES.some((name) => checker.getPropertyOfType(t, name) !== undefined),
