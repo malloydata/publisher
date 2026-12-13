@@ -314,6 +314,20 @@ class OneHome(unittest.TestCase):
                          (loop_rules.SEARCH["max_candidates"], loop_rules.SEARCH["dropped_in_a_row"]))
         self.assertEqual(s["found"], list(search_loop.FOUND))
         self.assertEqual(s["statuses"], score_rules.SEARCH_STATUS_WORDS)
+        # Where a candidate was settled: every condition the search rule can stop at, its own kept reason and
+        # the one an answer check leaves on an edit kept at search, each a reason with words. A reason the
+        # keep rule or a latency check gives is never one of them.
+        self.assertEqual(s["settled_at_search"], list(dr.SETTLED_AT_SEARCH))
+        for cond in decide.SEARCH_RULE["conditions"]:
+            self.assertIn(cond["name"], dr.SETTLED_AT_SEARCH)
+        self.assertIn(dr.KEPT_REASON["search"], dr.SETTLED_AT_SEARCH)
+        self.assertTrue(set(dr.SETTLED_AT_SEARCH) <= set(dr.REASONS))
+        for code in ("keep_rule_held", "confirm_held", "score_rises", "lost_at_confirm", "latency_rule_held"):
+            self.assertNotIn(code, dr.SETTLED_AT_SEARCH)
+        self.assertEqual(s["settled"], dr.SETTLED_WORDS)
+        # The parts of a run the app names, as the loop's rules say them.
+        self.assertEqual(s["phases"], loop_rules.APP_PHASES)
+        self.assertEqual(list(s["phases"]), ["start", "search", "answer"])
 
 
 if __name__ == "__main__":

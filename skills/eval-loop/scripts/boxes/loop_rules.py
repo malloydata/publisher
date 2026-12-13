@@ -69,6 +69,19 @@ PHASE_WORDS = {"search": "the search phase: edits search can test, each checked 
                          "one answer check covers them all",
                "confirm": "edits reopened after a check dropped them together, each part with its own answer check"}
 
+# The parts of an improve-quality run as the history app names them, on How it
+# works and on a run's timeline: a label and one line each. `start` is what a
+# run does before the search phase opens: it is not a phase of the loop. The
+# app shows no `confirm` part: the record does not say which edits were
+# reopened, so their checks read as the answer phase.
+APP_PHASES = {"start": {"label": "Before any change",
+                        "words": "an agent reads the model as it is, then every question is asked and scored"},
+              "search": {"label": "Search phase",
+                         "words": "changes search can test, each checked by search for free"},
+              "answer": {"label": "Answer phase",
+                         "words": "changes that need an answer run, on top of the ones kept at search, each "
+                                  "paid for by an answer check"}}
+
 
 def search_phase(*, open_loop: bool, next_step: str, next_why: str, open_findings: int, ended: str,
                  reconfirm: int) -> tuple[str, str]:

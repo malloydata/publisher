@@ -311,6 +311,15 @@ REASON_WORDS = {k: w for k, (_, w) in REASONS.items()}
 # is `search_gain_held`; a latency edit is `latency_rule_held`.)
 KEPT_REASON = {"answer": "keep_rule_held", "search": "search_rule_held", "confirm": "confirm_held"}
 
+# The reason codes the free search check settles a quality candidate with:
+# kept there (and later covered by an answer check that lost no question),
+# dropped there, or left undecided there. Any other reason of a quality
+# candidate was reached at an answer check. The app says the two apart: a
+# candidate settled at search cost no answer run.
+SETTLED_AT_SEARCH = ("search_rule_held", "search_gain_held", "every_item_judged", "aimed_items_improve",
+                     "no_found_item_lost", "exact_recall_holds", "search_undecided")
+SETTLED_WORDS = {"search": "at the search check, for free", "answer": "at its answer check"}
+
 # The triggers that ask for a written reason before a quality candidate is
 # kept (record.py EXPLAIN_TRIGGERS stores their codes), in words.
 TRIGGER_WORDS = {"movement": "a lot of movement: it lost at least as many questions as its net, so the reason "
@@ -579,12 +588,15 @@ def _loop_numbers() -> dict[str, Any]:
 def _search_rules() -> dict[str, Any]:
     """The search check's rules the app shows: the bar, a gain big enough to be worth an answer check (the
     search phase goes on while a search finding is open), its limits, which statuses count as found, and
-    each status in words."""
+    each status in words; the parts of a run the app names; and which reason codes the search check settles a
+    candidate with, with the words for where a candidate was settled."""
     from boxes import loop_rules, score_rules, search_loop  # here: loop_rules imports this module
     return {"bar": {k: loop_rules.SEARCH[k] for k in ("gain_points", "gain_items")},
             "max_candidates": loop_rules.SEARCH["max_candidates"],
             "dropped_in_a_row": loop_rules.SEARCH["dropped_in_a_row"],
-            "found": list(search_loop.FOUND), "statuses": dict(score_rules.SEARCH_STATUS_WORDS)}
+            "found": list(search_loop.FOUND), "statuses": dict(score_rules.SEARCH_STATUS_WORDS),
+            "phases": {k: dict(v) for k, v in loop_rules.APP_PHASES.items()},
+            "settled_at_search": list(SETTLED_AT_SEARCH), "settled": dict(SETTLED_WORDS)}
 
 
 def _framework_words() -> dict[str, Any]:

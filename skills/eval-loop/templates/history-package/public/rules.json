@@ -484,6 +484,33 @@
    "shaky"
   ],
   "max_candidates": 10,
+  "phases": {
+   "answer": {
+    "label": "Answer phase",
+    "words": "changes that need an answer run, on top of the ones kept at search, each paid for by an answer check"
+   },
+   "search": {
+    "label": "Search phase",
+    "words": "changes search can test, each checked by search for free"
+   },
+   "start": {
+    "label": "Before any change",
+    "words": "an agent reads the model as it is, then every question is asked and scored"
+   }
+  },
+  "settled": {
+   "answer": "at its answer check",
+   "search": "at the search check, for free"
+  },
+  "settled_at_search": [
+   "search_rule_held",
+   "search_gain_held",
+   "every_item_judged",
+   "aimed_items_improve",
+   "no_found_item_lost",
+   "exact_recall_holds",
+   "search_undecided"
+  ],
   "statuses": {
    "miss": {
     "label": "missed",
