@@ -435,8 +435,10 @@ class Mode(unittest.TestCase):
         e = im.improve_quality(R)["edits"][0]
         self.assertEqual((e["outcome"], e["acceptance"]["reason"]), ("undecided", "doubted_golden"), e.get("why"))
 
-    def test_an_edit_that_has_already_lost_is_dropped_at_the_first_check_unattended(self):
-        # The edit fixes nothing and loses near: no rerun can raise the score.
+    def test_a_loss_on_too_few_base_tries_reruns_the_base_before_the_edit_is_dropped(self):
+        # The edit fixes nothing and fails near, which the base passed on too few
+        # tries to call it lost: the base is rerun first (near might be unstable
+        # before the edit), then the edit is dropped on the score.
         def answer(q, edited):
             if q == "near":
                 return "no_match" if edited else "match"
@@ -445,8 +447,10 @@ class Mode(unittest.TestCase):
         R = FakeRoutine(self.cfg, "night", self.real_accept(answer=answer))
         e = im.improve_quality(R)["edits"][0]
         self.assertEqual(e["outcome"], "dropped")
-        self.assertIn("already lost", e["why"])
-        self.assertEqual([n.split()[0] for n, _ in R.ran].count("accept"), 1)
+        self.assertIn("score rises", e["why"])
+        ran = [n.split()[0] for n, _ in R.ran]
+        self.assertEqual(ran.count("accept"), 2)
+        self.assertIn("night-c1-base", [n.split()[1] for n, _ in R.ran if n.startswith("experiment")])
 
     def test_reruns_are_bounded_and_the_last_check_is_final_and_recorded(self):
         R = FakeRoutine(self.cfg, "night", self.real_accept())

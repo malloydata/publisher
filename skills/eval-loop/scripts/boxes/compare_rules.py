@@ -59,6 +59,34 @@ def moved(base: Tally, cand: Tally) -> str:
     return "gained" if b > a else "lost" if b < a else "same"
 
 
+def unstable_at_base(base: Tally) -> bool:
+    """It passed some base tries and not every one: the base itself flips on it."""
+    p, _, n = base
+    return 0 < p < n
+
+
+def counted(base: Tally, cand: Tally, fails: int = REGRESSION_FAILS) -> str:
+    """How one question counts in the keep rule's score, after the rule's reruns:
+
+      lost       it passed every base try and failed `fails` (REGRESSION_FAILS)
+                 or more candidate tries (one fail is noise);
+      gained     it never passed at the base and passes a larger share with the
+                 candidate, or it was unstable at the base and passes every
+                 candidate try;
+      unstable   it was unstable at the base and does not pass every candidate
+                 try: the base already flipped on it, so it is set aside,
+                 neither gained nor lost;
+      same       otherwise; `` when either side has no pass or fail.
+    """
+    if share(base) is None or share(cand) is None:
+        return ""
+    if unstable_at_base(base):
+        return "gained" if cand[0] == cand[2] else "unstable"
+    if passed_every_try(base):
+        return "lost" if cand[1] >= fails else "same"
+    return "gained" if share(cand) > share(base) else "same"
+
+
 def stable_pass(base: Tally) -> bool:
     """It passed every base try, and had at least STABLE_BASE_TRIES of them."""
     p, _, n = base

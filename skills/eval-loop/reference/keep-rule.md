@@ -18,11 +18,16 @@ newest stored full run of the parent model) by default. Each try of a question
 is a pass, a fail or neither (`../workflows/concepts.md`, "What counts as
 scored"). Neither is in no rate and is never a regression. A try with no
 verdict is not a try. The **score** covers every working question both sides
-passed or failed at least once, targets included. Per question, compare the
-share of passes among passes and fails:
+passed or failed at least once, targets included. Per question, after the
+rule's reruns (`boxes/compare_rules.py`, `counted`):
 
-- **gained:** a larger share with the candidate;
-- **lost:** a smaller share;
+- **lost:** it passed every try of the base the record holds, and fails 2 or
+  more tries with the candidate. One fail is noise;
+- **gained:** it never passed at the base and passes a larger share with the
+  candidate, or it passed only some base tries and passes every candidate try;
+- **unstable before the edit:** it passed only some base tries and not every
+  candidate try. It is set aside: neither gained nor lost, and out of the
+  pooled rate. The decision names it;
 - **net:** gained minus lost.
 
 Every lost question is listed, in the result, the decision row and the history
@@ -45,7 +50,7 @@ first row that applies decides. A candidate ends **kept**, **dropped** or
 | 1 | An agent read a held-out golden (the golden audit, `recording.md`) | undecided (`golden_read`) |
 | 2 | The base's check or the candidate's check is not valid (`measurement.md`, "The check does this part") | undecided (`check_invalid`) |
 | 3 | Fewer than 2 candidate runs | dropped (`twice`) |
-| 4 | The score: the pooled pass rate over the scored working questions does not rise, or net is 0 or less. Also when it has already lost: even if every pending try went the edit's way, it would not rise | dropped (`score_rises`) |
+| 4 | The score: the pooled pass rate over the scored working questions does not rise, or net is 0 or less. Also when it has already lost: even if every pending try went the edit's way, it would not rise. There is no override | dropped (`score_rises`) |
 | 5 | A holdout stable pass regressed | dropped (`holdout_held`) |
 | 6 | The set has a holdout and the runs did not answer both groups | dropped (`both_splits`) |
 | 7 | Something besides the model changed: judge, judge prompt, answerer, turn cap, effort | dropped (`one_change`) |

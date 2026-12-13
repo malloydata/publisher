@@ -176,6 +176,11 @@ TRIGGER_WORDS = {"movement": "a lot of movement: it lost at least as many questi
                  "critical_lost": "it lost a question tagged critical",
                  "flip": "it undoes an earlier kept change"}
 
+# A question the base already passed only sometimes (compare_rules.counted):
+# the keep rule's score sets it aside, and the decision names it in these words.
+UNSTABLE_WORDS = ("unstable before the edit: the base passed it on some tries and not others, so it counts "
+                  "as neither gained nor lost unless it passes every try with the edit")
+
 # Each result, in the words a person reads.
 OUTCOME_WORDS = {"kept": "kept", "dropped": "tried, not kept", "undecided": "undecided"}
 # A latency change kept from a replay a stored table answered: its tables were
@@ -397,6 +402,7 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
         "kept_words": dict(KEPT_WORDS),
         "reasons": {k: {"result": r, "words": w} for k, (r, w) in REASONS.items()},
         "triggers": dict(TRIGGER_WORDS),
+        "unstable_at_base": UNSTABLE_WORDS,
         "keys": _key_rules(),
         "owners": _owner_words(),
         "gates": _gate_words(),

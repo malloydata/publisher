@@ -23,6 +23,8 @@ export const voided = (c) => c?.status === 'undecided' && c.reason === 'golden_r
 /** A result in words ("tried, not kept"), and a reason code in words. */
 export const resultWords = (result) => RULES?.outcomes?.[result] ?? result
 export const reasonWords = (code) => RULES?.reasons?.[code]?.words ?? null
+/** A question the base passed only sometimes, set aside by the keep rule's score (rules.json unstable_at_base). */
+export const unstableAtBaseWords = () => RULES?.unstable_at_base ?? null
 /** What a kept change of this kind was kept for, in the keep rule's words (rules.json kept_words). */
 export function keptWords(kind) {
   if (!RULES) throw new Error('rules.json is not loaded: call setRules first')

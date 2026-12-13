@@ -14,6 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 import accept  # noqa: E402
 import config  # noqa: E402
+from boxes import compare_rules  # noqa: E402
 from boxes import answer_fixtures as F  # noqa: E402
 
 DOUBT = "suspect"  # a judge_doubt that doubts the golden (score_answer.DOUBTED)
@@ -153,14 +154,13 @@ class Rules(unittest.TestCase):
     def test_a_regression_needs_two_failures(self):
         bad = {"fix": "match", "keep": "no_match", "held": "match"}
         cands = [run(self.runs / "a", bad), run(self.runs / "b", bad)]
-        # Two candidate failures against one base try: the base would be
-        # rerun first, but fix gained and keep lost is net 0, and no rerun
-        # can raise it, so the edit has already lost.
+        # Two candidate failures against one base try: keep is lost only if
+        # the base passes it every try, so the base is rerun first. If the
+        # base fails it, it was unstable before the edit and is set aside, so
+        # the edit has not already lost.
         r = self.check(*cands)
         self.assertIn("keep", r["rerun"]["baseline"])
-        self.assertEqual(r["result"], "dropped")
-        self.assertTrue(r["rules"]["score rises"]["detail"].startswith("already lost: even if every pending try "
-                                                                       "went the edit's way, net would be +0"))
+        self.assertEqual((r["result"], r["reason"]), ("undecided", "more_runs"))
         r = self.check(*cands, bases=self.more_bases(2))
         self.assertIn("keep (2 of 2 candidate attempts failed)", r["rules"]["regressions"]["detail"])
         # A regression no longer rejects by itself: it is a loss on an easy
@@ -174,19 +174,16 @@ class Rules(unittest.TestCase):
             [run(self.runs / f"c{i}", self.GOOD) for i in (2, 3)]
         r = self.check(*cs, bases=self.more_bases())
         self.assertIsNone(r["rules"]["regressions"]["ok"])
-        # It asks for those reruns, but keep passed a smaller share already
-        # and fix is the only gain: net cannot rise above 0, so it is
-        # rejected now rather than rerun.
+        # One fail is not yet a loss (the owner's ruling Q2: lost only on 2 or
+        # more candidate fails), so it asks for those reruns.
         self.assertEqual(r["rerun"], {"baseline": ["fix"], "candidate": ["fix", "keep"]})
-        self.assertEqual(r["result"], "dropped")
-        # With its reruns done (6 attempts, 1 failure) it is noise.
+        self.assertEqual((r["result"], r["reason"]), ("undecided", "more_runs"))
+        # With its reruns done (6 attempts, 1 failure) it is noise, and not lost.
         cs += [run(self.runs / f"r{i}", self.GOOD) for i in (1, 2, 3)]
         r = self.check(*cs, bases=self.more_bases(4))
         self.assertTrue(r["rules"]["regressions"]["ok"])
         self.assertEqual((r["regressions"], r["noise"]), ([], ["keep (1 of 6)"]))
-        # Noise is no regression, but it still passes a smaller share of its
-        # tries, so it is lost: +1/-1 is net 0, and net 0 is not kept.
-        self.assertEqual((r["score"]["gained"], r["score"]["lost"], r["result"]), (["fix"], ["keep"], "dropped"))
+        self.assertEqual((r["score"]["gained"], r["score"]["lost"], r["result"]), (["fix"], [], "kept"))
         # A second failure in the reruns makes it a regression.
         cs[-1] = run(self.runs / "r4", {**self.GOOD, "keep": "no_match"})
         r = self.check(*cs, bases=self.more_bases(4))
@@ -702,14 +699,18 @@ class Score(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def score(self, gained=0, lost=0, same=50, lost_stable=0, holdout_lost=0, critical=(), final=True):
+    def score(self, gained=0, lost=0, same=50, unstable=0, unstable_fixed=0, holdout_lost=0, critical=(),
+              final=True):
         """`gained` questions fail every baseline try and pass every candidate
-        try; `lost` ones pass 3 of 5 before and none with it (no stable pass,
-        so no regression); `lost_stable` pass every try before and none with
-        it; `same` pass on both; one holdout question passes on both, and
-        `holdout_lost` more pass every try before and none with it."""
-        qs = ([(f"g{i}", "dev", "F", "P") for i in range(gained)] + [(f"l{i}", "dev", "U", "F") for i in range(lost)]
-              + [(f"s{i}", "dev", "P", "F") for i in range(lost_stable)] + [(f"k{i}", "dev", "P", "P") for i in range(same)]
+        try; `lost` ones pass every try before and none with it (a regression);
+        `unstable` pass 3 of 5 before and none with it, `unstable_fixed` 3 of 5
+        before and every try with it; `same` pass on both; one holdout question
+        passes on both, and `holdout_lost` more pass every try before and none
+        with it."""
+        qs = ([(f"g{i}", "dev", "F", "P") for i in range(gained)] + [(f"l{i}", "dev", "P", "F") for i in range(lost)]
+              + [(f"u{i}", "dev", "U", "F") for i in range(unstable)]
+              + [(f"f{i}", "dev", "U", "P") for i in range(unstable_fixed)]
+              + [(f"k{i}", "dev", "P", "P") for i in range(same)]
               + [("h", "holdout", "P", "P")] + [(f"h{i}", "holdout", "P", "F") for i in range(holdout_lost)])
         (self.set / "cases.jsonl").write_text("".join(json.dumps(case(
             {"qid": q, "split": sp, **({"tags": ["critical"]} if q in critical else {})})) + "\n" for q, sp, _, _ in qs))
@@ -731,13 +732,16 @@ class Score(unittest.TestCase):
 
     def test_plus_twelve_minus_four_is_kept_and_lists_what_it_lost(self):
         r = self.score(gained=12, lost=4)
-        self.assertEqual((r["result"], r["score"]["net"], r["explain"]), ("kept", 8, {}))
+        self.assertEqual((r["result"], r["score"]["net"]), ("kept", 8))
         self.assertEqual(r["score"]["lost"], ["l0", "l1", "l2", "l3"])
+        # Every loss is of a question that passed every try before: explain the edit.
+        self.assertEqual(r["explain"], {"easy_lost": ["l0", "l1", "l2", "l3"]})
 
     def test_plus_one_hundred_minus_two_is_a_clear_win(self):
         r = self.score(gained=100, lost=2)
-        self.assertEqual((r["result"], r["score"]["net"], r["explain"]), ("kept", 98, {}))
+        self.assertEqual((r["result"], r["score"]["net"]), ("kept", 98))
         self.assertEqual(r["score"]["lost"], ["l0", "l1"])
+        self.assertNotIn("movement", r["explain"])
 
     def test_plus_two_hundred_minus_one_ninety_nine_is_a_ton_of_movement(self):
         r = self.score(gained=200, lost=199, same=5)
@@ -746,15 +750,36 @@ class Score(unittest.TestCase):
 
     def test_fifty_of_a_hundred_losing_one_stable_pass_and_gaining_forty_is_kept(self):
         # The owner's example: 50 of 100 passing, one lost and forty gained.
-        r = self.score(gained=40, lost_stable=1, same=49)
+        r = self.score(gained=40, lost=1, same=49)
         self.assertEqual((r["result"], r["score"]["net"]), ("kept", 39))
-        self.assertEqual(r["regressions"], ["s0 (5 of 5 candidate attempts failed)"])
+        self.assertEqual(r["regressions"], ["l0 (5 of 5 candidate attempts failed)"])
         # A lost stable pass is a loss on an easy question: explain the edit.
-        self.assertEqual(r["explain"], {"easy_lost": ["s0"]})
+        self.assertEqual(r["explain"], {"easy_lost": ["l0"]})
 
     def test_a_lost_critical_question_asks_for_an_explanation(self):
         r = self.score(gained=12, lost=1, critical={"l0"})
-        self.assertEqual((r["result"], r["explain"]), ("kept", {"critical_lost": ["l0"]}))
+        self.assertEqual((r["result"], r["explain"]["critical_lost"]), ("kept", ["l0"]))
+
+    def test_a_question_unstable_before_the_edit_is_set_aside_not_lost(self):
+        # The base passed u0 on 3 of 5 tries: it already flipped, so failing it
+        # with the edit is no loss, and it leaves the pooled rate. The decision names it.
+        r = self.score(gained=1, unstable=1)
+        self.assertEqual((r["result"], r["score"]["gained"], r["score"]["lost"], r["score"]["net"]),
+                         ("kept", ["g0"], [], 1))
+        self.assertEqual(r["unstableAtBase"], ["u0 (passed 3 of 5 before, 0 of 5 with it)"])
+        self.assertIn("set aside, unstable before the edit", r["rules"]["score rises"]["detail"])
+        self.assertEqual({q["qid"]: (q["role"], q["moved"]) for q in r["questions"]}["u0"], ("unstable", ""))
+
+    def test_a_question_unstable_before_the_edit_is_gained_only_when_it_passes_every_try(self):
+        r = self.score(unstable_fixed=1)
+        self.assertEqual((r["result"], r["score"]["gained"], r["unstableAtBase"]), ("kept", ["f0"], []))
+
+    def test_a_question_that_passed_every_try_and_fails_once_is_not_lost(self):
+        # The owner's ruling Q2: a question is lost only when it fails 2 or more candidate tries.
+        self.assertEqual(compare_rules.counted((5, 0, 5), (4, 1, 5)), "same")
+        self.assertEqual(compare_rules.counted((5, 0, 5), (3, 2, 5)), "lost")
+        self.assertEqual(compare_rules.counted((2, 1, 3), (1, 1, 2)), "unstable")
+        self.assertEqual(compare_rules.counted((0, 3, 3), (1, 1, 2)), "gained")
 
     def test_a_net_drop_is_rejected_whatever_the_targets_did(self):
         r = self.score(gained=2, lost=4)

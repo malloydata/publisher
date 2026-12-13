@@ -425,15 +425,17 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual((len(d), d[0]["explain_triggers"]), (1, "movement,easy_lost"))
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
 
-    def test_an_edit_that_has_already_lost_is_dropped_without_reruns(self):
-        # Planted: the edit fixes q1 and loses q3 and q4. Even if every rerun
-        # went its way net stays below 1, so it is dropped on the first
-        # decision and no rerun is paid for.
+    def test_an_edit_that_loses_two_questions_the_base_passed_is_dropped(self):
+        # Planted: the edit fixes q1 and fails q3 and q4, which the base passed
+        # on its two tries. Too few tries to call them lost, so the base is
+        # rerun first; they pass there too, and net -1 drops the edit.
         self.fake.edit_verdicts = {"q3": "no_match", "q4": "no_match"}
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         c = self.state()["candidates"]["1"]
-        self.assertEqual((c["last"], c.get("reruns")), ("dropped", None))
-        self.assertEqual([(r["result"], r["reason"]) for r in self.rows("opt_decision__")], [("dropped", "score_rises")])
+        self.assertEqual(c["last"], "dropped")
+        self.assertTrue(c.get("reruns"))
+        self.assertEqual([(r["result"], r["reason"]) for r in self.rows("opt_decision__")],
+                         [("undecided", "more_runs"), ("dropped", "score_rises")])
         (ev,) = [e for e in self.rows("opt_candidate_event__") if e["event"] == "dropped"]
         self.assertEqual(ev["reason"], "score_rises")
 

@@ -24,8 +24,11 @@ from boxes import decide_rules as dr
 # counts as its loss and halts only when the decision hinges on it. 3: a
 # near match or an unsure judge is neither pass nor fail; a doubted golden the
 # decision hinges on leaves it undecided, not dropped; an edit that has
-# already lost is dropped without more runs.
-KEEP_RULE_VERSION = 3
+# already lost is dropped without more runs. 4: a question is lost only when it
+# passed every base try and fails twice with the edit; one the base passed only
+# sometimes is set aside unless the edit passes it every try
+# (compare_rules.counted).
+KEEP_RULE_VERSION = 4
 
 # A case is critical when its `tags` hold this: a loss on it makes the
 # conductor explain the edit.
@@ -236,16 +239,26 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     # The score: every dev question both sides passed or failed at least once
     # (targets included; holdout, test, set-aside and held questions left
     # out), pooled over tries on each side, passes over passes and fails. Per
-    # question it is gained, lost or the same (compare_rules.moved). The edit
-    # is kept only when the pooled pass rate rises and net (gained minus lost)
-    # is above 0.
+    # question it is gained, lost, the same, or unstable (compare_rules.counted):
+    # lost only when it passed every base try and fails regression_fails or
+    # more with the edit; a question the base already passed only sometimes
+    # is set aside, neither gained nor lost and out of the pooled rate, unless
+    # it passes every try with the edit (gained). The edit is kept only when
+    # the pooled pass rate rises and net (gained minus lost) is above 0.
+    def counted(b: dict[str, Tally], c: dict[str, Tally], q: str) -> str:
+        return cr.counted(tally(b, q), tally(c, q), regression_fails)
+
     def scored_of(b: dict[str, Tally], c: dict[str, Tally]) -> list[str]:
         return [q for q in answered if (split.get(q) or "dev") == "dev" and q not in set_aside
-                and q not in held and cr.share(tally(b, q)) is not None and cr.share(tally(c, q)) is not None]
+                and q not in held and counted(b, c, q) not in ("", "unstable")]
+
+    def unstable_of(b: dict[str, Tally], c: dict[str, Tally]) -> list[str]:
+        return [q for q in answered if (split.get(q) or "dev") == "dev" and q not in set_aside
+                and q not in held and counted(b, c, q) == "unstable"]
 
     def score_of(qs: list[str], b: dict[str, Tally], c: dict[str, Tally]) -> dict[str, Any]:
-        g = [q for q in qs if cr.moved(tally(b, q), tally(c, q)) == "gained"]
-        lo = [q for q in qs if cr.moved(tally(b, q), tally(c, q)) == "lost"]
+        g = [q for q in qs if counted(b, c, q) == "gained"]
+        lo = [q for q in qs if counted(b, c, q) == "lost"]
         pb_, db_, _ = rate_words([tally(b, q) for q in qs])
         pc_, dc_, _ = rate_words([tally(c, q) for q in qs])
         rise = (pc_ / dc_ - pb_ / db_) if db_ and dc_ else None
@@ -256,9 +269,13 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     gained, lost, net, srise = sc["gained"], sc["lost"], sc["net"], sc["rise"]
     _, _, ebs = rate_words([tally(base, q) for q in scored])
     _, _, ecs = rate_words([tally(cand, q) for q in scored])
+    unstable = unstable_of(base, cand)
+    unstable_words = [f"{q} (passed {tally(base, q)[0]} of {tally(base, q)[2]} before, {tally(cand, q)[0]} of "
+                      f"{tally(cand, q)[2]} with it)" for q in unstable]
     score_words = (f"dev questions passed {sc['pb']} of {sc['db']} tries before{neither_words(ebs)} and "
                    f"{sc['pc']} of {sc['dc']} with it{neither_words(ecs)}; gained {len(gained)}, lost {len(lost)}, "
-                   f"net {net:+d}" if scored else "no dev question was passed or failed on both sides")
+                   f"net {net:+d}" if scored else "no dev question was passed or failed on both sides") + (
+                   f"; set aside, unstable before the edit: {', '.join(unstable_words)}" if unstable else "")
     pending = any(r["ok"] is None for r in rules.values())
     if pending and not final:
         # Already lost? Score it again as if every pending try went the
@@ -339,7 +356,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     # so passes are attempts minus failures; `Fails` are the fails alone.
     def role(q: str) -> str:
         return ("held" if q in held else "set_aside" if q in set_aside else "target" if q in targets
-                else "regression" if q in regressed else "other")
+                else "regression" if q in regressed else "unstable" if q in unstable else "other")
 
     def moved_(q: str) -> str:
         return "gained" if q in gained else "lost" if q in lost else "same" if q in scored else ""
@@ -354,6 +371,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     snc = sum(tally(cand, q)[2] for q in scored)
     return {"openTargets": [q.split(" (")[0] for q in still_open], "namedTargets": named,
             "noise": noise, "regressions": regressions, "unstableOnBoth": unstable_both,
+            "unstableAtBase": unstable_words,
             "targetsFixed": solved, "testCasesLeftOut": len(held_out), "targets": targets,
             "notDevTargets": not_dev,
             "setAside": sorted(set_aside), "setAsideTargets": set_aside_targets,
@@ -508,9 +526,8 @@ def reason_code(conditions: list[dict[str, Any]], final: bool) -> str | None:
 
 
 def lost(c: Any, aims: list[str], params: dict[str, Any]) -> list[str]:
-    """The questions the answer rule counts as lost: working questions it
-    scores that passed a smaller share of their tries (keep's score), not
-    every item Compare saw move."""
+    """The questions the answer rule counts as lost (keep's score,
+    compare_rules.counted), not every item Compare saw move."""
     return from_comparison(c, aims, final=bool(params.get("final")), numbers=params.get("numbers"))["score"]["lost"]
 
 

@@ -219,7 +219,7 @@ def unstable(cards: list[Any]) -> list[str]:
 
 # The order of check()'s result, as it was before the rules moved.
 RESULT_KEYS = ("baseline", "baselines", "candidates", "aa", "unstable", "openTargets", "namedTargets",
-               "noise", "regressions", "unstableOnBoth", "targetsFixed", "testCasesLeftOut", "replay",
+               "noise", "regressions", "unstableOnBoth", "unstableAtBase", "targetsFixed", "testCasesLeftOut", "replay",
                "targets", "notDevTargets", "setAside", "setAsideTargets", "doubtedGoldens", "haltWhy",
                "doubtedWithEdit", "heldForRepair", "heldWhy", "heldTargets", "doubtedButMatched",
                "evidence", "rerun", "rerunTries", "score", "explain", "rules", "result", "reason", "questions",
@@ -388,6 +388,8 @@ def main(argv: list[str] | None = None) -> int:
     sc = r["score"]
     if sc["lost"]:
         print(f"  lost ({len(sc['lost'])}): {', '.join(sc['lost'])}")
+    if r["unstableAtBase"]:
+        print(f"  set aside, {decide_rules.UNSTABLE_WORDS}: {', '.join(r['unstableAtBase'])}")
     for k, qs in r["explain"].items():
         print(f"  EXPLAIN {k}: {', '.join(qs)}")
     if r["unstable"]:

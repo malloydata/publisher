@@ -396,9 +396,10 @@ BOX_INSTRUMENTS = ("search", "answer", "simulation", "replay")
 # (`same_run`, the run's baseline), or a baseline of another run.
 BASE_KINDS = ("beside", "same_run", "baseline")
 # What the keep rule decided (Decide's three results; the reason code beside
-# it in `reason`), and the part each question played: a target, a
-# regression, held for repair, set aside (its question or key changed), or
-# read only to look for regressions.
+# it in `reason`), and the part each question played: a target, unstable
+# (the base passed it only sometimes, so the score set it aside:
+# compare_rules.counted), a regression, held for repair, set aside (its
+# question or key changed), or read only to look for regressions.
 DECISION_RESULTS = decide_rules.OUTCOMES
 DECISION_ROLES = ("target", "unstable", "regression", "held", "set_aside", "other")
 # The statistic a decision row stores: the rise in the pass rate over every
@@ -6506,7 +6507,7 @@ def flip_questions(a, st: State, c: dict, r: dict) -> dict[str, str]:
         except (TypeError, ValueError):
             return 0
     for q in decision_questions(a):
-        if (q.get("candidate_id"), str(q.get("round"))) not in kept:
+        if (q.get("candidate_id"), str(q.get("round"))) not in kept or q.get("role") == "unstable":
             continue
         bf, ba, cf, ca = (num(q.get(k)) for k in ("base_failed", "base_attempts", "candidate_failed",
                                                   "candidate_attempts"))
