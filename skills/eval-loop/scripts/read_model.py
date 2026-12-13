@@ -26,6 +26,11 @@ what the agent claims:
                     query, so it names the pair and the script finds out.
                     The same number refutes the claim; a query that does not
                     run leaves it "not checked by a script", with why.
+  published_copy    a source built on another source, both published: the
+                    model's files declare the one on the other, and the
+                    served model publishes both (read from the server, never
+                    guessed). Search then returns the copy of every field of
+                    the source it is built on, and a curate edit fixes it.
   (any other)       kept, marked "not checked by a script".
 
 A claim the check refutes is reported and not stored. Each other finding is
@@ -65,7 +70,7 @@ import ledger  # noqa: E402
 INSTRUMENT = "model_reader"
 # The one item of a model reader's Finding stands for the model, not a question.
 MODEL_ITEM = "(model)"
-CLAIMS = ("same_expression", "example_fails", "different_numbers")
+CLAIMS = ("same_expression", "example_fails", "different_numbers", "published_copy")
 # What one reading is expected to cost, for a budget check before it is paid for. Three paid readings
 # of storefront (six model files, opus) cost $0.31 to $0.48 each, as the script printed them.
 READ_USD = 0.5
@@ -78,7 +83,7 @@ search the served model with the Publisher tools (environment "{environment}", p
 Report only what reading the model shows, each as one finding with one of these codes:
 {codes}
 
-Look in particular for these three, which cost real answer runs when nobody read for them:
+Look in particular for these four, which cost real answer runs when nobody read for them:
 - Two fields with one name, one label or one description, on one source or on two, that can return
   different numbers (a `customer_count` on two sources; a dimension and a measure with one label).
   Code CONFLICTING-DEFINITIONS, or AMBIGUOUS when the model states no default between them. Give a
@@ -89,6 +94,13 @@ Look in particular for these three, which cost real answer runs when nobody read
   customer that a `where:` or an inner join narrows; a parameter described as a minimum that the
   filter treats as an exact value). Code MISLED, with a `different_numbers` claim when two queries
   would agree if the description were true, else a `quote` claim.
+- A source built on another source of the package (`source: tiles is orders extend {{ ... }}`, in a
+  report file, a data app's file or a model file) when the package publishes both: it has no
+  `index.malloy` at its root, or its `index.malloy` exports both. Search then returns that source's
+  copy of every field of the one it is built on, and a query on the copy can read other rows (a
+  `where:` on it). Code REACHABLE-WRONG-ROUTE, with a `published_copy` claim. One finding per source
+  that others are built on, naming every source built on it. A script reads the served model for
+  whether each is published.
 
 Answer with ONE JSON object and nothing after it:
 
@@ -104,6 +116,8 @@ Answer with ONE JSON object and nothing after it:
           or {{"kind": "different_numbers",
                "queries": ["run: <source> -> {{ aggregate: n is <the first field> }}",
                            "run: <source> -> {{ aggregate: n is <the second field> }}"]}}
+          or {{"kind": "published_copy", "built_on": "<the source the others are built on>",
+               "sources": ["<a source built on it>", ...]}}
           or {{"kind": "quote", "text": "<the lines of the model that show it, quoted>"}}}}
 ]}}
 
@@ -238,8 +252,55 @@ def check_different_numbers(claim: dict[str, Any], run_on: Callable[[str], dict[
     return "confirmed", f"they differ: {number_said(got[0])} against {number_said(got[1])}"
 
 
+# The package's sources as its files declare them (each with the source it is built on), and the
+# sources the served model publishes: (golden_routes.declared_sources, golden_routes.compiled).
+SURFACE: Callable[..., tuple[dict[str, Any], set[str]]] | None = None
+
+
+def surface(set_dir: pathlib.Path, publisher: str | None) -> Callable[[], tuple[dict[str, Any], set[str]]]:
+    """How the claim check reads which sources are built on which (the model's files) and which the
+    served model publishes (the server's own list, so a curated package reads as curated)."""
+    def read() -> tuple[dict[str, Any], set[str]]:
+        if SURFACE is not None:
+            return SURFACE(set_dir, publisher)
+        import golden_routes  # noqa: E402
+        s = server_of(set_dir, publisher)
+        return golden_routes.declared_sources(s), set(golden_routes.compiled(s))
+    return read
+
+
+def check_published_copy(claim: dict[str, Any],
+                         read: Callable[[], tuple[dict[str, Any], set[str]]] | None) -> tuple[str, str]:
+    """(confirmed | refuted | not checked by a script, why) for a claim that sources built on another
+    source are published beside it. Built on: the model's files declare it so, directly or through
+    another source (golden_rules.built_on). Published: the served model lists the source. Confirmed
+    names every published source built on it, whether or not the claim did."""
+    from boxes import golden_rules
+    base = str(claim.get("built_on") or "").strip()
+    said = [str(x).strip() for x in claim.get("sources") or [] if str(x).strip()]
+    if not base or not said:
+        return "refuted", "the claim names no source and the sources built on it"
+    if read is None:
+        return UNCHECKED, "no model server to read the published sources from"
+    try:
+        defs, published = read()
+    except Exception as exc:  # noqa: BLE001 -- a server that cannot be read says nothing either way
+        return UNCHECKED, f"the published sources could not be read: {str(exc)[:160]}"
+    built = golden_rules.built_on({k: (v or {}).get("parent") for k, v in defs.items()}, base)
+    wrong = [x for x in said if x not in built]
+    if wrong:
+        return "refuted", f"the model's files do not declare {', '.join(wrong)} on {base}"
+    if base not in published:
+        return "refuted", f"the served model does not publish {base}"
+    live = [x for x in built if x in published]
+    if not live:
+        return "refuted", f"the served model publishes none of the sources built on {base} ({', '.join(built)})"
+    return "confirmed", f"the served model publishes {base} and, built on it, {', '.join(live)}"
+
+
 def check(reply: dict[str, Any], model_text: str, compile_on: Callable[[str], tuple],
-          run_on: Callable[[str], dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+          run_on: Callable[[str], dict[str, Any]] | None = None,
+          surface_of: Callable[[], tuple[dict[str, Any], set[str]]] | None = None) -> list[dict[str, Any]]:
     """Each finding of the reply with `checked` (confirmed, refuted, not checked by a script) and why.
     A finding whose code is not a model reader's is refuted."""
     out = []
@@ -255,6 +316,8 @@ def check(reply: dict[str, Any], model_text: str, compile_on: Callable[[str], tu
             state, why = check_example_fails(claim, model_text, compile_on)
         elif claim.get("kind") == "different_numbers":
             state, why = check_different_numbers(claim, run_on)
+        elif claim.get("kind") == "published_copy":
+            state, why = check_published_copy(claim, surface_of)
         else:
             state, why = UNCHECKED, "a quote: the agent's reading"
         out.append({**f, "checked": state, "check_why": why})
@@ -340,7 +403,8 @@ def store_reply(set_dir: pathlib.Path, record_dir: pathlib.Path, reply: dict[str
     st = Store(record_dir, s.package)
     if not st.rows("subject", subject_id=s.id):
         st.write_subject(s)
-    checked = check(reply, model_text(set_dir), compiler(set_dir, publisher), runner(set_dir, publisher))
+    checked = check(reply, model_text(set_dir), compiler(set_dir, publisher), runner(set_dir, publisher),
+                    surface(set_dir, publisher))
     fs = findings(checked, s.id, at=ledger.now())
     st.write_findings(s.id, fs, batch=f"model_{s.id}")
     refuted = [c for c in checked if c["checked"] == "refuted"]

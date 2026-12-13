@@ -144,6 +144,73 @@ class DifferentNumbers(unittest.TestCase):
         self.assertEqual(got["checked"], "not checked by a script")
 
 
+COPIES = {"code": "REACHABLE-WRONG-ROUTE", "fields": ["source:overview", "source:scoped_orders"],
+          "what": "overview and scoped_orders are built on order_items, and the package publishes all three",
+          "claim": {"kind": "published_copy", "built_on": "order_items", "sources": ["overview", "scoped_orders"]}}
+
+
+class PublishedCopy(unittest.TestCase):
+    """A source built on another source, both published: the reader reads the files for which is built
+    on which, and the script reads the served model for which are published."""
+    DEFS = {"order_items": {"parent": None}, "overview": {"parent": "order_items"},
+            "scoped_orders": {"parent": "order_items"}, "tiles": {"parent": "overview"},
+            "customers": {"parent": None}}
+
+    def checked(self, finding, published, defs=None):
+        (got,) = rm.check({"findings": [finding]}, MODEL, compiles,
+                          surface_of=lambda: (defs or self.DEFS, set(published)))
+        return got["checked"], got["check_why"]
+
+    def test_sources_built_on_a_published_source_and_published_too_are_confirmed(self):
+        # Every published source built on it is named, through another source too, claimed or not.
+        self.assertEqual(self.checked(COPIES, {"order_items", "overview", "scoped_orders", "tiles", "customers"}),
+                         ("confirmed", "the served model publishes order_items and, built on it, overview, "
+                                       "scoped_orders, tiles"))
+
+    def test_a_curated_package_refutes_it_from_what_the_server_publishes(self):
+        # An index.malloy that exports only order_items: the files still declare the sources, and the
+        # served model publishes none of them. Read from the server, not guessed from the files.
+        state, why = self.checked(COPIES, {"order_items", "customers"})
+        self.assertEqual(state, "refuted")
+        self.assertEqual(why, "the served model publishes none of the sources built on order_items (overview, "
+                              "scoped_orders, tiles)")
+        self.assertEqual(self.checked(COPIES, {"overview"})[1], "the served model does not publish order_items")
+
+    def test_a_source_the_files_do_not_declare_on_it_refutes_the_claim(self):
+        wrong = {**COPIES, "claim": {**COPIES["claim"], "sources": ["customers"]}}
+        self.assertEqual(self.checked(wrong, {"order_items", "customers"}),
+                         ("refuted", "the model's files do not declare customers on order_items"))
+        self.assertEqual(self.checked({**COPIES, "claim": {"kind": "published_copy"}}, set())[0], "refuted")
+
+    def test_with_no_server_to_read_it_is_kept_unchecked(self):
+        (got,) = rm.check({"findings": [COPIES]}, MODEL, compiles)
+        self.assertEqual(got["checked"], rm.UNCHECKED)
+
+        def down():
+            raise OSError("connection refused")
+        (got,) = rm.check({"findings": [COPIES]}, MODEL, compiles, surface_of=down)
+        self.assertEqual((got["checked"], got["check_why"]),
+                         (rm.UNCHECKED, "the published sources could not be read: connection refused"))
+
+    def test_it_is_stored_as_a_wrong_route_left_reachable_whose_fix_is_a_curate_edit(self):
+        checked = rm.check({"findings": [COPIES]}, MODEL, compiles,
+                           surface_of=lambda: (self.DEFS, {"order_items", "overview", "scoped_orders"}))
+        (f,) = rm.findings(checked, "sb-1")
+        self.assertEqual((f.code, f.owner, f.failure_group), ("REACHABLE-WRONG-ROUTE", "model", "X9"))
+        self.assertEqual(diagnose_rules.FAILURE_GROUPS["X9"]["fix"], "Curate")
+        self.assertIn("X9 REACHABLE-WRONG-ROUTE: source:overview, source:scoped_orders", rm.lines([f])[0])
+
+    def test_the_request_asks_for_it_and_says_a_script_reads_the_served_model(self):
+        for words in ("Look in particular for these four", "A source built on another source of the package",
+                      "it has no\n  `index.malloy` at its root", '"kind": "published_copy"',
+                      "A script reads the served model for\n  whether each is published"):
+            self.assertIn(words, rm.REQUEST)
+        text = rm.REQUEST.format(skills_dir="S", files="model/a.malloy", codes="- `MISLED`", environment="e",
+                                 package="p")
+        self.assertIn("`source: tiles is orders extend { ... }`", text)
+        self.assertIn("published_copy", rm.CLAIMS)
+
+
 class TheCall(unittest.TestCase):
     """What the agent call costs and holds: paid run 6's reader printed and stored no cost, kept no
     transcript, and held Bash."""
