@@ -5,7 +5,7 @@
   # EVAL_PUBLISHER_TOKEN set, or a local one):
   python3 pull_set.py --target feederwatch --out /tmp/set \
     --publisher <url> --environment <env>
-  # offline, from stored CSVs (local storage's folders, record.py's output, or a migration):
+  # offline, from stored rows (a local store's Parquet files, record.py's CSVs, or a migration):
   python3 pull_set.py --target feederwatch --out /tmp/set --csv <dir>
   # a workflow run's stored answers (its Scorecards), for `R begin --resume ... --rows`:
   python3 pull_set.py --target feederwatch --publisher <url> --environment <env> \
@@ -49,6 +49,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import set_store  # noqa: E402
+import record  # noqa: E402
 from record import HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
 
 # The stored table each source of the history model reads, and the column a page
@@ -129,9 +130,10 @@ def from_csv(dirs: list[pathlib.Path], tables=SOURCES) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {t: [] for t in tables}
     for d in dirs:
         for t in tables:
-            # record.py's CSVs, or local storage's folder per table (files in load order).
-            files = sorted(d.glob(f"{PREFIX}{t}__*.csv")) + sorted((d / t).glob("*__*.csv"))
-            for f in files:
+            # A local store's table, one Parquet file, then record.py's CSV batches.
+            if (d / f"{t}.parquet").is_file():
+                out[t] += record.parquet_rows(d / f"{t}.parquet")
+            for f in sorted(d.glob(f"{PREFIX}{t}__*.csv")):
                 with f.open(newline="") as fh:
                     out[t] += list(csv.DictReader(fh))
     return out
@@ -196,7 +198,7 @@ def main(argv: list[str]) -> int:
                     help="the history package version to read (default: [truth] version in "
                          "<out>/eval.toml, else its latest)")
     ap.add_argument("--csv", type=pathlib.Path, action="append", default=[],
-                    help="offline: a folder of stored CSVs, or local storage's folder (repeatable)")
+                    help="offline: a folder of record.py's CSVs, or a local store (repeatable)")
     ap.add_argument("--local", type=pathlib.Path, default=pathlib.Path("/tmp/opt"),
                     help="this run's CSVs, read last; skipped when the folder is not there")
     ap.add_argument("--answers", default=None, metavar="WORKFLOW",

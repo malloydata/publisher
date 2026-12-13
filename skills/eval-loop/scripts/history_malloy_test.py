@@ -108,12 +108,13 @@ class _ConfirmLost(record_test.SearchFirstTest):
 
 
 def package(rows: pathlib.Path, home: pathlib.Path, target: str = TARGET) -> pathlib.Path:
-    """The history package over R's out folder, as history_model.py --csv builds it."""
+    """The history package over R's out folder: its batches stored in the package's rows/ by the real local
+    writer (record.local_load), as R push stores them, and the package built over the local record."""
     home.mkdir(parents=True)
-    shutil.copytree(rows, home / "rows")
+    record.local_load(home / "rows", sorted(rows.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
     (home / "publisher.json").write_text('{"name": "optimization", "version": "0.1.0", "description": "test"}')
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        history_model.main(["--csv", str(home / "rows"), "--target", target, "--package", str(home), "--new-package"])
+        history_model.main(["--record", "local", "--target", target, "--package", str(home), "--new-package"])
     return home
 
 
@@ -179,6 +180,7 @@ def setUpModule():
                 "decided": package(TMP / "out-decided", TMP / "decided")}
     for name, writers in FIXTURES.items():
         packages[name] = package(fixture(name, *writers), TMP / name, FIXTURE_TARGETS.get(name, "t"))
+    packages["types"] = package(fixture("types", typed_rows), TMP / "types", "t")
     SERVER = history_server.Served(TMP / "server", packages)
 
 
@@ -186,6 +188,13 @@ def tearDownModule():
     if SERVER:
         SERVER.stop()
     shutil.rmtree(TMP, ignore_errors=True)
+
+
+def typed_rows(d: pathlib.Path) -> None:
+    """One step row with an integer, a boolean and a timestamp with an offset, as R writes them (text, in CSV)."""
+    record.write(d, "step", "typed", [{"workflow_run_id": "w_typed", "target": "t", "seq": 3, "event": "started",
+                                       "task": "measure-quality", "kind": "measure_quality", "command": True,
+                                       "at": "2026-12-12T10:00:00+02:00"}])
 
 
 def a_flip(d: pathlib.Path) -> None:
@@ -579,8 +588,74 @@ class ChangeFamily(Served):
         self.assertEqual(c["why"], ENDED_WHY)
 
 
+class StoredRecord(Served):
+    """The local record as the model reads it: typed Parquet in the package's rows/, merged by key."""
+
+    def steps(self) -> list[dict]:
+        return SERVER.rows("types", "run: step -> { select: seq, command, `at`, event; order_by: event }",
+                           model="record.malloy")
+
+    def test_an_integer_a_boolean_and_a_timestamp_survive_a_write_and_a_read_through_the_model(self):
+        (row,) = self.steps()
+        self.assertIs(type(row["seq"]), int)
+        self.assertEqual(row["seq"], 3)
+        self.assertIs(row["command"], True)
+        # The offset applied: stored as UTC.
+        self.assertTrue(str(row["at"]).startswith("2026-12-12T08:00:00"), row["at"])
+
+    def test_a_store_file_replaced_while_served_is_read_by_the_next_query(self):
+        """R push replaces a table's file by a rename while the server runs: no reload, no restart. A row of the
+        same key replaces the stored one, and a new key is added."""
+        src = TMP / "types-more"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(src, "step", "again", [
+                {"workflow_run_id": "w_typed", "target": "t", "seq": 3, "event": "started", "task": "measure-quality",
+                 "kind": "measure_quality", "command": False, "at": "2026-12-12T10:00:00+00:00"},
+                {"workflow_run_id": "w_typed", "target": "t", "seq": 3, "event": "ended", "task": "measure-quality",
+                 "kind": "measure_quality", "command": False, "at": "2026-12-12T11:00:00+00:00", "status": "done"}])
+        try:
+            record.local_load(TMP / "types" / "rows", [src / f"{record.PREFIX}step__again.csv"])
+            got = [(r["event"], r["command"]) for r in self.steps()]
+            self.assertEqual(got, [("ended", False), ("started", False)])
+        finally:
+            # Put the first row back for the other test, whatever the order the tests run in.
+            shutil.rmtree(TMP / "types" / "rows")
+            record.local_load(TMP / "types" / "rows", [TMP / "rows-types" / f"{record.PREFIX}step__typed.csv"])
+
+
+def hosted_tables_sql() -> str:
+    """Empty typed tables named as record.hosted.malloy names them, in a DuckDB connection standing in for the
+    hosted database: enough for the hosted form to compile here, not to read rows."""
+    out = ["create schema if not exists opt;"]
+    for t, (_, _, ref) in record.record_tables("hosted").items():
+        cols = ", ".join(['"key" varchar'] + [f'"{c}" {ty}' for c, ty, _ in record.SCHEMA[t][1]])
+        schema, name = ref.split(".")
+        out.append(f'create table if not exists {schema}."{name}" ({cols});')
+    return "\n".join(out)
+
+
 class Compiles(unittest.TestCase):
-    """The whole history package compiles, in the server's check mode."""
+    """The whole history package compiles, in the server's check mode, in both its forms."""
+
+    def test_the_hosted_form_compiles_over_tables_of_its_types(self):
+        """What cannot be checked here: that a hosted keyed load keeps these types, and that the hosted database
+        is reachable as `eval_data`. A DuckDB connection of that name, holding empty tables typed from
+        record.SCHEMA, stands in for it."""
+        tmp = TMP / "check-hosted"
+        pkg = tmp / "optimization"
+        shutil.copytree(TMP / "done", pkg, ignore=shutil.ignore_patterns("rows"))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            history_model.main(["--record", "hosted", "--out", str(pkg / "history.malloy")])
+        self.assertEqual((pkg / "record.malloy").read_text(), record.RECORD_FILES["hosted"].read_text())
+        (tmp / "root").mkdir(parents=True)
+        config = tmp / "publisher.config.json"
+        config.write_text(json.dumps({"frozenConfig": False, "environments": [{
+            "name": "default", "packages": [{"name": "optimization", "location": str(pkg)}],
+            "connections": [{"name": record.hosted_database(), "type": "duckdb",
+                             "duckdbConnection": {"setupSQL": hosted_tables_sql()}}]}]}))
+        code, out = history_server.check(config, tmp / "root", {"PUBLISHER_ALLOW_DUCKDB_SETUP_SQL": "true"})
+        self.assertEqual(code, 0, out[-3000:])
+        self.assertIn("PUBLISHER_CHECK_OK", out)
 
     def test_the_package_compiles(self):
         tmp = TMP / "check"
@@ -596,7 +671,7 @@ class Compiles(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     """Only this module's own tests: not the record_test methods _Loop inherits."""
     suite = unittest.TestSuite()
-    for case in (SearchFamily, CheckFamily, AnswerFamily, StabilityFamily, ChangeFamily, Compiles):
+    for case in (SearchFamily, CheckFamily, AnswerFamily, StabilityFamily, ChangeFamily, StoredRecord, Compiles):
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite
 

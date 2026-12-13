@@ -1,0 +1,20 @@
+// The eval set's newest rows. Real Malloy over record.malloy, the same local and hosted.
+import "record.malloy"
+
+// A revisioned table keeps every revision, and the set's tables every content
+// at one revision too (record.CONTENT_TABLES), so a reader of one row per
+// question picks its newest here: the highest revision, then the row written last.
+#(doc) Each question's newest stored case: its highest revision, and at that revision the one written last. `question` is the question as the set asks it.
+source: case_now is case_row -> {
+  group_by: target, qid, revision, written_at is `at`, question
+  calculate: newest is row_number() {
+    partition_by: target, qid
+    order_by: revision desc, written_at desc
+  }
+} -> {
+  where: newest = 1
+  select: target, qid, question
+} extend {
+  primary_key: case_key
+  dimension: case_key is concat(target, '|', qid)
+}

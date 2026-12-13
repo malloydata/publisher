@@ -4,6 +4,7 @@
 // search split over time). Every fact of an answer is a stored column: the verdict's
 // (score_answer.verdict_columns) and the item's (measure_answer.item_summary).
 import "record.malloy"
+import "set.malloy"
 import "measurements.malloy"
 import "candidates.malloy"
 import "checks.malloy"
@@ -69,7 +70,7 @@ source: flip_on_b is flips -> {
 
 #(doc) One row per answer, with what a page of it shows: the question's text, the measurement it belongs to, the class of its flip when the two tries of its check disagreed on it, and its search split: whether search found everything its golden needs (`retrieval_state`, `recall`) and its group (score_rules.answer_search_group, stored with the verdict or a person's override).
 source: answers is answer extend {
-  join_one: c is case_row on c.target = target and c.qid = qid
+  join_one: c is case_now on c.target = target and c.qid = qid
   join_one: m is measurement_labelled on m.run_id = run_id
   join_one: fa is flip_on_a on fa.qid = qid and fa.run_id = run_id
   join_one: fb is flip_on_b on fb.qid = qid and fb.run_id = run_id
@@ -370,7 +371,7 @@ source: question_stability is answer extend {
     doubted_tries is count() { where: doubted }
 } extend {
   primary_key: stability_key
-  join_one: c is case_row on c.target = target and c.qid = qid
+  join_one: c is case_now on c.target = target and c.qid = qid
   dimension:
     stability_key is concat(target, '|', qid)
     question is c.question

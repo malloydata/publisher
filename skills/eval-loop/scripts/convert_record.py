@@ -1,14 +1,28 @@
 #!/usr/bin/env python3
 """Convert a record written by an older eval-loop into the go-forward shape. Stdlib only.
 
-  python3 convert_record.py [ROWS] [--set SET] [--runs DIR] [--workdir DIR] [--dry-run]
+  python3 convert_record.py [ROWS] [--into STORE] [--set SET] [--runs DIR] [--workdir DIR] [--dry-run]
 
-ROWS is a record folder: every `<table>/<order>__<batch>.csv` (local storage)
-and every `opt_<table>__<batch>.csv` (R's out folder) under it is read,
-converted and written back with the columns record.SCHEMA names today. This is
-the only code that understands the old shapes; nothing else reads them. Run it
-once per folder. A folder already in the go-forward shape is refused, and a
-second run finds nothing to change, so it is safe to run twice.
+ROWS is a record folder: every `<table>/<order>__<batch>.csv` (the old local
+store) and every `opt_<table>__<batch>.csv` (R's out folder) under it is read,
+converted and written back with the columns record.SCHEMA names today. Then
+the rows go into the Parquet store the history model reads (into_store): one
+typed file per table, `<STORE>/<table>.parquet`, holding the rows the old
+model read (store_sql says how it chose them). The old store becomes a
+Parquet store in place, and its CSV folders are deleted; R's out folder is
+left as it is (R reads its batches), and goes into a store only when --into
+names one. This is the only code that understands the old shapes; nothing
+else reads them. Run it once per folder. A folder already in the go-forward
+shape is refused, and a second run finds nothing to change, so it is safe to
+run twice.
+
+A hosted record loaded as a table per batch (`opt_<table>__<batch>`) or as
+keyed tables of text (`opt.<table>`) is converted the same way, from its
+tables exported as CSV into one folder: each batch table as
+`opt_<table>__<batch>.csv`, each keyed table as `opt_<table>__zz_keyed.csv`
+(read last, as the old model read it). Convert that folder --into a store,
+then load each `<table>.parquet` once into its keyed table with the
+host's keyed loader, replacing what the table held.
 
 `--set` also rewrites the set's stamps (each case's caseSha and goldenSha, in
 cases.jsonl and held-out/cases.jsonl) when a stored row's content hash changed,
@@ -153,8 +167,10 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import pathlib
 import re
+import shutil
 import sys
 import types
 from typing import Any
@@ -866,11 +882,19 @@ def flip_value(r: dict) -> dict:
             "items_json": json.dumps(f.items, sort_keys=True, ensure_ascii=False), "model_json": "{}", "at": ""}
 
 
+def table_of(f: pathlib.Path) -> str | None:
+    """A CSV's table: R's batch (`opt_<table>__<batch>.csv`), or a file of
+    the old local store's folder per table (`<table>/<order>__<batch>.csv`)."""
+    if f.suffix == ".csv" and f.parent.name in record.SCHEMA and not f.stem.startswith(record.PREFIX):
+        return f.parent.name
+    return record.table_of(f) if f.suffix == ".csv" else None
+
+
 def sibling(f: pathlib.Path, table: str) -> pathlib.Path:
     """Where `table`'s file of the same batch goes: beside a flat batch file,
     or in its own folder of local storage, under the same name."""
     if f.stem.startswith(record.PREFIX):
-        return f.with_name(record.PREFIX + table + f.stem[len(record.PREFIX) + len(record.table_of(f) or ""):] + ".csv")
+        return f.with_name(record.PREFIX + table + f.stem[len(record.PREFIX) + len(table_of(f) or ""):] + ".csv")
     return f.parent.parent / table / f.name
 
 
@@ -898,10 +922,14 @@ def dropped_table(f: pathlib.Path) -> str | None:
     return f.parent.name if f.parent.name in DROPPED and f.suffix == ".csv" else None
 
 
+class AlreadyCurrent(SystemExit):
+    """A record folder whose CSVs already have today's columns."""
+
+
 def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> dict[str, Any]:
     dropped = sorted(f for f in folder.rglob("*.csv") if not f.name.startswith(".") and dropped_table(f))
-    files = sorted(f for f in folder.rglob("*.csv") if not f.name.startswith(".") and record.table_of(f))
-    data = {f: (record.table_of(f), *read_csv(f)) for f in files}
+    files = sorted(f for f in folder.rglob("*.csv") if not f.name.startswith(".") and table_of(f))
+    data = {f: (table_of(f), *read_csv(f)) for f in files}
     gone = {f: (dropped_table(f), *read_csv(f)) for f in dropped}
     new_files: dict[pathlib.Path, tuple[str, list[dict]]] = {}
     # A check row with no check_id is the old check: it and its check_run and
@@ -919,7 +947,7 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         raise SystemExit(f"Refused: no record CSV under {folder}. Fix: name the folder that holds "
                          f"<table>/*.csv or opt_<table>__*.csv.")
     if not stale:
-        raise SystemExit(f"Refused: {folder} is already in the go-forward shape: every file has the columns "
+        raise AlreadyCurrent(f"Refused: {folder} is already in the go-forward shape: every file has the columns "
                          f"record.SCHEMA names. Nothing to convert.")
     ctx: dict[str, Any] = {"issues": {}, "unsure": {}, "diffs": {}}
     ctx["instruments"] = {r.get("run_id"): r.get("instrument") for f, (t, _, rows) in data.items()
@@ -1084,6 +1112,81 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
     return {"files": len(files), "stale_files": len(stale), "rows_changed": changed, "hashes": shas}
 
 
+# ------------------------------------------------------------------ into the Parquet store
+
+def old_store(folder: pathlib.Path) -> bool:
+    """The old local store: a folder of CSV batches per table."""
+    return any((folder / t).is_dir() and any((folder / t).glob("*.csv")) for t in record.SCHEMA)
+
+
+def batches_of(folder: pathlib.Path, table: str) -> list[pathlib.Path]:
+    """A table's CSV batches in the order the old model read them: the old
+    store's by the order its file names start with, R's batches by name."""
+    if (folder / table).is_dir():
+        return sorted((folder / table).glob("*.csv"), key=lambda f: int(f.name.split("__", 1)[0]))
+    return sorted(folder.glob(f"{record.PREFIX}{table}__*.csv"))
+
+
+def store_sql(table: str, files: list[pathlib.Path], dst: pathlib.Path) -> str:
+    """One table's batches as the old model read them, written as the typed
+    Parquet the store holds. The old model cast every column with try_cast (a
+    value that does not parse read as null) and kept one row per declared key
+    (and revision, and content, where the table has them, which the store
+    keeps): the row written last by its `at`, then the batch read last. Its
+    key is made again from its columns (row_key's rule), so a later write
+    merges into it."""
+    keys, cols = record.SCHEMA[table]
+    names = {c for c, _, _ in cols}
+    typed = ['"key"::varchar as "key"'] + [
+        f'"{c}"::varchar as "{c}"' if t == "varchar" else
+        f'try_cast("{c}" as timestamptz)::timestamp as "{c}"' if t == "timestamp" else
+        f'try_cast("{c}" as {t}) as "{c}"' for c, t, _ in cols]
+    part = [f'"{k}"' for k in keys] + (['"content_sha"'] if table in record.CONTENT_TABLES else []) + (
+        ['"revision"'] if "revision" in names and "revision" not in keys else [])
+    key = "concat_ws('|', " + ", ".join(f'"{k}"' for k in keys) + ")" + (
+        " || '|' || left(\"content_sha\", 16)" if table in record.CONTENT_TABLES else "")
+    empty = ", ".join(f'null::varchar as "{c}"' for c in record.columns(table))
+    reads = [f"select {empty}, 0 as __p, 0 as __n where false"] + [
+        f"select *, {i} as __p, row_number() over () as __n from read_csv({record.sql_text(f)}, all_varchar = true, "
+        f"header = true)" for i, f in enumerate(files, 1)]
+    union = "\n    union all by name\n    ".join(reads)
+    order = ('try_cast("at" as timestamptz) desc nulls last, ' if "at" in names else "") + "__p desc, __n desc"
+    return (f"copy (select * exclude (__p, __n) replace ({key} as \"key\") from (\n  select {', '.join(typed)}, "
+            f"__p, __n from (\n    {union}\n  ) qualify row_number() over (partition by {', '.join(part)} "
+            f"order by {order}) = 1\n) order by __p, __n) to {record.sql_text(dst)} (format parquet);\n")
+
+
+def into_store(folder: pathlib.Path, store: pathlib.Path, dry: bool) -> dict[str, int]:
+    """Every table's CSV batches in `folder` (the old store, or R's out
+    folder) as one Parquet file per table in `store`, in one DuckDB run. The
+    old store's CSV folders are deleted after; R's batches are left, since R
+    reads them. Returns the rows stored per table."""
+    if any((store / f"{t}.parquet").is_file() for t in record.SCHEMA):
+        raise SystemExit(f"Refused: {store} already holds a Parquet store. Fix: convert into an empty folder, or "
+                         f"load new batches with R push.")
+    groups = {t: batches_of(folder, t) for t in record.SCHEMA}
+    counts = {t: 0 for t in record.SCHEMA}
+    for t, files in groups.items():
+        for f in files:
+            counts[t] += len(read_csv(f)[1])
+    if dry:
+        return counts
+    store.mkdir(parents=True, exist_ok=True)
+    tmps = {t: store / f".{t}.parquet.convert.tmp" for t in record.SCHEMA}
+    try:
+        record.duckdb("set TimeZone = 'UTC';\n" + "".join(store_sql(t, groups[t], tmps[t]) for t in record.SCHEMA))
+        for t, tmp in tmps.items():
+            os.replace(tmp, record.store_file(store, t))
+    finally:
+        for tmp in tmps.values():
+            tmp.unlink(missing_ok=True)
+    if old_store(folder):
+        for t in record.SCHEMA:
+            if (folder / t).is_dir():
+                shutil.rmtree(folder / t)
+    return {t: len(record.parquet_rows(record.store_file(store, t))) for t in record.SCHEMA}
+
+
 def read_jsonl(p: pathlib.Path) -> list[dict]:
     return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
 
@@ -1213,6 +1316,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--set", dest="set_dir", type=pathlib.Path)
     ap.add_argument("--runs", type=pathlib.Path, help="a folder of run folders")
     ap.add_argument("--workdir", type=pathlib.Path)
+    ap.add_argument("--into", type=pathlib.Path, default=None,
+                    help="the Parquet store to write the converted rows into; default the folder itself when "
+                         "it is the old local store (a folder of CSVs per table). R's out folder is converted "
+                         "in place, and written into a store only when this names one")
     ap.add_argument("--dry-run", action="store_true", help="say what would change, write nothing")
     a = ap.parse_args(argv)
     if not (a.rows or a.runs or a.set_dir or a.workdir):
@@ -1220,19 +1327,36 @@ def main(argv: list[str] | None = None) -> int:
     got: dict[str, Any] = {"hashes": {}}
     targets: set = set()
     if a.rows:
+        into = a.into or (a.rows if old_store(a.rows) else None)
         try:
             got = convert_rows(a.rows, a.runs, a.dry_run)
+        except AlreadyCurrent as e:
+            if not into:
+                print(e, file=sys.stderr)
+                return 1
+            print(f"{a.rows}: every file already has the columns record.SCHEMA names")
         except SystemExit as e:
             print(e, file=sys.stderr)
             return 1
-        verb = "would change" if a.dry_run else "changed"
-        print(f"{got['stale_files']} of {got['files']} file(s) had old columns; rows whose values it {verb}, by table:")
-        for t, n in sorted(got["rows_changed"].items()):
-            print(f"  {t}: {n}")
-        if got["hashes"]:
-            print(f"  {len(got['hashes'])} case or golden content hash(es) computed again; every row naming one follows")
-        targets = {r.get("target") for f in a.rows.rglob("*.csv") if record.table_of(f) == "set_meta"
+        else:
+            verb = "would change" if a.dry_run else "changed"
+            print(f"{got['stale_files']} of {got['files']} file(s) had old columns; rows whose values it {verb}, "
+                  f"by table:")
+            for t, n in sorted(got["rows_changed"].items()):
+                print(f"  {t}: {n}")
+            if got["hashes"]:
+                print(f"  {len(got['hashes'])} case or golden content hash(es) computed again; every row naming "
+                      f"one follows")
+        targets = {r.get("target") for f in a.rows.rglob("*.csv") if table_of(f) == "set_meta"
                    for r in read_csv(f)[1]} - {None, ""}
+        if into:
+            try:
+                kept = into_store(a.rows, into, a.dry_run)
+            except (SystemExit, OSError) as e:
+                print(e, file=sys.stderr)
+                return 1
+            print(f"{'would store' if a.dry_run else 'stored'} as one Parquet file per table in {into}: "
+                  + ", ".join(f"{t} {n}" for t, n in kept.items() if n))
     for run in sorted({p.parent for p in a.runs.rglob("run.json")} if a.runs else []):
         for line in convert_run(run, a.dry_run):
             print(f"  run {run.name}: {line}")

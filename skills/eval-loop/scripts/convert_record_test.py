@@ -16,12 +16,21 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import convert_record  # noqa: E402
 import record  # noqa: E402
+import history_server  # noqa: E402
 from boxes import diagnose_rules  # noqa: E402
 
 FIXTURE = HERE / "testdata" / "convert_record"
 
 
+def need_duckdb(case: unittest.TestCase) -> None:
+    if not shutil.which("duckdb"):
+        case.skipTest("no DuckDB CLI: the converter writes the Parquet store")
+
+
 def rows(d: pathlib.Path, table: str) -> list[dict]:
+    """A table's rows: the Parquet store's file, else R's CSV folder per table."""
+    if record.store_file(d, table).is_file():
+        return record.parquet_rows(record.store_file(d, table))
     out = []
     for f in sorted((d / table).glob("*.csv")):
         with f.open(newline="") as fh:
@@ -31,6 +40,7 @@ def rows(d: pathlib.Path, table: str) -> list[dict]:
 
 class Convert(unittest.TestCase):
     def setUp(self):
+        need_duckdb(self)
         self.root = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, True)
         shutil.copytree(FIXTURE, self.root, dirs_exist_ok=True)
@@ -39,10 +49,18 @@ class Convert(unittest.TestCase):
         with contextlib.redirect_stdout(self.out):
             self.assertEqual(convert_record.main([str(self.rows), "--runs", str(self.runs)]), 0)
 
-    def test_every_file_has_todays_columns(self):
-        for f in self.rows.rglob("*.csv"):
-            with f.open(newline="") as fh:
-                self.assertEqual(next(csv.reader(fh)), record.columns(record.table_of(f)), f.name)
+    def test_the_old_store_becomes_one_typed_parquet_file_per_table(self):
+        self.assertEqual(list(self.rows.rglob("*.csv")), [])
+        self.assertEqual(sorted(f.name for f in self.rows.iterdir()),
+                         sorted(record.store_file(self.rows, t).name for t in record.SCHEMA))
+        for t in record.SCHEMA:
+            got = rows(self.rows, t)
+            if got:
+                self.assertEqual(list(got[0]), record.columns(t), t)
+                # One row per key: a later write merges into it.
+                keys = [tuple(r[k] for k in record.LOAD_KEYS[t]) for r in got]
+                self.assertEqual(len(keys), len(set(keys)), t)
+        self.assertIn("stored as one Parquet file per table", self.out.getvalue())
 
     def test_decisions_and_candidate_events_say_three_words_and_a_reason(self):
         self.assertEqual(sorted((r["result"], r["reason"]) for r in rows(self.rows, "decision")),
@@ -87,8 +105,7 @@ class Convert(unittest.TestCase):
         for t in ("timing", "timing_call"):
             with (FIXTURE / "rows" / t / f"1__{m['run_id']}.csv").open(newline="") as fh:
                 old[t] = list(csv.DictReader(fh))
-        src = history_model.sources({t: [history_model.local_part(self.rows / t)] if (self.rows / t).is_dir() else []
-                                     for t in record.SCHEMA}, None)
+        src = history_model.sources({t: f"'{record.store_file(self.rows, t)}'" for t in record.SCHEMA})
         for t, key in (("timing", ("query_id",)), ("timing_call", ("query_id", "seq"))):
             r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({src[t]}) x"],
                                capture_output=True, text=True)
@@ -119,8 +136,7 @@ class Convert(unittest.TestCase):
             self.skipTest("no DuckDB CLI")
         with (FIXTURE / "rows" / "decision_question" / "1000000000000001__fixture.csv").open(newline="") as fh:
             old = list(csv.DictReader(fh))
-        src = history_model.sources({t: [history_model.local_part(self.rows / t)] if (self.rows / t).is_dir() else []
-                                     for t in record.SCHEMA}, None)
+        src = history_model.sources({t: f"'{record.store_file(self.rows, t)}'" for t in record.SCHEMA})
         r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({src['decision_question']}) x"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[:500])
@@ -154,8 +170,7 @@ class Convert(unittest.TestCase):
                              sorted(tuple(r[c] for c in cols) for r in old), table)
         if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
-        src = history_model.sources({t: [history_model.local_part(self.rows / t)] if (self.rows / t).is_dir() else []
-                                     for t in record.SCHEMA}, None)
+        src = history_model.sources({t: f"'{record.store_file(self.rows, t)}'" for t in record.SCHEMA})
         for table, view in (("check", "check_stored"), ("check_run", "check_run"), ("flip", "flip")):
             old = []
             for f in sorted((FIXTURE / "rows" / table).glob("*.csv")):
@@ -205,12 +220,23 @@ class Convert(unittest.TestCase):
         self.assertNotIn("diagnoseCostUsd", json.loads((run / "run.json").read_text()))
 
     def test_a_converted_folder_is_refused_and_left_alone(self):
-        before = {f: f.read_bytes() for f in self.rows.rglob("*.csv")}
+        before = {f: f.read_bytes() for f in self.rows.iterdir()}
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             self.assertEqual(convert_record.main([str(self.rows)]), 1)
-        self.assertIn("is already in the go-forward shape", err.getvalue())
-        self.assertEqual({f: f.read_bytes() for f in self.rows.rglob("*.csv")}, before)
+        self.assertIn("no record CSV under", err.getvalue())
+        self.assertEqual({f: f.read_bytes() for f in self.rows.iterdir()}, before)
+
+    def test_r_s_out_folder_goes_into_a_store_only_when_named(self):
+        out = self.root / "out"
+        out.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(out, "workflow", "w", [{"workflow_run_id": "w", "target": "t", "harness_dirty": True}])
+            self.assertEqual(convert_record.main([str(out)]), 1)  # today's columns, and no store named
+            store = self.root / "store"
+            self.assertEqual(convert_record.main([str(out), "--into", str(store)]), 0)
+        self.assertTrue((out / "opt_workflow__w.csv").is_file())  # R still reads its batches
+        self.assertEqual([r["harness_dirty"] for r in rows(store, "workflow")], ["true"])
 
 
 class ConvertConfirm(unittest.TestCase):
@@ -218,6 +244,7 @@ class ConvertConfirm(unittest.TestCase):
         """A confirm replay recorded before its Comparison was stored: compared
         with the base the history model chose then (the run's own replay), each
         query's move by the default band, and its recorded outcome as the Decision."""
+        need_duckdb(self)
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)
         t = {"workflow_run_id": "w1", "target": "t"}

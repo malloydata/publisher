@@ -1,47 +1,48 @@
 #!/usr/bin/env python3
 """Write history.malloy, the model over the optimize history that `record.py`
-writes. Stdlib only.
+writes. Stdlib only, apart from DuckDB to give a local store an empty file for
+each table it lacks.
 
-  python3 history_model.py --tables tables.txt --database DB [--target T] [--out history.malloy]
-  python3 history_model.py --csv /tmp/opt [--target T] [--out history.malloy]   # read the CSVs directly
-  python3 history_model.py --tables tables.txt --database DB --target T \
-    --package <copy> [--run W]       # the whole app: model, page, next version
+  python3 history_model.py --set <set> [--out history.malloy]
+  python3 history_model.py --set <set> --package <copy> [--run W] [--target T]
+                                     # the whole app: model, page, next version
+  python3 history_model.py --record local|hosted ...   # with no set, or to choose
+
+The stored record is read through record.malloy, one source per stored table.
+Two forms ship in the template, and this script lays one down as
+record.malloy, chosen by the set's [storage] kind (or --record), and says which:
+
+- local (kind = "local"): record.local.malloy, each table a typed Parquet file
+  in the package's rows/ folder, read with the package's own `duckdb`
+  connection. R push writes them (record.py).
+- hosted (kind = "command" or "manual"): record.hosted.malloy, each table a
+  keyed table in the hosted record database.
+
+The two differ only in each source's table line. Every other model file is the
+same local and hosted: the template's static files (search.malloy, set.malloy,
+answers.malloy, ...) are copied as they are, and history.malloy, which this
+script still writes for the sources not yet in static Malloy, reads the same
+tables through the same connection, named as record.malloy names them
+(record_refs).
 
 With --package (the history package, `optimization`, one per environment),
 the model goes to <copy>/history.malloy, the template page to <copy>/public/,
 the dollar views over each target's price card to cost.malloy, truth/ gets
-its note, and the copy's
-publisher.json gets the next patch version (a published version never
-changes, so every rebuild is a new one). Leave --target out for a store that
-holds more than one target: the one model reads every target, and the app
-shows one at a time. --target keeps only that target's rows and names it on
-the page (the FeederWatch recording, one target, is built so). The app is one
-page, index.html. With --run, that page names the workflow run it was
-built after, and its Overview leads with a link to that run. It prints the
+its note, and the copy's publisher.json gets the next patch version (a
+published version never changes, so every rebuild is a new one). The model
+reads every target's rows; the app shows one at a time, and --target names the
+one it shows first (the FeederWatch recording, one target, is built so). The
+app is one page, index.html. With --run, that page names the workflow run it
+was built after, and its Overview leads with a link to that run. It prints the
 version and the page.
 
-`tables.txt` holds table names, one a line, as the database lists them. Two
-kinds are read, for a table in record.py's SCHEMA:
-
-- `opt_<table>__<batch>`: one batch, loaded as a table of its own;
-- `opt.<table>`: the keyed table every batch is appended to, once storage can
-  append (record.py's LOAD_KEYS). Both are read together, so a database that
-  holds old batches and a keyed table reads as one.
-
-When every table read is keyed, the model names no batch and does not change
-from run to run: it prints `static yes`, and a run need not rebuild the
-history package
-when the published model's `Tables read:` line is the same.
-
 The tables, their columns, types and keys come from `record.py`'s SCHEMA, the
-one declaration both the writer and this model read. A source here is the
-union of every batch and keyed table of that table, cast once, with one row
-per key: the highest `revision` where the table has one, then the batch read
-last.
-Every row carries its target. With no `--target` the model reads every
-target's rows, and every source has a `target` column to filter on: a
-question id is a target's own, so every join and window on one also matches
-the target. `--target` keeps one target's rows in every source.
+one declaration both the writer and this model read. The writer stores one
+row per key, typed, so a source reads a table as stored; a revisioned table
+keeps every revision, and the sources that want one row per question pick its
+newest (table_sql). Every row carries its target, and every source has a
+`target` column to filter on: a question id is a target's own, so every join
+and window on one also matches the target.
 
 No view the app runs carries a dollar figure. What a run took is in time,
 turns and tokens; what a replay or a build costs the warehouse is in time and
@@ -105,8 +106,7 @@ views and lays out what they return:
                                     counts and decision, each question's searches and causes,
                                     and the questions each change moved. Real Malloy in the
                                     template's search.malloy, which history.malloy imports, over
-                                    record.malloy: one source per stored table, the only part of
-                                    it this script writes for them
+                                    record.malloy: one source per stored table
   verdicts                          every box verdict, of all four instruments, joined to its
                                     scorecard. No quality or latency number reads them.
 
@@ -129,9 +129,10 @@ import sys
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from record import (EVENTS, OUTCOMES, RELEASE_EVENTS, KEYED_SCHEMA, KIND_LABEL, KINDS, KINDS_NO_COLUMN, PREFIX,  # noqa: E402
+import record  # noqa: E402
+from record import (EVENTS, OUTCOMES, RELEASE_EVENTS, KIND_LABEL, KINDS, KINDS_NO_COLUMN,  # noqa: E402
                     FALLBACK_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
-                    TEST_LABEL, WILSON_Z)
+                    TEST_LABEL, WILSON_Z, RECORD_OF_KIND, record_tables)
 from boxes.compare_rules import REGRESSION_TRIES as REGRESSION_ATTEMPTS  # noqa: E402
 from boxes import decide_rules  # noqa: E402
 from boxes.decide_rules import KEPT_REPLAYED_WORDS, REASON_WORDS  # noqa: E402
@@ -140,9 +141,7 @@ from ledger import HELD_OUT_SPLITS  # noqa: E402
 import costmodel  # noqa: E402
 import rules  # noqa: E402
 
-SAFE = re.compile(r"^[a-z_][a-z0-9_]{0,62}(\.[a-z_][a-z0-9_]{0,62})?$")
 SAFE_TARGET = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
-SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 SAFE_RUN = re.compile(r"^[a-z0-9_]{1,128}$")  # a workflow run id, as record.py writes it
 PACKAGE_TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "templates" / "history-package"
 TEMPLATE = PACKAGE_TEMPLATE / "public"
@@ -177,53 +176,37 @@ LOST_AFTER_HOURS = 2  # a step started and never ended this long ago is lost, no
 RECENT_DAYS = 7  # "recently asked": asked in this many days before a check
 
 
-def raw_sql(table: str, batches: list[str], target: str | None, every_revision: bool = False,
-            every_content: bool = False) -> str:
-    """Every batch of one table, cast to the declared types, one row per key,
-    and only the target's rows when one is named. A typed empty first row
-    names every column, so a batch written before a column existed reads it
-    as null instead of failing the union. `every_revision` keeps one row per
-    key and revision instead: a golden's history. `every_content` keeps one row
-    per key and content hash (the set's tables, record.CONTENT_TABLES): every
-    content ever stored, even two at one revision, for a reader that finds a
+def table_sql(table: str, ref: str, every_revision: bool = False, every_content: bool = False) -> str:
+    """One stored table as its sources read it. The writer keeps one row per
+    key (record.LOAD_KEYS), typed, so a table with no revision is read as
+    stored. A revisioned table keeps every revision: its newest revision per
+    declared key is read (the newest written at that revision breaks a tie),
+    `every_revision` keeps one row per key and revision (a golden's history),
+    and `every_content` one per key and content hash (the set's tables,
+    record.CONTENT_TABLES): every content ever stored, for a reader that finds a
     row by the hash another row names."""
-    _, cols = SCHEMA[table]
-    names = ["key", *(c for c, _, _ in cols)]
-    empty = ", ".join(f'null::varchar as "{c}"' for c in names)
-    # `__part` is the order a batch was read in: the tie-break after revision.
-    # A part that is already a select (local storage's glob, `local_part`)
-    # brings its own order: the file it was read from.
-    parts = [f"select {empty}, null::bigint as \"__part\" where false",
-             *(b if b.startswith("select ") else f"select *, {i} as \"__part\" from {b}"
-               for i, b in enumerate(batches))]
-    union = "\n        union all by name\n        ".join(parts)
-    casts = ['"key"::varchar as "key"'] + [
-        f'try_cast("{c}" as {t}) as "{c}"' if t != "varchar" else f'"{c}"::varchar as "{c}"'
-        for c, t, _ in cols]
-    where = f"\n    where \"target\" = '{target}'" if target else ""
-    # Revision first, then the row written later, then the batch read later:
-    # two rows of one golden and revision (the set's tables keep both contents,
-    # record.CONTENT_TABLES) are decided by when they were written, never by
-    # the order they were loaded in.
-    order = (('try_cast("revision" as integer) desc nulls last, ' if "revision" in names else "")
-             + ('try_cast("at" as timestamp) desc nulls last, ' if "at" in names else "") + '"__part" desc')
-    # One row per declared key (the key's columns, not the `key` text, which
-    # also carries a content hash in the set's tables).
+    names = {c for c, _, _ in SCHEMA[table][1]}
+    if "revision" not in names:
+        return f"select * from {ref}"
     part = ", ".join(f'"{k}"' for k in SCHEMA[table][0])
-    return ("select * exclude (\"__part\") from (\n    select " + ",\n      ".join(casts) + ', "__part"'
-            f"\n    from (\n        {union}\n    ){where}"
-            f"\n    qualify row_number() over (partition by {part}"
+    order = '"revision" desc nulls last' + (', "at" desc nulls last' if "at" in names else "")
+    return (f"select * from {ref}\n    qualify row_number() over (partition by {part}"
             + (', "revision"' if every_revision else "") + (', "content_sha"' if every_content else "")
-            + f" order by {order}) = 1\n    )")
+            + f" order by {order}) = 1")
 
 
-def local_part(folder: pathlib.Path | str) -> str:
-    """Every file of one table in local storage (record.py's local loader),
-    as one part. A file's name starts with the order it was loaded in, so a
-    later file's row wins a tie, as a later batch's does."""
-    return (f"select * exclude (\"filename\"), "
-            f"try_cast(regexp_extract(\"filename\", '([0-9]+)__[^/]*$', 1) as bigint) as \"__part\" "
-            f"from read_csv('{folder}/*.csv', all_varchar = true, union_by_name = true, filename = true)")
+def record_refs(form: str) -> tuple[str, dict[str, str]]:
+    """The connection the record file of `form` reads, and each stored table
+    as the SQL sources name it: a Parquet file's path as a quoted string
+    (DuckDB reads the file), a database table by its name. Read from the
+    record file (record.record_tables), so where a table is lives in one place."""
+    tables = record_tables(form)
+    conns = {conn for _, conn, _ in tables.values()}
+    if len(conns) != 1 or set(tables) != set(SCHEMA):
+        raise SystemExit(f"{record.RECORD_FILES[form]} must read every table of record.SCHEMA through one "
+                         f"connection; it reads {sorted(tables)} through {sorted(conns)}.")
+    return conns.pop(), {t: ("'" + ref + "'" if ref.endswith(".parquet") else ref)
+                         for t, (_, _, ref) in tables.items()}
 
 
 def label(col: str, labels: dict[str, str]) -> str:
@@ -3181,13 +3164,12 @@ MATERIALIZED = ("goldens", "golden_reviews", "set_meta", "case_asks", "set_membe
                 "candidate_targets", "measurements")
 
 
-def build(batches: dict[str, list[str]], db: str, target: str | None = None, materialize: bool = False) -> str:
-    sql = sources(batches, target)
-    names = sorted(b for v in batches.values() for b in v)
+def build(form: str, materialize: bool = False) -> str:
+    """history.malloy over the record file of `form` (local or hosted)."""
+    db, refs = record_refs(form)
+    sql = sources(refs)
     head = ["// Written by eval-loop/scripts/history_model.py from record.py's SCHEMA.",
-            "// Do not edit: write it again." + (f" Target: {target}." if target else "")
-            + " Batches read: " + ", ".join(f"{t} {len(batches.get(t, []))}" for t in SCHEMA) + ".",
-            "// Tables read: " + hashlib.sha256("\n".join(names).encode()).hexdigest()[:16] + "."]
+            f"// Do not edit: write it again. It reads the {form} record (record.{form}.malloy)."]
     body = MALLOY.format(db=db, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
     if materialize:
         for name in MATERIALIZED:
@@ -3198,49 +3180,47 @@ def build(batches: dict[str, list[str]], db: str, target: str | None = None, mat
     return "\n".join(head) + "\n" + body
 
 
-# A stored table's source name where the table's own name is a Malloy word.
-RECORD_NAMES = {"case": "case_row"}
-# The model files the template ships as they are (the search check's family).
-STATIC_MODELS = ("search.malloy", "measurements.malloy", "candidates.malloy", "checks.malloy", "answers.malloy")
+# The model files the template ships as they are: every one but the record,
+# which is laid down in one of its two forms (place_record).
+STATIC_MODELS = ("set.malloy", "search.malloy", "measurements.malloy", "candidates.malloy", "checks.malloy",
+                 "answers.malloy")
 
 
-def record_model(batches: dict[str, list[str]], db: str, target: str | None = None) -> str:
-    """record.malloy: one source per stored table, named for the table, its
-    rows read as record.py stored them (every batch, cast to its declared
-    types, one row per key: raw_sql). The template's static model files
-    import it. It holds no logic: the reads go once storage is keyed and typed
-    (HISTORY-MODEL design, stage 3)."""
-    out = ["// Written by eval-loop/scripts/history_model.py from record.py's SCHEMA: one source per stored",
-           "// table, its rows as stored. Do not edit: write it again."]
-    for t in SCHEMA:
-        out.append(f"source: {RECORD_NAMES.get(t, t)} is {db}.sql(\"\"\"\n    {raw_sql(t, batches.get(t, []), target)}\n  \"\"\") "
-                   "extend {\n  primary_key: `key`\n}\n")
-    # Malloy has no union: a measurement's pass rate per split and for all of
-    # its questions (measurement_splits) reads each answer once per row here.
-    out.append(f"// Two rows: an answer is counted once in its own split, and once in `all`.\n"
-               f"source: split_levels is {db}.sql(\"\"\"select 'split' as level union all select 'all' as level\"\"\")\n")
-    return "\n".join(out)
+def form_of(set_dir: pathlib.Path | None) -> str | None:
+    """The record form a set's [storage] kind reads (record.RECORD_OF_KIND), or None when it names none."""
+    if not set_dir:
+        return None
+    import config
+    kind = (config.load(set_dir).data.get("storage") or {}).get("kind")
+    return RECORD_OF_KIND.get(kind)
 
 
-def model_text(batches: dict[str, list[str]], db: str, target: str | None = None) -> str:
+def place_record(home: pathlib.Path, form: str) -> str:
+    """Lay the record file of `form` down as <home>/record.malloy. Returns what it says."""
+    shutil.copyfile(record.RECORD_FILES[form], home / "record.malloy")
+    return (f"record.malloy: the {form} record, " + ("each table a Parquet file in rows/" if form == "local"
+            else f"each table a keyed table in the hosted database {record.hosted_database()}"))
+
+
+def model_text(form: str = "local") -> str:
     """Every model file of the package, one after another: history.malloy,
-    record.malloy and the template's static files. What a test reads when it
+    the record file and the template's static files. What a test reads when it
     looks for a source or a column by name."""
-    return "\n".join([build(batches, db, target), record_model(batches, db, target),
+    return "\n".join([build(form), record.RECORD_FILES[form].read_text(),
                       *((PACKAGE_TEMPLATE / n).read_text() for n in STATIC_MODELS)])
 
 
-def place_models(home: pathlib.Path, batches: dict[str, list[str]], db: str, target: str | None = None) -> None:
-    """Beside history.malloy: record.malloy, and the template's static model files."""
-    (home / "record.malloy").write_text(record_model(batches, db, target))
+def place_models(home: pathlib.Path, form: str) -> str:
+    """Beside history.malloy: record.malloy in `form`, and the template's static model files."""
     for name in STATIC_MODELS:
         shutil.copyfile(PACKAGE_TEMPLATE / name, home / name)
+    return place_record(home, form)
 
 
 CTE = "h_{}"  # a part of the model, read once in a statement and named so the others can use it
 
 
-def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[str, str]:
+def sources(refs: dict[str, str]) -> dict[str, str]:
     """The SQL of every source the model reads, by name: what `build` puts in
     each `.sql(...)`, and what a test runs in DuckDB.
 
@@ -3250,14 +3230,13 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     status of a candidate read some stored tables a dozen times, and each
     read is a round trip to storage. Now every part a source needs is a
     named, materialized CTE at the top of its statement, read once, and the
-    parts below it select from that name."""
-    if target and not SAFE_TARGET.match(target):
-        raise SystemExit(f"Invalid --target {target!r}: expected a package name (letters, digits, - _ .).")
-    body: dict[str, str] = {t: raw_sql(t, batches.get(t, []), target) for t in SCHEMA}
-    body["golden_all"] = raw_sql("golden", batches.get("golden", []), target, every_revision=True)
-    body["case_all"] = raw_sql("case", batches.get("case", []), target, every_revision=True)
-    body["case_every"] = raw_sql("case", batches.get("case", []), target, every_content=True)
-    body["golden_every"] = raw_sql("golden", batches.get("golden", []), target, every_content=True)
+    parts below it select from that name. `refs` names each stored table as
+    the SQL reads it (record_refs)."""
+    body: dict[str, str] = {t: table_sql(t, refs[t]) for t in SCHEMA}
+    body["golden_all"] = table_sql("golden", refs["golden"], every_revision=True)
+    body["case_all"] = table_sql("case", refs["case"], every_revision=True)
+    body["case_every"] = table_sql("case", refs["case"], every_content=True)
+    body["golden_every"] = table_sql("golden", refs["golden"], every_content=True)
     body["kinds"] = KIND_ROWS
     # A check with the runs it compared, as a person reads them (run_a,
     # run_b), and its first run, which names its selection: from check_run,
@@ -3385,13 +3364,6 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     return {name: whole(name) for name in body}
 
 
-def is_static(batches: dict[str, list[str]], schema: str = KEYED_SCHEMA) -> bool:
-    """Every table read is keyed: the model names no batch, so it does not
-    change when a run appends rows."""
-    names = [b for v in batches.values() for b in v]
-    return bool(names) and all(b.startswith((schema + ".", "select ")) for b in names)
-
-
 SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 
@@ -3462,20 +3434,6 @@ def next_version(publisher_json: pathlib.Path, published: str | None = None, new
                          f"for a package never published.")
     publisher_json.write_text(json.dumps(meta, indent=2) + "\n")
     return meta["version"]
-
-
-def read_tables(model: str, schema: str = KEYED_SCHEMA) -> set[str]:
-    """The stored tables a model reads: its batches, and its keyed tables in `schema`."""
-    return set(re.findall(rf"\bfrom ((?:{PREFIX}[a-z0-9_]+__[a-z0-9_]+)|{re.escape(schema)}\.[a-z_]+)\b", model))
-
-
-def dropped_tables(old_model: str, batches: dict[str, list[str]], schema: str = KEYED_SCHEMA) -> list[str]:
-    """Tables the model being replaced read that the new one would not. A
-    stored table is never deleted, so a missing one means the listing was
-    incomplete (for example, only the `main` schema was listed, without the
-    keyed tables in `opt`)."""
-    new = {b for v in batches.values() for b in v}
-    return sorted(read_tables(old_model, schema) - new)
 
 
 TRUTH_NOTE = """# Truth models
@@ -3550,10 +3508,10 @@ def place_app(copy: pathlib.Path, run: str | None, target: str | None = None, re
 def refuse_dangling(folder: pathlib.Path | None, target: str | None) -> None:
     """Refuse to model a record whose set members or answers name a case or
     golden row no stored row has (set_store.dangling_hashes): the app would
-    show those questions as missing from the set. Reads the rows in `folder`
-    (local storage, or a folder of record.py's CSVs). Rows in a database are
-    not read here, so they are not checked: it says so. R publish-recording
-    checks a run's own references before it builds."""
+    show those questions as missing from the set. Reads the local store in
+    `folder`. Rows in a database are not read here, so they are not checked:
+    it says so. R publish-recording checks a run's own references before it
+    builds."""
     if folder is None:
         print("# the record's hashes were not checked: its rows are in a database this script does not read",
               file=sys.stderr)
@@ -3574,18 +3532,11 @@ def refuse_dangling(folder: pathlib.Path | None, target: str | None) -> None:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    src = ap.add_mutually_exclusive_group()
-    src.add_argument("--tables", type=pathlib.Path, help="table names, one a line, as the database lists them")
-    src.add_argument("--csv", type=pathlib.Path, help="a folder of record.py CSVs, read with DuckDB")
-    src.add_argument("--local", type=pathlib.Path,
-                     help="local storage (record.py's [storage] kind = \"local\"): a folder per table, each "
-                          "read whole; inside the package, so its server may read it")
-    ap.add_argument("--database", help="with --tables: the connection that holds the tables")
-    ap.add_argument("--schema", default=KEYED_SCHEMA,
-                    help=f"with --tables: the schema whose keyed tables the model reads (default {KEYED_SCHEMA}, "
-                         f"where R loads). Any other schema is read alone: a batch table in the listing is "
-                         f"ignored, so a model over made-up rows never reads a real run's")
-    ap.add_argument("--target", default=None, help="keep only this target's rows in every source")
+    ap.add_argument("--record", choices=("local", "hosted"), default=None,
+                    help="which record file to lay down as record.malloy: local (Parquet files in the package's "
+                         "rows/) or hosted (keyed tables in the hosted database). Default: the one --set's "
+                         "[storage] kind reads (local for local, hosted for command and manual)")
+    ap.add_argument("--target", default=None, help="the target the app shows first (its page names it)")
     ap.add_argument("--materialize", action="store_true",
                     help="mark the stored tables' sources and measurements #(materialize); rebuild after "
                          "every load ([storage] rebuild in eval.toml), or the app reads old rows")
@@ -3608,8 +3559,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--new-package", action="store_true",
                     help="with --package: the copy was never published, so it may start at 0.1.0")
     ap.add_argument("--set", dest="set_dir", type=pathlib.Path, default=None,
-                    help="the run's set (pull_set.py's folder): when it holds questions, the tables must "
-                         "include the set's")
+                    help="the run's set: its [storage] kind chooses the record file, and its config the rule "
+                         "numbers the app shows")
     ap.add_argument("--published-version-of", default=None, metavar="PACKAGE",
                     help="only print this package's highest published version (with --publisher)")
     a = ap.parse_args(argv)
@@ -3618,91 +3569,53 @@ def main(argv: list[str]) -> int:
             ap.error("--published-version-of needs --publisher and --environment")
         print(f"highest published {highest_published(a.publisher, a.environment, a.published_version_of) or 'none'}")
         return 0
-    if not (a.tables or a.csv or a.local) or (a.tables and not a.database):
-        ap.error("name the tables: --tables FILE with --database, --local DIR, or --csv DIR")
-    if not SCHEMA_NAME.match(a.schema):
-        raise SystemExit(f"Invalid --schema {a.schema!r}: expected a schema name (lowercase letters, digits, _).")
     if a.recording and not a.package:
         raise SystemExit("--recording needs --package: the banner is written into the app's page.")
     if a.run and not a.package:
         raise SystemExit("--run needs --package: the run is named in the app's page.")
     if a.run and not SAFE_RUN.match(a.run):
         raise SystemExit(f"Invalid --run {a.run!r}: expected a workflow run id (lowercase letters, digits, _).")
+    if a.target and not SAFE_TARGET.match(a.target):
+        raise SystemExit(f"Invalid --target {a.target!r}: expected a package name (letters, digits, - _ .).")
     if a.package:
         a.out = a.package / "history.malloy"
-    batches: dict[str, list[str]] = {t: [] for t in SCHEMA}
-    if a.local:
-        from record import init_local_store
-        db = "duckdb"
-        store = a.local.resolve()
-        init_local_store(store)
-        home = a.out.resolve().parent
-        if not store.is_relative_to(home):
-            print(f"# {store} is outside {home}: a server that serves only the package's own files "
-                  f"cannot read it", file=sys.stderr)
-        rel = store.relative_to(home) if store.is_relative_to(home) else store
-        for t in SCHEMA:
-            batches[t].append(local_part(f"{rel}/{t}"))
-    elif a.csv:
-        db = "duckdb"
-        home = a.out.resolve().parent
-        for f in sorted(a.csv.resolve().glob(f"{PREFIX}*__*.csv")):
-            t = f.stem[len(PREFIX):].split("__", 1)[0]
-            # A served package reads only its own files, by a path relative to the model.
-            path = f.relative_to(home) if f.is_relative_to(home) else f
-            if t in SCHEMA:
-                batches[t].append(f"read_csv('{path}', all_varchar = true)")
-    else:
-        db = a.database
-        names = sorted({l.strip() for l in a.tables.read_text().splitlines() if l.strip()})
-        bad = [n for n in names if not SAFE.match(n)]
-        if bad:
-            raise SystemExit(f"Not a table name: {', '.join(bad)}. Expected lowercase letters, digits "
-                             f"and _, as the database lists them.")
-        for n in names if a.schema == KEYED_SCHEMA else ():
-            if n.startswith(PREFIX) and "__" in n:
-                t = n[len(PREFIX):].split("__", 1)[0]
-                if t in SCHEMA:
-                    batches[t].append(n)
-        # A keyed table is read after the batches: its rows win a tie.
-        for n in names:
-            if n.startswith(a.schema + ".") and n.split(".", 1)[1] in SCHEMA:
-                batches[n.split(".", 1)[1]].append(n)
-    old = a.out.read_text() if a.out.is_file() else ""
-    lost = dropped_tables(old, batches, a.schema)
-    if lost:
-        raise SystemExit(f"Refused: {a.out} reads {len(lost)} stored table(s) the listing lacks: "
-                         f"{', '.join(lost[:8])}{' ...' if len(lost) > 8 else ''}. A stored table is never "
-                         f"deleted, so the listing is incomplete, and the model written from it would lose "
-                         f"their rows (the set's, for opt.case and opt.golden: the next pull_set.py fails).\n"
-                         f"Fix: list every table of the database, the keyed tables in the `{a.schema}` "
-                         f"schema as `{a.schema}.<table>` as well as the `main` schema, and run this again.")
-    has_cases = bool(a.set_dir and (a.set_dir / "cases.jsonl").is_file()
-                     and (a.set_dir / "cases.jsonl").read_text().strip())
-    if has_cases and not (batches["case"] and batches["golden"]):
-        raise SystemExit(f"Refused: {a.set_dir} holds questions, but the listing names no "
-                         f"{'case' if not batches['case'] else 'golden'} table, so the app and the next set "
-                         f"pull would read none.\nFix: list the keyed tables in the `{a.schema}` schema "
-                         f"(`{a.schema}.case`, `{a.schema}.golden`, ...) with the rest, and run this again.")
-    refuse_dangling(a.local.resolve() if a.local else a.csv.resolve() if a.csv else None, a.target)
-    # Checked against every table listed; then only this target's batches are read.
+    home = a.out.resolve().parent
+    form = a.record or form_of(a.set_dir)
+    if not form:
+        raise SystemExit("Refused: which record the model reads is not known: --set names no set with a [storage] "
+                         "kind, and --record is not given.\nFix: --set <the set>, whose eval.toml says [storage] "
+                         "kind, or --record local (Parquet files in the package's rows/) or --record hosted.")
+    rows = home / "rows"
+    if form == "local":
+        if a.set_dir:
+            import config
+            cfg = config.load(a.set_dir)
+            if (cfg.data.get("storage") or {}).get("kind") == "local":
+                d = cfg.get("storage", "dir") or (pathlib.Path(cfg.get("truth", "package_dir") or "") / "rows")
+                if pathlib.Path(d).resolve() != rows:
+                    print(f"# the set stores its rows in {pathlib.Path(d).resolve()}, and this package's "
+                          f"record.malloy reads {rows}: a run's new rows will not show here until they are "
+                          f"stored there", file=sys.stderr)
+        # Every table the model reads is a file, an empty one where nothing is stored yet.
+        record.local_load(rows, [])
+    refuse_dangling(rows if form == "local" else None, a.target)
     published = a.published_version
     if a.package and a.publisher and not published:
         if not a.environment:
             raise SystemExit("--publisher needs --environment.")
         published = highest_published(a.publisher, a.environment, a.package_name or a.package.name)
         print(f"highest published {published or 'none'}")
-    a.out.write_text(build(batches, db, a.target, a.materialize))
-    place_models(a.out.resolve().parent, batches, db, a.target)
-    print(f"{a.out}: " + ", ".join(f"{t} {len(v)}" for t, v in batches.items()))
-    print("static " + ("yes" if is_static(batches, a.schema) else "no"))
+    a.out.write_text(build(form, a.materialize))
+    said = place_models(home, form)
+    print(f"{a.out}: over the {form} record")
+    print(said)
     if a.package:
         cfg = None
         if a.set_dir:
             import config
             cfg = config.load(a.set_dir)
         page = place_app(a.package, a.run, a.target, a.recording, cfg)
-        place_files(a.package, db)
+        place_files(a.package, record_refs(form)[0])
         version = next_version(a.package / "publisher.json", published,
                                new=a.new_package or bool(a.publisher and not published))
         print(f"version {version}")

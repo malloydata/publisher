@@ -553,13 +553,16 @@ class OptimizeTest(OptimizeBase):
         self.assertFalse((self.out / record.LOCK_NAME).exists())
 
     def test_a_failed_push_is_said(self):
-        old = record.load_one, record.storage
+        old = record.local_load, record.storage
         record.storage = lambda a: {"kind": "local", "dir": self.tmp / "store"}
-        record.load_one = lambda *a, **k: None  # every load fails
+
+        def fails(*a, **k):
+            raise OSError("DuckDB failed: disk full")  # every store fails
+        record.local_load = fails
         try:
             self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         finally:
-            record.load_one, record.storage = old
+            record.local_load, record.storage = old
         self.assertIn("R push: exit 1", json.loads((self.out / "optimize.json").read_text())["log"])
 
     def test_a_run_stopped_for_the_turn_is_measured_again(self):
@@ -715,8 +718,10 @@ class PiecesTest(record_test.Base):
         self.R("end")
         self.R("publish-recording")
         [w] = [c for c in self.fake.calls if c[:2] == ["SCRIPT", "history_model.py"]]
-        self.assertEqual((w[w.index("--package") + 1], w[w.index("--local") + 1]),
-                         (str(copy.resolve()), str(copy.resolve() / "rows")))
+        # history_model.py chooses the record file from the set's [storage] kind.
+        self.assertEqual((w[w.index("--package") + 1], w[w.index("--set") + 1]),
+                         (str(copy.resolve()), str(self.set)))
+        self.assertNotIn("--local", w)
         # With no rows folder inside a package, it says which package to name.
         (self.set / "eval.toml").write_text(f'[storage]\nkind = "local"\ndir = "{self.tmp / "rows"}"\n')
         said = self.refused("publish-recording")

@@ -18,17 +18,17 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import history_model  # noqa: E402
+import history_server  # noqa: E402
 import record  # noqa: E402
 
 
 def run_sql(d: pathlib.Path, part: str, select: str, target: str = "t") -> str:
     """`select` (with {x} for the part) over the rows record.py wrote in `d`, as CSV with no header."""
     write_confirms(d)
-    parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
-             for t in record.SCHEMA}
+    parts = history_server.stored(d)
     if not shutil.which("duckdb"):
         raise unittest.SkipTest("no DuckDB CLI")
-    body = history_model.sources(parts, target)[part]
+    body = history_model.sources(parts)[part]
     r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", select.replace("{x}", f"({body})")],
                        capture_output=True, text=True)
     if r.returncode:
@@ -249,9 +249,8 @@ class CandidateStatus(unittest.TestCase):
                 record.write(d, "candidate_event", f"{cid}_{i}", [{
                     "candidate_id": cid, "workflow_run_id": wf, "target": "t",
                     "at": f"2026-12-{day}T09:00:00+00:00", "event": ev, "reason": ""}])
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, "t")["candidate_status"]
+        parts = history_server.stored(d)
+        body = history_model.sources(parts)["candidate_status"]
         r = subprocess.run(["duckdb", "-csv", "-noheader", "-c",
                             f"select status, strftime(last_event_at::timestamptz at time zone 'UTC', '%d') "
                             f"from ({body})"], capture_output=True, text=True)
@@ -577,11 +576,19 @@ class IncompleteRecord(unittest.TestCase):
                for t, rs in pull_set.from_csv([d], tables={"case": None, "golden": None}).items() for r in rs}
         write(d, "set_member", [{"set_sha": "s", "qid": q, "split": "dev", "case_sha": sha["case", q],
                                  "golden_sha": sha["golden", q]} for q in ("q1", "q2")])
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI: the local store is Parquet")
+        pkg = d / "pkg"
+
+        def build():
+            shutil.rmtree(pkg / "rows", ignore_errors=True)
+            record.local_load(pkg / "rows", sorted(d.glob(f"{record.PREFIX}*.csv"), key=record.name_order))
+            history_model.main(["--record", "local", "--out", str(pkg / "history.malloy")])
         with contextlib.redirect_stdout(io.StringIO()):
-            history_model.main(["--csv", str(d), "--out", str(d / "history.malloy")])  # complete: it builds
+            build()  # complete: it builds
         (d / f"{record.PREFIX}case__case_1.csv").unlink()  # q2's case row
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:
-            history_model.main(["--csv", str(d), "--out", str(d / "history.malloy")])
+            build()
         self.assertIn("1 question(s) name a case or golden row that is not stored", str(e.exception))
         self.assertIn(f"t/q2: case_sha {sha['case', 'q2'][:12]} named by set_member s", str(e.exception))
 
@@ -595,7 +602,8 @@ class IncompleteRecord(unittest.TestCase):
         (d / "app").mkdir()
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            history_model.main(["--csv", str(d), "--package", str(d / "app"), "--new-package", "--set", str(d / "set")])
+            history_model.main(["--record", "hosted", "--package", str(d / "app"), "--new-package", "--set",
+                                str(d / "set")])
         self.assertIn("# the app shows this version only on a server that watches its folder: start it once with "
                       "eval.py serve truth --set <set> --watch-env truth --reinit (reference/optimizing-locally.md); "
                       "a server started without --watch-env keeps serving the version it published", err.getvalue())
@@ -681,9 +689,8 @@ BOX_PARTS = {"workload", "workload_item", "subject", "subject_field", "measureme
 def every_part(d: pathlib.Path) -> dict[str, str]:
     """A hash of every row of every part, in one DuckDB call."""
     write_confirms(d)
-    parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
-             for t in record.SCHEMA}
-    src = history_model.sources(parts, "t")
+    parts = history_server.stored(d)
+    src = history_model.sources(parts)
     sql = "".join(f"select '{n}' as part, md5(coalesce(string_agg(x::varchar, '|' order by x::varchar), ''))"
                   f" from ({b}) x;\n" for n, b in sorted(src.items()))
     if not shutil.which("duckdb"):

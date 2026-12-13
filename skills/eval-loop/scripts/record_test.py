@@ -30,6 +30,7 @@ sys.path.insert(0, str(HERE))
 
 import accept as accept_py  # noqa: E402
 import history_model  # noqa: E402
+import history_server  # noqa: E402
 import record  # noqa: E402
 import history_model_test  # noqa: E402
 from history_model_test import write_answers, write_checks, write_timings  # noqa: E402
@@ -372,11 +373,10 @@ class Base(unittest.TestCase):
         """A part of the history model over what R stored (a replay's
         `timing` or `timing_call`, read from its Measurement), every value as
         DuckDB writes it in CSV: null is empty."""
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
+        parts = history_server.stored(self.out)
         if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
-        body = history_model.sources(parts, TARGET)[part]
+        body = history_model.sources(parts)[part]
         r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({body}) x"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[:500])
         return list(csv.DictReader(io.StringIO(r.stdout)))
@@ -686,7 +686,7 @@ class ImproveQualityTest(Base):
             self.assertTrue(record.STEP_REASON.fullmatch(code), code)
 
     def test_the_app_says_why_a_step_stopped_in_words(self):
-        model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
+        model = history_model.build("local")
         for code, words in record.STEP_REASON_LABEL.items():
             self.assertIn(f"when '{code}' then '{words}'", model)
         if not shutil.which("duckdb"):
@@ -2455,9 +2455,8 @@ class QueryPairsTest(unittest.TestCase):
                 # The package was not loaded: no time, no rows.
                 {**t, "run_id": "l-1-2", "query_id": "q2", "error": "HTTP 500: Package is not loaded on any workers"}])
         history_model_test.write_confirms(out)
-        parts = {tb: [f"read_csv('{f}', all_varchar = true)" for f in sorted(out.glob(f"{record.PREFIX}{tb}__*.csv"))]
-                 for tb in record.SCHEMA}
-        body = history_model.sources(parts, TARGET)["query_pairs"]
+        parts = history_server.stored(out)
+        body = history_model.sources(parts)["query_pairs"]
         r = subprocess.run(["duckdb", "-json", "-c", f"select query_id, compared, same_rows from ({body}) x order by 1"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -2492,9 +2491,8 @@ class QueryPairsTest(unittest.TestCase):
         def moves() -> list[str]:
             # The move is the one the confirm stored, by the band and floor it read.
             history_model_test.write_confirms(out)
-            parts = {tb: [f"read_csv('{f}', all_varchar = true)"
-                          for f in sorted(out.glob(f"{record.PREFIX}{tb}__*.csv"))] for tb in record.SCHEMA}
-            body = history_model.sources(parts, TARGET)["query_pairs"]
+            parts = history_server.stored(out)
+            body = history_model.sources(parts)["query_pairs"]
             r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select move from ({body}) x order by query_id"],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -2516,9 +2514,8 @@ class SelectionHistoryTest(SelectionBase):
         super().setUp()
 
     def sql(self, name: str, select: str) -> list[dict]:
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, TARGET)[name]
+        parts = history_server.stored(self.out)
+        body = history_model.sources(parts)[name]
         r = subprocess.run(["duckdb", "-json", "-c", f"select {select} from ({body}) x"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout or "[]")
@@ -2932,9 +2929,8 @@ class LatencyTest(Base):
             1: {"served_from": ["none"], "served_by": {"kind": "live"}}}
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertEqual(self.R("measure")[0], 0)
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, TARGET)["measurement_totals"]
+        parts = history_server.stored(self.out)
+        body = history_model.sources(parts)["measurement_totals"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select from_storage from ({body})"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -3347,9 +3343,8 @@ class LatencyTest(Base):
             self.skipTest("no DuckDB CLI")
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.R("measure")
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, TARGET)["measurement_labelled"]
+        parts = history_server.stored(self.out)
+        body = history_model.sources(parts)["measurement_labelled"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select label, host, published from ({body})"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -3667,6 +3662,8 @@ class BatchedLoadTest(Base):
         return loaded
 
     def test_a_flush_a_turn_loads_far_fewer_tables(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI: a flush writes Parquet")
         per_batch = self.walk("local", False)
         shutil.rmtree(self.out)
         shutil.rmtree(self.work)
@@ -3682,8 +3679,11 @@ class BatchedLoadTest(Base):
         def keys(names, where):
             got = set()
             for n in names:
-                f = next(iter([*(self.out / "load").glob(n + ".csv"), *self.out.glob(n + ".csv")]))
-                with f.open() as h:
+                flushed = self.out / "load" / f"{n}.parquet"
+                if flushed.is_file():
+                    got |= {(n.split("__")[0], r["key"]) for r in record.parquet_rows(flushed)}
+                    continue
+                with (self.out / f"{n}.csv").open() as h:
                     got |= {(n.split("__")[0], r["key"]) for r in csv.DictReader(h)}
             return got
         written = set()
@@ -3692,7 +3692,9 @@ class BatchedLoadTest(Base):
                 written |= {(f.stem.split("__")[0], r["key"]) for r in csv.DictReader(h)}
         self.assertEqual(keys(batched, self.out), written)
 
-    def test_a_merged_table_keeps_the_last_row_per_key_and_its_batch(self):
+    def test_a_merged_table_keeps_the_last_row_per_key(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI: a flush writes Parquet")
         self.R("begin", "--task", "measure-quality", "--target", TARGET, "--origin", "hosted")
         rc, out = self.R("measure")
         self.assertEqual(out, "")  # nothing to load until the flush
@@ -3702,9 +3704,10 @@ class BatchedLoadTest(Base):
         lines = [json.loads(l) for l in out.splitlines()]
         wf = self.state()["workflow"]
         (wfl,) = [l for l in lines if l["table"].startswith("opt_workflow__")]
-        with (pathlib.Path(wfl["dir"]) / wfl["filename"]).open() as h:
-            (row,) = list(csv.DictReader(h))
-        self.assertEqual((row["origin"], row["batch"]), ("local", "w_again"))
+        self.assertEqual((wfl["filename"], wfl["keyed_table"], wfl["load_key"]),
+                         (wfl["table"] + ".parquet", "opt.workflow", ["key"]))
+        (row,) = record.parquet_rows(pathlib.Path(wfl["dir"]) / wfl["filename"])
+        self.assertEqual(row["origin"], "local")
         # Every table's batches are merged, measurement's too.
         self.assertIn(f"opt_measurement__{wf}_l001", [l["table"] for l in lines])
         # A load that did not complete is printed again until confirmed.
@@ -3718,6 +3721,8 @@ class BatchedLoadTest(Base):
     def test_resume_reads_the_state_from_the_flushed_rows(self):
         """A hosted run's rows reach storage merged, one table per flush: the
         rows, not the tables' names, are what resume reads."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI: a flush writes Parquet")
         self.R("begin", "--task", "improve-quality", "--target", TARGET, "--origin", "hosted")
         self.R("measure"), self.R("measure"), self.R("check")
         self.R("candidate", "--targets", "q1", "--title", "t")
@@ -3757,7 +3762,7 @@ class BatchedLoadTest(Base):
         self.assertIn("workflow_run_id = '261204070312_3fa9c1'", q["step"])
         # Each query names a source the history model defines.
         defined = set(re.findall(r"^source: ([a-z_]+) is",
-                                 history_model.model_text({t: [] for t in record.SCHEMA}, "duckdb"), re.M))
+                                 history_model.model_text("local"), re.M))
         self.assertEqual({t: v for t, v in record.RESUME_TABLES.items() if v not in defined}, {})
 
 class StepStatusTest(Base):
@@ -4245,6 +4250,8 @@ class SetRowsTest(Base):
         self.assertIn("nothing changed", self.err)
 
     def test_push_refuses_a_loaded_batch_whose_rows_changed_and_names_it(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI: the local store is Parquet")
         (self.set / "eval.toml").write_text(f'[storage]\nkind = "local"\ndir = "{self.tmp / "store"}"\n')
         d = self.a_set()
         self.R("set-rows", "--from", str(d), "--batch", "fixed")
@@ -4818,38 +4825,41 @@ class WriteAgainTest(unittest.TestCase):
 
 
 class PushTest(Base):
-    """Loading with the set's [storage]: local files, or the host's commands,
-    which a fake loader stands in for here, recording what it was given."""
+    """Loading with the set's [storage]: the local Parquet store, or the host's
+    keyed loader, which a fake stands in for here, recording what it was given."""
 
     def setUp(self):
         super().setUp()
         self.cmds = []
-        self._run, self._pq = record.subprocess.run, record.to_parquet
-        record.to_parquet = lambda f: f.with_suffix(".parquet")
+        self._run, self._wp = record.subprocess.run, record.write_parquet
         self.append_rc = 0
-        self.create_fails = None   # a create's failure text, or None when it loads
 
         def run(cmd, **kw):
             if not kw.get("shell"):
                 return self._run(cmd, **kw)
             self.cmds.append(shlex.split(cmd))
-            if cmd.startswith("fake-create") and self.create_fails is not None:
-                import subprocess
-                return subprocess.CompletedProcess([], 1, stdout="", stderr=self.create_fails)
-            rc = self.append_rc if cmd.startswith("fake-append") else 0
-            return mock_result(rc)
+            return mock_result(self.append_rc if cmd.startswith("fake-append") else 0)
         record.subprocess.run = run
 
     def tearDown(self):
-        record.subprocess.run, record.to_parquet = self._run, self._pq
+        record.subprocess.run, record.write_parquet = self._run, self._wp
         super().tearDown()
+
+    def fake_parquet(self):
+        """A command loader's Parquet files, written without DuckDB: what the loader is handed is what is checked."""
+        def write(jobs):
+            for t, files, _, dst in jobs:
+                dst.write_text(t + "\n" + "\n".join(f.name for f in files))
+        record.write_parquet = write
+
+    def local(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI: the local store is Parquet")
 
     def storage(self, text: str):
         (self.set / "eval.toml").write_text(text)
 
-    COMMAND = ('[storage]\nkind = "command"\ndatabase = "my db"\n'
-               'append = "fake-append {database} {table} {parquet} --key {key}"\n'
-               'create = "fake-create {database} {name} {csv}"\n')
+    COMMAND = '[storage]\nkind = "command"\nappend = "fake-append {database} {table} {parquet} --key {key}"\n'
 
     def push(self, *extra):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
@@ -4873,76 +4883,85 @@ class PushTest(Base):
                       f"folder's rows only", self.err)
         self.assertIn("# set check: the local store /", self.err)
 
-    def test_a_command_loader_gets_each_batch_with_its_keyed_table(self):
+    def test_a_command_loader_gets_each_tables_batches_as_one_file_with_its_keyed_table(self):
+        self.fake_parquet()
         self.storage(self.COMMAND)
         self.assertEqual(self.push(), 0)
         appends = [c for c in self.cmds if c[0] == "fake-append"]
         self.assertEqual([c[2] for c in appends], ["opt.step", "opt.workflow"])
         db, table, pq, flag, key = appends[0][1:]
-        self.assertEqual((db, table, flag, key), ("my db", "opt.step", "--key", "key"))
+        # The database and the keyed table are record.hosted.malloy's.
+        self.assertEqual((db, table, flag, key), (record.hosted_database(), "opt.step", "--key", "key"))
+        self.assertEqual(db, "eval_data")
         self.assertTrue(pq.endswith(".parquet") and pathlib.Path(pq).name.startswith("opt_step__"))
-        self.assertEqual((self.out / "tables.txt").read_text().split(), ["opt.step", "opt.workflow"])
-        self.assertIn("--tables", self.err)
+        # The step's batches went in the one file.
+        self.assertEqual(pathlib.Path(pq).read_text().splitlines()[0], "step")
+        self.assertFalse((self.out / "tables.txt").exists())
+
+    def test_the_command_template_is_filled_and_quoted(self):
+        """The hosted keyed load, as a host CLI that loads keyed Parquet takes it."""
+        self.fake_parquet()
+        self.storage('[storage]\nkind = "command"\nappend = "fake-append host add load {database} {table} '
+                     '{parquet} --key {key}"\n')
+        self.assertEqual(self.push(), 0)
+        cmd = next(c for c in self.cmds if c[0] == "fake-append" and c[5] == "opt.workflow")
+        self.assertEqual(cmd[1:6] + cmd[7:], ["host", "add", "load", "eval_data", "opt.workflow", "--key", "key"])
+        self.assertEqual(pathlib.Path(cmd[6]).parent, self.out / "load")
+        self.assertRegex(pathlib.Path(cmd[6]).name, r"^opt_workflow__push_\d{14}\.parquet$")
+
+    def test_a_revisioned_tables_key_includes_its_revision(self):
+        self.assertEqual(record.LOAD_KEYS["golden"], ("key", "revision"))
+        self.assertEqual(record.LOAD_KEYS["verdict"], ("key",))
+        self.assertEqual(record.keyed_table("opt_golden__x.csv"), ("opt.golden", "key,revision"))
+
+    def test_every_table_and_column_fits_the_hosted_naming_rule(self):
+        rule = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+        for t, (_, cols) in record.SCHEMA.items():
+            self.assertRegex(t, rule)
+            for c in record.columns(t):
+                self.assertRegex(c, rule, t)
+            self.assertLessEqual(len(record.LOAD_KEYS[t]), 16)
 
     def test_a_push_that_loaded_rows_runs_the_rebuild_once(self):
+        self.fake_parquet()
         self.storage(self.COMMAND + 'rebuild = "fake-rebuild now"\n')
         self.assertEqual(self.push(), 0)
         self.assertEqual([c for c in self.cmds if c[0] == "fake-rebuild"], [["fake-rebuild", "now"]])
         self.assertEqual(self.R("push")[0], 0)  # nothing new loaded: no rebuild
         self.assertEqual(len([c for c in self.cmds if c[0] == "fake-rebuild"]), 1)
 
-    def test_a_failed_append_falls_back_to_create(self):
+    def test_a_failed_load_is_loaded_again_at_the_next_push(self):
+        self.fake_parquet()
         self.storage(self.COMMAND)
         self.append_rc = 1
-        self.assertEqual(self.push(), 0)
-        creates = [c for c in self.cmds if c[0] == "fake-create"]
-        self.assertEqual(len(creates), 2)
-        self.assertEqual(creates[0][1], "my db")
-        self.assertTrue(creates[0][2].startswith("opt_step__"))
-        self.assertTrue(creates[0][3].endswith(".csv"))
-        names = (self.out / "tables.txt").read_text().split()
-        self.assertTrue(all(n.startswith("opt_") and "__" in n for n in names))
-
-    def test_a_create_failure_is_loaded_only_on_the_hosts_exact_exists_text(self):
-        only_create = '[storage]\nkind = "command"\ndatabase = "d"\ncreate = "fake-create {database} {name} {csv}"\n'
-        self.storage(only_create)
-        # A failure that merely mentions EXISTS is not a table that exists.
-        self.create_fails = "ERROR: schema does not EXIST(S)"
         self.assertEqual(self.push(), 1)
-        self.storage(only_create + 'exists = "TABLE_ALREADY_THERE"\n')
-        self.create_fails = "error TABLE_ALREADY_THERE: opt_step__x"
+        self.assertFalse((self.out / ".loaded").is_file() and (self.out / ".loaded").read_text().strip())
+        self.append_rc = 0
+        n = len(self.cmds)
         self.assertEqual(self.R("push")[0], 0)
+        self.assertEqual(len(self.cmds) - n, 2)
+
+    def test_the_old_storage_keys_are_refused(self):
+        for extra in ('create = "x {name}"\n', 'database = "d"\n', 'exists = "there"\n'):
+            self.storage(self.COMMAND + extra)
+            self.R("begin", "--task", "measure-quality", "--target", TARGET)
+            msg = self.refused("push")
+            self.assertIn("which R no longer reads", msg)
+            self.assertIn("eval_data", msg)
 
     def test_flush_fails_while_a_table_it_loads_itself_still_fails(self):
-        self.storage('[storage]\nkind = "command"\ndatabase = "d"\ncreate = "fake-create {database} {name} {csv}"\n')
-        self.create_fails = "no such database"
+        self.fake_parquet()
+        self.storage(self.COMMAND)
+        self.append_rc = 1
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertEqual(self.R("flush")[0], 1)
         # Nothing new written: the retry still fails, so the flush is not done.
         self.assertEqual(self.R("flush")[0], 1)
-        self.create_fails = None
+        self.append_rc = 0
         self.assertEqual(self.R("flush")[0], 0)
 
-    def test_flush_warns_once_when_create_has_no_exists_text(self):
-        only_create = '[storage]\nkind = "command"\ndatabase = "d"\ncreate = "fake-create {database} {name} {csv}"\n'
-        self.storage(only_create)
-        self.create_fails = "no such database"
-        self.R("begin", "--task", "measure-quality", "--target", TARGET)
-        self.R("flush")
-        # Once for the flush, though more than one table was loaded and retried.
-        self.assertEqual(self.err.count("[storage] create is set without exists"), 1)
-        self.assertIn('exists = "already exists"', self.err)
-        self.storage(only_create + 'exists = "TABLE_ALREADY_THERE"\n')
-        self.R("flush")
-        self.assertNotIn("without exists", self.err)
-
-    def test_per_batch_never_appends_and_database_can_be_named(self):
-        self.storage(self.COMMAND)
-        self.assertEqual(self.push("--per-batch", "--database", "other"), 0)
-        self.assertEqual({c[0] for c in self.cmds}, {"fake-create"})
-        self.assertEqual({c[1] for c in self.cmds}, {"other"})
-
     def test_a_loaded_batch_is_not_loaded_again(self):
+        self.fake_parquet()
         self.storage(self.COMMAND)
         self.push()
         n = len(self.cmds)
@@ -4950,78 +4969,134 @@ class PushTest(Base):
         self.assertEqual(len(self.cmds), n)
 
     def test_a_placeholder_the_command_may_not_use_is_refused(self):
-        self.storage('[storage]\nkind = "command"\ndatabase = "d"\ncreate = "x {table}"\n')
+        self.fake_parquet()
+        self.storage('[storage]\nkind = "command"\nappend = "x {name}"\n')
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
-        self.assertIn("{table}", self.refused("push"))
+        self.assertIn("{name}", self.refused("push"))
 
     def test_manual_storage_leaves_loading_to_the_host(self):
         self.storage('[storage]\nkind = "manual"\n')
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertIn("your host loads", self.refused("push"))
 
-    def test_local_storage_copies_each_batch_into_its_table_folder_in_order(self):
+    def test_local_storage_merges_each_batch_into_its_tables_parquet_file(self):
+        self.local()
         store = self.tmp / "opt-pkg" / "rows"
         self.storage(f'[storage]\nkind = "local"\ndir = "{store}"\n')
         self.assertEqual(self.push(), 0)
         self.assertEqual(self.cmds, [])
-        for t in record.SCHEMA:  # every table has a folder the model's glob matches
-            self.assertTrue((store / t / f"{0:016d}__empty.csv").is_file(), t)
-        steps = sorted(f.name for f in (store / "step").glob("*.csv"))
-        self.assertEqual(len(steps), 2)
-        self.assertRegex(steps[1], r"^\d{16}__")
-        self.assertIn("--local", self.err)
-        self.R("begin", "--task", "measure-quality")  # a second step: one more batch
+        for t in record.SCHEMA:  # every table has the file record.local.malloy reads
+            self.assertTrue(record.store_file(store, t).is_file(), t)
+        self.assertEqual(sorted(store.iterdir()), sorted(record.store_file(store, t) for t in record.SCHEMA))
+        steps = record.parquet_rows(store / "step.parquet")
+        self.R("begin", "--task", "measure-quality")  # a second step: more rows
         self.R("push")
-        later = sorted(f.name for f in (store / "step").glob("*.csv"))
+        later = record.parquet_rows(store / "step.parquet")
         self.assertGreater(len(later), len(steps))
-        self.assertEqual(later[:len(steps)], steps)  # loaded later, sorted after the first push
+        self.assertEqual(len({r["key"] for r in later}), len(later))  # one row per key
 
-    def test_local_storage_defaults_to_the_opt_package_data_folder(self):
+    def test_local_storage_defaults_to_the_history_packages_rows_folder(self):
+        self.local()
         pkg = self.tmp / "t-opt"
         pkg.mkdir()
         self.storage(f'[truth]\npackage_dir = "{pkg}"\n[storage]\nkind = "local"\n')
         self.assertEqual(self.push(), 0)
-        self.assertTrue(any((pkg / "rows" / "workflow").glob("*__*.csv")))
+        self.assertTrue(record.parquet_rows(pkg / "rows" / "workflow.parquet"))
 
-    def test_flush_loads_with_a_local_store_and_confirms(self):
+    def test_flush_loads_with_a_local_store(self):
+        self.local()
         store = self.tmp / "store"
         self.storage(f'[storage]\nkind = "local"\ndir = "{store}"\n')
         self.R("begin", "--task", "measure-quality", "--target", TARGET, "--origin", "hosted")
         rc, out = self.R("flush")
         self.assertEqual(rc, 0)
         self.assertEqual(out, "")  # nothing left for a host to load
-        self.assertTrue(any((store / "step").glob("*__*_l001*.csv")))
+        self.assertTrue(record.parquet_rows(store / "step.parquet"))
         self.assertEqual(self.R("flush")[0], 0)  # nothing printed, nothing to retry
 
     def test_pull_set_reads_local_storage(self):
+        self.local()
         import pull_set
         store = self.tmp / "store"
         src = self.tmp / "batches"
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(src, "case", "s", [{"target": TARGET, "qid": "a", "revision": 1, "split": "dev",
                                              "state": "selected", "question": "how many?"}])
-        record.local_load(store, src / "opt_case__s.csv")
+        record.local_load(store, [src / "opt_case__s.csv"])
         rows = pull_set.from_csv([store])
         self.assertEqual([r["qid"] for r in rows["case"]], ["a"])
 
-    def test_a_revision_and_then_the_later_file_win_in_duckdb(self):
-        import shutil as sh
-        if not sh.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
+    def test_the_store_keeps_every_revision_and_the_last_write_of_each(self):
+        self.local()
         store = self.tmp / "store"
         src = self.tmp / "batches"
         rows = [("b0", 1, "one"), ("b1", 3, "three"), ("b2", 2, "two"), ("b3", 3, "three again")]
         with contextlib.redirect_stdout(io.StringIO()):
-            for batch, rev, v in rows:
+            for i, (batch, rev, v) in enumerate(rows):
                 record.write(src, "golden", batch, [{"target": "t", "qid": "a", "revision": rev,
-                                                     "workflow_run_id": "w", "kind": "scalar",
+                                                     "workflow_run_id": "w", "kind": "scalar", "at": f"2026-12-0{i + 1}",
                                                      "status": "verified", "value_json": v}])
         for batch, _, _ in rows:
-            record.local_load(store, src / f"opt_golden__{batch}.csv")
-        sql = history_model.raw_sql("golden", [history_model.local_part(store / "golden")], "t")
+            record.local_load(store, [src / f"opt_golden__{batch}.csv"])
+        got = record.parquet_rows(store / "golden.parquet")
+        self.assertEqual(sorted((r["revision"], r["value_json"]) for r in got),
+                         [("1", "one"), ("2", "two"), ("3", "three"), ("3", "three again")])
+        # The two rows at revision 3 differ in content, so both are kept; the reader takes the one written later.
+        sql = history_model.table_sql("golden", f"'{store / 'golden.parquet'}'")
         r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select value_json from ({sql})"],
                            capture_output=True, text=True)
         self.assertEqual(r.stdout.strip(), "three again", r.stderr)
+
+    def test_a_later_row_of_the_same_key_replaces_the_earlier(self):
+        self.local()
+        store, src = self.tmp / "store", self.tmp / "batches"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(src, "workflow", "a", [{"workflow_run_id": "w", "target": "t", "origin": "local"}])
+            record.write(src, "workflow", "b", [{"workflow_run_id": "w", "target": "t", "origin": "hosted"},
+                                                {"workflow_run_id": "v", "target": "t", "origin": "local"}])
+        record.local_load(store, [src / "opt_workflow__a.csv"])
+        record.local_load(store, [src / "opt_workflow__b.csv"])
+        got = {r["workflow_run_id"]: r["origin"] for r in record.parquet_rows(store / "workflow.parquet")}
+        self.assertEqual(got, {"w": "hosted", "v": "local"})
+
+    def test_an_integer_a_boolean_and_a_timestamp_are_stored_typed(self):
+        self.local()
+        store, src = self.tmp / "store", self.tmp / "batches"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(src, "workflow", "a", [{"workflow_run_id": "w", "target": "t", "harness_dirty": True,
+                                                 "started_at": "2026-12-12T10:00:00+02:00"}])
+        record.local_load(store, [src / "opt_workflow__a.csv"])
+        r = subprocess.run(["duckdb", "-csv", "-noheader", "-c",
+                            f"select typeof(started_at), typeof(harness_dirty), started_at, harness_dirty "
+                            f"from '{store / 'workflow.parquet'}'"], capture_output=True, text=True)
+        # The offset is applied: stored as UTC.
+        self.assertEqual(r.stdout.strip(), "TIMESTAMP,BOOLEAN,2026-12-12 08:00:00,true", r.stderr)
+        (row,) = record.parquet_rows(store / "workflow.parquet")
+        self.assertEqual((row["started_at"], row["harness_dirty"]), ("2026-12-12T08:00:00+00:00", "true"))
+
+    def test_a_bad_value_fails_the_push_and_leaves_the_store_as_it_was(self):
+        self.local()
+        store, src = self.tmp / "store", self.tmp / "batches"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(src, "workflow", "a", [{"workflow_run_id": "w", "target": "t"}])
+            record.write(src, "workflow", "b", [{"workflow_run_id": "v", "target": "t", "started_at": "not a time"}])
+        record.local_load(store, [src / "opt_workflow__a.csv"])
+        before = (store / "workflow.parquet").read_bytes()
+        with self.assertRaises(OSError) as e:
+            record.local_load(store, [src / "opt_workflow__b.csv"])
+        self.assertIn("not a time", str(e.exception))
+        self.assertEqual((store / "workflow.parquet").read_bytes(), before)
+        self.assertEqual([f.name for f in store.iterdir() if f.name.startswith(".")], [])
+
+    def test_with_no_duckdb_and_no_uv_the_writer_refuses(self):
+        old = os.environ.get("PATH")
+        os.environ["PATH"] = str(self.tmp / "empty-bin")
+        try:
+            with self.assertRaises(record.Refused) as e:
+                record.duckdb("select 1")
+        finally:
+            os.environ["PATH"] = old
+        self.assertIn("neither the `duckdb` command nor `uv`", str(e.exception))
 
 
 def mock_result(rc: int):
@@ -5204,8 +5279,7 @@ class TwoTargetTest(unittest.TestCase):
         cls.d = pathlib.Path(tempfile.mkdtemp())
         with contextlib.redirect_stdout(io.StringIO()):
             two_target_rows(cls.d)
-        cls.parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(cls.d.glob(f"opt_{t}__*.csv"))]
-                     for t in record.SCHEMA}
+        cls.parts = history_server.stored(cls.d)
 
     @classmethod
     def tearDownClass(cls):
@@ -5221,7 +5295,16 @@ class TwoTargetTest(unittest.TestCase):
         shared = history_model.sources(self.parts)
         checked = 0
         for target in ("alpha", "beta"):
-            own = history_model.sources(self.parts, target)
+            # The same batches with only this target's rows, stored on their own.
+            one = self.d.parent / f"{self.d.name}-{target}"
+            shutil.rmtree(one, ignore_errors=True)
+            one.mkdir()
+            for f in self.d.glob(f"{record.PREFIX}*__*.csv"):
+                with f.open(newline="") as h:
+                    rd = csv.DictReader(h)
+                    rows = [r for r in rd if r.get("target") == target]
+                    record.write_csv(one / f.name, list(rd.fieldnames or []), rows)
+            own = history_model.sources(history_server.stored(one))
             for name, sql in shared.items():
                 cols = subprocess.run(["duckdb", "-csv", "-c", f"select * from ({sql}) x limit 0"],
                                       capture_output=True, text=True)
@@ -5320,8 +5403,7 @@ class TwoTargetTest(unittest.TestCase):
                 record.write(d, "target", f"t_{target}", [{"environment": "demo", "target": target, "revision": 1,
                                                           "workflow_run_id": "", "at": ago(60), "quality": True,
                                                           "latency": True, "removed": False}])
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"opt_{t}__*.csv"))]
-                 for t in record.SCHEMA}
+        parts = history_server.stored(d)
         sql = history_model.sources(parts)["targets"]
         rows = self.rows(sql, "where improve_running_since is not null order by improve_running_since")
         self.assertEqual(sorted(json.loads(r)["target"] for r in rows), ["alpha", "beta"])
@@ -5329,7 +5411,7 @@ class TwoTargetTest(unittest.TestCase):
                             "improve_running_since is not null order by improve_running_since"],
                            capture_output=True, text=True)
         self.assertEqual(r.stdout.split(), ["alpha", "beta"], r.stderr)
-        model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb")
+        model = history_model.build("local")
         self.assertIn("view: publish_queue is", model.split("source: targets is", 1)[1].split("\nsource:", 1)[0])
 
 
@@ -5350,9 +5432,8 @@ class SetNoiseTest(unittest.TestCase):
                 write_checks(d, "check_run", [{**base, "check_n": n, "side": "a", "position": 0, "run_id": f"run{n}"}])
                 record.write(d, "measurement", f"m{n}", [{**base, "run_id": f"run{n}", "kind": "quality",
                                                          "role": role, "set_sha": "s", "content_hash": "h"}])
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"opt_{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        sql = history_model.sources(parts, "t")["set_noise"]
+        parts = history_server.stored(d)
+        sql = history_model.sources(parts)["set_noise"]
         r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select check_n from ({sql}) order by 1"],
                            capture_output=True, text=True)
         self.assertEqual(r.stdout.split(), ["1", "2"], r.stderr)
@@ -5377,9 +5458,8 @@ class CandidateOutcomeTest(unittest.TestCase):
                 record.write(d, "candidate_event", f"{cid}_{i}", [{
                     "candidate_id": cid, "workflow_run_id": "t_2612040721", "target": "t",
                     "at": f"2026-12-04T{at}:00+00:00", "event": ev, "reason": reason}])
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, "t")["candidate_status"]
+        parts = history_server.stored(d)
+        body = history_model.sources(parts)["candidate_status"]
         r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select status, status_label from ({body})"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -5453,16 +5533,15 @@ class LatencyEffectTest(unittest.TestCase):
                                                                    "workflow_run_id": wf, "target": "t",
                                                                    "role": "beside_confirm",
                                                                    "paired_with": rid[:-1]}])
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, "t")["candidate_status"]
+        parts = history_server.stored(d)
+        body = history_model.sources(parts)["candidate_status"]
         r = subprocess.run(["duckdb", "-csv", "-noheader", "-c",
                             f"select confirm_run_id, side_baseline_run_id, effect_kind, effect_before, effect_after "
                             f"from ({body})"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "l-3,l-3b,measured,2100.0,300.0")
         # Each baseline replayed beside a confirm is listed with the candidate, paired with that confirm.
-        body = history_model.sources(parts, "t")["candidate_runs_all"]
+        body = history_model.sources(parts)["candidate_runs_all"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
                             f"select run_id, role, coalesce(paired_with, '') from ({body}) order by run_id"],
                            capture_output=True, text=True)
@@ -5492,9 +5571,8 @@ class RunLatencyTest(unittest.TestCase):
                 write_timings(d, "timing", [{"run_id": rid, "workflow_run_id": wf, "target": "t", "query_id": f"w{i}",
                                                  "median_ms": 900 + i, "error": "HTTP 500" if i < errs else ""}
                                                 for i in range(20)])
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, "t")["run_facts"]
+        parts = history_server.stored(d)
+        body = history_model.sources(parts)["run_facts"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
                             f"select latency_run_id, latency_p50_ms, measured_hosts from ({body})"],
                            capture_output=True, text=True)
@@ -5526,9 +5604,8 @@ class MeasurementLabelTest(unittest.TestCase):
                 record.write(d, "measurement", rid, [{
                     "run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1, "kind": "latency", "role": role,
                     "candidate_id": c, "base_version": ver, "package": pkg, "published": pub}])
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, "t")["measurement_labelled"]
+        parts = history_server.stored(d)
+        body = history_model.sources(parts)["measurement_labelled"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
                             f"select label, coalesce(test_package_words, '') from ({body}) order by run_id"],
                            capture_output=True, text=True)
@@ -5613,16 +5690,15 @@ class SetVersionTest(Base):
             self.skipTest("no DuckDB CLI")
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, TARGET)["question_status"]
+        parts = history_server.stored(self.out)
+        body = history_model.sources(parts)["question_status"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
                             f"select qid, split, effective_status, answers_scored from ({body}) where qid = 'q9'"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         # q9 has no golden, so its answer has no verdict to count.
         self.assertEqual(r.stdout.splitlines(), ["q9|test|no_golden|0"])
-        body = history_model.sources(parts, TARGET)["set_versions"]
+        body = history_model.sources(parts)["set_versions"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select questions, measurements from ({body})"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -5640,9 +5716,8 @@ class StabilityTest(Base):
         wf = self.state()["workflow"]
         self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q1": "no_match"}
         self.R("measure"), self.R("measure"), self.R("check")
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, TARGET)["set_noise"]
+        parts = history_server.stored(self.out)
+        body = history_model.sources(parts)["set_noise"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
                             f"select flips, compared, set_sha is not null, model_key from ({body})"],
                            capture_output=True, text=True)
@@ -5790,9 +5865,8 @@ class OutcomeTest(Base):
         run = self.rows("opt_measurement__")[0]["run_id"]
         answers = {a["qid"]: a["outcome"] for a in record.stored_answers(self.out, run)}
         self.assertEqual((answers["q1"], answers["q2"], answers["q3"]), ("near", "none", "fail"))
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        src = history_model.sources(parts, TARGET)
+        parts = history_server.stored(self.out)
+        src = history_model.sources(parts)
         def one(sql):
             r = subprocess.run(["duckdb", "-list", "-noheader", "-c", sql], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -5846,9 +5920,8 @@ class DecisionTest(Base):
         self.assertEqual((q3["candidate_failed"], q3["candidate_fails"], q3["base_fails"]), ("2", "1", "0"))
         if not shutil.which("duckdb"):
             return
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, TARGET)["candidate_evidence"]
+        parts = history_server.stored(self.out)
+        body = history_model.sources(parts)["candidate_evidence"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
                             f"select qid, \"round\", is_target, regression, decision_statistic, change from ({body}) order by qid"],
                            capture_output=True, text=True)
@@ -5985,9 +6058,8 @@ class OverrideTest(Base):
         self.assertIn(wf["harness_dirty"], ("true", "false"))
         if not shutil.which("duckdb"):
             return
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        src = history_model.sources(parts, TARGET)
+        parts = history_server.stored(self.out)
+        src = history_model.sources(parts)
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
                             f"select outcome, judge_outcome, scorer, overridden_by from ({src['answer']}) where qid = 'q1';"
                             f"select passed from ({src['measurement_totals']})"], capture_output=True, text=True)
@@ -6036,8 +6108,8 @@ class RedactTest(Base):
 
 class MaterializeTest(unittest.TestCase):
     def test_materialize_marks_each_named_source_once(self):
-        plain = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
-        marked = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET, materialize=True)
+        plain = history_model.build("local")
+        marked = history_model.build("local", materialize=True)
         self.assertNotIn("#(materialize)", plain)
         self.assertEqual(marked.count("#(materialize)"), len(history_model.MATERIALIZED))
         for name in history_model.MATERIALIZED:
@@ -6045,61 +6117,55 @@ class MaterializeTest(unittest.TestCase):
 
 
 class HistoryModelTest(unittest.TestCase):
-    """Both kinds of stored table are read, and one row per key survives:
-    the highest revision, then the batch read last."""
+    """The stored record as the model reads it: one source per table in
+    record.malloy, in two forms, and the generated SQL reading the same tables."""
 
-    def test_keyed_and_batch_tables_are_read_together(self):
-        import tempfile
-        d = pathlib.Path(tempfile.mkdtemp())
-        (d / "tables.txt").write_text("opt_case__t_seed\nopt.case\nopt.answer\nopt.nothing\nother.case\n")
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            history_model.main(["--tables", str(d / "tables.txt"), "--database", "store", "--out",
-                                str(d / "h.malloy")])
-        model = (d / "h.malloy").read_text()
-        case_sql = history_model.raw_sql("case", ["opt_case__t_seed", "opt.case"], None)
-        self.assertIn(case_sql, model)
-        self.assertLess(case_sql.index("from opt_case__t_seed"), case_sql.index("from opt.case"))
-        self.assertNotIn("opt.nothing", model)
-        self.assertNotIn("other.case", model)
-        self.assertIn("static no", out.getvalue())
+    FORMS = {"local": "duckdb.table('rows/{t}.parquet')", "hosted": "eval_data.table('opt.{t}')"}
 
-    def test_another_schema_is_read_alone(self):
-        import tempfile
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
-        (d / "tables.txt").write_text("opt_case__t_seed\nopt.case\nopt_demo.case\nopt_demo.verdict\n")
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            history_model.main(["--tables", str(d / "tables.txt"), "--database", "store", "--schema", "opt_demo",
-                                "--out", str(d / "h.malloy")])
-        model = (d / "h.malloy").read_text()
-        self.assertEqual(history_model.read_tables(model, "opt_demo"), {"opt_demo.case", "opt_demo.verdict"})
-        self.assertNotIn("opt_case__t_seed", model)
-        self.assertNotIn("from opt.case", model)
-        self.assertIn("static yes", out.getvalue())
-        # A later listing that lacks one of them is refused, as for opt.
-        (d / "tables.txt").write_text("opt_demo.case\n")
-        with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
-            history_model.main(["--tables", str(d / "tables.txt"), "--database", "store", "--schema", "opt_demo",
-                                "--out", str(d / "h.malloy")])
-        self.assertIn("opt_demo.verdict", str(e.exception))
+    def test_the_two_record_files_differ_only_in_each_sources_table_line(self):
+        local, hosted = (record.RECORD_FILES[f].read_text().splitlines() for f in ("local", "hosted"))
+        self.assertEqual(len(local), len(hosted))
+        differ = [(a, b) for a, b in zip(local, hosted) if a != b]
+        for a, b in differ:
+            self.assertTrue(a.startswith("source: ") and b.startswith("source: "), (a, b))
+            self.assertEqual(a.split(" is ", 1)[0], b.split(" is ", 1)[0])
+        # One table line per stored table, and the two-row split_levels (Malloy has no union).
+        self.assertEqual(len(differ), len(record.SCHEMA) + 1)
+        self.assertNotIn("eval_data", record.RECORD_FILES["local"].read_text())
 
-    def test_only_keyed_tables_is_static(self):
-        self.assertTrue(history_model.is_static({"case": ["opt.case"], "answer": ["opt.answer"]}))
-        self.assertFalse(history_model.is_static({"case": ["opt.case"], "answer": ["opt_answer__x"]}))
-        self.assertFalse(history_model.is_static({}))
+    def test_each_record_file_reads_every_stored_table_with_its_key(self):
+        for form, line in self.FORMS.items():
+            text = record.RECORD_FILES[form].read_text()
+            tables = record.record_tables(form)
+            self.assertEqual(list(tables), list(record.SCHEMA), form)
+            for t in record.SCHEMA:
+                name = tables[t][0]
+                block = text.split(f"source: {name} is ", 1)[1].split("\n}", 1)[0]
+                self.assertTrue(block.startswith(line.format(t=t) + " extend {"), (form, t))
+                # The key: `key`, the writer's merge key; with the revision where every revision is kept.
+                want = "row_key" if "revision" in record.LOAD_KEYS[t] else "`key`"
+                self.assertIn(f"primary_key: {want}", block, (form, t))
+                self.assertIn(f"#(doc) Every stored {t} row", text.split(f"source: {name} is ", 1)[0].rsplit("}", 1)[-1])
 
-    def test_the_highest_revision_wins_then_the_last_batch(self):
-        sql = history_model.raw_sql("golden", ["a", "b"], None)
-        self.assertIn('partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, '
-                      'try_cast("at" as timestamp) desc nulls last, "__part" desc', sql)
-        sql = history_model.raw_sql("verdict", ["a", "b"], None)
-        self.assertIn('partition by "scorecard_id", "qid" order by "__part" desc', sql)
+    def test_the_writer_and_the_sql_name_the_tables_as_the_record_files_do(self):
+        self.assertEqual(record.hosted_database(), "eval_data")
+        self.assertEqual(history_model.record_refs("hosted"), ("eval_data", {t: f"opt.{t}" for t in record.SCHEMA}))
+        self.assertEqual(history_model.record_refs("local"),
+                         ("duckdb", {t: f"'rows/{t}.parquet'" for t in record.SCHEMA}))
+        self.assertEqual(record.store_file(pathlib.Path("/s"), "case"), pathlib.Path("/s/case.parquet"))
+        self.assertIn("\nsource: goldens is eval_data.sql(", history_model.build("hosted"))
+        self.assertIn("from opt.golden", history_model.build("hosted"))
+        self.assertIn("from 'rows/golden.parquet'", history_model.build("local"))
+
+    def test_the_highest_revision_wins_then_the_last_written(self):
+        sql = history_model.table_sql("golden", "g")
+        self.assertIn('partition by "target", "qid" order by "revision" desc nulls last, "at" desc nulls last', sql)
+        # A table with no revision is stored one row per key: read as stored.
+        self.assertEqual(history_model.table_sql("verdict", "v"), "select * from v")
 
     def test_two_contents_at_one_revision_are_decided_by_when_written_not_load_order(self):
         """The demo held one golden twice at revision 1, in two batches: the later write must win whichever
-        batch is read last."""
+        batch is stored last. The store keeps both (their content differs); the reader picks."""
         import shutil as sh
         import subprocess
         import tempfile
@@ -6109,11 +6175,14 @@ class HistoryModelTest(unittest.TestCase):
         old = {"target": "t", "qid": "a", "revision": 1, "workflow_run_id": "w", "at": "2026-12-02T10:00:00+00:00",
                "kind": "scalar", "status": "provisional", "value_json": "1"}
         new = {**old, "at": "2026-12-03T10:00:00+00:00", "status": "verified"}
-        for name, r in (("seed", old), ("d2", new)):
-            record.write(d, "golden", name, [r])
+        with contextlib.redirect_stdout(io.StringIO()):
+            for name, r in (("seed", old), ("d2", new)):
+                record.write(d, "golden", name, [r])
         for order in (["d2", "seed"], ["seed", "d2"]):
-            parts = [f"read_csv('{d}/opt_golden__{b}.csv', all_varchar = true)" for b in order]
-            sql = history_model.raw_sql("golden", parts, None)
+            store = d / ("store-" + "-".join(order))
+            record.local_load(store, [d / f"opt_golden__{b}.csv" for b in order])
+            self.assertEqual(len(record.parquet_rows(store / "golden.parquet")), 2)
+            sql = history_model.table_sql("golden", f"'{store / 'golden.parquet'}'")
             out = subprocess.run(["duckdb", "-json", "-c", f"select status from ({sql})"], capture_output=True, text=True)
             self.assertEqual(json.loads(out.stdout), [{"status": "verified"}], (order, out.stderr))
 
@@ -6126,10 +6195,10 @@ class HistoryModelTest(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         rows = [{"target": "t", "qid": "a", "revision": r, "workflow_run_id": "w", "kind": "scalar",
                  "status": "verified", "value_json": str(r)} for r in (1, 3, 2)]
-        for i, r in enumerate(rows):
-            record.write(d, "golden", f"b{i}", [r])
-        parts = [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob("opt_golden__*.csv"))]
-        sql = history_model.raw_sql("golden", parts, "t")
+        with contextlib.redirect_stdout(io.StringIO()):
+            for i, r in enumerate(rows):
+                record.write(d, "golden", f"b{i}", [r])
+        sql = history_model.table_sql("golden", history_server.stored(d)["golden"])
         r = subprocess.run(["duckdb", "-csv", "-c", f"select qid, revision, value_json from ({sql})"],
                            capture_output=True, text=True)
         self.assertEqual(r.stdout.split(), ["qid,revision,value_json", "a,3,3"], r.stderr)
@@ -6162,8 +6231,7 @@ class HistoryModelTest(unittest.TestCase):
             # A run still going: its step and its command are running.
             step("c", 1, "measure-quality", "started")
             step("c", 2, "measure-quality", "started", command=True)
-        parts = [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob("opt_step__*.csv"))]
-        sql = history_model.STEPS.format(step=history_model.raw_sql("step", parts, "t"))
+        sql = history_model.STEPS.format(step=history_model.table_sql("step", history_server.stored(d)["step"]))
         r = subprocess.run(["duckdb", "-csv", "-noheader", "-c",
                             f"select workflow_run_id || seq || '=' || status from ({sql}) order by 1"],
                            capture_output=True, text=True)
@@ -6221,9 +6289,7 @@ class HistoryModelTest(unittest.TestCase):
             command("a", 3, "done", "", "Baseline, run a of check 1", "q-a-1a")
             step("a", 3, "improve-quality", "voided", True, label="Baseline, run a of check 1", run_id="q-a-1a")
             step("a", 1, "improve-quality", "ended", status="done")
-        parts = {t: [] for t in record.SCHEMA}
-        parts["step"] = [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob("opt_step__*.csv"))]
-        src = history_model.sources(parts, "t")
+        src = history_model.sources(history_server.stored(d))
         run = lambda sql: subprocess.run(["duckdb", "-csv", "-noheader", "-c", sql], capture_output=True, text=True)  # noqa: E731
         r = run(f"select workflow_run_id || seq || '=' || status from ({src['steps']}) order by 1")
         self.assertEqual(r.stdout.split(), ["a1=done", "a2=stopped", "a3=voided",
@@ -6265,15 +6331,16 @@ class HistoryModelTest(unittest.TestCase):
         that read it: a candidate's status read the answers four times."""
         import shutil as sh
         import subprocess
-        src = history_model.sources({t: [f"opt_{t}__only"] for t in record.SCHEMA}, "t")
+        src = history_model.sources({t: f"opt.{t}" for t in record.SCHEMA})
         for name, sql in src.items():
             for t in record.SCHEMA:
-                self.assertLessEqual(len(re.findall(rf"\bfrom opt_{t}__only\b", sql)), 2 if t in ("case", "golden") else 1,
+                self.assertLessEqual(len(re.findall(rf"\bfrom opt\.{t}\b", sql)), 2 if t in ("case", "golden") else 1,
                                      f"{name} reads {t} more than once")
         self.assertIn("h_answer as materialized", src["candidate_status"])
         if not sh.which("duckdb"):
             self.skipTest("no DuckDB CLI")
-        empty = history_model.sources({t: [] for t in record.SCHEMA}, "t")
+        d = pathlib.Path(tempfile.mkdtemp())
+        empty = history_model.sources(history_server.stored(d))
         for name, sql in empty.items():
             r = subprocess.run(["duckdb", "-c", f"select count(*) from ({sql}) x"], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, f"{name}: {r.stderr[:400]}")
@@ -6385,9 +6452,8 @@ class StoredTextTest(Base):
         self.assertEqual([t["bytes"] for t in rows], ["5000", "10000", ""])
         if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        src = history_model.sources(parts, TARGET)
+        parts = history_server.stored(self.out)
+        src = history_model.sources(parts)
         # One run of each (bytes_once), a day of the workload (each as often as it runs), and how many reported any.
         r = subprocess.run(["duckdb", "-json", "-c", "select bytes_once, bytes_weighted, bytes_recorded, queries "
                             f"from ({src['measurement_totals']}) x"], capture_output=True, text=True)
@@ -6450,8 +6516,7 @@ class PricesTest(unittest.TestCase):
             record.write(d, "price_card", "w1", [{"workflow_run_id": "w1", "target": "carded",
                                                   "at": "2026-12-01T00:00:00+00:00", "warehouse_billing": "time"}])
             record.write(d, "workflow", "w2", [{"workflow_run_id": "w2", "target": "uncarded"}])
-        batches = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"opt_{t}__*.csv"))]
-                   for t in record.SCHEMA}
+        batches = history_server.stored(d)
         sql = history_model.sources(batches)["prices"]
         r = subprocess.run(["duckdb", "-json", "-c", f"select * from ({sql}) order by target"],
                            capture_output=True, text=True)
@@ -6491,7 +6556,7 @@ class SchemaTest(unittest.TestCase):
 
     def test_no_column_is_value_indexed(self):
         """No question or golden text goes to a value index."""
-        model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
+        model = history_model.build("local")
         self.assertNotIn("#(index", model)
         app = (HERE.parent / "templates" / "history-package" / "public" / "app.js").read_text()
         self.assertNotIn("run: goldens", app)  # the app never queries the golden source
@@ -6501,13 +6566,6 @@ class SchemaTest(unittest.TestCase):
             names = {c for c, _, _ in cols}
             self.assertTrue({"workflow_run_id", "target"} <= names, t)
             self.assertTrue(set(keys) <= names, t)
-
-    def test_every_column_reaches_the_model(self):
-        model = history_model.model_text({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
-        for t, (_, cols) in record.SCHEMA.items():
-            for c, _, _ in cols:
-                self.assertIn(f'"{c}"', model, f"{t}.{c} is not read by the model")
-        self.assertIn(f"where \"target\" = '{TARGET}'", model)
 
     def app_views(self, filtered: bool = False) -> set[tuple[str, str]]:
         """The views the app runs whole, or (`filtered`) only filtered to one
@@ -6525,13 +6583,13 @@ class SchemaTest(unittest.TestCase):
         self.assertIn("const all = (source, view) => `run: ${source} -> ${view} ${scope()}`", app)
         self.assertIn("const one = (source, view, field, id) => `run: ${source} -> ${view} ${scope(", app)
 
-    def model(self, db: str, target: str | None = None) -> str:
+    def model(self, form: str = "local") -> str:
         """The whole model's text: history.malloy, then the template's static files it imports."""
-        return "\n".join([history_model.build({t: [] for t in record.SCHEMA}, db, target), *(
+        return "\n".join([history_model.build(form), *(
             (history_model.PACKAGE_TEMPLATE / n).read_text() for n in history_model.STATIC_MODELS)])
 
     def test_the_app_views_exist(self):
-        model = self.model("duckdb")
+        model = self.model()
         views = self.app_views() | self.app_views(filtered=True)
         self.assertIn(("answers", "one"), views)
         self.assertIn(("timeline", "by_time"), views)
@@ -6554,7 +6612,7 @@ class SchemaTest(unittest.TestCase):
         answer's page run filtered to one question. No list the app loads
         whole carries one, so a golden is never fetched for a page that does
         not show it."""
-        model = self.model("duckdb", TARGET)
+        model = self.model()
         key_cols = ("value_json", "canonical_query", "verify_query", "golden_json", "record_json", "agreement_note")
         shows = set()
         for source, view in self.app_views() | self.app_views(filtered=True):
@@ -6571,7 +6629,7 @@ class SchemaTest(unittest.TestCase):
         """Publisher refuses raw SQL on a managed database that holds the word
         "query" anywhere, a comment or a string included, and the whole model
         then fails to load. Column names such as query_id are fine."""
-        model = history_model.build({t: [] for t in record.SCHEMA}, "store", TARGET)
+        model = history_model.build("hosted")
         for block in re.findall(r'sql\("""(.*?)"""\)', model, flags=re.S):
             self.assertIsNone(re.search(r"\bquery\b", block, flags=re.I), re.search(r".{0,60}\bquery\b.{0,20}", block, flags=re.I | re.S))
 
@@ -6580,7 +6638,7 @@ class SchemaTest(unittest.TestCase):
         return body.split(f"view: {view} is", 1)[1].split("\n  view:", 1)[0]
 
     def test_the_app_shows_what_a_hosted_quality_run_records(self):
-        model = history_model.model_text({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
+        model = history_model.model_text("local")
         detail = self.view_body(model, "workflows", "run_detail")
         row = self.view_body(model, "workflows", "run_row")
         # A rerun is told from a run of the set; flips are counted by class.
@@ -6642,7 +6700,6 @@ class HistoryAppTest(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.copy = self.tmp / f"{TARGET}-opt"
         self.copy.mkdir()
-        (self.tmp / "tables.txt").write_text(f"opt_workflow__{TARGET.replace('-', '_')}_x\n")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -6650,8 +6707,7 @@ class HistoryAppTest(unittest.TestCase):
     def build(self, *extra):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            history_model.main(["--tables", str(self.tmp / "tables.txt"), "--database", "store",
-                                "--target", TARGET, "--package", str(self.copy), *extra])
+            history_model.main(["--record", "hosted", "--target", TARGET, "--package", str(self.copy), *extra])
         return out.getvalue()
 
     def version(self):
@@ -6706,31 +6762,22 @@ class HistoryAppTest(unittest.TestCase):
             self.build("--publisher", "https://d", "--environment", "demo")
         self.assertEqual(self.version(), "0.1.0")
 
-    def test_a_listing_that_drops_tables_the_model_read_is_refused(self):
-        """Seen on a run: only the `main` schema was listed, so the rebuilt
-        model lost opt.case and opt.golden, and the next set pull would fail."""
-        (self.copy / "publisher.json").write_text(json.dumps({"name": "x", "version": "0.1.2"}))
-        (self.tmp / "tables.txt").write_text("opt_workflow__w_1\nopt.case\nopt.golden\nopt.set_meta\n")
-        self.build()
-        (self.tmp / "tables.txt").write_text("opt_workflow__w_1\nopt_workflow__w_2\n")
-        before = (self.copy / "history.malloy").read_text()
-        with self.assertRaises(SystemExit) as e:
-            self.build()
-        self.assertIn("opt.case, opt.golden, opt.set_meta", str(e.exception))
-        self.assertIn("`opt` schema", str(e.exception))
-        self.assertEqual((self.copy / "history.malloy").read_text(), before)
-        self.assertEqual(self.version(), "0.1.3")  # nothing was bumped either
-
-    def test_a_set_with_questions_needs_its_tables(self):
+    def test_the_record_form_follows_the_sets_storage_and_is_said(self):
         d = self.tmp / "set"
         d.mkdir()
-        (d / "cases.jsonl").write_text('{"qid": "q1"}\n')
         (self.copy / "publisher.json").write_text(json.dumps({"name": "x", "version": "0.1.2"}))
-        with self.assertRaises(SystemExit) as e:
-            self.build("--set", str(d))
-        self.assertIn("names no case table", str(e.exception))
-        (self.tmp / "tables.txt").write_text("opt_workflow__w_1\nopt.case\nopt.golden\n")
-        self.assertIn("version 0.1.3", self.build("--set", str(d)))
+        (d / "eval.toml").write_text('[storage]\nkind = "command"\nappend = "x {parquet}"\n')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            history_model.main(["--package", str(self.copy), "--set", str(d)])
+        self.assertIn("record.malloy: the hosted record", out.getvalue())
+        self.assertEqual((self.copy / "record.malloy").read_text(), record.RECORD_FILES["hosted"].read_text())
+        for n in history_model.STATIC_MODELS:
+            self.assertEqual((self.copy / n).read_text(), (history_model.PACKAGE_TEMPLATE / n).read_text())
+        # No set and no --record: which record is not known.
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
+            history_model.main(["--package", str(self.copy)])
+        self.assertIn("--record local", str(e.exception))
 
     def test_the_app_is_one_page_that_names_the_run_it_was_built_after(self):
         """A console lists every .html file under public/ as a data app, so a
@@ -7039,9 +7086,11 @@ class JudgeCheckTest(Base):
                 "set_sha": self.set_sha(), "judge_version": judge_version, "at": "2026-12-01T00:00:00+00:00",
                 "judge_model": "opus", "repeat": 2, "sampled": 5, "sure": 5, "sure_changed": 0, "changed": 0,
                 "unstable": unstable}])
-        record.local_load(store, src / "opt_judge_check__earlier.csv")
+        record.local_load(store, [src / "opt_judge_check__earlier.csv"])
 
     def test_a_later_run_of_the_set_with_the_same_judge_and_goldens_reuses_the_judge_check(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI: the local store is Parquet")
         record.judge_check_refusal = self._jcr
         store = self.tmp / "store"
         (self.set / "eval.toml").write_text(f'[storage]\nkind = "local"\ndir = "{store}"\n')
@@ -7164,7 +7213,9 @@ class SetAuditBeginTest(Base):
         record.run_set_audit = self._audit
         self.cfg = self.set / "eval.toml"
         self.cfg.write_text('[storage]\nkind = "local"\ndir = "%s"\n' % (self.tmp / "store"))
-        record.init_local_store(self.tmp / "store")
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI: the local store is Parquet")
+        record.local_load(self.tmp / "store", [])
         # No model server is read here: the test that needs a mode, or the
         # model's fields, sets one.
         self._mode, self._entities = record.configured_retrieval, record.model_entities
@@ -7265,10 +7316,11 @@ class SetAuditBeginTest(Base):
 
     def test_a_change_of_search_mode_is_warned_and_stored(self):
         self.cases(self.tagged())
-        store = self.tmp / "store" / "measurement"
-        record.write_csv(store / "0000000000000001__m.csv", record.columns("measurement"),
-                         [{"run_id": "q-1", "target": TARGET, "kind": "quality", "retrieval_mode": "semantic",
-                           "started_at": "2026-12-01T00:00:00"}])
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.tmp / "earlier", "measurement", "m", [{
+                "run_id": "q-1", "target": TARGET, "kind": "quality", "retrieval_mode": "semantic",
+                "started_at": "2026-12-01T00:00:00"}])
+        record.local_load(self.tmp / "store", [self.tmp / "earlier" / "opt_measurement__m.csv"])
         record.configured_retrieval = lambda a: "lexical"
         rc, _ = self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertEqual(rc, 0)

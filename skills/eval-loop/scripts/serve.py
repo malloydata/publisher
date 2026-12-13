@@ -496,6 +496,25 @@ def role_config(cfg: config.Config, role: str) -> dict:
          "packages": [{"name": name, "location": str(location)}]}]}
 
 
+def lay_record(cfg: config.Config) -> str | None:
+    """When the truth package is the history package (it holds history.malloy),
+    put the record.malloy the set's [storage] kind reads in place
+    (history_model.place_record), and say which. None when there is nothing to
+    do: another truth package, no [storage] kind, or the right file is there."""
+    home = cfg.truth_package_dir()
+    if not (home / "history.malloy").is_file():
+        return None
+    import history_model
+    form = history_model.form_of(cfg.set_dir)
+    if not form:
+        return None
+    import record
+    have = home / "record.malloy"
+    if have.is_file() and have.read_text() == record.RECORD_FILES[form].read_text():
+        return None
+    return history_model.place_record(home, form)
+
+
 ENVIRONMENT_KEYS = ("connections", "storageDestinations")
 
 
@@ -762,6 +781,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(clash)
 
     root.mkdir(parents=True, exist_ok=True)
+    if cfg is not None and a.role == "truth":
+        laid = lay_record(cfg)
+        if laid:
+            print(f"history package: {laid}")
     changed, previous = (write_config(root, role_config(cfg, a.role))
                          if cfg is not None else (False, None))
     env = server_env(os.environ, root, derived)

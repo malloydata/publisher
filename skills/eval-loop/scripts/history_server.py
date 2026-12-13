@@ -104,8 +104,23 @@ class Served:
         self._out.close()
 
 
-def check(config: pathlib.Path, root: pathlib.Path) -> tuple[int, str]:
+def check(config: pathlib.Path, root: pathlib.Path, env: dict[str, str] | None = None) -> tuple[int, str]:
     """The server's check mode over a config: every package compiled, nothing served. (exit code, output)."""
     r = subprocess.run(["node", str(SERVER), "--check", "--config", str(config)], cwd=root,
-                       capture_output=True, text=True, env={**os.environ, "EMBEDDING_API_KEY": ""}, timeout=300)
+                       capture_output=True, text=True, env={**os.environ, "EMBEDDING_API_KEY": "", **(env or {})},
+                       timeout=300)
     return r.returncode, r.stdout + r.stderr
+
+
+def stored(out: pathlib.Path) -> dict[str, str]:
+    """R's batches in `out` stored by the real local writer (record.local_load)
+    in a fresh store beside it, and each stored table as history_model.sources
+    names it: its Parquet file's path. Needs the DuckDB CLI, as the tests that run the SQL do: skipped without."""
+    import shutil
+    import record
+    if not shutil.which("duckdb"):
+        raise unittest.SkipTest("no DuckDB CLI: the stored record is Parquet")
+    store = out.parent / f"{out.name}-store"
+    shutil.rmtree(store, ignore_errors=True)
+    record.local_load(store, sorted(out.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
+    return {t: f"'{record.store_file(store, t)}'" for t in record.SCHEMA}
