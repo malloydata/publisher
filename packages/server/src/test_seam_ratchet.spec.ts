@@ -3,9 +3,10 @@
 
 /**
  * Every test seam in production source is guarded, and nothing in production
- * reaches one. A seam is an exported function, or a class method or getter,
- * whose name ends in `ForTest`, `ForTests` or `ForTesting` (`_forTesting`
- * too), or one named in ALSO_SEAMS. Each must open with
+ * reaches one. A seam is an export (a function, or a `const` holding a
+ * function or naming one, exported in place or by `export { }`), or a class
+ * method or accessor, whose name ends in `ForTest`, `ForTests` or
+ * `ForTesting` (`_forTesting` too), or one named in ALSO_SEAMS. Each must open with
  * `assertTestSeam("<its name>")` (test_seam.ts), which throws outside a test
  * process, unless UNGUARDED names it with the reason it cannot. test_helpers/
  * is test-only by construction (import_direction.spec.ts keeps production
@@ -13,6 +14,9 @@
  *
  * Both lists are exact: an entry whose seam is gone, or is now guarded, fails
  * here (delete the entry).
+ *
+ * Out of scope: a seam reached by computed or string access
+ * (`mod["seamForTests"]`). The runtime guard still throws for that caller.
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
@@ -96,26 +100,86 @@ function isSeamName(file: string, name: string): boolean {
    return SEAM_NAME.test(name) || `${rel(file)}#${name}` in ALSO_SEAMS;
 }
 
+const isExported = (node: ts.Node): boolean =>
+   ts.canHaveModifiers(node) &&
+   (ts.getModifiers(node) ?? []).some(
+      (m) => m.kind === ts.SyntaxKind.ExportKeyword,
+   );
+
+/**
+ * The body a seam's value runs, when it is written in place: a function or
+ * an arrow with a block body. Anything else (an alias of another function,
+ * an arrow with an expression body, a computed value) has no place for the
+ * guard, so it counts as unguarded.
+ */
+function bodyOfValue(init: ts.Expression | undefined): ts.Block | undefined {
+   if (
+      init &&
+      (ts.isFunctionExpression(init) || ts.isArrowFunction(init)) &&
+      ts.isBlock(init.body)
+   ) {
+      return init.body;
+   }
+   return undefined;
+}
+
 function seamsOf(file: string, sf: ts.SourceFile): Seam[] {
    const seams: Seam[] = [];
-   const add = (name: string, body: ts.Block | undefined, node: ts.Node) => {
+   const add = (
+      name: string,
+      body: ts.Block | undefined,
+      node: ts.Node,
+      guardNames: readonly string[] = [name],
+   ) => {
       if (!isSeamName(file, name)) return;
       seams.push({
          key: `${rel(file)}#${name}`,
          name,
-         guarded: opensWithGuard(body, name),
+         guarded: guardNames.some((g) => opensWithGuard(body, g)),
          node,
       });
    };
+
+   // Top-level declarations, exported in place or by a later `export { }`.
+   const locals = new Map<
+      string,
+      { body: ts.Block | undefined; node: ts.Node }
+   >();
+   for (const st of sf.statements) {
+      if (ts.isFunctionDeclaration(st) && st.name) {
+         const entry = { body: st.body, node: st };
+         locals.set(st.name.text, entry);
+         if (isExported(st)) add(st.name.text, st.body, st);
+      } else if (ts.isVariableStatement(st)) {
+         for (const decl of st.declarationList.declarations) {
+            if (!ts.isIdentifier(decl.name)) continue;
+            const body = bodyOfValue(decl.initializer);
+            locals.set(decl.name.text, { body, node: decl });
+            if (isExported(st)) add(decl.name.text, body, decl);
+         }
+      }
+   }
+   for (const st of sf.statements) {
+      if (
+         !ts.isExportDeclaration(st) ||
+         st.moduleSpecifier !== undefined ||
+         !st.exportClause ||
+         !ts.isNamedExports(st.exportClause)
+      ) {
+         continue;
+      }
+      for (const spec of st.exportClause.elements) {
+         const local = (spec.propertyName ?? spec.name).text;
+         const exported = spec.name.text;
+         const decl = locals.get(local);
+         // A seam by either name; the guard may name either.
+         const name = isSeamName(file, exported) ? exported : local;
+         add(name, decl?.body, decl?.node ?? spec, [local, exported]);
+      }
+   }
+
    const visit = (node: ts.Node) => {
       if (
-         ts.isFunctionDeclaration(node) &&
-         node.name &&
-         node.parent === sf &&
-         node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
-      ) {
-         add(node.name.text, node.body, node);
-      } else if (
          (ts.isMethodDeclaration(node) ||
             ts.isGetAccessorDeclaration(node) ||
             ts.isSetAccessorDeclaration(node)) &&
@@ -248,6 +312,67 @@ describe("test seams", () => {
          fixture(`export { allowGivenTermJoinsForTests as y } from "${at}";\n`),
       ).toEqual([
          "service/fixture.ts:1 allowGivenTermJoinsForTests aliased as y",
+      ]);
+   });
+});
+
+describe("the seam scan", () => {
+   const seamsIn = (text: string) =>
+      seamsOf(
+         path.join(SRC_DIR, "service/fixture.ts"),
+         ts.createSourceFile(
+            path.join(SRC_DIR, "service/fixture.ts"),
+            text,
+            ts.ScriptTarget.Latest,
+            true,
+         ),
+      ).map((s) => `${s.name} ${s.guarded ? "guarded" : "unguarded"}`);
+   const guard = (name: string) => `assertTestSeam("${name}");`;
+
+   it("finds an exported function, guarded or not", () => {
+      expect(
+         seamsIn(
+            `export function aForTests() { ${guard("aForTests")} }\nexport function bForTests() {}\nfunction cForTests() {}\n`,
+         ),
+      ).toEqual(["aForTests guarded", "bForTests unguarded"]);
+   });
+
+   it("finds an exported const: an alias or an expression body is unguarded", () => {
+      expect(
+         seamsIn(
+            [
+               `function open() {}`,
+               `export const aForTesting = open;`,
+               `export const bForTesting = () => open();`,
+               `export const cForTesting = () => { ${guard("cForTesting")} };`,
+               `export const dForTesting = function () { ${guard("dForTesting")} };`,
+               `const eForTesting = open;`,
+            ].join("\n"),
+         ),
+      ).toEqual([
+         "aForTesting unguarded",
+         "bForTesting unguarded",
+         "cForTesting guarded",
+         "dForTesting guarded",
+      ]);
+   });
+
+   it("finds a seam exported by a later export { }, under either name", () => {
+      expect(
+         seamsIn(
+            [
+               `function aForTests() {}`,
+               `function bForTests() { ${guard("bForTests")} }`,
+               `function open() {}`,
+               `const cForTests = open;`,
+               `export { aForTests, bForTests, cForTests, open as dForTests };`,
+            ].join("\n"),
+         ),
+      ).toEqual([
+         "aForTests unguarded",
+         "bForTests guarded",
+         "cForTests unguarded",
+         "dForTests unguarded",
       ]);
    });
 });
