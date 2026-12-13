@@ -410,7 +410,7 @@ file); with it unset or `0` nothing here changes.
     or the `/status` digest's `counts`, `notServed` or `hiddenNotServed`: they now count extracts.
     Clients with a closed enum for `MaterializationItem.kind` or `tier` accept `extract`, and
     clients that count a package status's `serveVerdicts`, or read every row as a stored table's,
-    filter on `tier` `extract` ([section 2](#response-fields)).
+    exclude rows whose `tier` is `extract` ([section 2](#response-fields)).
 14. **Find clients that switch over `LoadFinding.severity`** and handle `info`
     (`load-input-columns-added`, [section 2](#response-fields)).
 15. **Find hosts that store and serve manifests**, and pass `mergeKeyNotUnique` and `lateRows`
