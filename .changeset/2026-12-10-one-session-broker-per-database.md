@@ -15,11 +15,11 @@ queries. See the design in [#2456](https://github.com/malloydata/publisher/pull/
 
 What changes for an operator:
 
-- **`postgres.poolMax` now applies per database, across all its connections.** It is a deprecated
+- **[breaking] `postgres.poolMax` now applies per database, across all its connections.** It is a deprecated
   alias of the new `sessions.perDatabase` (`PUBLISHER_SESSIONS_PER_DATABASE`, default 5).
   Three connections to one database at 5 each used to open up to 15 sessions; now they share 5. A
   connection's optional `sessionLimit` lowers the cap for its database; the lowest wins.
-- **A statement waits 10 s for a session, not 30 s**, then fails with `503
+- **[breaking] A statement waits 10 s for a session, not 30 s**, then fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`; the body's new `pool` field says which
   connection and lane, the cap, the sessions in use and waiting, how long it waited and why
   (`sessions.waitMs`, `sessions.queueMax`). A package load's schema read that waits it out stops
