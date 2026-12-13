@@ -3251,7 +3251,7 @@ function chainIncremental(
    const theirs = parent.incremental !== undefined;
    if (!own && !theirs) return {};
    // A pair delta replaces whole parents and is open above; a watermark range
-   // through a pair's re-root is unproven (extension chains, cases 3 and 4).
+   // through a pair's re-root is unproven.
    if (parent.pair || plan.pair || plan.pairBlocks) {
       return {
          refuse:

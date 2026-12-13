@@ -6,7 +6,7 @@
  * answered from (`BuildPlan.indexes`), so a host re-embeds only the indexes
  * a run could have changed.
  *
- * The reach is the union of three over-approximations, each covering what
+ * The reach is the union of four over-approximations, each covering what
  * the others miss:
  *
  * - The recorded lookups: Malloy's own, while the fingerprint query compiled

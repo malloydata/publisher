@@ -43,10 +43,11 @@ const LAYERS = ["domain", "text", "reads", "plan", "run", "serve"] as const;
 /**
  * A step of the plan, as an entry's tag names it (`D2` to `D4`: the dialect
  * abstraction's collation readers, connection registry, and passthrough
- * builds), or `table`: a count frozen as part of the dialect table, which no
- * step removes and only a reviewed change grows.
+ * builds), `table`: a count frozen as part of the dialect table, which no
+ * step removes and only a reviewed change grows, or `open-pr`: a comment-only
+ * fix waiting on an open pull request that changes the same file.
  */
-const STEP = /^(L|R|2[a-r]|2g\.[1-4]|5|D[2-4]|table)$/;
+const STEP = /^(L|R|2[a-r]|2g\.[1-4]|5|D[2-4]|table|open-pr)$/;
 
 function walk(dir: string): string[] {
    return fs
@@ -181,6 +182,33 @@ describe("H1 and H2: the documentation lint rules", () => {
          (m) => m.ruleId === "publisher/no-history-comments",
       );
       expect(history?.message).toContain("has 7");
+   });
+
+   it("H2 fires on a numbered entry of a plan's list", async () => {
+      // Each counts once: an option letter in both spellings, an evidence
+      // number, a row pair, a plan rule, a case and a decision.
+      const [planted] = await eslint.lintText(
+         "/** Header. */\n// Per option A and option (b) (Evidence 8, rows 1 and 21, rule R12, cases 3 and 4, decision 2).\nexport const x = 1;\n",
+         { filePath: path.join(MZ_DIR, "plan", "__planted__.ts") },
+      );
+      const history = planted.messages.find(
+         (m) => m.ruleId === "publisher/no-history-comments",
+      );
+      expect(history?.message).toContain("has 7");
+   });
+
+   it("H2 does not read a list's words without a number as a label", async () => {
+      // The same words in ordinary prose, a module's own numbered rule, and
+      // a doc's own decision number.
+      const [clean] = await eslint.lintText(
+         "/** Header. */\n// An option, the rows it reads, a rule of thumb, in any case a decision; Rule 6 of this module; docs/freshness.md, Decision 12; an optional A, 10 rows.\nexport const x = 1;\n",
+         { filePath: path.join(MZ_DIR, "plan", "__planted__.ts") },
+      );
+      expect(
+         clean.messages.filter(
+            (m) => m.ruleId === "publisher/no-history-comments",
+         ),
+      ).toEqual([]);
    });
 
    it("H2 does not read an ordinary word as a plan label", async () => {
