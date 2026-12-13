@@ -822,7 +822,7 @@ function candidateSearchBlock(id) {
           : failed.length > 1 ? [h('p', { class: 'lead2__say', text: `${cap(resultWords(r.result))}. These parts of the rule did not hold:` }), h('ul', { class: 'story' }, failed.map((t) => h('li', { text: `${cap(t)}.` })))]
           : h('p', { class: 'lead2__say', text: `${cap(resultWords(r.result))}${r.result !== 'kept' && r.reason_words ? `: ${r.reason_words}` : ''}.` }),
           r.explanation ? more('The rule’s own record', h('p', { class: 'text text--prose', text: r.explanation })) : null),
-        r.state === 'answer_checked' ? h('p', { class: 'lead2__say', text: 'Its answer check is below.' }) : null)
+        r.state === 'answer_checked' ? h('p', { class: 'lead2__say' }, 'Its answer check was the answer check of every change kept at search, on every question: see ', link('run', r.workflow_run_id, runName(r.workflow_run_id)), '.') : null)
     },
   })
 }

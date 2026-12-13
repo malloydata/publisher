@@ -1447,7 +1447,7 @@ class SearchFirstTest(Base):
         # An edit that loses what search found: dropped for free, no answer run. The search phase needs
         # only the search check's free findings, so no paid diagnose is asked for first.
         self.R("candidate", "--targets", "q3", "--title", "bad")
-        self.assertNotIn("never diagnosed", self.err)
+        self.assertNotIn("was not diagnosed", self.err)
         self.served = "bad"
         self.assertIn("has had no search check", self.refused("measure"))
         paid = len(self.answer_runs())
@@ -1462,9 +1462,13 @@ class SearchFirstTest(Base):
         self.served = "base"
         self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
         self.served = "good"
-        self.R("measure", "--search")
+        stored = []
+        with mock.patch.object(record, "record_change", lambda a, st, c: stored.append(c["id"])):
+            self.R("measure", "--search")
         st = self.state()
         self.assertEqual((st["candidates"]["2"]["last"], st["candidates"]["2"]["selection"]), ("kept", "search"))
+        # Its change is stored when search keeps it, as an answer-phase edit's is when R decide decides it.
+        self.assertEqual(stored, [f"{wf}_c2"])
         self.assertIn("found 6 of 10 working items (60.0%) before, 9 of 10", self.err)
         self.assertIn("gain reached", self.err)
         # The bar does not end the search phase: the city's finding is open, as c1, aimed at it, was dropped.

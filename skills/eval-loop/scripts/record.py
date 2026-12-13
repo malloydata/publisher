@@ -4253,6 +4253,7 @@ def measure_search(a, st: State) -> int:
         event(a, st, cid, "kept")
         cand.update(last="kept", selection="search")
         notes(a, cid, f"Kept at the search check ({moved}): {d.reason}. The answer check confirms it.")
+        record_change(a, st, cand)
         st["search_screened"] = True
         st["base_candidate"] = cid
     else:
