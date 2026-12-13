@@ -71,8 +71,11 @@ class Check(unittest.TestCase):
         self.assertIn("a: compile error", out.getvalue())
 
     def test_a_package_compile_reads_the_errors_of_the_reply(self):
-        reply = {"problems": [{"severity": "error", "message": "'x' is not defined", "model": "m.malloy", "line": 4},
-                              {"severity": "warning", "message": "unused"}]}
+        # The shape the compile route answers with: the place is under `at`.
+        reply = {"status": "error", "problems": [
+            {"severity": "error", "message": "'x' is not defined", "model": "m.malloy",
+             "at": {"url": "m.malloy", "range": {"start": {"line": 4, "character": 2}}}},
+            {"severity": "warning", "message": "unused"}]}
 
         class Resp(io.BytesIO):
             def __enter__(self):

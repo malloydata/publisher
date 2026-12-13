@@ -69,7 +69,9 @@ def package_problems(base: str, environment: str, package: str, model: str, time
     out = []
     for p in (payload.get("problems") or []) if isinstance(payload, dict) else []:
         if isinstance(p, dict) and p.get("severity") == "error":
-            where = ":".join(str(x) for x in (p.get("model") or p.get("file"), p.get("line")) if x)
+            at = p.get("at") if isinstance(p.get("at"), dict) else {}
+            line = p.get("line") or ((at.get("range") or {}).get("start") or {}).get("line")
+            where = ":".join(str(x) for x in (p.get("model") or p.get("file") or at.get("url"), line) if x)
             out.append((f"{where}: " if where else "") + str(p.get("message") or "error"))
     return out
 
