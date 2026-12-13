@@ -344,6 +344,17 @@ export class VersionService<P = unknown> {
       });
    }
 
+   /**
+    * The package's `latest` as a request resolves it now (its registry
+    * records, {@link latestOf}), when that version is already loaded here;
+    * undefined otherwise. Never loads a version, so a caller holding one
+    * package's load can ask of another without waiting on its load.
+    */
+   async peekResolvedLatestLoaded(packageName: string): Promise<P | undefined> {
+      const latest = await this.latestOf(packageName);
+      return latest ? this.cache.peek(packageName, latest) : undefined;
+   }
+
    /** The loaded `latest` of a package, without loading or reading anything. */
    peekLatestLoaded(packageName: string): P | undefined {
       const latest = this.latestSeen.get(packageName);

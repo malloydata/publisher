@@ -802,6 +802,11 @@ source: leak is credible.table('customers') extend {
             refused,
             true,
          ]);
+         // Refused by the scope, not by SQL that does not parse.
+         expect([refused, String((error as Error).message)]).toEqual([
+            refused,
+            expect.stringContaining("extract-read-out-of-scope:"),
+         ]);
       }
       // Once the owner serves generation 2, generation 1 is refused and 2 read.
       ownerManifest.splice(

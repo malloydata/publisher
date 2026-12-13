@@ -1556,7 +1556,7 @@ export class Environment {
             // here first, else the `latest` version, when it is loaded.
             const pkg =
                this.packages.get(name) ??
-               this.versionService?.peekLatestLoaded(name);
+               (await this.versionService?.peekResolvedLatestLoaded(name));
             if (!pkg) continue;
             for (const [table, snapshot] of await pkg.servedExtractTables(
                destination,
