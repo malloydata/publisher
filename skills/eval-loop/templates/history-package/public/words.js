@@ -1495,7 +1495,7 @@ export function movedBy(beforeMs, afterMs, row = null) {
   if (beforeMs == null || afterMs == null || beforeMs < 0 || afterMs < 0) return 'same'
   const { band, minDelta } = noiseAllowance(row)
   const delta = afterMs - beforeMs
-  // An old time of 0 has no share to move by: the floor decides alone (the keep rule's speed test).
+  // An old time of 0 has no share to move by: the floor decides alone, as the keep rule reads it.
   if (Math.abs(delta) <= minDelta || (beforeMs > 0 && Math.abs(afterMs / beforeMs - 1) <= band)) return 'same'
   return delta < 0 ? 'faster' : 'slower'
 }
