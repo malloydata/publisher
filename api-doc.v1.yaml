@@ -4637,10 +4637,8 @@ components:
             generations (today an extract's): the suffix of its table's name
             for a full generation, the next number of the address's one
             sequence for an incremental one. Required on an extract's
-            instruction, here or as the deprecated `extract.generation`, and
-            refused (400) on any other. When both are sent they must be equal,
-            or the request answers 400. `extract.generation` is read as an
-            alias of this field for one release.
+            instruction, and refused (400) on any other. It is the only place
+            v1 names the generation: `ExtractInstruction` carries none.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -6385,8 +6383,7 @@ components:
         Each echoed entry is checked. A `400` (v0 `reason`
         `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
         `InvalidRequestDetails` naming the field) answers: `base.entry` whose
-        generation (`generation`, or its deprecated alias
-        `extract.generation`) is not `base.generation`, whose `extract.address`
+        `generation` is not `base.generation`, whose `extract.address`
         or `extract.target` is not this version's plan's, whose table name
         does not follow the name rule for that generation and its `base`, or
         whose destination is not the one over the target's catalog; and an
@@ -6397,14 +6394,6 @@ components:
         `base.entry` snapshot that does not exist on that table, and a head
         that is not that snapshot.
       properties:
-        generation:
-          type: integer
-          format: int64
-          minimum: 1
-          deprecated: true
-          description: >-
-            DEPRECATED: send `BuildInstruction.generation`. Read as its alias
-            for one release; when both are sent they must be equal.
         refresh:
           type: string
           enum: [full, incremental]
@@ -6535,18 +6524,6 @@ components:
           type: string
           pattern: "^[a-z0-9_]+__x[0-9a-f]{16}$"
           description: The content address this generation was built for, as `ExtractPlan.address`.
-        generation:
-          type: integer
-          format: int64
-          minimum: 1
-          deprecated: true
-          description: >-
-            DEPRECATED: read `ManifestEntry.generation`, which Publisher
-            writes beside it and reads first. Written for one release, and
-            read when the entry has no top-level `generation`. Publisher
-            orders nothing by the generation: a host may bind an older
-            generation again (a rollback to the last good table) by echoing
-            its entry.
         snapshot:
           type: integer
           format: int64
@@ -7807,11 +7784,11 @@ components:
               minimum: 1
               description: >-
                 The generation of a table built in generations (today an
-                extract's), as the build instruction chose it. Publisher writes it
-                here and, for one release, also as the deprecated
-                `extract.generation`; it reads this field first, and an entry
-                whose two values differ is refused. A host stores and echoes
-                whichever it was given.
+                extract's), as the build instruction chose it: required on an
+                extract's entry, which `ExtractManifestFields` names no
+                generation in. Publisher orders nothing by it: a host may bind
+                an older generation again (a rollback to the last good table)
+                by echoing its entry.
             extract:
               $ref: "#/components/schemas/ExtractManifestFields"
               description: >-

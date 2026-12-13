@@ -1093,7 +1093,7 @@ release that brings extracts, the first to emit it.
 
 The host chooses each build's generation. An extract's `BuildInstruction` carries
 `generation` (an integer of 1 or more): required on an extract's instruction, refused (400) on any
-other. `extract.generation` (`ExtractInstruction`) is its deprecated alias, read for one release
+other. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read for one release
 when `generation` is absent (counted as `publisher_deprecated_usage_total{feature="extract_generation"}`);
 when both are sent they must be equal, or the request answers 400. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
 `destinationSchema`, as every storage build's table is), and its destination the storage
@@ -1239,7 +1239,7 @@ version's included, as it does `ledger`.
 | `extract.target` | required | as `ExtractPlan.target` |
 | `extract.address` | required | as `ExtractPlan.address` |
 | `generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
-| `extract.generation` | deprecated | the same generation, written beside `generation` for one release; read only when the entry has no `generation`, and an entry whose two differ is refused |
+| `extract.generation` | v0 only, deprecated | the same generation, written beside `generation` for one release; read only when the entry has no `generation`, and an entry whose two differ is refused |
 | `extract.snapshot` | required | the DuckLake snapshot readers read the generation at: for a full generation the snapshot that created its table, for an incremental one the snapshot holding its delta, either way the commit the build tagged with its address and generation ([Incremental extracts](#incremental-extracts)) |
 | `extract.base.generation` | exactly on an incremental generation | the generation it extends, whose table it shares |
 | `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta starts from the boundary its generation recorded in its snapshot's tag): Publisher's own rendering, echoed unchanged and never parsed by a host |
