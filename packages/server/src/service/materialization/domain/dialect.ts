@@ -10,7 +10,7 @@
  *
  * Capabilities only: whether a dialect can, and how much (its identifier
  * budget), not the SQL it is asked in. The text that differs by dialect is
- * the table's other half, `run/warehouse_sql.ts`.
+ * the port's other half, each dialect's SQL row (`service/dialects/sql/`).
  *
  * An allowlist, not a probe: a dialect this table does not name has no
  * capability (and the least leaf budget), so whatever asks refuses it or

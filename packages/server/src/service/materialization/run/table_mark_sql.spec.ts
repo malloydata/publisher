@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { relationProbeSql, sqlString } from "./warehouse_sql";
+import { sqlString } from "./warehouse_sql";
+import { sqlOf } from "../../dialects/sql";
+
 import { parseOwnedTableComment } from "./table_mark_sql";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 /**
  * The SQL of the mark Publisher reads: the relation probe the `name=`

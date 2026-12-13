@@ -78,7 +78,7 @@ data path, before any of its SQL runs.
 | `table_site.ts`                     | Where a table's marks are read: its connection, or a session on its destination                                                                                                                                                                                                                                           | table ownership, the instructed build, the service, the reclaimer                                  |
 | `target_container_read.ts`          | Whether a database table's container exists, read per dialect (a BigQuery dataset's metadata, a schema in its catalog), once per connection and container, under a timeout, failing open                                                                                                                                  | `package.ts`, the load pool, the database build's pre-flight                                       |
 | `table_mark_sql.ts`                 | The ownership mark on a table, and reading it back                                                                                                                                                                                                                                                                        | table ownership, table sites, the instructed build, the service, the reclaimer                     |
-| `warehouse_sql.ts`                  | The SQL text that differs by dialect: literals, probes, the ownership mark, a delta's transaction, the swap, the catalog read, read cost, the query tag, table stats and default collation                                                                                                                                | the marks, ownership, the incremental refresh, the database tier, the build session                |
+| `warehouse_sql.ts`                  | Dispatches the SQL text that differs by dialect to the dialect's row (`service/dialects/sql/`): literals, probes, the ownership mark, a delta's transaction, the swap, the catalog read, read cost, the query tag, table stats and default collation                                                                      | the marks, ownership, the incremental refresh, the database tier, the build session                |
 | `reclaimer.ts`                      | Dropping the tables no manifest holds, through each table's tier adapter: the shell that gathers facts for the table ledger's rules (`domain/table_ledger.ts`) and acts on them; what a failed run keeps in a storage destination                                                                                         | the service, `main_server.ts` (as the service's `reclaimer`), `index.ts`                           |
 | `run_telemetry.ts`                  | The run and build events and counters, and every other counter run/ records (lint row H7: no other run/ module imports a metric)                                                                                                                                                                                          | every run/ module that counts                                                                      |
 | `build_failure_class.ts`            | Whether retrying a failed build could succeed                                                                                                                                                                                                                                                                             | the instructed build, the lifecycle, telemetry                                                     |
@@ -89,8 +89,8 @@ data path, before any of its SQL runs.
 
 Each passthrough source type's own part in an extract build, which the
 build session reads through `passthrough_build.ts`, keyed by the source's
-connection type. The SQL text that differs by dialect stays in
-`warehouse_sql.ts`.
+connection type. The SQL text that differs by dialect is in the dialect
+rows `warehouse_sql.ts` dispatches to (`service/dialects/sql/`).
 
 | Module                     | Responsibility                                                                                                                                                                                                                           |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -154,12 +154,14 @@ A warehouse dialect is one table in two halves, keyed by Malloy's
    `canPersist`; a `displayName` for messages). The record is total, so a
    missing capability does not compile; a dialect with no row has no
    capability, and whatever asks refuses it or rebuilds in full.
-2. Its SQL text in `run/warehouse_sql.ts`. Each function narrows the
-   connection's `dialectName` to a `DialectName` and switches over every
-   registered dialect, so a new row fails to compile until each switch names
-   it: the string literal, the relation, view and ownership probes, the
-   ownership mark, the delta's transaction, the swap, the native-type catalog
-   read. Each switch's `default` says what an unnamed dialect gets. Add it to
+2. Its SQL row in `service/dialects/sql/`: a `DialectSql` that spreads the
+   unregistered row (each family's answer for a dialect no row names) and
+   overrides what its dialect spells otherwise: the string literal, the
+   relation and ownership probes, the ownership mark, the delta's
+   transaction, the swap, the native-type and collation catalog reads,
+   stats and watermark literals. The rows' index is total over
+   `DialectName`, so a new dialect does not compile until it has one;
+   `run/warehouse_sql.ts` dispatches each family to the row. Add it to
    `dialect_statements.spec.ts`'s dialects and regenerate the golden, so its
    statements are pinned, and give it a catalog row in
    `database_native_types.spec.ts`.
@@ -176,8 +178,7 @@ The dialect-literal ratchet in `layer_rules.spec.ts` counts, in every module
 here, every string literal that is exactly a registered dialect (quoted any
 way, wherever it stands), every bare object key that is one (`{ postgres: 50
 }`), and a dialect-named value compared to any other string literal. Comments
-and type tests (`typeof x === "string"`) are not code, and `case` labels are
-free in `run/warehouse_sql.ts` only. Each count is frozen in
+and type tests (`typeof x === "string"`) are not code. Each count is frozen in
 `materialization_allowlists.mjs`, so a new one is a reviewed change. It reads
 spellings, not types: a dialect built from parts, or read from a variable, is
 not counted.

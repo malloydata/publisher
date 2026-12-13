@@ -234,19 +234,14 @@ export const RATCHET_CLOCK_READS = {};
 /**
  * Dialect literals, per file: every string literal that is exactly a
  * registered dialect, every bare object key that is one, and a dialect-named
- * value compared to any other string literal. `case` labels are free in
- * run/warehouse_sql.ts only. Each entry is frozen (`table`): a count that
- * grows is reviewed.
+ * value compared to any other string literal. Each entry is frozen
+ * (`table`): a count that grows is reviewed. A dialect's own text lives in
+ * its port row (service/dialects/sql/), outside this count.
  */
 export const RATCHET_DIALECT_LITERALS = {
    // The dialect table itself: the DialectName union, its rows' keys and
    // STORAGE_DIALECT.
    "service/materialization/domain/dialect.ts": { count: 19, step: "table" },
-   // The SQL half of the dialect table: its comparisons of a narrowed
-   // DialectName, CURRENT_SCHEMA_SQL's two keys and type, DuckDB's own
-   // literal in duckdbNameMatch, and Snowflake's in its query-tag and cost
-   // statements.
-   "service/materialization/run/warehouse_sql.ts": { count: 15, step: "table" },
    // The storage destination types, whose `duckdb` shares a dialect's
    // spelling.
    "service/materialization/run/materialization_build_session.ts": {
@@ -311,8 +306,6 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
       count: 4,
       step: "table",
    },
-   // the SQL half of the dialect table: comparisons on a dialect that shares a type's spelling.
-   "service/materialization/run/warehouse_sql.ts": { count: 13, step: "table" },
    // CATALOG_CONNECTION_TYPE, the type whose registry entry carries a
    // destination.
    "service/materialization/domain/same_catalog_build.ts": {
