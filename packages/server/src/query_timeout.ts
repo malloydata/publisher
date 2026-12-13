@@ -18,7 +18,7 @@ const queryTimeoutCounter = lazyCounter(
 
 const queryCancelledCounter = lazyCounter(
    "publisher_query_cancelled_total",
-   "Queries cancelled because the client went away or PUBLISHER_QUERY_TIMEOUT_MS elapsed, by whether the driver stopped the running statement",
+   "Queries cancelled because the client went away or PUBLISHER_QUERY_TIMEOUT_MS elapsed. cancelled_at_driver=true means the driver supports cancel and was asked to stop the statement, not that the database confirmed it stopped",
 );
 
 /** Where a cancelled query came in, for publisher_query_cancelled_total. */
@@ -26,7 +26,9 @@ export type CancelSurface = "model" | "connection_sql" | "mcp";
 
 /**
  * Dialects whose Malloy driver cancels its running statement when the
- * `abortSignal` it was given aborts. DuckDB is not listed: Publisher
+ * `abortSignal` it was given aborts. Labelling one `cancelled_at_driver=true`
+ * says the cancel was asked for, not that it took effect: no driver reports
+ * that, and an exact count needs a per-driver hook in `@malloydata/db-*`. DuckDB is not listed: Publisher
  * interrupts it itself (duckdb_statement_gate.ts) and says so per query.
  * Postgres, MySQL and Trino ignore the signal today; Postgres gains a cancel
  * with the session broker (#2461), the others need it upstream.

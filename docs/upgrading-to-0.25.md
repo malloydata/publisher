@@ -122,8 +122,8 @@ the parent by delta only when it defines the watermark as the parent does.
 ### Query cancellation metric
 
 - **New counter.** `publisher_query_cancelled_total{reason,surface,dialect,cancelled_at_driver}`
-  counts every query cancelled by a timeout or a client that went away, and whether the database
-  was told to stop the statement ([cancelling a running query](configuration.md#cancelling-a-running-query)).
+  counts every query cancelled by a timeout or a client that went away, and whether its driver
+  supports cancel and was asked to stop the statement, not whether it stopped ([cancelling a running query](configuration.md#cancelling-a-running-query)).
   `publisher_query_timeout_total` still counts every 504, now including a timed-out query whose
   driver finished late, which 0.24.x answered `200` (#2493).
 
