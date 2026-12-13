@@ -228,7 +228,17 @@ class EditChecks(unittest.TestCase):
         self.assertIn("it was person; it is now review_agent, turned on by ana", said)
         self.assertEqual(self.checks(pr.edit_refusals("describe", signoff=said)), [("signoff_changed", False)])
 
+    def test_an_edit_stated_with_its_reply_is_checked_in_one_call(self):
+        self.assertEqual(pr.stated_edit("describe", "", diff=DIFF_MODEL), ("describe", "", []))
+        kind, source, got = pr.stated_edit(None, "", diff=DIFF_MODEL)
+        self.assertEqual((kind, self.checks(got)), ("", [("kind_unstated", False)]))
+        kind, source, got = pr.stated_edit("define", "", diff=DIFF_MODEL)
+        self.assertEqual((kind, source, self.checks(got)), ("define", "", [("source_missing", False)]))
+        kind, source, got = pr.stated_edit("define", "the finance handbook", diff=DIFF_GUIDE)
+        self.assertEqual((source, self.checks(got)), ("the finance handbook", [("define_outside_model", True)]))
+
     def test_every_check_of_a_kind_is_named(self):
         got = pr.edit_refusals("curate", compile_errors=["e"], signoff="s", workload={
             "queries": 1, "failed": [{"qid": "q", "why": "w"}]}) + pr.edit_refusals("define", diff=DIFF_GUIDE)
+        got += pr.stated_edit("", "")[2] + pr.stated_edit("define", "")[2]
         self.assertEqual({r["check"] for r in got}, set(pr.KIND_CHECKS))

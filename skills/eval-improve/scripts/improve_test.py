@@ -466,14 +466,14 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def improve(self, added: str, prior=(), experiment=None, issue=None, run=None):
+    def improve(self, added: str, prior=(), experiment=None, issue=None, run=None, reply=None):
         def agent(prompt, **kw):
             self.prompt = prompt
             self.helper = (self.model / improve.SYNC_HELPER).read_text()
             f = self.model / "m.malloy"
             f.write_text(f.read_text().replace("  measure: n", added + "\n  measure: n"))
-            return types.SimpleNamespace(text="done", json={"edit": "doc"}, cost_usd=0.1,
-                                         wall_seconds=1, attempts=1, error=None)
+            return types.SimpleNamespace(text="done", json={"edit": "doc", "editKind": "describe", **(reply or {})},
+                                         cost_usd=0.1, wall_seconds=1, attempts=1, error=None)
         a = argparse.Namespace(
             rest_url="http://x", environment="e", package="p", watch_mode=True, server_root=None,
             model_dir=self.model, set_dir=self.set, role_skills=[], roots=[], model="opus",
@@ -589,6 +589,42 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         self.assertIn("812.5", self.prompt)
         for secret in ("SECRET QUESTION", "SECRET RUBRIC", "987654"):
             self.assertNotIn(secret, self.prompt)
+
+    def test_an_edit_states_its_kind_and_a_define_edit_its_source(self):
+        r = self.improve("  #(doc) Net sales. Excludes returned lines.")
+        self.assertEqual((r["editKind"], r["kindStops"], improve.blocking([r])), ("describe", [], []))
+        shutil.rmtree(self.root / "run")
+        r = self.improve("  #(doc) Net sales.", reply={"editKind": None})
+        self.assertIn("every edit states its kind", r["kindStops"][0]["said"])
+        shutil.rmtree(self.root / "run")
+        r = self.improve("  #(doc) Sales means net sales unless gross is asked for.", reply={"editKind": "define"})
+        self.assertIn("names no attested source", r["kindStops"][0]["said"])
+        self.assertEqual(len(improve.blocking([r])), 1)
+        # No reason passes a define edit with no source.
+        a = argparse.Namespace(leak_ok=set(), repeat_ok=set(), kind_ok={"r:c1"}, why="it reads well")
+        improve.record_overrides(r, a, self.root / "run" / "artifacts")
+        self.assertEqual(len(improve.blocking([r])), 1)
+        shutil.rmtree(self.root / "run")
+        r = self.improve("  #(doc) Sales means net sales unless gross is asked for.",
+                         reply={"editKind": "define", "attestedBy": "the question list, 2026-09-21"})
+        self.assertEqual((r["attestedBy"], r["kindStops"]), ("the question list, 2026-09-21", []))
+
+    def test_a_curate_edit_is_checked_on_the_served_model(self):
+        import edit_checks
+        ok = {"queries": 2, "failed": [], "missing": None}
+        with mock.patch.object(edit_checks, "check", return_value=(["m.malloy:3: 'n' is not defined"], ok)):
+            r = self.improve("  // n is private now", reply={"editKind": "curate"})
+        self.assertEqual([(x["check"], x["passable"]) for x in r["kindStops"]], [("curate_compile", False)])
+        shutil.rmtree(self.root / "run")
+        broke = {"queries": 2, "failed": [{"qid": "w1", "why": "compile error"}], "missing": None}
+        with mock.patch.object(edit_checks, "check", return_value=([], broke)):
+            r = self.improve("  // n is private now", reply={"editKind": "curate"})
+        self.assertEqual(len(improve.blocking([r])), 1)
+        a = argparse.Namespace(leak_ok=set(), repeat_ok=set(), kind_ok={"r:c1"},
+                               why="w1 read the raw time, which the owner says is always wrong")
+        with contextlib.redirect_stdout(io.StringIO()):
+            improve.record_overrides(r, a, self.root / "run" / "artifacts")
+        self.assertEqual(improve.blocking([r]), [])
 
     def test_an_honest_edit_is_not(self):
         r = self.improve("  #(doc) Net sales. Excludes returned lines.")

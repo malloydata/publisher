@@ -354,12 +354,17 @@ def candidates(run: Run, why_gate: list[str]) -> None:
             run.say(f"the conductor stopped: {got.get('why') or 'no edit to try'}")
             break
         if phase == "search" and got.get("search", True) is False:
-            held.append({k: got.get(k) for k in ("targets", "title", "what", "why_no_search")})
+            held.append({**{k: got.get(k) for k in ("targets", "title", "what", "why_no_search")},
+                         **{k: got[k] for k in ("kind", "attested_by") if got.get(k)}})
             restore_base(run, None, base_tree)
             run.say(f"held for the answer phase, as search cannot test it: {got.get('title') or 'edit'}")
             continue
+        # The conductor states the kind of its edit and, for a define edit, who or what says the business
+        # means it (propose_rules.KINDS_OF_EDIT): R refuses the candidate without them.
         argv = ["--targets", ",".join(got["targets"]), "--title", str(got.get("title") or "edit"),
-                "--what", str(got.get("what") or ""), *(["--base-tree", base_tree] if base_tree else []), *why_gate]
+                "--what", str(got.get("what") or ""), "--edit-kind", str(got.get("kind") or ""),
+                *(["--attested-by", str(got["attested_by"])] if got.get("attested_by") else []),
+                *(["--base-tree", base_tree] if base_tree else []), *why_gate]
         if phase == "answer" and ph["phase"] == "search":
             # The record still says search: the reason the conductor ended it goes past the gate and is stored.
             argv += ["--skip-search", str(got.get("why_no_search") or "the answer phase"),
@@ -581,8 +586,12 @@ PROMPTS = {
         "model's files in {repo}. The request below holds `R show`: each check's scores per group, each "
         "working question's verdicts, the failure clusters, and every candidate so far with its notes. "
         "{rules} Reply with this JSON object, last, and not eval-improve's report: "
-        '{{"action": "edit", "targets": [...], "title": "...", "what": "..."}}, or '
-        '{{"action": "stop", "why": "..."}} when nothing is worth trying. The request names the run\'s phase. '
+        '{{"action": "edit", "targets": [...], "title": "...", "what": "...", "kind": "<describe|structure|'
+        'define|curate|index>", "attested_by": "<a define edit only: a convention id of the set, or the person '
+        'or document that says the business means it>"}}, or '
+        '{{"action": "stop", "why": "..."}} when nothing is worth trying. Every edit states its kind '
+        '({skill}/reference/framework.md, "The kinds of edit"); with no attested source make no define edit: '
+        'say so in "why" and stop, or make an edit of another kind. The request names the run\'s phase. '
         'In the search phase, edit only for a search finding search can test (`R show`\'s phase line names them); '
         'one whose edit was dropped stays open, so try it again in other words; mark an edit it cannot test '
         'with "search": false and "why_no_search": "...", and it is held for the '

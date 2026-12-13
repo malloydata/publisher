@@ -621,6 +621,8 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
     leak = sealed_leaks(golden_leak.check(diff, a.keys, a.golden_queries, a.accepted),
                         {q for q, c in cases.items() if ledger.is_held_out(c)})
     again = attempts.same_edit(a.prior, diff)
+    # The kind of edit the improver states, checked while the edit is still served.
+    kind, source, kind_stops = edit_kind_stops(a, r.json or {}, diff)
 
     helper.unlink(missing_ok=True)
     if a.isolate:
@@ -637,12 +639,46 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
            "duplicateOf": ({"at": again.get("at"), "what": again.get("what"),
                             "failedRules": again.get("failedRules")} if again else None),
            "patchSha": attempts.patch_sha(diff),
+           "kindStops": kind_stops,
            "patchPath": str((d / "edit.patch").relative_to(art.parent)),
            "cost_usd": r.cost_usd, "wall_seconds": r.wall_seconds,
            "attempts": r.attempts, "agentError": r.error,
-           **(r.json or {})}
+           **(r.json or {}),
+           **({"editKind": kind, "attestedBy": source} if kind else {})}
     out.write_text(json.dumps(res, indent=2))
     return res
+
+
+def edit_kind_stops(a: argparse.Namespace, reply: dict[str, Any], diff: str) -> tuple[str, str, list[dict[str, Any]]]:
+    """(the kind of edit the improver stated, its attested source, what stops
+    it): Propose's rules for an edit and its kind (propose_rules.stated_edit),
+    on the edit as it stands. Nothing for no edit. A curate edit is checked on
+    the model server while the edit is still served (eval-loop's
+    edit_checks.py): the package compiles, and the queries people ran compile.
+    Served as an experiment it is another package, so that check is said to
+    be missing."""
+    if not diff.strip():
+        return "", "", []
+    try:
+        conventions = json.loads((a.set_dir / "set.json").read_text()).get("conventions") or []
+    except (OSError, ValueError, AttributeError):
+        conventions = []
+    found: dict[str, Any] = {"diff": diff}
+    if "package_compiles" in propose_rules.EDIT_CHECKS.get(str(reply.get("editKind") or "").strip().lower(), ()):
+        if getattr(a, "experiment", None):
+            found.update(compile_errors=None, workload={"queries": 0, "failed": [], "missing":
+                         "the edit was served as an experiment, which the check does not read"})
+        else:
+            import edit_checks  # noqa: E402  (eval-loop's scripts are on the path)
+            found["compile_errors"], found["workload"] = edit_checks.check(
+                a.set_dir, getattr(a, "workload", None), a.rest_url)
+    return propose_rules.stated_edit(reply.get("editKind"), reply.get("attestedBy"), conventions, **found)
+
+
+def open_kind_stops(r: dict[str, Any]) -> list[dict[str, Any]]:
+    """The stops of a result's kind of edit the conductor has not given a reason for; one that
+    cannot be passed stays open whatever the reason."""
+    return [x for x in r.get("kindStops") or [] if not (x.get("passable") and r.get("kindOk"))]
 
 
 def split_ids(text: str) -> set[str]:
@@ -659,10 +695,14 @@ def record_overrides(r: dict[str, Any], a: argparse.Namespace,
     leak_ok = {q: a.why for q in sorted(leaked & getattr(a, "leak_ok", set()))}
     repeat_ok = (a.why if r.get("duplicateOf")
                  and r["issue_id"] in getattr(a, "repeat_ok", set()) else None)
-    if not leak_ok and not repeat_ok:
+    kind_ok = (a.why if any(x.get("passable") for x in r.get("kindStops") or [])
+               and r["issue_id"] in getattr(a, "kind_ok", set()) else None)
+    if not leak_ok and not repeat_ok and not kind_ok:
         return
     r.update({**({"leakOk": {**(r.get("leakOk") or {}), **leak_ok}} if leak_ok else {}),
-              **({"repeatOk": repeat_ok} if repeat_ok else {})})
+              **({"repeatOk": repeat_ok} if repeat_ok else {}), **({"kindOk": kind_ok} if kind_ok else {})})
+    if kind_ok:
+        print(f"  going past a check of the edit's kind: {a.why}")
     for q in leak_ok:
         print(f"  going past the leak stop for {q}: {a.why}")
     if repeat_ok:
@@ -686,7 +726,7 @@ def blocking(results: list[dict[str, Any]]) -> list[tuple[dict, list, dict]]:
     for r in results:
         g, aud = r.get("goldenSuspect") or [], r.get("goldenAudit") or {}
         if (g or (aud.get("ran") and not aud.get("clean")) or aud.get("couldNotRun")
-                or open_leaks(r) or (r.get("duplicateOf") and not r.get("repeatOk"))):
+                or open_leaks(r) or (r.get("duplicateOf") and not r.get("repeatOk")) or open_kind_stops(r)):
             out.append((r, g, aud))
     return out
 
@@ -782,8 +822,14 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                          "edit repeats a dropped one, and something else "
                          "differs. Needs --why, saying what; recorded on the "
                          "cluster result")
+    ap.add_argument("--kind-ok", default="", metavar="ISSUE_IDS",
+                    help="go on past a check of the edit's kind that a reason may pass for these "
+                         "clusters (a define edit outside the model's files, a curate edit whose "
+                         "workload check failed or could not run). Needs --why; recorded on the "
+                         "cluster result. An edit with no kind, a define edit with no attested "
+                         "source and a curate edit that does not compile cannot be passed")
     ap.add_argument("--why", default="",
-                    help="the reason for --leak-ok or --repeat-ok")
+                    help="the reason for --leak-ok, --repeat-ok or --kind-ok")
     ap.add_argument("--no-isolate", dest="isolate", action="store_false",
                     help="keep each edit in the tree instead of reverting")
     ap.add_argument("--manifest", default=None,
@@ -801,10 +847,12 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     a = ap.parse_args(argv)
     a.leak_ok, a.repeat_ok, a.why = (split_ids(a.leak_ok), split_ids(a.repeat_ok),
                                      " ".join(a.why.split()))
-    if (a.leak_ok or a.repeat_ok) and not a.why:
-        raise SystemExit("--leak-ok and --repeat-ok go past a stop, so they need "
+    a.kind_ok = split_ids(a.kind_ok)
+    if (a.leak_ok or a.repeat_ok or a.kind_ok) and not a.why:
+        raise SystemExit("--leak-ok, --repeat-ok and --kind-ok go past a stop, so they need "
                          "a reason. Fix: --why \"<why the figure is not the "
-                         "answer, or what differs from the dropped edit>\"")
+                         "answer, what differs from the dropped edit, or why the edit's kind "
+                         "check does not apply>\"")
     cfg = config.load(a.set_dir)
     a.model_dir = cfg.need(a.model_dir, "model", "repo", "--model-dir")
     a.environment = cfg.need(a.environment, "model", "environment",
@@ -945,6 +993,8 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
         diffSummary=r.get("diffStat") or "(no change)",
         probes=r.get("probes") or [], edit=r.get("edit"),
         editTier=r.get("editTier"), disagreement=r.get("disagreement"),
+        editKind=r.get("editKind"), attestedBy=r.get("attestedBy"), kindStops=r.get("kindStops") or [],
+        kindOk=r.get("kindOk"),
         compiled=r.get("compiled"), patchPath=r.get("patchPath"),
         meaningChanged=r.get("meaningChanged") or [],
         goldenSuspect=r.get("goldenSuspect") or [],
@@ -1002,6 +1052,10 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                 print(f"    the same edit was dropped on {r['duplicateOf'].get('at')}; "
                       f"read why in {attempts.path(a.set_dir)} before paying to reject it again. "
                       f"To try it again anyway: --repeat-ok {r['issue_id']} --why \"<what differs>\"")
+            for x in open_kind_stops(r):
+                print(f"    {x['said']} Fix: {x['fix']}" + (
+                    f"; or, with a reason, --kind-ok {r['issue_id']} --why \"<the reason>\"" if x.get("passable")
+                    else ""))
             if aud.get("ran") and not aud.get("clean"):
                 print(f"    verify_goldens failed; see "
                       f"artifacts/clusters/*/verify_goldens.txt")

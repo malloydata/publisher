@@ -606,6 +606,10 @@ class Mode(unittest.TestCase):
                       f(2, {"duplicateOf": {"at": "2026-11-01"}}, True))
         self.assertIn("made no edit: not a model fault", f(0, {"disagreement": "not a model fault"}, False))
         self.assertIn("failed (exit 1)", f(1, {}, False))
+        # Unattended, nobody writes the reason a kind check asks for: any of them stops the edit.
+        said = f(2, {"editKind": "define", "kindStops": [{"said": "a define edit adds business meaning, and "
+                                                                  "names no attested source."}]}, True)
+        self.assertIn("did not pass the checks of its kind (define), so it was not measured: a define edit", said)
 
     def test_uncommitted_work_anywhere_in_the_repository_means_no_edit_is_tried(self):
         (self.repo / "evals" / "notes.md").write_text("mine\n")

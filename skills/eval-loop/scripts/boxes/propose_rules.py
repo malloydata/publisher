@@ -62,7 +62,8 @@ NO_EDIT_CODES = ("TABLE-NOT-BUILT", "LIVE-FALLBACK")
 WORKING_SPLITS = ("dev", None, "")
 CHECKS = ("not_working", "not_actionable", "leaked_golden", "repeated_edit", "golden_read")
 # The checks an edit's kind adds once the edit is made (edit_refusals).
-KIND_CHECKS = ("signoff_changed", "define_outside_model", "curate_compile", "curate_workload")
+KIND_CHECKS = ("kind_unstated", "source_missing", "signoff_changed", "define_outside_model", "curate_compile",
+               "curate_workload")
 
 # The kinds of edit (K1 to K5), as the framework names them (eval-loop
 # reference/framework.md). When an agent goes around a definition, prefer
@@ -141,6 +142,24 @@ def attested_source(kind: str, said: str | None, conventions: Any = ()) -> tuple
     if len(text) < MIN_SOURCE_CHARS:
         return "", (f"{text!r} names neither a convention of the set nor a person or a document")
     return text, None
+
+
+def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any = (),
+                **found: Any) -> tuple[str, str, list[dict[str, Any]]]:
+    """(the kind, the attested source, every refusal) for an edit whose
+    author states both with the finished edit (improve.py's improver, in its
+    reply): `edit_kind`, `attested_source` and `edit_refusals` (`found` is
+    its arguments) in one call. An edit with no kind, or a define edit with
+    no source, cannot be passed."""
+    kind, why = edit_kind(kind_said)
+    if why:
+        return "", "", [refusal("kind_unstated", why + ".", "state `editKind` in the reply: one of "
+                                + ", ".join(k["name"] for k in KINDS_OF_EDIT.values()), passable=False)]
+    source, why = attested_source(kind, source_said, conventions)
+    out = [refusal("source_missing", why + ".", "state `attestedBy` in the reply: a convention id of the set, "
+                   "or the person or the document that says so; with none, make no define edit and say so "
+                   "in `disagreement`", passable=False)] if why else []
+    return kind, source, out + edit_refusals(kind, **found)
 
 
 def edit_files(diff: str | None) -> list[str]:

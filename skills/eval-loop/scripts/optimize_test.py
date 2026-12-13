@@ -160,7 +160,7 @@ class OptimizeBase(record_test.Base):
             n = sum(1 for r in self.agent_calls if r.get("task") == "candidate")
             if n == 1:
                 self.fake.serving = "candidate"  # the conductor edits the model
-                resp = {"action": "edit", "targets": ["q1"], "title": "say what q1 counts",
+                resp = {"action": "edit", "targets": ["q1"], "title": "say what q1 counts", "kind": "describe",
                         "what": "a doc that names the default", "cost_usd": 0.5}
             else:
                 resp = {"action": "stop", "why": "nothing else is worth trying", "cost_usd": 0.1}
@@ -248,7 +248,7 @@ class SearchOptimizeBase(OptimizeBase):
             self.fake.serving, targets, extra = self.edits.pop(0)
             if extra.get("search", True) is not False:  # opened: the next candidate number is this edit's
                 self.fake.models[len(self.fake.models) + 1] = self.fake.serving
-            resp = {"action": "edit", "targets": targets, "title": self.fake.serving, "what": "w", "cost_usd": 0.1,
+            resp = {"action": "edit", "targets": targets, "title": self.fake.serving, "what": "w", "kind": "describe", "cost_usd": 0.1,
                     **extra}
         else:
             resp = {"action": "stop", "why": "nothing else", "cost_usd": 0.1}
@@ -274,10 +274,12 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
         # The edit search cannot test was held, not opened, and offered again in the answer phase.
         self.assertIn("held for the answer phase, as search cannot test it: held", self.err)
         self.assertEqual(calls[3]["held"], [{"targets": ["q2"], "title": "held", "what": "w",
-                                             "why_no_search": "the agent never asked"}])
+                                             "why_no_search": "the agent never asked", "kind": "describe"}])
         c1, c2, c3 = (st["candidates"][n] for n in ("1", "2", "3"))
         self.assertEqual((c1["last"], c1["search"]["result"]), ("dropped", "dropped"))
         self.assertEqual(c2["search"]["result"], "kept")
+        # The kind of edit the conductor stated is kept with each candidate.
+        self.assertEqual({c["edit_kind"] for c in (c1, c2, c3)}, {"describe"})
         # No answer run until the answer phase: the held edit, the dropped one and the kept one cost nothing,
         # and no answer check of the search edit alone ran before the answer edit.
         self.assertEqual(len(set(self.answer_runs_at[:4])), 1)
@@ -623,7 +625,7 @@ class GitOptimizeTest(OptimizeBase):
             self.agent_calls.append(req)
             pathlib.Path(words[words.index("--transcript") + 1]).write_text("")
             pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(
-                {"action": "edit", "targets": self.edit_targets, "title": "say what q1 counts"}))
+                {"action": "edit", "targets": self.edit_targets, "title": "say what q1 counts", "kind": "describe"}))
             return 0
         return super().agent(words)
 
@@ -695,7 +697,7 @@ class PiecesTest(record_test.Base):
         self.assertIn("i1 MISSING owner model: q1, q2", out)
         # The workflow's next step after the baseline check (a judge check is stored here): the free search check.
         self.assertIn("waiting for: the free search check of the base: R measure --search", out)
-        self.R("candidate", "--targets", "q2", "--title", "t")
+        self.R("candidate", "--targets", "q2", "--title", "t", "--edit-kind", "describe")
         rep = json.loads(self.R("show", "--json")[1])
         self.assertEqual(rep["waiting_for"], [f"{wf}_c1: its check (R measure, R measure, R check)"])
         self.assertNotIn("q9", json.dumps(rep["working"]))
@@ -811,7 +813,7 @@ class PiecesTest(record_test.Base):
         st = self.state()
         st["budget_usd"] = 3
         (self.out / "state.json").write_text(json.dumps(st))
-        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "describe")
         self.assertIn("budget_reached", self.refused("measure"))
 
     def test_a_reworded_question_is_answered_again_alone_and_a_key_only_judged_again(self):
@@ -941,7 +943,7 @@ class PiecesTest(record_test.Base):
         (self.out / record.AGENT_DIR).mkdir(parents=True)
         # An earlier workflow in this out folder left a response at the same name.
         (self.out / record.AGENT_DIR / "conductor-001-c1.response.json").write_text(
-            json.dumps({"action": "edit", "targets": ["q1"], "title": "OLD"}))
+            json.dumps({"action": "edit", "targets": ["q1"], "title": "OLD", "kind": "describe"}))
         old = record.run_agent
         record.run_agent = lambda words: 1  # exits without writing a response
         os.environ["R_AGENT"] = "fake"

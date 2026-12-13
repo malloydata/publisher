@@ -135,6 +135,33 @@ beats a doc telling every answerer how.
 For a `package-skill` issue the ranking is the same: if the fact fits on one
 entity's `#(doc)`, put it there instead.
 
+### State the kind of your edit
+
+Every edit states one kind: `describe`, `structure`, `define`, `curate` or
+`index`. The eval-loop skill's `reference/framework.md`, "The kinds of edit",
+says what each does and what each needs; that table is the rule, and this is
+how you follow it.
+
+- You state it: `R candidate --edit-kind <kind>` when you conduct with `R`,
+  `editKind` in your reply when `improve.py` started you. A script never
+  guesses it, and refuses an edit with none.
+- A `define` edit adds business meaning: a definition, or which of several
+  similar terms a plain word means. The loop cannot invent that. Name who or
+  what says so (`--attested-by`, or `attestedBy`): a convention of the set by
+  its id, or the person or the document. With no source, make no define edit:
+  say what is missing so a person can supply it. A script refuses a define
+  edit with no source, and no reason passes that.
+- A default among several defined terms goes in the field's `#(doc)` in the
+  model, where every agent reads it, not only in a package guide. A script
+  flags a define edit that changes no `.malloy` file.
+- A `curate` edit takes a wrong route out of reach. After you save and reload
+  it, a script checks that the whole package still compiles and that the
+  queries people really ran (the latency loop's `workload.jsonl`) still
+  compile: `eval-loop/scripts/edit_checks.py --set <set>` runs the same check
+  by hand. "Always wrong" is a business claim, so say who says so in the
+  candidate's note.
+- You make the edit. The scripts only check it afterwards.
+
 ### Four ways a doc edit backfires, each measured
 
 1. **An emphatic claim next to an unsettled one.** A dimension doc saying "the
@@ -282,8 +309,8 @@ Compile, reload, and run one trivial query against each source you touched. Then
 record the proposal (every proposal is recorded, kept or not):
 
 - **An optimize workflow, run with `R`:** `R candidate` opened the candidate
-  before you edited (`improve-quality.md`, step 2.2), and `R decide` records what
-  became of it. Write the report below in the candidate's note
+  before you edited, with its kind (`improve-quality.md`, step 2.2), and
+  `R decide` records what became of it. Write the report below in the candidate's note
   (`<out>/notes/<candidate>.md`). Never open a run's `events.jsonl`: it holds the
   judge's reasons, and the golden audit counts naming it as a golden read.
 - **Started by `improve.py`:** end your reply with the report and the JSON object

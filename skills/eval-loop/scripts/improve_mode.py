@@ -127,6 +127,11 @@ def stopped_because(code: int, result: dict[str, Any], edited: bool) -> str | No
     if result.get("duplicateOf"):
         return (f"the edit is the same as one dropped on {result['duplicateOf'].get('at')}, "
                 f"so it was not measured again")
+    if edited and result.get("kindStops"):
+        # Propose's checks on the edit's kind (propose_rules.stated_edit): unattended, nobody can
+        # write the reason a passable one asks for, so any of them stops the edit.
+        return (f"the edit did not pass the checks of its kind ({result.get('editKind') or 'not stated'}), so "
+                f"it was not measured: " + "; ".join(x["said"] for x in result["kindStops"]))
     if code == 2:
         return ("the improve step stopped it: its check of the golden failed or could "
                 "not run. Read the improve step's output")

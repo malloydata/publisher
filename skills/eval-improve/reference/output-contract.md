@@ -15,6 +15,8 @@ reply, ONLY this JSON object:
   "probes": [{"why": "the claim this checks", "query": "...", "result": "..."}],
   "edit": "one line, or NONE",
   "editTier": 1-5 from the skill's table, or null,
+  "editKind": "describe, structure, define, curate or index (the skill's Step 3, 'State the kind')",
+  "attestedBy": "a define edit only: who or what says the business means it; else null",
   "disagreement": "NONE, or what the diagnosis got wrong",
   "compiled": true or false,
   "syncedShaChanged": true or false,
