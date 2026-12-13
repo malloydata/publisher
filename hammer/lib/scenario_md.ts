@@ -74,7 +74,7 @@
 //   ## Ledger                           + `count: <n>|all` and/or an Expect: table `version [| name |
 //                                        checksum | compatible]`, rows matched by version ->
 //                                        assert the stopped store's schema_migrations; a checksum of
-//                                        `this release` is this build's; the ledger is printed
+//                                        `this release` is what this build records; the ledger is printed
 //   ## Move store                       -> move the active publisher's server root to another
 //                                        directory (a volume at a new mount point); its next boot
 //                                        takes different ports
@@ -3492,9 +3492,20 @@ async function withStore<T>(
 }
 
 /** This build's migration checksums, keyed by label (`0005_themes`). */
+// What this build records for each migration: the original checksum of one
+// rewritten since a release applied it (MIGRATION_PREVIOUS_CHECKSUMS lists it
+// first), so no store is ever restamped; otherwise its own.
 async function releaseChecksums(): Promise<Readonly<Record<string, string>>> {
    const mod = (await import(
       "../../packages/server/src/storage/migrations/checksums"
-   )) as { MIGRATION_CHECKSUMS: Readonly<Record<string, string>> };
-   return mod.MIGRATION_CHECKSUMS;
+   )) as {
+      MIGRATION_CHECKSUMS: Readonly<Record<string, string>>;
+      MIGRATION_PREVIOUS_CHECKSUMS: Readonly<Record<string, readonly string[]>>;
+   };
+   return Object.fromEntries(
+      Object.entries(mod.MIGRATION_CHECKSUMS).map(([label, checksum]) => [
+         label,
+         mod.MIGRATION_PREVIOUS_CHECKSUMS[label]?.[0] ?? checksum,
+      ]),
+   );
 }
