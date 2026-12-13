@@ -956,6 +956,19 @@ export class VersionService<P = unknown> {
                { packageName, versionId, error: restoreError },
             ),
          );
+         // A read while the placement ran may have loaded the version
+         // against the location it named: that copy, or such a load still
+         // in flight, leaves the cache, so the next load reads the location
+         // restored.
+         const now = this.cache.peek(packageName, versionId);
+         if (
+            options.contractLocation !== undefined &&
+            (now === undefined ||
+               host.loadedContractLocationOf?.(now) ===
+                  options.contractLocation)
+         ) {
+            this.cache.evict(packageName, versionId);
+         }
          throw error;
       }
    }
