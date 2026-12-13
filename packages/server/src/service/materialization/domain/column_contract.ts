@@ -33,6 +33,7 @@ import {
    collationOf,
    type TableCollations,
 } from "./collation";
+import { columnNamed, diffColumns, namesOf } from "./column_diff";
 import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
 import { integerReadAsFloat, losslessWidening } from "./lossless_widening";
 import { releaseSpelling } from "./native_synonyms";
@@ -384,19 +385,6 @@ export function servableContract(raw: unknown): ColumnContract | undefined {
    return contract && contract.columns.length > 0 ? contract : undefined;
 }
 
-/** The column named `name`: exactly, else the one that matches it case-blind. */
-function columnNamed<C extends { name: string }>(
-   columns: readonly C[],
-   name: string,
-): C | undefined {
-   const exact = columns.find((c) => c.name === name);
-   if (exact) return exact;
-   const folded = columns.filter(
-      (c) => c.name.toLowerCase() === name.toLowerCase(),
-   );
-   return folded.length === 1 ? folded[0] : undefined;
-}
-
 /** A DuckDB GEOMETRY's CRS parameter: `GEOMETRY('OGC:CRS84')`, any case and spacing. */
 const DUCKDB_GEOMETRY_CRS = /\bGEOMETRY\s*\(\s*'(?:[^']|'')*'\s*\)/gi;
 
@@ -622,44 +610,45 @@ export function compatible(
    contract: ColumnContract,
    observed: ObservedTable,
 ): Compatibility {
-   const gone: string[] = [];
-   const retyped: string[] = [];
-   const recollated: string[] = [];
-   const widened: string[] = [];
-   for (const c of contract.columns) {
-      const now = columnNamed(observed.columns, c.name);
-      if (!now) {
-         gone.push(c.name);
-         continue;
-      }
-      const type = now.nativeType ?? now.type;
-      if (
-         type === undefined ||
-         !holdsAsRecorded(c.nativeType, type, contract.dialect)
-      ) {
-         retyped.push(c.name);
-         continue;
-      }
-      if (widens(c.nativeType, type, contract.dialect)) widened.push(c.name);
-      if (
-         c.collation !== null &&
-         observed.collations !== undefined &&
-         !sameCollation(
-            collationOf(observed.collations, now.name),
-            c.collation,
-            contract.dialect,
-         )
-      ) {
-         recollated.push(c.name);
-      }
-   }
-   if (gone.length > 0)
-      return { ok: false, code: "column_gone", columns: gone };
-   if (retyped.length > 0) {
-      return { ok: false, code: "column_retyped", columns: retyped };
-   }
-   if (recollated.length > 0) {
-      return { ok: false, code: "collation_changed", columns: recollated };
+   const diff = diffColumns(
+      contract.columns,
+      observed.columns,
+      (
+         c,
+         now,
+      ): "column_retyped" | "collation_changed" | "widened" | undefined => {
+         const type = now.nativeType ?? now.type;
+         if (
+            type === undefined ||
+            !holdsAsRecorded(c.nativeType, type, contract.dialect)
+         ) {
+            return "column_retyped";
+         }
+         if (
+            c.collation !== null &&
+            observed.collations !== undefined &&
+            !sameCollation(
+               collationOf(observed.collations, now.name),
+               c.collation,
+               contract.dialect,
+            )
+         ) {
+            return "collation_changed";
+         }
+         // Read only when the table is compatible, so no column judged
+         // recollated is ever left out of it.
+         return widens(c.nativeType, type, contract.dialect)
+            ? "widened"
+            : undefined;
+      },
+   );
+   for (const [kind, code] of [
+      ["gone", "column_gone"],
+      ["column_retyped", "column_retyped"],
+      ["collation_changed", "collation_changed"],
+   ] as const) {
+      const columns = namesOf(diff, kind);
+      if (columns.length > 0) return { ok: false, code, columns };
    }
    const defaultNow = observed.collations?.defaultCollation;
    if (
@@ -676,6 +665,7 @@ export function compatible(
          return { ok: false, code: "collation_changed", columns: underDefault };
       }
    }
+   const widened = namesOf(diff, "widened");
    return widened.length > 0 ? { ok: true, widened } : { ok: true };
 }
 
