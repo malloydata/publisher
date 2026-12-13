@@ -19,6 +19,12 @@ import { components } from "../../../api";
 type ApiConnection = components["schemas"]["Connection"];
 
 /**
+ * The connection type that is a catalog a build writes into and a serve
+ * reads from: the one whose registry entry carries a destination.
+ */
+export const CATALOG_CONNECTION_TYPE = "ducklake";
+
+/**
  * Whether a source's connection and a storage destination are the SAME DuckLake
  * catalog, decided by what locates the catalog, never by name: a connection and
  * a destination may share a name and mean different catalogs (the namespaces are
@@ -36,9 +42,11 @@ export function isSameCatalog(
    destination: ApiConnection | undefined,
 ): boolean {
    const a =
-      source?.type === "ducklake" ? source.ducklakeConnection : undefined;
+      source?.type === CATALOG_CONNECTION_TYPE
+         ? source.ducklakeConnection
+         : undefined;
    const b =
-      destination?.type === "ducklake"
+      destination?.type === CATALOG_CONNECTION_TYPE
          ? destination.ducklakeConnection
          : undefined;
    if (!a || !b) return false;

@@ -92,25 +92,24 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   DestinationAttachMode,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type DestinationAttachMode,
+   type NamedConnection,
 } from "./types";
 import { runSQLBounded } from "../bounded_sql";
 
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
 
-export const DUCKLAKE: ConnectionDialect = Object.freeze({
+export const DUCKLAKE: ConnectionDialect<"ducklake"> = Object.freeze({
    type: "ducklake",
-   attributes: Object.freeze({
-      dialectName: "duckdb",
+   attributes: attributesOf("ducklake", {
       isPool: false,
-      canPersist: true,
       canStream: true,
    }),
    validateShape: validateDuckLakeShape,
