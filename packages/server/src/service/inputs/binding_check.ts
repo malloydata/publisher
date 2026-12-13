@@ -136,7 +136,11 @@ export function nativeChange(
 export function withNullAsInteger(t: string): string {
    const bare = t.trim();
    if (bare === "NULL" || bare === '"NULL"') return "INTEGER";
-   return t.replace(/"NULL"/g, "INTEGER");
+   // Only where a type stands: before the end, `)`, `,` or `[`; never inside
+   // a quoted enum label, nor a member named "NULL", which a type follows.
+   return t.replace(/'(?:[^']|'')*'|"NULL"(?=\s*(?:$|[),[]))/g, (m) =>
+      m.startsWith("'") ? m : "INTEGER",
+   );
 }
 
 /**

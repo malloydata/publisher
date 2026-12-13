@@ -767,6 +767,19 @@ describe("a contract captured on DuckDB 1.x, checked on 2.0", () => {
          "same",
       );
       expect(nativeChange("VARCHAR", '"NULL"')).toBe("changed");
+      expect(
+         nativeChange("MAP(VARCHAR, INTEGER)", 'MAP(VARCHAR, "NULL")'),
+      ).toBe("same");
+   });
+
+   it('keeps an enum label or a member named "NULL" as written', () => {
+      expect(nativeChange("ENUM('INTEGER')", `ENUM('"NULL"')`)).toBe("changed");
+      expect(
+         nativeChange('STRUCT("NULL" VARCHAR)', "STRUCT(INTEGER VARCHAR)"),
+      ).toBe("changed");
+      expect(nativeChange(`ENUM('"NULL"', 'b')`, `ENUM('"NULL"', 'b')`)).toBe(
+         "same",
+      );
    });
 
    it('finds nothing for a column 1.x captured as an integer that 2.0 reports as sql native "NULL"', () => {
