@@ -458,8 +458,16 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
          0,
       );
       expect(onSigterm).toBeDefined();
+      // A shutdown-begin hook (the scheduler's stop) runs as SIGTERM's
+      // shutdown begins, before the drain; one that throws stops nothing.
+      const began: Array<string | undefined> = [];
+      health.onShutdownBegin(() => {
+         throw new Error("hook failed");
+      });
+      health.onShutdownBegin(() => began.push(health.getOperationalState()));
 
       const shutdown = onSigterm!();
+      const beganAtOnce = [...began];
 
       // Observed during the drain window, asserted once shutdown has settled
       // so a failure here cannot leave it running into the next test.
@@ -475,6 +483,7 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
 
       await shutdown;
 
+      expect(beganAtOnce).toEqual(["draining"]);
       // Draining window: readiness fails, liveness holds, requests still served.
       expect(stateWhileDraining).toBe("draining");
       expect(probesWhileDraining).toEqual({

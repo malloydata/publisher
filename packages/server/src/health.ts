@@ -135,6 +135,21 @@ export function registerSignalHandlers(
  */
 let shutdownInProgress: Promise<void> | undefined;
 
+/** What runs the moment a shutdown begins; see {@link onShutdownBegin}. */
+const shutdownBeginHooks = new Set<() => void>();
+
+/**
+ * Run `hook` the moment a shutdown begins, whatever began it (SIGTERM, the
+ * composition root's `shutdown()`, a stuck memory governor's exit), before
+ * the drain: for work that must not start once the process is going away,
+ * such as a scheduled materialization fire. A hook that throws is logged and
+ * the shutdown goes on. Returns its unregister.
+ */
+export function onShutdownBegin(hook: () => void): () => void {
+   shutdownBeginHooks.add(hook);
+   return () => void shutdownBeginHooks.delete(hook);
+}
+
 export function drainAndShutdown(
    server: Server | null,
    mcpServer: Server | null,
@@ -170,6 +185,13 @@ async function drainThenClose(
 ): Promise<void> {
    markNotReady();
    operationalState = "draining" as OperationalState;
+   for (const hook of shutdownBeginHooks) {
+      try {
+         hook();
+      } catch (error) {
+         logger.error("A shutdown-begin hook failed", { error });
+      }
+   }
    logger.info(
       `Service entering draining state for ${shutdownDrainDurationSeconds} seconds before closing servers...`,
    );

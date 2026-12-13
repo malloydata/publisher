@@ -32,6 +32,7 @@ import { WatchModeController } from "./controller/watch-mode.controller";
 import {
    drainAndShutdown,
    exitStuckProcess,
+   onShutdownBegin,
    registerSignalHandlers,
    whenListening,
    setMemoryStuckProbe,
@@ -183,6 +184,8 @@ async function startSimulationWatch(
 export function startMaterializationSchedulerFromEnv(
    store: EnvironmentStore,
    service: MaterializationService,
+   /** Where the scheduler's stop is registered; health.ts's, but for a spec. */
+   whenShutdownBegins: (hook: () => void) => void = onShutdownBegin,
 ): MaterializationScheduler | null {
    const config = getMaterializationSchedulerConfig();
    if (!config) return null;
@@ -194,6 +197,9 @@ export function startMaterializationSchedulerFromEnv(
    }
    const scheduler = new MaterializationScheduler(store, service, config);
    scheduler.start();
+   // No scheduled fire may start a build a shutdown would cut, whatever began
+   // the shutdown: SIGTERM, shutdown(), or a stuck memory governor's exit.
+   whenShutdownBegins(() => scheduler.stop());
    return scheduler;
 }
 
@@ -540,8 +546,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // Every hook is installed: open storage and load the environments.
    void environmentStore.start();
 
-   // The sweep timer is unref'd, so it never keeps the process alive.
-   const scheduler = startMaterializationSchedulerFromEnv(
+   // The sweep timer is unref'd, so it never keeps the process alive; the
+   // scheduler stops itself as a shutdown begins.
+   startMaterializationSchedulerFromEnv(
       environmentStore,
       materializationService,
    );
@@ -758,10 +765,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             exitStuckProcess(
                code,
                SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
-               () => {
-                  // No scheduled fire may start a build the shutdown cuts.
-                  scheduler?.stop();
-                  return drainAndShutdown(
+               () =>
+                  // The scheduler stops as the shutdown begins (onShutdownBegin).
+                  drainAndShutdown(
                      mainServer,
                      mcpServer,
                      0,
@@ -769,8 +775,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                      otherServers,
                      closableStore(environmentStore),
                      code,
-                  );
-               },
+                  ),
             ),
          ),
       );
