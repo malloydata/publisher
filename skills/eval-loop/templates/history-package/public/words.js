@@ -1738,10 +1738,13 @@ export const lostWords = (p) => `${secsChange(p.before, p.after)}, ${LOST_TABLE}
 export const liveNow = (r) => [...(r?.live || []), ...(r?.lost || [])]
 
 // ---- What a set of tables left slow, and why ----
-/** Each reason code the simulator gives for a query no table answers, in one plain line. */
+/**
+ * A reason code the simulator gives for a query no table answers, in one plain line, for each code whose line is true
+ * of every query the simulator gives it. Any other code (NOT_MERGEABLE: an average, a distinct count, an aggregate
+ * written in the query, and more) shows the simulator's own reason (missed_because) without its code.
+ */
 export const SLOW_REASON = {
   DISTINCT_NOT_IN_GRAIN: 'A distinct count at a grain that drops the field it counts, which no rollup can add up. A stored copy of the source would be just as big, so it would read no faster.',
-  NOT_MERGEABLE: 'An average or a share of a total, which no stored table can add up again for another filter.',
   JOINED_FIELD: 'A named view that groups by a joined field, which Publisher answers live.',
   GRAIN_TOO_COARSE: 'A field the rollup does not keep.',
   NOT_A_VIEW: 'A query written out in full. A stored view answers only a call of that view by name, never the same query written out.',
@@ -1751,6 +1754,7 @@ export const reasonCode = (why) => /^([A-Z][A-Z_]+):/.exec(String(why || ''))?.[
 /**
  * Why the queries still answered live stayed slow: one line per reason, the one costing the most time first.
  * `live` are latencyResult's live rows; `whyNot` maps a query id to the simulator's reason (missed_because) for the chosen tables.
+ * A code SLOW_REASON names is one line; any other reason is its own line, in the simulator's words.
  * Each: { code, words, n, ms } where ms is their time before, added up.
  */
 export function slowReasons(live, whyNot) {
@@ -1758,9 +1762,10 @@ export function slowReasons(live, whyNot) {
   for (const p of live || []) {
     const why = whyNot.get(p.query_id)
     const code = reasonCode(why) || (why ? 'OTHER' : 'UNKNOWN')
-    const g = by.get(code) || { code, words: SLOW_REASON[code] || (why ? cap1(String(why).replace(/^[A-Z_]+:\s*/, '').replace(/\.?$/, '.')) : 'The simulation stored no reason why no table answers them.'), n: 0, ms: 0, queries: [] }
+    const words = SLOW_REASON[code] || (why ? cap1(String(why).replace(/^[A-Z_]+:\s*/, '').replace(/\.?$/, '.')) : 'The simulation stored no reason why no table answers them.')
+    const g = by.get(words) || { code, words, n: 0, ms: 0, queries: [] }
     g.n += 1; g.ms += p.before; g.queries.push(p.query_id)
-    by.set(code, g)
+    by.set(words, g)
   }
   return [...by.values()].sort((x, y) => y.ms - x.ms)
 }

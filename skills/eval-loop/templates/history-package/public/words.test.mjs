@@ -989,9 +989,21 @@ test('what a set of tables left slow: one line a reason, the costliest first', (
   assert.deepEqual(g.map((x) => [x.code, x.n, x.ms]), [['DISTINCT_NOT_IN_GRAIN', 1, 16000], ['NOT_MERGEABLE', 1, 800], ['SOMETHING_NEW', 1, 450], ['UNKNOWN', 1, 300]])
   assert.equal(g[0].words, SLOW_REASON.DISTINCT_NOT_IN_GRAIN)
   assert.equal(g[2].words, 'The router said no.')
-  assert.equal(slowReasonLine(g[1]), `1 query, 800 ms together: ${SLOW_REASON.NOT_MERGEABLE}`)
+  assert.equal(slowReasonLine(g[1]), '1 query, 800 ms together: X is an average.')
   assert.equal(reasonCode('JOINED_FIELD: …'), 'JOINED_FIELD')
   assert.equal(reasonCode('no code here'), null)
+})
+
+test('a reason code whose line is not true of every query shows the stored reason', () => {
+  // FeederWatch latency run 3: heavy-first-seen's stored reason was "NOT_MERGEABLE: season is aggregated in the query,
+  // not a measure the model names", and the page said "an average or a share of a total".
+  const live = [{ query_id: 'heavy-first-seen', before: 9000 }, { query_id: 'b', before: 800 }, { query_id: 'c', before: 500 }]
+  const why = new Map([['heavy-first-seen', 'NOT_MERGEABLE: season is aggregated in the query, not a measure the model names'],
+    ['b', 'NOT_MERGEABLE: avg_count is an average'], ['c', 'NOT_MERGEABLE: avg_count is an average']])
+  assert.deepEqual(slowReasons(live, why).map((g) => [g.code, g.n, g.words]), [
+    ['NOT_MERGEABLE', 1, 'Season is aggregated in the query, not a measure the model names.'],
+    ['NOT_MERGEABLE', 2, 'Avg_count is an average.']])
+  assert.equal(SLOW_REASON.NOT_MERGEABLE, undefined)
 })
 
 // ---- Long text: the first sentence, the rest behind "more" ----
