@@ -5164,6 +5164,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             event(a, st, cid, result, target=st.get("target"), **({"reason": reason} if reason else {}))
             if str(cand) in st.cands() and cid.startswith(st.wf):
                 st.cands()[str(cand)]["last"] = result
+                # The edit as its confirm decided it; record_commits adds the commit later.
+                record_change(a, st, st.cands()[str(cand)])
         if cmp_.get("rewritten"):
             print(f"# {len(cmp_['rewritten'])} rewritten callers were compared with the baseline's rows for "
                   f"their old text ({_qids(cmp_['rewritten'])})", file=sys.stderr)
@@ -7992,9 +7994,9 @@ def record_change(a, st: State, c: dict) -> None:
 
 
 def record_commits(a, st: State) -> None:
-    """Store the commit of each kept edit the record holds none for. The
-    workflow says to commit a kept edit to the model repo before the next
-    candidate (improve-quality.md, step 2.5); R records it here, when the
+    """Store the commit of each kept edit the record holds none for, quality
+    or latency. The workflow says to commit a kept edit to the model repo
+    before the next candidate (improve-quality.md, step 2.5); R records it here, when the
     next candidate opens and at R end. A commit holds the edit when the model's
     files differ from the edit's base exactly as its stored diff does. A kept
     edit still in the working tree is flagged, not refused."""
@@ -8002,7 +8004,8 @@ def record_commits(a, st: State) -> None:
     if not repo:
         return
     head = repo_point(repo)["commit"]
-    kept = [c for _, c in kept_quality(st) if c.get("base_commit")]
+    kept = [c for _, c in sorted(st.cands().items(), key=lambda x: int(x[0]))
+            if c.get("last") == "kept" and c.get("base_commit")]
     later = [c.get("base_commit") for _, c in sorted(st.cands().items(), key=lambda x: int(x[0]))] + [head]
     for c in kept:
         path = a.out / f"{table_name('model_edit', c['id'])}.csv"

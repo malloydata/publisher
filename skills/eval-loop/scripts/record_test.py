@@ -893,6 +893,29 @@ class OptionMatchTest(ModelRepoBase):
             record.declared_at(self.where, self.base), __import__("simulate").declared_tables(self.where)), [])
 
 
+    def test_a_kept_latency_edit_committed_after_its_confirm_gets_its_commit(self):
+        # Run 2: record_commits read kept quality candidates only, so the kept
+        # latency edit's page said "Not committed yet" after it was committed.
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.option()
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
+        wf = self.state()["workflow"]
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        (row,) = self.rows("opt_model_edit__")
+        self.assertEqual((row["commit"], row["files"]), ("", "model/m.malloy"))
+        self.git("commit", "-qam", "the kept latency edit")
+        head = self.git("rev-parse", "HEAD")
+        self.R("end")
+        self.assertIn(f"stored its commit {head[:12]}", self.err)
+        (row,) = self.rows("opt_model_edit__")
+        self.assertEqual(row["commit"], head)
+
+
 class ModelChangeTest(ModelRepoBase):
     """A candidate's change to the model's files, stored when its run decides it."""
 
