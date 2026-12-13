@@ -310,6 +310,23 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                 if (split.get(q) or "dev") == "dev" and q not in set_aside and q not in held
                 and tally(side, q)[2] and cr.neither(tally(side, q)) == tally(side, q)[2]]
     neither_before, neither_with = all_neither(base), all_neither(cand)
+
+    # Where each question neither on every try before went with the edit: one
+    # that became right on every try was solved, though no rate counts it.
+    def went(q: str) -> str:
+        t = tally(cand, q)
+        if not t[2]:
+            return "not tried with it"
+        if t[0] == t[2]:
+            return "now right on every try"
+        if cr.neither(t) == t[2]:
+            return "still neither on every try"
+        return "now right on no try" if not t[0] else f"now right on {t[0]} of {t[2]} tries"
+    moved_from_neither: dict[str, list[str]] = {}
+    for q in (w.split(" (", 1)[0] for w in neither_before):
+        moved_from_neither.setdefault(went(q), []).append(
+            f"{q} ({tally(base, q)[2]} of {tally(base, q)[2]} before, {tally(cand, q)[0]} of {tally(cand, q)[2]} "
+            f"with it)")
     unstable = unstable_of(base, cand)
     unstable_words = [f"{q} (passed {tally(base, q)[0]} of {tally(base, q)[2]} before, {tally(cand, q)[0]} of "
                       f"{tally(cand, q)[2]} with it)" for q in unstable]
@@ -317,7 +334,8 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                    f"{sc['pc']} of {sc['dc']} with it{neither_words(ecs)}; gained {len(gained)}, lost {len(lost)}, "
                    f"net {net:+d}" if scored else "no dev question was passed or failed on both sides") + (
                    f"; set aside, unstable before the edit: {', '.join(unstable_words)}" if unstable else "") + (
-                   f"; neither on every try before: {', '.join(neither_before)}" if neither_before else "") + (
+                   "".join(f"; was neither on every try, {k}: {', '.join(v)}" for k, v in moved_from_neither.items())
+                   ) + (
                    f"; neither on every try with it: {', '.join(neither_with)}" if neither_with else "")
     pending = any(r["ok"] is None for r in rules.values())
     if pending and not final:

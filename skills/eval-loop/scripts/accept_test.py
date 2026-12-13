@@ -209,6 +209,18 @@ class Rules(unittest.TestCase):
                          "dev questions passed 0 of 5 tries before and 5 of 5 with it; gained 1, lost 0, net +1; "
                          "neither on every try with it: keep (5 of 5)")
 
+    def test_a_question_neither_on_every_try_before_and_right_after_is_named_as_solved(self):
+        # Paid run 4: best-customers was a near match on every base try and right on every try with the edit.
+        # The keep rule counts it as neither gained nor lost ("net +2" while three targets were solved), so the
+        # line names where it went.
+        bases = [run(self.runs / f"nb{i}", {"fix": "no_match", "keep": "near_match", "held": "match"})
+                 for i in range(5)]
+        r = self.check(*self.cands(5), bases=bases, targets=["fix", "keep"], final=True)
+        self.assertEqual(r["score"]["gained"], ["fix"])
+        self.assertIn("; was neither on every try, now right on every try: keep (5 of 5 before, 5 of 5 with it)",
+                      r["rules"]["score rises"]["detail"])
+        self.assertNotIn("neither on every try before:", r["rules"]["score rises"]["detail"])
+
     def test_a_stable_pass_voided_on_every_candidate_try_is_not_a_pass(self):
         # No verdict on any candidate try (out of turns): rerun it, and with
         # --final the check cannot say, so it is inconclusive, never kept.
