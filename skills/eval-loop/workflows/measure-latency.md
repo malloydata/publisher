@@ -88,7 +88,8 @@ can build and confirm a candidate here (`../reference/optimizing-locally.md`,
    whether this run needs one.
 
 **Reply:** this run's page in the history app; the workload and why; queries
-timed and failed; the p50, the p95 and the share over 1 second against the
+timed and failed; the p50, the p95 and the share of runs over 1 second (`R
+measure` prints all three, `runs over 1 s`) against the
 baseline, if any, and whether each change is outside the keep rule's band
 (`../reference/latency-concepts.md`); and for a confirm: each query's
 measured time against its prediction, each build's time against the budget,

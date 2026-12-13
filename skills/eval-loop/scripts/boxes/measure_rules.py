@@ -170,6 +170,16 @@ def typical_ms(rows: Iterable[dict[str, Any]], p: float = 0.5) -> float | None:
     return None if v is None else round(v, 1)
 
 
+def share_over(rows: Iterable[dict[str, Any]], ms: float) -> float | None:
+    """The share of a replay's runs whose query's median is over `ms` (the
+    goal's `slow_query_ms`, 1 s), each query counted as often as it ran, as
+    typical_ms counts them. None with no timed query."""
+    pairs = [(r["median_ms"], r.get("count") or 1) for r in rows
+             if not r.get("error") and r.get("median_ms") is not None]
+    total = sum(c for _, c in pairs)
+    return round(sum(c for v, c in pairs if v > ms) / total, 3) if total else None
+
+
 # ---------------------------------------------------------------- void items
 
 # The three ways one answer's result can carry no verdict for a reason that is

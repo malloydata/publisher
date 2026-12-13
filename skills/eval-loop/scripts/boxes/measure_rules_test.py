@@ -45,6 +45,13 @@ class RunStatus(unittest.TestCase):
 
 
 class Timing(unittest.TestCase):
+    def test_the_share_of_runs_over_a_second_counts_each_run(self):
+        # The report gives the share of runs over 1 s; run 1's R measure never printed it.
+        rows = [{"median_ms": 2000.0, "count": 1}, {"median_ms": 50.0, "count": 3},
+                {"median_ms": None, "count": 9}, {"median_ms": 5000.0, "error": "HTTP 500", "count": 9}]
+        self.assertEqual(M.share_over(rows, 1000.0), 0.25)
+        self.assertIsNone(M.share_over([], 1000.0))
+
     def test_the_typical_time_counts_each_query_as_often_as_it_runs(self):
         rows = [{"median_ms": 100.0, "count": 19}, {"median_ms": 5000.0, "count": 1},
                 {"error": "x", "median_ms": None}]

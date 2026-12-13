@@ -157,6 +157,9 @@ class Timing(unittest.TestCase):
         other = {**row, "qid": "r", "query_cost_bytes": 10, "count": 3}
         s = qr.summarize([row, other], None)
         self.assertEqual((s["cost_bytes"], s["weighted_cost_bytes"], s["cost_bytes_unreported"]), (10, 30, 1))
+        # The goal's third number, which the report gives: runs over 1 s.
+        s = qr.summarize([row, {**other, "median_ms": 1500.0}], None)
+        self.assertEqual((s["slow_query_ms"], s["share_over_slow"]), (1000.0, 0.75))
 
     def test_a_query_that_reads_bytes_every_time_is_timed_as_before(self):
         with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([900, 400, 420, 410],

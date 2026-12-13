@@ -108,16 +108,16 @@ simulated time as a table's.
       <sim label>`), and rerun this step with `--served <sim label>`,
       keeping `--count-rows`. Coverage is then exact; times stay predicted.
       Fix each `REFUSED under simulation` line in this candidate and replay
-      again. Restart without `--materialize-simulate` before step 7.
+      again. Restart without `--materialize-simulate` before 3.7.
    6. **Decide.** The report's "dry run:" line says one of four things:
       - **Tables would serve, or extracts are planned:** `R predict --metric
         p95_ms --before <x> --after <y> --basis predicted --dry-run serves`.
-        Direct connection: go to 7. Proxy: go to 4.
+        Direct connection: go to 3.7. Proxy: go to step 4 (Propose it).
       - **No table would serve,** or far less: `R reject --reason
-        no_table_serves|worse_than_predicted`, back to 1.
+        no_table_serves|worse_than_predicted`, back to 3.1.
       - **Not checkable here** (every extract refused
         `extract-origin-unreachable`, or no build plan for an extracts-only
-        package): `R predict ... --dry-run not_checkable`, go to 4. Never
+        package): `R predict ... --dry-run not_checkable`, go to step 4. Never
         reject it as `no_table_serves`.
       - **The package does not load** (`<file>:<line>: [<code>]` findings).
         When every finding is `extract-into-invalid` or
@@ -125,7 +125,7 @@ simulated time as a table's.
         destination (`../reference/optimizing-locally.md`) and dry-run
         again, or `R predict ... --dry-run load_fails` and say no dry run
         checked the extract. Any other finding is a mistake in the edit: fix
-        it and go back to 5.
+        it and go back to 3.5.
 
       `constraint` is for a limit the dry run showed broken (the build
       budget), never for "the build takes longer than it saves".
@@ -139,12 +139,13 @@ simulated time as a table's.
       without `--materialize-simulate` (`eval.py serve` does not set it; a
       scaffold's `npm start` does). Build after the last edit: `malloy-pub
       materialize --url <model server> --environment <env> --package
-      <target> --wait`. Then `R measure --confirm <candidate>` replays the
-      workload over the tables, compares it with the base replay and
-      decides by the latency keep rule; both are stored
-      (`../reference/latency-data.md`). `summary.json`'s `compare` is a
-      copy. Only
-      this replay finds a query the router refuses once the table exists.
+      <target> --wait` (not installed: `npx @malloy-publisher/cli@latest`
+      in place of `malloy-pub`). Then `R measure --confirm <n>`, `<n>` the
+      candidate's number (or its id, `<workflow>_c<n>`): it replays the
+      workload its base replayed over the tables, compares, and decides by
+      the latency keep rule, and prints the decision with its numbers; both
+      are stored (`../reference/latency-data.md`). Only this replay finds a
+      query the router refuses once the table exists.
       - Any edit to the watched copy unbinds the build: replay before the
         next edit.
       - Times from another session or server are not comparable: quote
@@ -167,7 +168,8 @@ simulated time as a table's.
         open at once, run `python3 <eval-loop>/scripts/surface_load.py --set
         <set> --queries <workload.jsonl> --surface <name> --users 1,4` on
         the base and the candidate, and report time to last tile.
-      Then go to 4.
+      Kept: go to step 4. Dropped or undecided: back to 3.1, until the stop
+      rules end the loop.
 4. **Propose it** (`predicted`, or measured in step 7; one refused in step 7
    is not proposed). Write up the diff; every option with p50 and p95 before
    and after, build time a refresh and a day against the budget, cadence,

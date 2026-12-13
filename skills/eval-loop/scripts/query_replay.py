@@ -453,6 +453,10 @@ def bytes_total(rows: list[dict[str, Any]], weighted: bool) -> float | None:
 
 
 
+# The goal's slow run (eval.toml [performance] slow_query_ms's built-in).
+SLOW_QUERY_MS = float(config.BUILTIN[("performance", "slow_query_ms")])
+
+
 def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, Any]:
     ok = [r for r in rows if not r.get("error")]
     med = [r["median_ms"] for r in ok]
@@ -480,6 +484,8 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         # console and the app print one number for one replay.
         "p50_ms": measure_rules.typical_ms(ok, 0.5),
         "p95_ms": measure_rules.typical_ms(ok, 0.95),
+        # The goal's third number: the share of runs over slow_query_ms (1 s).
+        "slow_query_ms": SLOW_QUERY_MS, "share_over_slow": measure_rules.share_over(ok, SLOW_QUERY_MS),
         "max_ms": max(med) if med else None,
         "total_ms": round(sum(med), 1) if med else None,
         "weighted_ms": round(sum(r["median_ms"] * (r.get("count") or 1) for r in ok), 1)
@@ -1061,8 +1067,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     print(f"\nquery replay of {origin.name}: {s['queries']} queries, {s['errors']} errors, "
           f"version {shown}")
     print(f"p50 {s['p50_ms']} ms   p95 {s['p95_ms']} ms   max {s['max_ms']} ms   "
-          f"total {s['total_ms']} ms" + (f"   over {a.budget_ms} ms: {len(s['slow'])}"
-                                         if a.budget_ms else ""))
+          f"total {s['total_ms']} ms"
+          + (f"   runs over {s['slow_query_ms'] / 1000:g} s {s['share_over_slow']:.0%}"
+             if s.get("share_over_slow") is not None else "")
+          + (f"   over {a.budget_ms} ms: {len(s['slow'])}" if a.budget_ms else ""))
     for src, v in list(s["by_source"].items())[:8]:
         print(f"  source {src:30s} {v['queries']:3d} queries  {v['total_ms']:>10.1f} ms"
               + (f"  {v['slow']} slow" if v["slow"] else ""))

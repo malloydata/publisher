@@ -158,11 +158,15 @@ about what is stored.
 ```bash
 export R_SET=$(pwd)/examples/feederwatch-evals/latency/set R_OUT=<scratch>/opt
 cd skills/eval-loop/scripts
-python3 eval.py serve truth --set $R_SET          # examples/feederwatch-truth, which fetch.sh fills
+# examples/feederwatch-truth, which fetch.sh fills; watched, so the app built into it shows
+python3 eval.py serve truth --set $R_SET --watch-env truth
 python3 eval.py serve model --set $R_SET --watch-env local
 ./R begin --task improve-latency --target feederwatch-slow --origin local
+./R measure --workload $R_SET/workloads/team.jsonl   # twice: the noise, then the base
 ./R measure --workload $R_SET/workloads/team.jsonl
 ```
 
-From there, follow `workflows/improve-latency.md`. Expect different times on another machine, and
+From there, follow `workflows/improve-latency.md`. At the end, `./R publish-recording --package
+examples/feederwatch-truth` builds the history app into the truth package, which the truth server
+shows. Expect different times on another machine, and
 expect the same tables and the same unchanged answers.
