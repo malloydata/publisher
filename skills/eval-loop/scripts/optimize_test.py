@@ -320,6 +320,44 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
         self.assertEqual(st["search_n"], 1)
 
 
+class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
+    """Unattended, with nobody to give a reason: an edit R measure stops before its answer run, because the
+    searches already sent do not reach a field it added, is undone for free, and the stop is its note."""
+
+    def test_an_edit_the_stored_searches_do_not_reach_is_undone_and_the_run_goes_on(self):
+        from boxes import propose_rules
+        real, raised = optimize.check, []
+
+        def check(run, *select):
+            if not raised and run.st().open_candidate():  # the answer edit's check, not the base's
+                raised.append(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]))
+                raise record.Refused(f"c, before its answer run: {propose_rules.UNREACHED_WORDS}. q2: "
+                                     f"dimension:s:season did not come back.", "make those words reach the field")
+            return real(run, *select)
+        with mock.patch.object(optimize, "check", check):
+            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        st = self.state()
+        self.assertIn("stopped before its answer run, for free", self.err)
+        # The answer edit was rejected, with the stop as its note, and no answer run was paid for it.
+        c3 = st["candidates"]["3"]
+        self.assertEqual(c3["last"], "dropped")
+        note = (self.out / "notes" / f"{c3['id']}.md").read_text()
+        self.assertIn("dimension:s:season did not come back", note)
+        self.assertEqual(list(self.work.glob(f"runs/q-{st['workflow']}-*r*c*")), [])
+
+    def test_another_refusal_of_the_answer_check_still_stops_the_run(self):
+        real = optimize.check
+
+        def check(run, *select):
+            if run.st().open_candidate():
+                raise record.Refused("something else went wrong.", "fix it")
+            return real(run, *select)
+        with mock.patch.object(optimize, "check", check):
+            self.assertNotEqual(self.optimize(), optimize.EXIT_DONE)
+        self.assertIn("stopped on a refusal: Refused: something else went wrong.", self.err)
+        self.assertNotIn("stopped before its answer run, for free", self.err)
+
+
 class ModelReadingOptimizeTest(SearchOptimizeBase):
     """Unattended, the model is read once: on the model the run starts from, before the base check, and
     never again after a kept edit. Its cost and transcript are kept in the reading's note."""
