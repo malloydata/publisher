@@ -2013,8 +2013,9 @@ paths:
             Publish strictly (docs/inputs.md, §4): a version whose inputs
             fail their binding check (a version published with a host's
             `contractLocation`) is refused 424 `INPUTS_REFUSED` with every
-            finding; a warning never refuses. The `strictPublish` setting
-            (on by default) when absent.
+            finding; a warning never refuses. A dry run (`dryRun=true`)
+            answers the same 424. The `strictPublish` setting (on by default)
+            when absent.
           schema:
             type: boolean
       requestBody:
@@ -2098,8 +2099,9 @@ paths:
             forms), with `inferredContracts` and `inputs`, for a host to keep
             and name as `contractLocation` from then on. The version being
             served is left as it is. Refused with 400 for a version that has a
-            contract, for a package with no published versions, and without
-            `reload=true`. `true` and `false` only, as `reload`.
+            contract it can read (a recorded `contractLocation` that cannot be
+            read is no contract), for a package with no published versions, and
+            without `reload=true`. `true` and `false` only, as `reload`.
           required: false
           schema:
             type: boolean

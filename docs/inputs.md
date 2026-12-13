@@ -179,7 +179,8 @@ model reads rejects the publish, with a finding naming the column.
 
 **A version published before contracts** has its contract captured once, from the live tables.
 Behind a host, the host sends a one-time **capture load** for a version that has no contract: a
-reload with `strict=true`, allowed only for this case ([§4](#4-the-binding-check)). Its answer
+reload with `strict=true`, allowed only for this case and for a version whose contract cannot be
+read, at its recorded location or in the store (decided item 26; [§4](#4-the-binding-check)). Its answer
 returns the contract, which the host stores and sends as `contractLocation` from then on; a worker
 given a `contractLocation` never infers its own. Standalone, the first load on a release that has
 contracts captures it into `publisher.db`. Either load counts it.
@@ -449,7 +450,7 @@ checkpoint and, under `strictPublish` ([§8](#8-how-publisher-builds-it)), a con
 first load on a fresh server root are strict. Placement,
 manifest bind and the reload of an accepted version are not: an accepted version degrades rather
 than failing. The one exception is the host's **capture load** ([§2](#2-contracts)): a one-time
-reload with `strict=true` of a version that has no contract yet, whose answer returns the contract
+reload with `strict=true` of a version that has no contract yet, or none it can read, whose answer returns the contract
 it captures. A compile failure is not drift. A strict publish fails on any compile error. On a
 non-strict reload of an accepted version, the file that fails to compile is refused with its
 importers ([§5](#5-serving-and-refusal), "A file is refused only for a compile failure"). Since

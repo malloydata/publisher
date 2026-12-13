@@ -309,10 +309,10 @@ file); with it unset or `0` nothing here changes.
   `--refuse-on-drift`, default on). Off is observe mode: every load compiles against the live
   tables, as on 0.24.x, and the check only reports. It is the switch to turn refusal off if it
   misbehaves. **`strictPublish`** (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`, default on): a
-  publish refuses on an error finding; a request's `strict` overrides it.
+  publish, and its dry run, refuse on an error finding; a request's `strict` overrides it.
 - **A contract that cannot be read is never captured again on its own.** It reports
   `load-contract-unreadable` and the version compiles live, unchecked; a reload with `strict=true`
-  captures it again.
+  captures it again, a recorded `contractLocation` that cannot be read included (inputs PR 2b).
 - **A check that cannot finish by the load's deadline** reports `load-check-incomplete` and keeps
   the input's verdict: a refused source stays refused until a check completes.
 - **A query the warehouse rejects** because a column or table it read is gone starts a re-check of

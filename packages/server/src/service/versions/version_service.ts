@@ -1011,6 +1011,16 @@ export class VersionService<P = unknown> {
                host.onVersionLoaded?.(packageName, loaded, true);
             }
          }
+         return {
+            loaded,
+            version:
+               (await this.registry.getVersion(
+                  this.environmentId,
+                  packageName,
+                  versionId,
+               )) ?? version,
+            created: false,
+         };
       } catch (error) {
          // The placement failed, and its contract location is put back: a
          // copy it loaded against that location leaves the cache, so the
@@ -1024,16 +1034,6 @@ export class VersionService<P = unknown> {
          }
          throw error;
       }
-      return {
-         loaded,
-         version:
-            (await this.registry.getVersion(
-               this.environmentId,
-               packageName,
-               versionId,
-            )) ?? version,
-         created: false,
-      };
    }
 
    /**

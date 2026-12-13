@@ -156,6 +156,29 @@ function extractsPlanned(pkg: {
    return pkg.getExtractPlan().length > 0;
 }
 
+/**
+ * A versioned publish's checks of its loaded tree, which its dry run runs
+ * too: the publish rejections (400), then, when `strict` (else the
+ * `strictPublish` setting), inputs that fail their binding check, with every
+ * finding (424). A warning never refuses.
+ */
+function versionedPublishValidator(
+   strict: boolean | undefined,
+): (pkg: Package) => string | undefined {
+   return (pkg) => {
+      const rejected = formatPublishRejections(pkg);
+      if (rejected) return rejected;
+      const findings = pkg.getInputFindings();
+      if (
+         findings.some((f) => f.severity === "error") &&
+         (strict ?? strictPublishDefault())
+      ) {
+         throw new InputsRefusedError(findings.map(statusFinding));
+      }
+      return undefined;
+   };
+}
+
 export class PackageController {
    private environmentStore: PackageAdmin;
    private retrieval: RetrievalService;
@@ -639,6 +662,8 @@ export class PackageController {
    async dryRunPackage(
       environmentName: string,
       body: ApiPackage,
+      /** As a publish's `strict`; the `strictPublish` setting when absent. */
+      strict?: boolean,
    ): Promise<ApiPackage> {
       await assertEnvironmentWritable(
          this.environmentStore,
@@ -681,7 +706,8 @@ export class PackageController {
                   stagingPath,
                ),
             {
-               validate: (loaded) => formatPublishRejections(loaded),
+               // The publish's own checks, a strict one's included.
+               validate: versionedPublishValidator(strict),
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
                ...(contract ? { inputs: { contract } } : {}),
@@ -871,20 +897,7 @@ export class PackageController {
          ...(contractLocation ? { contractLocation } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
-         validate: (pkg) => {
-            const rejected = formatPublishRejections(pkg);
-            if (rejected) return rejected;
-            // A strict publish refuses inputs that fail their binding
-            // check, with every finding (424); a warning never refuses.
-            const findings = pkg.getInputFindings();
-            if (
-               findings.some((f) => f.severity === "error") &&
-               (strict ?? strictPublishDefault())
-            ) {
-               throw new InputsRefusedError(findings.map(statusFinding));
-            }
-            return undefined;
-         },
+         validate: versionedPublishValidator(strict),
          refreshSchemas: true,
       });
       return published.loaded;

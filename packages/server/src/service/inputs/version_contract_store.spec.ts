@@ -421,6 +421,28 @@ describe("a version's input contract, behind a host", () => {
       );
    });
 
+   it("runs the capture load for a version whose recorded location can no longer be read, and refuses it while the location reads", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const hosted = path.join(envPath, "hosted-lost.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      await publish(await newEnvironment(), source("1.1.0"), hosted);
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.1.0"))!;
+      const capture = (env: Environment) =>
+         env.captureVersionContract(PKG, {
+            versionId: "1.1.0",
+            contentHash: row.contentHash,
+            hostOwned: true,
+         });
+      await expect(capture(await newEnvironment())).rejects.toBeInstanceOf(
+         BadRequestError,
+      );
+      // The host's object is gone: the version compiles live, unchecked,
+      // and its capture load is how it is captured again.
+      fs.writeFileSync(hosted, "not a contract");
+      const answer = await capture(await newEnvironment());
+      expect(answer.contract).toBeDefined();
+   });
+
    it("never commits a placement whose contract location could not be recorded", async () => {
       const first = await publish(await newEnvironment(), source("1.0.0"));
       const hosted = path.join(envPath, "hosted-unrecorded.json");
@@ -487,6 +509,52 @@ describe("a version's input contract, behind a host", () => {
          ).rejects.toThrow(/description write failed/);
       } finally {
          write.mockRestore();
+      }
+      const cached = env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(cached?.getLoadedContractLocation()).not.toBe(hosted);
+   });
+
+   it("drops a copy loaded against a placement's location when its final registry read fails", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source("1.0.0"));
+      const hosted = path.join(envPath, "hosted-final-read.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      // Every step of the placement succeeds until its last read of the row.
+      let described = false;
+      const describe = spyOn(repo, "setPackageDescription").mockImplementation(
+         async () => {
+            described = true;
+            return true;
+         },
+      );
+      const getVersion = repo.getVersion.bind(repo);
+      const read = spyOn(repo, "getVersion").mockImplementation(
+         async (...args: Parameters<typeof repo.getVersion>) => {
+            if (described) throw new Error("final read failed");
+            return getVersion(...args);
+         },
+      );
+      try {
+         const location = source("1.0.0");
+         await expect(
+            env.getVersionService()!.publish(
+               PKG,
+               async (stagingPath) => {
+                  await fs.promises.cp(location, stagingPath, {
+                     recursive: true,
+                  });
+               },
+               {
+                  sourceLocation: location,
+                  promotion: "on-publish",
+                  contractLocation: hosted,
+                  description: "new",
+               },
+            ),
+         ).rejects.toThrow(/final read failed/);
+      } finally {
+         describe.mockRestore();
+         read.mockRestore();
       }
       const cached = env.getVersionService()!.cache.peek(PKG, "1.0.0");
       expect(cached?.getLoadedContractLocation()).not.toBe(hosted);

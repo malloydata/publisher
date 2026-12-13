@@ -4097,7 +4097,7 @@ export class Environment {
     * folder, which captures the contract and returns it, in both forms, for
     * the host to keep and name as `contractLocation` from then on. The
     * version being served is left as it is. Refused for a version that has a
-    * contract, stored or at a location.
+    * readable contract, stored or at a location.
     */
    public async captureVersionContract(
       packageName: string,
@@ -4151,8 +4151,16 @@ export class Environment {
       // load is how it is captured again.
       const storedReadable =
          Boolean(stored?.contract) && decodesAsContract(stored!.contract!);
+      // So is a recorded location that cannot be read now (decided item 26):
+      // the version compiles live, unchecked, until this load captures it.
+      const locationReadable = stored?.contractLocation
+         ? await this.readContractLocationFor(stored.contractLocation).then(
+              () => true,
+              () => false,
+           )
+         : false;
       const hasContract =
-         Boolean(stored?.contractLocation) ||
+         locationReadable ||
          (!version.hostOwned &&
             (storedReadable || resident?.getInputContract() !== undefined));
       if (hasContract) {

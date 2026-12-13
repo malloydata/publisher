@@ -626,6 +626,7 @@ function registerPackageRoutes(
             return packageController.dryRunPackage(
                req.params.environmentName,
                req.body,
+               optionalBooleanParam(req, "strict"),
             );
          }
          const added = await packageController.addPackage(
