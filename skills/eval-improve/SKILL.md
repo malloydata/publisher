@@ -160,12 +160,9 @@ how you follow it.
 - A default among several defined terms goes in the field's `#(doc)` in the
   model, where every agent reads it, not only in a package guide. A script
   flags a define edit that changes no `.malloy` file.
-- A `curate` edit takes a wrong route out of reach. After you save and reload
-  it, a script checks that the whole package still compiles and that the
-  queries people really ran (the latency loop's `workload.jsonl`) still
-  compile: `eval-loop/scripts/edit_checks.py --set <set>` runs the same check
-  by hand. "Always wrong" is a business claim, so say who says so in the
-  candidate's note.
+- A `curate` edit takes a wrong route out of reach. "Always wrong" is a
+  business claim, so say who says so in the candidate's note. The next
+  section says when to make one and what to check.
 - A field you add must be findable by the words people already search with.
   When a `define` or `structure` edit adds a field, describe it in those
   words: the searches the failing answers sent are in `R show` and in the
@@ -175,6 +172,39 @@ how you follow it.
   for is never seen, whatever it defines.
   Check that the added words do not take another question's first hit.
 - You make the edit. The scripts only check it afterwards.
+
+### The curate edit: publish only what people should query
+
+Make it when `R show` names the package's finding, "copies of a published
+source". The package publishes a source built on another published source (a
+report's or a data app's `source: tiles is orders extend { ... }`), so search
+returns its copy of every field of `orders`. One edit moves every question on
+that finding, so it comes before an edit for one question. The edit is an
+`index.malloy` at the package root. That file is the package's published
+surface: it imports the model files and exports the sources people should
+query. `examples/feederwatch/index.malloy` is the worked example, with a
+comment that says why:
+
+```malloy
+import "species.malloy"
+import "sites.malloy"
+import "feederwatch.malloy"
+
+export { observations, checklists, species, sites }
+```
+
+What it can break is in Publisher's `docs/discovery-and-access.md`. A
+report's own source built on a published one still works. A plain model
+file's source that is not exported answers 404, so a data app that queries
+one needs it exported, or its queries moved to a published source. After you
+save and reload, a script checks four things: the whole package compiles, the
+queries people really ran (the latency loop's `workload.jsonl`) still
+compile, every report still loads its tiles, and every model file a data app
+under `public/` names is still queryable. `eval-loop/scripts/edit_checks.py
+--set <set>` runs the same checks by hand. A package that does not compile is
+refused; each other failure asks for a reason. When the script cannot tell
+which model files a data app queries, it says so: open the app, and give the
+reason with `--why`.
 
 ### Four ways a doc edit backfires, each measured
 
