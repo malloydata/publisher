@@ -1,12 +1,10 @@
 // A latency replay's queries and calls, read from the columns Measure stored on each replayed query
 // (boxes/measure_replay.item_summary, call_rows), never from its JSON. Real Malloy over record.malloy.
 import "record.malloy"
+import "measurements.malloy"
 
 #(doc) One row per query a replay the workflow named timed: each item of the replay Measurement R named (its run_id is the run's name, not the Measurement's id), with what Measure stored of it. A query a stored table answered names it in table_id; `stable` is false when its rows changed between repeats.
-source: timing is measurement_item extend {
-  rename: item_error is error
-  rename: item_workflow_run_id is workflow_run_id
-  rename: item_target is target
+source: timing is replay_item_as_stored extend {
   join_one: m is measurement on m.run_id = run_id
   where: m.instrument = 'replay' and (m.measurement_id ?? '') != run_id
   dimension:
@@ -70,9 +68,7 @@ source: replay_totals is timing_ranked -> {
 }
 
 #(doc) Every call a replay sent for one query, in order (`seq` from 0): the warm-up, each timed call, and any sent again. `ms` is the server's time (null: a replay that did not keep it); `round_trip_ms` the whole call. Only the replays the workflow named.
-source: timing_calls is replay_call extend {
-  rename: call_workflow_run_id is workflow_run_id
-  rename: call_target is target
+source: timing_calls is replay_call_as_stored extend {
   join_one: m is measurement on m.run_id = run_id
   where: m.instrument = 'replay' and (m.measurement_id ?? '') != run_id
   primary_key: `key`

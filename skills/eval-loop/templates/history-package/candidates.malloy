@@ -42,6 +42,12 @@ source: candidate_shown is candidate extend {
   where: (base_subject_id ?? '') = '' or cr.candidate_id is not null
 }
 
+#(doc) The candidates the history shows, with the stored number and title under stored names (`stored_n`, `stored_title`). The source that reports a candidate's status declares `n` and `title` for what a page shows. The rename is here and not beside those declarations because Publisher refuses a document that moves a column aside and declares its old name in one text.
+source: candidate_as_stored is candidate_shown extend {
+  rename: stored_n is n
+  rename: stored_title is title
+}
+
 #(doc) What the app calls each candidate: its kind and its place among the target's candidates of that kind, in the order they were tried (a candidate id starts with its run's start time): "Quality change 2". Numbered within the target, so two runs' first candidates have different names.
 source: candidate_named is candidate_shown -> {
   group_by: candidate_id, target, kind, workflow_run_id, own_title is title

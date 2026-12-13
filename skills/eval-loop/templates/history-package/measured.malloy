@@ -33,8 +33,7 @@ source: try_answer_totals is measurement_named extend {
 }
 
 #(doc) One row per measurement the workflow named, with its headline numbers. An answer run: its questions, passed, decided (pass or fail), not scored, near matches, unsure, turns and tokens; a try that measured the set in parts also carries the whole try (`try_passed` of `try_questions`). A replay, in per-query numbers, each query counted as often as the workload says it runs: the typical query (`p50_ms`), the slowest 5% (`p95_ms`), the shares under 1 second and over 5 seconds, the bytes the warehouse read, and whether it is usable (`usable_replay`: complete, timed, not voided). Its `label` says which model it measured, in words.
-source: measurement_totals is measurement_labelled extend {
-  rename: stored_selection is selection
+source: measurement_totals is measurement_as_stored extend {
   join_one: a is answer_totals on a.run_id = run_id
   join_one: t is replay_totals on t.run_id = run_id
   join_one: ta is try_answer_totals on ta.workflow_run_id = workflow_run_id and ta.check_key = (check_n ?? -1)

@@ -241,9 +241,7 @@ source: latency_effect is latest_confirm extend {
 }
 
 #(doc) One row per candidate the history shows: where it got to (`status`, record.py EVENTS: its newest outcome, a release step when it was kept or never decided, else the furthest life event it reached), why (`reason`, decide_rules.REASONS), and its effect. Effect, defined once: measured when a candidate or confirm run is linked (a confirm wins: it measured the published version), else the prediction. Quality in questions passed over the whole set, for each of the two tries (`base_a` to `cand_a`, `base_b` to `cand_b`, of `out_of` asked); a try measured in parts is the sum of its parts. Latency in total milliseconds. `undecided`: still open though its run is no longer running, so the run stopped before the keep rule decided it; `stop_reason_label` says why, when the run stored a reason.
-source: candidate_status is candidate_shown extend {
-  rename: stored_n is n
-  rename: stored_title is title
+source: candidate_status is candidate_as_stored extend {
   primary_key: candidate_id
   join_one: nm is candidate_named on nm.candidate_id = candidate_id
   join_one: o is candidate_outcome on o.candidate_id = candidate_id

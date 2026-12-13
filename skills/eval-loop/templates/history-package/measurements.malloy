@@ -102,3 +102,21 @@ source: measurement_labelled is measurement_named extend {
   #(doc) How many parts its try was measured in, when it was measured in several sittings.
   dimension: parts is pick tp.n.parts when (slice ?? '') != '' else null
 }
+
+#(doc) A measurement with its stored `selection` under a stored name (`stored_selection`). The source that totals a measurement declares `selection` for what a page shows: `all` when none was stored. The rename is here and not beside that declaration because Publisher refuses a document that moves a column aside and declares its old name in one text.
+source: measurement_as_stored is measurement_labelled extend {
+  rename: stored_selection is selection
+}
+
+#(doc) Each query a measurement ran, with its stored error, workflow run and target under stored names (`item_error`, `item_workflow_run_id`, `item_target`). The replay sources declare those names from the measurement the query belongs to.
+source: replay_item_as_stored is measurement_item extend {
+  rename: item_error is error
+  rename: item_workflow_run_id is workflow_run_id
+  rename: item_target is target
+}
+
+#(doc) Each call a replay sent, with its stored workflow run and target under stored names (`call_workflow_run_id`, `call_target`). The replay sources declare those names from the measurement the call belongs to.
+source: replay_call_as_stored is replay_call extend {
+  rename: call_workflow_run_id is workflow_run_id
+  rename: call_target is target
+}
