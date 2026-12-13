@@ -522,22 +522,7 @@ export class InstructedBuild {
          [this.storedBuilder(run, builds, tables, connections), ...others],
          run.signal,
       );
-      // Every carried database entry carries its columns, as a built one
-      // does: a host's reference and a bound manifest's entry carry none.
-      await carriedEntrySchemas(
-         run.entries,
-         Object.keys(seedEntries).filter(
-            (address) =>
-               !run.builtAddresses.has(address) &&
-               run.entries[address] === seedEntries[address],
-         ),
-         (name) =>
-            name === undefined
-               ? connections.size === 1
-                  ? [...connections.values()][0]
-                  : undefined
-               : connections.get(name),
-      );
+      await this.carryEntrySchemas(run, seedEntries, connections);
       // Stopped during the last table: the walk has nothing left to check
       // before, so the run settles CANCELLED here rather than committing a
       // partial manifest that would serve.
@@ -698,6 +683,31 @@ export class InstructedBuild {
             async () => false,
          );
       }
+   }
+
+   /**
+    * Every carried database entry carries its columns, as a built one
+    * does: a host's reference and a bound manifest's entry carry none.
+    */
+   private async carryEntrySchemas(
+      run: InstructedRun,
+      seedEntries: Record<string, ManifestEntry>,
+      connections: RunPlan["connections"],
+   ): Promise<void> {
+      await carriedEntrySchemas(
+         run.entries,
+         Object.keys(seedEntries).filter(
+            (address) =>
+               !run.builtAddresses.has(address) &&
+               run.entries[address] === seedEntries[address],
+         ),
+         (name) =>
+            name === undefined
+               ? connections.size === 1
+                  ? [...connections.values()][0]
+                  : undefined
+               : connections.get(name),
+      );
    }
 
    /**
