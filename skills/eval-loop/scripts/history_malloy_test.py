@@ -814,6 +814,45 @@ def page_later(d: pathlib.Path) -> None:
                          {"term": "summer", "source": "attested", "convention": "summer"}]})}])
 
 
+GUIDE_LWF = "t_2612110000"
+
+
+def guides(d: pathlib.Path) -> None:
+    """A record both guides can follow. Quality (three_checks): q3 was wrong at the first measurement and right at
+    the latest, the kept change's, and the keep rule's evidence names q3 as that change's target, wrong on both
+    tries before and on neither with it. Latency, in a run of its own: the query took 709 ms live at the first
+    replay and 26 ms from a stored table at the kept change's, with the same rows."""
+    history_model_test.three_checks(d)
+    w = history_model_test.write
+    wf, cid = "t_2612100000", "t_2612100000_c1"
+    w(d, "decision", [{"decision_id": "d-guide", "candidate_id": cid, "workflow_run_id": wf, "instrument": "answer",
+                       "round": 1, "result": "kept", "comparison_id": "cp-guide", "gained": 1, "lost": 0, "net": 1,
+                       "at": "2026-12-10T02:40:00+00:00"}])
+    w(d, "decision_item", [{"candidate_id": cid, "workflow_run_id": wf, "round": 1, "qid": "q3",
+                            "comparison_id": "cp-guide", "role": "target", "moved": "gained"}])
+    w(d, "comparison_item", [{"comparison_id": "cp-guide", "workflow_run_id": wf, "qid": "q3", "seq": 1,
+                              "moved": "gained", "split": "dev", "base_tries": 2, "base_passes": 0, "base_fails": 2,
+                              "candidate_tries": 2, "candidate_passes": 2, "candidate_fails": 0}])
+    lw, lc = GUIDE_LWF, f"{GUIDE_LWF}_c1"
+    w(d, "candidate", [{"candidate_id": lc, "workflow_run_id": lw, "kind": "latency", "n": 1, "title": "tables"}])
+    w(d, "candidate_event", [{"candidate_id": lc, "workflow_run_id": lw, "at": "2026-12-11T03:30:00+00:00",
+                              "event": "kept"}])
+    runs = ((f"l-{lw}-1", "baseline", "", 1, 709.0, "live", ""), (f"l-{lw}-2", "confirm", lc, 3, 26.0, "database", "tbl_q1"))
+    w(d, "measurement", [{"run_id": r, "workflow_run_id": lw, "kind": "latency", "role": role, "candidate_id": c,
+                          "selection": "all", "status": "complete", "started_at": f"2026-12-11T0{h}:00:00+00:00"}
+                         for r, role, c, h, _, _, _ in runs])
+    w(d, "timing", [{"run_id": r, "workflow_run_id": lw, "query_id": "slow", "query_text": "run: flights -> by_carrier",
+                     "median_ms": ms, "served_from": sf, "table_id": table, "rows_sha": "same-rows", "times_run": 40}
+                    for r, _, _, _, ms, sf, table in runs])
+    # Each timed call of the kept change's replay names the table that answered it: what a change's page reads to
+    # say which queries a stored table answered.
+    w(d, "timing_call", [{"run_id": runs[1][0], "workflow_run_id": lw, "query_id": "slow", "seq": n, "role": "timed",
+                          "ms": 26.0, "table_id": "tbl_q1"} for n in (1, 2, 3)])
+    w(d, "candidate_run", [{"candidate_id": lc, "run_id": runs[1][0], "workflow_run_id": lw, "role": "confirm"},
+                           {"candidate_id": lc, "run_id": runs[0][0], "workflow_run_id": lw, "role": "baseline"}])
+    history_model_test.write_confirms(d)
+
+
 FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,), "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
             "split": (record_test.retrieval_split,), "latency": (latency_run,), "latency_band": (latency_band,),
@@ -822,7 +861,10 @@ FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_late
             "option_two": (two_on_one_option,), "pairs_failed": (pairs_failed,), "pairs_unstable": (pairs_unstable,), "pairs_noise": (pairs_noise,),
             "pairs_band": (pairs_noise_band,), "beside": (confirms_beside,), "bytes": (replay_bytes,),
             "two_targets": (record_test.two_target_rows,), "noise_first": (latency_noise_first,),
-            "two_sims": (two_simulations,)}
+            "two_sims": (two_simulations,),
+            # A record both guides can follow: a question wrong at first and right at the latest measurement, with a
+            # kept change aimed at it, and a slow query a kept latency change's stored table made fast.
+            "guides": (guides,)}
 
 
 class Served(unittest.TestCase):
@@ -1152,7 +1194,7 @@ class PageMore(Served):
 
     def test_an_answer_whose_routes_value_was_never_stored_reads_its_model_version_s_routes(self):
         # Paid run 7: the base answers' Scorecards named a Routes value with no row in the record, and the page
-        # said "No route is written for this question on this model version yet" above a route check that
+        # said that no route was written for this question on this model version, above a route check that
         # found one.
         self.assertEqual(SERVER.rows("page_later", "run: route -> { where: routes_id = 'rt-never-stored'; "
                                                    "aggregate: n is count() }", "record.malloy")[0]["n"], 0)
@@ -1255,7 +1297,7 @@ READ_PAGES = r"""
 const [playwright, exe, base, words, entities] = process.argv.slice(2)
 const { chromium } = await import(playwright)
 const { DETAIL_PAGES } = await import(words)
-const pages = ['', 'overview', 'quality', 'quality-search', 'latency', 'runs', 'candidates', 'glossary',
+const pages = ['', 'overview', 'quality', 'quality-search', 'latency', 'runs', 'candidates', 'candidates-quality', 'candidates-latency', 'glossary',
   'life-of-a-question', 'life-of-a-stored-table', ...DETAIL_PAGES.map((d) => d.id), ...JSON.parse(entities)]
 const browser = await chromium.launch(exe ? { executablePath: exe } : {})
 const out = {}
@@ -1346,12 +1388,12 @@ class EveryPage(Served):
         self.assertNotIn("Both agree", q3)
         self.assertIn("its text is not stored", q3)
         # The answer whose Routes value was never stored shows its model version's routes.
-        self.assertNotIn("No route is written", pages["answer/r_d|q2|0"]["text"])
+        self.assertNotIn("holds no route", pages["answer/r_d|q2|0"]["text"])
         self.assertIn("Starting from order_items", pages["answer/r_d|q2|0"]["text"])
         # An answer with no route to check names the term the model lacks, and never says a route is missing.
         lacks = pages["answer/r_d|q3|0"]["text"]
         self.assertIn(f"{record.score_rules.ROUTE_CHECKS['no_route'].capitalize()}: summer.", lacks)
-        self.assertNotIn("No route is written", lacks)
+        self.assertNotIn("holds no route", lacks)
         # A change's page, outside any folded section: its kind and each source, the routes written for it, its
         # overfit note with the reason, and a search check that decided nothing.
         self.assertIn("candidate/w1_c3", pages)
@@ -1370,6 +1412,137 @@ class EveryPage(Served):
         self.assertIn("Decides nothing; the change was kept at its answer check", search)
         self.assertIn("Decides nothing; the answer check is still to come", search)
         self.assertNotIn("Undecided", search)
+        # ---- The pages the review of 12 Dec changed ----
+        from boxes import decide_rules, loop_rules
+        phases = loop_rules.APP_PHASES
+        # How it works: each step of the quality ring belongs to a part of the run, listed under the ring.
+        how = pages["(how it works)"]["text"]
+        self.assertIn(f"{phases['search']['label']} (steps 5 and 6): {phases['search']['words']}.", how)
+        self.assertIn(f"{phases['answer']['label']} (steps 7 to 9)", how)
+        # Quality: the Search card comes first, and Quality › Changes is gone: its card opens the Changes page
+        # showing the quality changes alone.
+        quality = pages["quality"]["text"]
+        self.assertLess(quality.index("Answer checks saved"), quality.index("Can be scored"))
+        self.assertNotIn("quality-candidates", pages)
+        changes = pages["candidates-quality"]["text"]
+        self.assertIn("Quality changes", changes)
+        self.assertIn("Show every change", changes)
+        # In a run that checked search first, a quality change says where it was settled, on the Changes page and
+        # on its run's page.
+        settled = decide_rules.SETTLED_WORDS
+        self.assertIn("Settled", changes)
+        self.assertIn(settled["search"].capitalize(), changes)
+        run = pages["run/w1"]["text"]
+        self.assertIn(f"({settled['search']})", run)
+        # Runs: the run's line says how its search phase went.
+        self.assertRegex(pages["runs"]["text"], r"Search: \d+ changes? checked, \d+ dropped for free; the bar was (not )?reached\.")
+        # A run: its timeline is in the parts of the run, and each search check is a row of it.
+        self.assertIn(f"{phases['search']['label']}: {phases['search']['words']}.", run)
+        self.assertIn("Checked search, for free: the model before any change", run)
+        # A question: its status at each search check.
+        self.assertIn("At each search check", pages["question/q1"]["text"])
+        # An answer measured with routes and each query stored shows all three lists.
+        full = pages["answer/r_d|q2|0"]["text"]
+        for part in ("What the right answer rests on", "What search returned", "What the queries used"):
+            self.assertIn(part, full)
+
+
+WALK_GUIDES = r"""
+// Each guide, from its first bubble to its last: Next in every bubble. For each bubble: its count line, its words,
+// the page it sits on, whether its ring is drawn around something on the screen, and the page's own text.
+const [playwright, exe, base] = process.argv.slice(2)
+const { chromium } = await import(playwright)
+const browser = await chromium.launch(exe ? { executablePath: exe } : {})
+const out = {}
+const state = (page) => page.evaluate(() => {
+  const b = document.querySelector('.guide'); const ring = document.querySelector('.guide-ring')
+  if (!b || !b.isConnected) return null
+  const r = ring && ring.isConnected ? ring.getBoundingClientRect() : null
+  const under = r ? document.elementFromPoint(Math.min(Math.max(r.left + r.width / 2, 1), innerWidth - 2), Math.min(Math.max(r.top + r.height / 2, 1), innerHeight - 2)) : null
+  return { count: document.querySelector('#guide-count').textContent, say: document.querySelector('#guide-say').textContent, at: location.hash,
+    shown: getComputedStyle(b).visibility !== 'hidden', docked: b.classList.contains('guide--docked'),
+    ringed: Boolean(r && r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && under && document.querySelector('#main').contains(under)),
+    text: document.querySelector('#main').innerText }
+})
+for (const guide of ['quality', 'latency']) {
+  const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } })
+  const errors = []
+  page.on('pageerror', (e) => errors.push(`page error: ${e.message}`))
+  const steps = []
+  let ended = false
+  try {
+    await page.goto(`${base}&guide=${guide}#/overview`, { waitUntil: 'load', timeout: 60000 })
+    let before = ''
+    for (let i = 0; i < 20; i += 1) {
+      // The next bubble: shown, beside its ring, not the one before, and the same for a second. None within the
+      // wait: the guide ended (after a bubble), or never started.
+      const began = Date.now()
+      let s = null, same = 0, last = ''
+      while (Date.now() - began < 40000) {
+        const now = await state(page)
+        if (!now) { if (steps.length && Date.now() - began > 1500) break } else if (now.shown && now.count !== before && (now.ringed || now.docked)) {
+          const key = `${now.count}|${now.at}|${now.text.length}`
+          same = key === last ? same + 1 : 0
+          last = key
+          if (same >= 3) { s = now; break }
+        }
+        await page.waitForTimeout(250)
+      }
+      if (!s) { ended = steps.length > 0 && !(await state(page)); break }
+      steps.push(s)
+      before = s.count
+      await page.locator('.guide__btn', { hasText: /^(Next|Done)$/ }).click()
+    }
+  } catch (e) {
+    errors.push(`not walked: ${String(e.message).split('\n')[0]}`)
+  }
+  out[guide] = { steps, ended, errors }
+  await page.close()
+}
+await browser.close()
+console.log(JSON.stringify(out))
+"""
+
+
+class GuideWalk(Served):
+    """Both guides ("Show me around"), walked from the first bubble to the last on a record that can carry them."""
+
+    def test_each_guide_has_a_bubble_on_every_step_pointing_at_something_on_its_page(self):
+        module, exe = page_browser()
+        SERVER.use("guides")
+        js = TMP / "walk_guides.mjs"
+        js.write_text(WALK_GUIDES)
+        base = f"http://127.0.0.1:{SERVER.port}/environments/default/packages/history/index.html?target=t"
+        got = subprocess.run(["node", str(js), module, exe, base], capture_output=True, text=True, timeout=900)
+        self.assertEqual(got.returncode, 0, got.stderr[-2000:])
+        walks = json.loads(got.stdout)
+        for guide, pages in (("quality", ["overview", "measurement", "answer", "answer", "answer", "candidate", "answer",
+                                          "overview"]),
+                             ("latency", ["overview", "measurement", "candidate", "candidate", "query", "overview"])):
+            walk = walks[guide]
+            said = [(s["count"], s["at"], s["say"]) for s in walk["steps"]]
+            self.assertEqual(walk["errors"], [], guide)
+            # Every step has its bubble: none was skipped because its thing was not on the page, and the guide
+            # ended after its last.
+            self.assertEqual([s["count"].split(" · ")[0] for s in walk["steps"]],
+                             [f"Step {i} of {len(pages)}" for i in range(1, len(pages) + 1)], said)
+            self.assertTrue(walk["ended"], f"the {guide} guide did not end after its last bubble")
+            for step, page in zip(walk["steps"], pages):
+                where = f"{guide}, {step['count']}, on {step['at']}"
+                # The bubble sits on its step's page, beside a ring drawn around something that is on the screen.
+                self.assertTrue(step["at"].startswith(f"#/{page}"), where)
+                self.assertFalse(step["docked"], f"{where}: the bubble waits for another page")
+                self.assertTrue(step["ringed"], f"{where}: the bubble points at nothing on the page")
+                # Neither the page nor the bubble prints a value that was never filled in.
+                for text in (step["text"], step["say"]):
+                    self.assertIsNone(re.search(r"undefined|NaN|\[object ", text), f"{where}: {text[:300]!r}")
+        # The answer the quality guide stops on was measured before routes and each query were recorded (the
+        # tour's recording is such a record): its block is what search returned, under a heading that says only
+        # that, with no part for routes or queries and no promise of one.
+        old = walks["quality"]["steps"][3]["text"]
+        self.assertIn("What search returned", old)
+        for gone in ("What the right answer rests on", "What the queries used", "holds no route", " yet"):
+            self.assertNotIn(gone, old)
 
 
 class StabilityFamily(Served):

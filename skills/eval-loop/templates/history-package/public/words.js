@@ -52,9 +52,20 @@ export const GLOSSARY = [
   { term: 'Right answer', match: ['key', 'keys', 'golden', 'golden'], plain: 'The answer a question should get, fixed ahead of time. Who settles it depends on the question: the data (two different queries on the raw data that agree), the model’s own definition (checked against the raw data), a definition or a figure a person gave, or nobody (then a right answer says which reading it took). The judge compares each answer’s result with it.' },
   { term: 'Route', match: ['routes', 'another route'], plain: 'One way to answer a question on one version of the model: the source a query starts from, the joins it goes through and the fields it reads. A right answer lists the routes it expects. An answer that gets the right value another way is still right, and says “by another route”.' },
   { term: 'Awaiting sign-off', match: ['sign-off'], plain: 'A question whose right answer changed during a run. The run leaves it out of its comparisons until a person approves the change, or a review agent that a person turned on does.' },
-  { term: 'Split', match: ['working questions', 'test split'], plain: 'Each question’s one use, chosen once: a working question (the loop reads it to choose a change) or a holdout question.' },
+  { term: 'Split', match: ['test split'], plain: 'Each question’s one use, chosen once: a working question (the loop reads it to choose a change) or a holdout question.' },
+  { term: 'Working question', match: ['working questions'], plain: 'A question the loop reads, with its right answer, to choose a change. Every other question is a holdout question.' },
   { term: 'Holdout', match: ['held-out', 'holdout questions'], plain: 'Questions the loop never looks at while choosing a change. They check that a change helps beyond the questions it studied.' },
   { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the fields, sources and views its right answer uses) the search tool returned to the agent.' },
+  { term: 'Search check', match: ['search checks'], plain: 'A free check of search alone. The searches an answer run already sent are sent again, and what comes back is scored against the fields each question needs. It takes seconds and pays for no answer.' },
+  { term: 'Phase', match: ['search phase', 'answer phase'], plain: 'A part of an improve-quality run. The search phase comes first: changes search can test, each checked by a search check, for free. The answer phase follows: changes that need the questions asked again, each paid for by an answer check.' },
+  { term: 'The bar', match: ['bar reached', 'bar is reached'], plain: 'How much more search must find, with nothing it found before lost, for the gain to be worth paying for an answer check. Reaching the bar does not end the search phase.' },
+  { term: 'Dropped for free', match: ['for free'], plain: 'A change the search check dropped. No answer run was paid for it.' },
+  { term: 'Outcome of a try', match: ['outcome'], get plain() { return `How one answer came out, one of: ${Object.values(RULES?.framework?.try_outcomes || {}).map((w) => `“${w}”`).join(', ')}. A wrong answer also says how it was wrong.` } },
+  { term: 'Who settles it', match: ['authority'], plain: 'Who has the authority over a question’s right answer: the data, the model’s own definition, a definition or a value a person gave, or nobody. A change may not move a right answer that somebody else settles.' },
+  { term: 'Kind of edit', match: ['edit kind'], plain: 'What an edit to the model does: describe (say what exists in better words), structure (build a field from defined pieces), define (add business meaning), curate (take a wrong field out of reach) or index (make a field’s values searchable). The kind decides which checks the edit gets.' },
+  { term: 'Attested source', match: ['its sources', 'attested'], plain: 'The person or document a define edit takes its business meaning from. An edit that adds a definition with no attested source goes ahead only with a stated reason, and is flagged for a person to check.' },
+  { term: 'Set aside', plain: 'A question left out of a comparison: its right answer changed during the run, or the model before the change already passed it only on some tries. It counts as neither gained nor lost.' },
+  { term: 'Overfit note', match: ['overfit'], plain: 'A line on each kept change, written when its run ends: whether a sibling question, one that rests on what the change added and that the change did not aim at, was right at the final check. It is a report, not a rule: no change is dropped for it.' },
   { term: 'Flip', match: ['flips', 'flipped'], plain: 'A question that one try got right and the other got wrong.' },
   { term: 'Change', match: ['candidate', 'candidates'], plain: 'One change the loop tried on the model: an edit to its files (quality), or a set of stored tables to build (latency). The app numbers them: Quality change 2, Latency change 1.' },
   { term: 'Keep rule', get plain() { return `A quality change is kept only when the working questions, taken together, come out right more often with it, and no holdout question that passed every try before starts to fail; losing a working question that passed every try before needs a written reason from the agent running the loop. ${latencyKeepWords()}` } },
@@ -131,28 +142,49 @@ export function examplesLine({ quality = false, latency = false } = {}) {
 /**
  * The two loops, one step each. `say` is the step on the ring, `more` what the step does, and `page` the page of this
  * app that shows it, as [page, id]. A step with `from` shows a page that depends on the record (the newest kept
- * candidate, say): app.js fills it from the rows, and keeps `page` when the rows have none.
+ * candidate, say): app.js fills it from the rows, and keeps `page` when the rows have none. A quality step's `phase`
+ * names the part of a run it belongs to (rules.json search.phases): before any change, the search phase or the
+ * answer phase.
  */
 export const QUALITY_LOOP = [
-  { say: 'Questions with known right answers', page: ['quality-questions'], more: 'A set of questions, each with its right answer, fixed ahead of time: worked out from the raw data by two different queries that agree, or given by the model’s own definition or by a person.' },
-  { say: 'An agent reads the model first', page: ['quality-failures'], more: 'Before any question is asked, an agent reads the whole model, once for each version of it, and reports what a reader would get wrong: two fields that could both answer, a default that is not stated, a description that teaches something that fails. A script checks each claim it can. It is one agent call, far cheaper than asking every question.' },
-  { say: 'An agent answers each one', page: ['life-of-a-question'], more: 'An agent that never sees the right answers answers each question, searching the model the way a person’s agent would.' },
-  { say: 'Each answer is scored', page: ['quality-score'], more: 'A judge compares each answer’s result with the right answer: right or not. The model is measured twice (two tries), so one lucky answer does not count. A question right on one try and wrong on the other counts as not right yet.' },
-  { say: 'Check what search returned, for free', page: ['quality-search'], more: 'The searches the agent sent are run again and checked against the fields each right answer needs. It is free and takes seconds, and it shows which questions search let down.' },
-  { say: 'Fix search: edit a description, check again, repeat', page: ['quality-search'], more: 'The loop edits a description so search finds a field it missed, then runs the searches again. An edit that finds more and loses nothing is kept; any other is undone. No answer run is paid for this, so it repeats until search finds what it can.' },
-  { say: 'Find why the rest were wrong', page: ['quality-failures'], more: 'For each answer still not right: what went wrong after search? A term the model does not define, two fields that could both answer, a rule nobody wrote down.' },
-  { say: 'Fix those in the model', page: ['quality-candidates'], from: 'quality-candidate', more: 'One change carries the fixes: a new measure or dimension, a clearer description, a line in the package’s guide. It sits on top of the search fixes. Each change is numbered: Quality change 1, 2 and so on.' },
-  { say: 'Ask again, and keep only what holds up', page: ['quality'], from: 'quality-run', more: 'The same questions are asked again with every change in place, twice over. A search fix stays if no answer got worse. The other fixes stay only when more answers come out right and no holdout question that passed every try before starts to fail (the keep rule). What does not hold up is undone, and the loop goes round again for what is still wrong.' },
+  { phase: 'start', say: 'Questions with known right answers', page: ['quality-questions'], more: 'A set of questions, each with its right answer, fixed ahead of time: worked out from the raw data by two different queries that agree, or given by the model’s own definition or by a person.' },
+  { phase: 'start', say: 'An agent reads the model first', page: ['quality-failures'], more: 'Before any question is asked, an agent reads the whole model, once for each version of it, and reports what a reader would get wrong: two fields that could both answer, a default that is not stated, a description that teaches something that fails. A script checks each claim it can. It is one agent call, far cheaper than asking every question.' },
+  { phase: 'start', say: 'An agent answers each one', page: ['life-of-a-question'], more: 'An agent that never sees the right answers answers each question, searching the model the way a person’s agent would.' },
+  { phase: 'start', say: 'Each answer is scored', page: ['quality-score'], more: 'A judge compares each answer’s result with the right answer: right or not. The model is measured twice (two tries), so one lucky answer does not count. A question right on one try and wrong on the other counts as not right yet.' },
+  { phase: 'search', say: 'Check what search returned, for free', page: ['quality-search'], more: 'The searches the agent sent are run again and checked against the fields each right answer needs. It is free and takes seconds, and it shows which questions search let down.' },
+  { phase: 'search', say: 'Fix search: edit a description, check again, repeat', page: ['quality-search'], more: 'The loop edits a description so search finds a field it missed, then runs the searches again. An edit that finds more and loses nothing is kept; any other is undone. No answer run is paid for this, so it repeats until search finds what it can.' },
+  { phase: 'answer', say: 'Find why the rest were wrong', page: ['quality-failures'], more: 'For each answer still not right: what went wrong after search? A term the model does not define, two fields that could both answer, a rule nobody wrote down.' },
+  { phase: 'answer', say: 'Fix those in the model', page: ['candidates-quality'], from: 'quality-candidate', more: 'One change carries the fixes: a new measure or dimension, a clearer description, a line in the package’s guide. It sits on top of the search fixes. A change that adds a field or a definition gets a search check first, for free: when the searches agents already sent do not reach the new field, the loop stops before it pays for answers. Each change is numbered: Quality change 1, 2 and so on.' },
+  { phase: 'answer', say: 'Ask again, and keep only what holds up', page: ['quality'], from: 'quality-run', more: 'The same questions are asked again with every change in place, twice over. A search fix stays if no answer got worse. The other fixes stay only when more answers come out right and no holdout question that passed every try before starts to fail (the keep rule). What does not hold up is undone, and the loop goes round again for what is still wrong.' },
 ]
 export const LATENCY_LOOP = [
   // The record does not store where a workload came from, so this never says the logs chose it.
-  { say: 'The queries to time', page: ['latency-workload'], more: 'The workload is the list of queries to time, each with how often it runs a day. It is read from Publisher’s logs or written by hand; this history does not say which.' },
+  { say: 'The queries to time', page: ['latency-workload'], more: 'The workload is the list of queries to time, each with how often it runs a day. It is read from Publisher’s logs or written by hand.' },
   { say: 'Pick results worth storing as tables', page: ['latency-options'], more: 'A simulator forecasts which results, stored ahead of time as tables, would save the most time, within a budget for building them.' },
   { say: 'Build the tables', page: ['latency-tables'], more: 'Publisher builds each chosen table, from a line in the model that asks for it.' },
   { say: 'Run the queries again', page: ['latency-replays'], from: 'latency-run', get more() { return `The workload runs again, with and without the tables, on the same server, ${numberWord(rule('timed_repeats'))} times each.` } },
   { say: 'Keep only if every answer is the same and nothing is slower', page: ['latency'], from: 'latency-candidate', get more() { return `${latencyKeepWords()} Otherwise the tables are removed, or the change is left undecided when the replay could not show it either way.` } },
 ]
 
+/** One part of an improve-quality run as rules.json names it (search.phases): { label, words }, or null. */
+export const phaseOf = (key) => RULES?.search?.phases?.[key] ?? null
+/** "Step 3", "Steps 5 and 6", "Steps 1 to 4". */
+export const stepsWords = (from, to) => (from === to ? `Step ${from}` : to === from + 1 ? `Steps ${from} and ${to}` : `Steps ${from} to ${to}`)
+/**
+ * The parts a ring's steps fall into, in step order: [{ key, label, words, from, to }], steps counted from 1. Empty
+ * for a ring whose steps name no part (the latency loop). Steps of one part sit together on the ring.
+ */
+export function ringPhases(steps) {
+  const out = []
+  ;(steps || []).forEach((s, i) => {
+    const p = s.phase && phaseOf(s.phase)
+    if (!p) return
+    const last = out.at(-1)
+    if (last && last.key === s.phase) last.to = i + 1
+    else out.push({ key: s.phase, label: p.label, words: p.words, from: i + 1, to: i + 1 })
+  })
+  return out
+}
 /** Said once above both loops. */
 export const LOOPS_LINE = 'Each loop has a quick, free check and a full check, and the quick one comes first.'
 /** Under each ring, before a reader has touched it. One wording for a mouse, a keyboard and a touch screen. */
@@ -842,12 +874,40 @@ export function runOutcome(w, change = {}) {
  */
 export function droppedWhy(c, st) {
   const code = c.reason || ''
+  // Dropped at the free search check: said as the change's own page says it, so it never reads like a drop by an
+  // answer check.
+  if (settledAt(c) === 'search') return searchStateWords({ state: 'dropped', reason_code: code })
   if (code === 'score_rises' && st?.score) return `Not kept: the working questions did not pass more often with it: it gained ${st.score.gained}, lost ${st.score.lost}, net ${signed(st.score.net)}.`
   const said = c.reason_words || code.replace(/_/g, ' ')
   return said ? `Not kept: ${said}.` : 'Not kept; no reason was recorded.'
 }
 
 const signed = (n) => (n > 0 ? `+${n}` : String(n))
+/**
+ * A change's targets over their tries, before and with it: "its 2 targets were wrong in 6 of 6 tries before and 0 of 6
+ * with it (1 more was neither right nor wrong)". `t` is { n, ba, ca } with, for each side, the tries that were wrong (`bw`,
+ * `cw`) and the tries that did not pass (`bf`, `cf`: the wrong ones and the ones with no verdict, which are neither
+ * right nor wrong). Only a wrong try is called wrong; the others are named apart. A record that stored no count of
+ * wrong tries has only the tries that did not pass. '' with no try with the change.
+ */
+export function targetTries(t) {
+  if (!t || !t.ca) return ''
+  const side = (wrong, failed, tries, when) => { const neither = Number(failed) - Number(wrong ?? failed); return `${wrong ?? failed} of ${tries}${when}${neither > 0 ? ` (${neither} more ${neither === 1 ? 'was' : 'were'} neither right nor wrong)` : ''}` }
+  return `its ${plural(t.n, 'target')} ${t.n === 1 ? 'was' : 'were'} wrong in ${side(t.bw, t.bf, t.ba, ' tries before')} and ${side(t.cw, t.cf, t.ca, ' with it')}`
+}
+/**
+ * Which check settled a quality change: 'search' (the free search check kept it, dropped it or could not decide it),
+ * 'answer' (an answer check did), or null: a latency change, one not decided yet, or one whose run made no search
+ * check (its answers settled it, and there is nothing to tell apart). `searched` says its run made a search check.
+ * The reason codes the search check settles a change with are rules.json's (search.settled_at_search).
+ */
+export function settledAt(c, searched = false) {
+  if (!c || c.kind !== 'quality') return null
+  if ((RULES?.search?.settled_at_search || []).includes(c.reason)) return 'search'
+  return searched && (KEPT_STATUSES.includes(c.status) || c.status === 'dropped') ? 'answer' : null
+}
+/** Where a change was settled, in rules.json's words (search.settled): "At the search check, for free". '' for none. */
+export const settledWords = (at) => (at ? cap1(RULES?.search?.settled?.[at] || '') : '')
 /**
  * The reason codes a kept quality change stores (decide_rules.KEPT_REASON, REASONS): kept at its search check and
  * covered by an answer check that lost no question, kept at the search check alone, kept by the confirm check of every
@@ -872,7 +932,7 @@ export function keptWhy(st, name = (r) => `“${r.question || r.qid}”`, c = nu
   if (KEPT_NOT_BY_SCORE.includes(code)) { const said = c.reason_words || reasonWords(code) || code.replace(/_/g, ' '); return /^kept\b/i.test(said) ? `${cap1(said)}.` : `Kept: ${said}.` }
   const sc = st?.score
   const t = st?.targets
-  const tl = t && t.ca ? `its ${plural(t.n, 'target')} ${t.n === 1 ? 'was' : 'were'} wrong in ${t.bf} of ${t.ba} tries before and ${t.cf} of ${t.ca} with it` : ''
+  const tl = targetTries(t)
   // Said from the evidence rows: a question that got worse is named, whether it was a target or not.
   const lost = (st?.lost || []).map(name)
   const worse = lost.length ? ` ${lost.length === 1 ? 'One question got worse' : `${cap1(numberWord(lost.length))} questions got worse`}: ${lost.join('; ')}.` : ' No question got worse.'
@@ -1072,7 +1132,9 @@ export function missWords(a, issues = []) {
     : owner === 'The package’s guide' ? 'Yes: a change to the guide the package ships, in the model’s repository, can aim at it.'
     : owner === 'Search' ? 'Not by a change to the model alone: search ranked what it needed too low.'
     : 'Not by a change to the model: the agent chose wrong.'
-  return { split: a.split, what, owner, act }
+  // The failure groups Diagnose named for it (the framework's list, rules.json failure_groups), each once.
+  const groups = [...new Set((issues || []).map((i) => failureGroupWords(i.failure_group)).filter(Boolean))]
+  return { split: a.split, what, owner, act, groups }
 }
 /**
  * The rows of a measurement's misses, each with missWords: `parts` is [[misses, issues], ...], one pair per part of a
@@ -1812,7 +1874,8 @@ export const reasonCode = (why) => /^([A-Z][A-Z_]+):/.exec(String(why || ''))?.[
 /**
  * Why the queries still answered live stayed slow: one line per reason, the one costing the most time first.
  * `live` are latencyResult's live rows; `whyNot` maps a query id to the simulator's reason (missed_because) for the chosen tables.
- * A code SLOW_REASON names is one line; any other reason is its own line, in the simulator's words.
+ * A code SLOW_REASON names is one line; any other reason is its own line, in the simulator's words. Queries the
+ * simulator stored no reason for are one group with no words (code UNKNOWN): the page lists them and says no reason.
  * Each: { code, words, n, ms } where ms is their time before, added up.
  */
 export function slowReasons(live, whyNot) {
@@ -1820,7 +1883,8 @@ export function slowReasons(live, whyNot) {
   for (const p of live || []) {
     const why = whyNot.get(p.query_id)
     const code = reasonCode(why) || (why ? 'OTHER' : 'UNKNOWN')
-    const words = SLOW_REASON[code] || (why ? cap1(String(why).replace(/^[A-Z_]+:\s*/, '').replace(/\.?$/, '.')) : 'The simulation stored no reason why no table answers them.')
+    // No stored reason: the queries are listed, with no line about a reason (words '').
+    const words = SLOW_REASON[code] || (why ? cap1(String(why).replace(/^[A-Z_]+:\s*/, '').replace(/\.?$/, '.')) : '')
     const g = by.get(words) || { code, words, n: 0, ms: 0, queries: [] }
     g.n += 1; g.ms += p.before; g.queries.push(p.query_id)
     by.set(words, g)
@@ -1828,7 +1892,9 @@ export function slowReasons(live, whyNot) {
   return [...by.values()].sort((x, y) => y.ms - x.ms)
 }
 /** "18 queries, 62.0 s before, still 61.8 s: …" is too much; one line is the count, the time and the reason. */
-export const slowReasonLine = (g) => `${plural(g.n, 'query', 'queries')}, ${secs(g.ms)} together: ${g.words}`
+export const slowReasonLine = (g) => `${plural(g.n, 'query', 'queries')}, ${secs(g.ms)} together${g.words ? `: ${g.words}` : '.'}`
+/** The one line for queries still answered live when the simulator stored no reason for them. */
+export const STILL_LIVE = 'No stored table answers these queries, so they run live, as before.'
 
 // ---- Long text in a table cell: its first sentence, the rest behind "more" ----
 /** [first sentence, the rest]; the rest is '' when there is one sentence. */
@@ -1850,7 +1916,6 @@ export const DETAIL_PAGES = [
   { id: 'quality-questions', parent: 'quality', name: 'Questions' },
   { id: 'quality-score', parent: 'quality', name: 'Score over time' },
   { id: 'quality-failures', parent: 'quality', name: 'Why answers failed' },
-  { id: 'quality-candidates', parent: 'quality', name: 'Changes' },
   { id: 'quality-search', parent: 'quality', name: 'Search' },
 ]
 const PARENT_NAME = { latency: 'Latency', quality: 'Quality' }
@@ -1928,7 +1993,7 @@ export function slowCard(r, reasons) {
   if (!r || !r.total) return { numbers: [], say: 'Nothing measured yet.' }
   const slow = liveNow(r).filter((p) => p.after >= 1000)
   return { numbers: [['Still live', String(liveNow(r).length)], ['Over 1 s', String(slow.length)]],
-    say: reasons && reasons[0] ? reasons[0].words : 'Every slow query is answered from a stored table now.' }
+    say: reasons && reasons[0] ? (reasons[0].words || STILL_LIVE) : 'Every slow query is answered from a stored table now.' }
 }
 /** Quality › Questions: how many, and how many can be scored. */
 export function questionsCard(live, scorable) {
@@ -1951,10 +2016,10 @@ export function failuresCard(notRight, missed, tries = 1) {
   return { numbers: [[tries > 1 ? `Not right, over ${numberWord(tries)} tries` : 'Not right', String(notRight)], ['Of those, search missed a field', String(missed ?? 0)]],
     say: `Each answer the latest measurement did not get right${tries > 1 ? `, in each of its ${numberWord(tries)} tries` : ''}, why, and who owns the fix.` }
 }
-/** Quality › Candidates (and the same card on Latency): tried and kept. */
+/** The Quality page's Changes card, which opens the Changes page at the quality ones: tried and kept. */
 export function candidatesCard(tried, kept) {
   if (!tried) return { numbers: [], say: 'No change has been tried yet.' }
-  return { numbers: [['Tried', String(tried)], ['Kept', String(kept)]], say: 'Each change the loop tried, whether it was kept and why, and its diff.' }
+  return { numbers: [['Tried', String(tried)], ['Kept', String(kept)]], say: 'Each quality change the loop tried, and whether it was kept and why.' }
 }
 
 // ---- Over time: every measurement, in run order ----
@@ -2169,17 +2234,27 @@ export function seriesReading(outcomes) {
 }
 /**
  * One question's tries on the model version of answer `a`, oldest first, and what they read as: { tries: [{ key,
- * words }], reading, words, failure }. `rows` are the question's answers (answers -> by_run). Null when `a` names no
- * model version or none of its tries has an outcome.
+ * words }], reading, words, failure, unscored }. `rows` are the question's answers (answers -> by_run). Every try on
+ * that model version is listed, a rerun too. The reading is over the tries with an outcome (the rule's: a try with
+ * none is neither right nor wrong), and `unscored` counts the ones with none, so the line can say what it left out.
+ * Null when `a` names no model version or none of its tries has an outcome.
  */
 export function seriesOf(rows, a) {
   if (!a?.model_version) return null
-  const tries = (rows || []).filter((x) => x.model_version === a.model_version && x.try_outcome)
+  const all = (rows || []).filter((x) => x.model_version === a.model_version)
     .sort((x, y) => new Date(x.measured_at) - new Date(y.measured_at))
-  const reading = seriesReading(tries.map((x) => x.try_outcome))
+  const scored = all.filter((x) => x.try_outcome)
+  const reading = seriesReading(scored.map((x) => x.try_outcome))
   if (!reading) return null
   const f = framework()
-  return { tries: tries.map((x) => ({ key: x.key, words: tryOutcomeWords(x) })), reading, words: f.series?.[reading] ?? reading, failure: (f.series_failures || []).includes(reading) }
+  const words = (x) => (x.try_outcome ? tryOutcomeWords(x) : verdictKey(x) === 'human' ? 'Left for a person to decide' : 'No verdict')
+  return { tries: all.map((x) => ({ key: x.key, words: words(x) })), reading, words: f.series?.[reading] ?? reading, failure: (f.series_failures || []).includes(reading), unscored: all.length - scored.length }
+}
+/** A series' reading as its sentence: "Steady right.", or, when a try had no outcome, "Steady right over the two tries with a verdict." */
+export function seriesReadingLine(s) {
+  if (!s) return null
+  const n = s.tries.length - (s.unscored || 0)
+  return `${s.words}${s.unscored ? ` over the ${n === 1 ? 'one try' : `${numberWord(n)} tries`} with a verdict` : ''}.`
 }
 /** "Tried three times on this model version: right; right, by another route; wrong: another population." */
 export function seriesTriesLine(s) {
@@ -2286,6 +2361,27 @@ export function notRightReason(a) {
   if (g === 'not_checkable') return 'Search was not checked for this question'
   return ''
 }
+/**
+ * Which side of search an answer that was not right falls on, from the search status its verdict stored: 'missed'
+ * (search did not return what it needed), 'found' (search returned it, and the answer was still wrong), 'nothing'
+ * (the model defines no such term, so there was nothing for search to return: its own case, never a miss) or
+ * 'unchecked'. `a` is an answers row (retrieval_group, retrieval_state).
+ */
+export function searchSide(a) {
+  const g = String(a?.retrieval_group || '')
+  if (g.startsWith('missed')) return 'missed'
+  if (g.startsWith('found')) return 'found'
+  return a?.retrieval_state === 'nothing_to_find' ? 'nothing' : 'unchecked'
+}
+/** The sides in the order the failures page lists them, each with its heading. */
+export const SEARCH_SIDES = [
+  { key: 'missed', title: 'Search missed what it needed' },
+  { key: 'found', title: 'Search found what it needed, and the answer was still wrong' },
+  { key: 'nothing', get title() { const n = RULES?.framework?.answer_search?.nothing_to_find; return n ? `${cap1(n.label)}: ${n.words}` : '' } },
+  { key: 'unchecked', title: 'Search was not checked for these' },
+]
+/** A measurement's not-right rows (missRows) by side of search, in SEARCH_SIDES' order, the empty sides left out. */
+export const bySearchSide = (rows) => SEARCH_SIDES.map((s) => ({ ...s, title: s.title, rows: (rows || []).filter((r) => searchSide(r.a) === s.key) })).filter((s) => s.rows.length)
 /** Holdout questions, defined once in the words every page uses. */
 export const HOLDOUT_WORDS = 'Holdout questions are ones the loop never looks at while choosing a change: they check that a change helps beyond the questions it studied.'
 /** An issue the diagnosis named, as words: its id's slug after the measurement ("count-measures-…" -> "Count measures …"). */
@@ -2663,16 +2759,18 @@ export function tryPlace(m, links = (i) => `Try ${i + 1}`) {
  * decided, unsure }, whole answers of one try. `from` 1 leaves out the first part, for a sentence that already
  * says how many were right. With `tries` above one, `p` holds unsure added up over the tries, and the line is
  * the one a number averaged over tries carries beside it: "over its two tries, 1 unsure were left out of the rate".
+ * A page says what was left out of the rate only when something was: with no unsure answer, the part that counts
+ * them is left off, and the line for several tries is null. (R prints the count every time; a page does not.)
  */
 export function scoreLine(p, from = 0, tries = 1) {
   const line = RULES?.score_line
   if (!line) throw new Error('rules.json has no score_line: build the history package again')
-  if (tries > 1) return line.tries.replace(/\{(\w+)\}/g, (_, k) => ({ tries: numberWord(tries), unsure: p.unsure ?? 0 })[k])
+  const none = !(Number(p.unsure) > 0)
+  if (tries > 1) return none ? null : line.tries.replace(/\{(\w+)\}/g, (_, k) => ({ tries: numberWord(tries), unsure: p.unsure })[k])
   const decided = Number(p.decided) || 0
   const said = { right: avgText(p.right ?? 0), asked: avgText(p.asked ?? 0), decided: avgText(decided), unsure: avgText(p.unsure ?? 0), rate: decided ? `${Math.round((100 * Number(p.right)) / decided)}%` : '' }
-  const parts = line.parts.map((t) => t.replace(/\{(\w+)\}/g, (_, k) => said[k]))
-  if (!decided) parts[1] = line.none_decided
-  return parts.slice(from).join('; ')
+  const parts = line.parts.map((t, i) => (none && /\{unsure\}/.test(t) ? null : i === 1 && !decided ? line.none_decided : t.replace(/\{(\w+)\}/g, (_, k) => said[k])))
+  return parts.slice(from).filter(Boolean).join('; ')
 }
 /**
  * A history point's line after its count right: for one try, "the rate is 8 of 10 (80%); left out of the rate: ..."; for a measurement
@@ -2901,6 +2999,8 @@ export function originWords(n, source) {
 // and the decisions are the history model's search_checks and search_items rows.
 /** The one line a part of the app shows where a search check would be, when the record has none. */
 export const NO_SEARCH_CHECK = 'No search check was recorded for this run.'
+/** The Quality page's one line, in place of a Search card, for a record whose runs never checked search. */
+export const NO_SEARCH_IN_RECORD = 'No search check is in this record: its runs did not check search first.'
 /** A change kept at the search check that no answer check has measured yet, as its status. */
 export const WAITING_LABEL = 'passed search, waiting for its answer check'
 const searchRules = () => {
@@ -2967,6 +3067,50 @@ export function searchStateWords(r) {
     return `Passed the search check, then its answer check dropped it${after ? `: ${after}` : ''}. It is not kept.`
   }
   return `The search check could not decide it${why ? `: ${why}` : ''}.`
+}
+/**
+ * How a quality run's search phase went, for its line on the Runs page: "search: 2 changes checked, 1 dropped for
+ * free; the bar was reached". `r` is its search_checks -> by_run row. Null for a run that made no search check.
+ */
+export function runSearchLine(r) {
+  if (!r || !(Number(r.checks) > 0)) return null
+  const n = Number(r.decided) || 0
+  if (!n) return 'search: checked on the model as it was, and no change was tried at the search check'
+  return `search: ${plural(n, 'change')} checked, ${Number(r.dropped_free) || 0} dropped for free; the bar was ${Number(r.bar_reached) > 0 ? 'reached' : 'not reached'}`
+}
+/**
+ * A run's timeline by the part of the run each row belongs to, or null for a run that made no search check (its
+ * timeline is one list). `rows` are timeline -> by_time rows; `checks` the run's search_checks -> over_time rows,
+ * which become rows of the timeline too ({ what: 'search', at, check }).
+ *
+ * The record stores no phase, so each row is placed by what the record does store. The search phase opens at the
+ * run's first search check. The answer phase opens at the first thing after it that the search phase never does: a
+ * step that took a measurement or read one (an answer run, the paid diagnose), a check of two tries, or a change
+ * opened that the search rule did not decide. Everything from then on is the answer phase, and everything before
+ * the first search check is the start: the model as it was.
+ * Each part: { key, label, words, rows }, in order, the empty ones left out.
+ */
+export function timelinePhases(rows, checks) {
+  const cs = (checks || []).filter((c) => c.started_at)
+  if (!cs.length) return null
+  const t = (x) => new Date(x).getTime()
+  const searchFrom = Math.min(...cs.map((c) => t(c.started_at)))
+  const bySearch = new Set(cs.filter((c) => c.candidate_id && c.state !== 'before_answers').map((c) => c.candidate_id))
+  const opensAnswers = (r) => r.what === 'check' || (r.what === 'step' && r.opens_id) || (r.what === 'candidate' && r.status === 'open' && !bySearch.has(r.opens_id))
+  const answerFrom = Math.min(Infinity, ...(rows || []).filter((r) => t(r.at) > searchFrom && opensAnswers(r)).map((r) => t(r.at)))
+  const all = [...(rows || []), ...cs.map((c) => ({ what: 'search', at: c.started_at, check: c }))].sort((x, y) => t(x.at) - t(y.at))
+  const of = (r) => (t(r.at) < searchFrom ? 'start' : t(r.at) < answerFrom ? 'search' : 'answer')
+  return ['start', 'search', 'answer'].map((key) => ({ key, label: phaseOf(key)?.label || key, words: phaseOf(key)?.words || '', rows: all.filter((r) => of(r) === key) })).filter((p) => p.rows.length)
+}
+/**
+ * The search checks the chart marks with a change's name: one per change, its newest check on the line. A change
+ * whose edit was checked again and again before its answer check has several points and one name.
+ * `rows` are search_checks -> over_time rows, oldest first; returns their indexes.
+ */
+export function searchMarks(rows) {
+  const last = new Map()
+  ;(rows || []).forEach((r, i) => { if (!isTrueish(r.is_base) && searchOnLine(r)) last.set(r.candidate_id, i) })
+  return [...last.values()].sort((x, y) => x - y)
 }
 /** The Quality page's Search card: the latest check of the model in use, and the answer checks saved. */
 export function searchCard(latest, avoided) {

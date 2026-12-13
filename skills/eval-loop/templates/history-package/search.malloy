@@ -140,6 +140,10 @@ source: search_checks is search_check_facts extend {
   measure: changes_checked is count(candidate_id)
   #(doc) Changes kept at the search check that no answer check has measured yet.
   measure: waiting is count() { where: state = 'waiting' }
+  #(doc) Changes the search rule decided: kept, dropped or left undecided at the search check. A check made before a change's answer check decides nothing and is not counted.
+  measure: decided is count(candidate_id) { where: comparison_id is not null }
+  #(doc) Search checks whose decision found the loop's bar reached: more than zero means the run's search gain was worth an answer check.
+  measure: bar_reached_checks is count() { where: bar_reached }
   #(doc) Every search check, oldest first: the points of the found-over-time chart.
   view: over_time is {
     select: run_id, workflow_run_id, started_at, candidate_id, is_base, state, is_current, in_use, last_event,
@@ -152,10 +156,10 @@ source: search_checks is search_check_facts extend {
     order_by: started_at, run_id
     limit: 5000
   }
-  #(doc) Per workflow run: changes checked, dropped for free, and waiting for their answer check.
+  #(doc) Per workflow run: changes checked, decided by the search rule, dropped for free, and waiting for their answer check, and whether a decision found the bar reached.
   view: by_run is {
     group_by: workflow_run_id
-    aggregate: changes_checked, dropped_free, waiting, checks is count()
+    aggregate: changes_checked, decided, dropped_free, waiting, checks is count(), bar_reached is bar_reached_checks
     limit: 5000
   }
 }

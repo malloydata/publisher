@@ -494,3 +494,14 @@ code.qline { font-size: 12.5px; white-space: normal; overflow-wrap: anywhere; }
    Links, buttons and chart points keep theirs. */
 main:focus, main:focus-visible, #main:focus, #main:focus-visible, [role="main"]:focus-visible { outline: none; }
 .kicker--runs { margin-top: 28px; }
+
+/* How it works: the parts of a run a ring's steps fall into, under the ring. */
+.ring__phases { margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--rule); list-style: none; font-size: 13px; color: var(--muted); }
+.ring__phases li { margin: 2px 0; }
+.ring__phases strong { color: var(--ink); font-weight: 600; }
+/* A run's timeline in the parts of the run. */
+.timeline-phase + .timeline-phase { margin-top: 14px; }
+.timeline-phase__name { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.timeline-phase__say { font-weight: 400; color: var(--muted); }
+/* The line that stands in for a card with nothing to show. */
+.cards__notes:empty { display: none; }

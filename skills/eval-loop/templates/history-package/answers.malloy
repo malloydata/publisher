@@ -162,7 +162,7 @@ source: answers is answer extend {
   view: by_question is {
     select: `key`, qid, question, split, verdict, passed, outcome, flip_cause, doubted, no_golden, `seconds`,
       turns, tool_calls, input_tokens, output_tokens, retrieval_group, retrieval_state, recall, entities_needed,
-      entities_found, try_outcome, wrong_tag, route_check
+      entities_found, try_outcome, wrong_tag, route_check, final_query
     order_by: split, qid
     limit: 5000
   }
