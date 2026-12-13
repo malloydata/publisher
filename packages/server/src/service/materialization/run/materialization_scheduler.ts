@@ -225,6 +225,9 @@ export class MaterializationScheduler {
             : `${environmentName}::${packageName}@${versionId}`;
       try {
          const schedule = await cronOf();
+         // A stop() while the schedule was read (a version's manifest)
+         // arms nothing: arming reads the store.
+         if (this.stopped) return;
          if (schedule === null) {
             // Not a standalone-schedulable package (no cron, orchestrated,
             // or invalid policy/cron) — drop any stale arming state.

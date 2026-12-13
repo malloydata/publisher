@@ -158,11 +158,13 @@ describe("compile and sqlSource are admission-controlled", () => {
          connectionController: {
             getConnectionSqlSource: async () => {
                const deadline = new AbortController();
-               deadline.abort(new QueryTimeoutError("deadline"));
-               return (await raceStatementAbort(deadline.signal, async () => {
+               const answer = raceStatementAbort(deadline.signal, async () => {
                   await describe.promise;
                   return { source: "{}" };
-               })) as never;
+               });
+               // The deadline passes once the describe is running.
+               deadline.abort(new QueryTimeoutError("deadline"));
+               return (await answer) as never;
             },
          },
       });

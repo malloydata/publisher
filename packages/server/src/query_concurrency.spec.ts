@@ -270,6 +270,71 @@ describe("QuerySlots.middleware", () => {
          }
       });
 
+      it("caps the hold at the longest delay a timer keeps, so a large query timeout cannot let it go at once", async () => {
+         restoreCap();
+         restoreSettings = installSettings({
+            env: {
+               PUBLISHER_QUERY_MAX_CONCURRENT: "1",
+               PUBLISHER_QUERY_TIMEOUT_MS: String(2 ** 30),
+            },
+         }).restore;
+         expect(slotHoldBoundMs()).toBe(2 ** 31 - 1);
+         const res = makeRes();
+         const controller = new AbortController();
+         let answered!: Promise<unknown>;
+         slots.middleware(makeReq(), res, () => {
+            answered = Promise.resolve(
+               slots.guard(async (_req, response) => {
+                  try {
+                     await raceStatementAbort(
+                        controller.signal,
+                        () => new Promise(() => {}),
+                     );
+                  } finally {
+                     response.end();
+                  }
+               })(makeReq(), res, () => undefined),
+            );
+         });
+         controller.abort(new Error("client gone"));
+         res.fireClose();
+         await answered;
+         await Bun.sleep(20);
+         // An overflowing delay would have fired after 1 ms.
+         expect([slots.active, slots.running]).toEqual([1, 1]);
+      });
+
+      it("never starts a call whose request disconnected before it began, so nothing runs on unheld", async () => {
+         setCap("1");
+         const res = makeRes();
+         const controller = new AbortController();
+         let started = false;
+         let answered!: Promise<unknown>;
+         slots.middleware(makeReq(), res, () => {
+            answered = Promise.resolve(
+               slots.guard(async (_req, response) => {
+                  try {
+                     // The client goes while the connection is looked up.
+                     await Bun.sleep(0);
+                     await raceStatementAbort(controller.signal, () => {
+                        started = true;
+                        return new Promise(() => {});
+                     });
+                  } catch {
+                     // answered with the abort
+                  } finally {
+                     response.end();
+                  }
+               })(makeReq(), res, () => undefined),
+            );
+         });
+         controller.abort(new Error("client gone"));
+         res.fireClose();
+         await answered;
+         expect(started).toBe(false);
+         expect([slots.active, slots.running]).toEqual([0, 0]);
+      });
+
       it("holds nothing outside a gated request", async () => {
          const controller = new AbortController();
          controller.abort(new Error("gone"));

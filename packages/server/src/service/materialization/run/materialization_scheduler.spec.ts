@@ -577,6 +577,37 @@ describe("MaterializationScheduler: published versions", () => {
       expect(service.anchorsAsked).toEqual(["1.0.0", "2.0.0"]);
    });
 
+   it("arms nothing once stopped while a version's manifest is read: no anchor read", async () => {
+      const service = fakeService();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const blocked = new Promise<void>((resolve) => (entered = resolve));
+      const env = fakeEnv("env1", [], [fakeVersion("1.0.0", scheduled())]);
+      const versions = env.getVersionService()!;
+      env.getVersionService = () => ({
+         ...versions,
+         publishedManifestOf: async (v: FakeVersion) => {
+            entered();
+            await gate;
+            return versions.publishedManifestOf(v);
+         },
+      });
+      const sched = new MaterializationScheduler(
+         fakeStore([env]),
+         service,
+         CONFIG,
+         fakeCron(),
+      );
+      const sweep = sched.tick(t0);
+      await blocked;
+      sched.stop();
+      release();
+      await sweep;
+      expect(service.anchorsAsked).toEqual([]);
+      expect(service.calls).toEqual([]);
+   });
+
    it("archiving a version stops its schedule, and unarchiving it arms it again", async () => {
       const service = fakeService();
       const v1 = fakeVersion("1.0.0", scheduled());

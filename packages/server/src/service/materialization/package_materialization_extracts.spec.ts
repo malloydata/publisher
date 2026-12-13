@@ -272,6 +272,46 @@ describe("an extract's recorded build failure", () => {
       bind(m, generation(1));
       expect(row(m)?.state).toBe("bound");
    });
+
+   it("stands when a manifest also holds an older address's entry, which its readers refuse as a whole", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), destination },
+      ]);
+      bind(m, generation(1));
+      m.noteRunOutcome([], {
+         orders__x0123456789abcdef: { reason: "boom" },
+      });
+      const olderAddress = {
+         ...generation(1),
+         physicalTableName: "orders__xfeedfacefeedface__g1",
+         extract: {
+            ...generation(1).extract,
+            address: "orders__xfeedfacefeedface",
+         },
+      };
+      (
+         m as unknown as {
+            binding: { extractEntries: Record<string, unknown> };
+         }
+      ).binding.extractEntries = { a: olderAddress, b: generation(2) };
+      expect(row(m)?.state).toBe("failed");
+      expect(m.materializationDigest()?.counts.failed).toBe(1);
+   });
+
+   it("stands when a bind goes back to an older generation than the one bound when it failed", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), destination },
+      ]);
+      bind(m, generation(2));
+      m.noteRunOutcome([], {
+         orders__x0123456789abcdef: { reason: "boom" },
+      });
+      bind(m, generation(1));
+      expect(row(m)).toMatchObject({ state: "failed", serves: "serves" });
+      expect(m.materializationDigest()?.counts.failed).toBe(1);
+   });
 });
 
 describe("an extract-refused warning's message", () => {

@@ -94,6 +94,10 @@ export async function raceStatementAbort<T>(
    /** The connection's dialect, for the warning a slot released at its bound logs. */
    dialect?: string,
 ): Promise<T> {
+   // Aborted before the call starts (a disconnect during the connection
+   // lookup): the request's slot may already be released, so a call started
+   // now would run on with nothing holding it. Never start it.
+   if (signal.aborted) throw signal.reason;
    let onAbort: (() => void) | undefined;
    const aborted = new Promise<never>((_resolve, reject) => {
       onAbort = () => reject(signal.reason);

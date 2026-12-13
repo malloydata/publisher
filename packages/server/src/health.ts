@@ -189,7 +189,9 @@ async function drainThenClose(
       try {
          hook();
       } catch (error) {
-         logger.error("A shutdown-begin hook failed", { error });
+         logger.error("A shutdown-begin hook failed", {
+            code: errorCodeOf(error),
+         });
       }
    }
    logger.info(

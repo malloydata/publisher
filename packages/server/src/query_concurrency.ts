@@ -114,12 +114,21 @@ export interface QuerySlotHandle {
  * when the call started. A call still unsettled then (a dead TCP
  * connection, a database with no statement timeout) is let go, so it cannot
  * pin the pod at the cap or keep the memory governor from ever reading the
- * process as idle.
+ * process as idle. Capped at the longest delay a timer keeps.
  */
 export function slotHoldBoundMs(): number {
    const timeoutMs = getQueryTimeoutMs();
-   return 2 * (timeoutMs > 0 ? timeoutMs : DEFAULT_QUERY_TIMEOUT_MS);
+   return Math.min(
+      2 * (timeoutMs > 0 ? timeoutMs : DEFAULT_QUERY_TIMEOUT_MS),
+      MAX_TIMER_MS,
+   );
 }
+
+/**
+ * The longest delay `setTimeout` keeps: Node runs a longer one after 1 ms,
+ * which would let a held slot go at once.
+ */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * A gated request's hold on its slot and running count past its answer. A

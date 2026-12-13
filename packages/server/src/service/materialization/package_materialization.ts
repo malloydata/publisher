@@ -229,11 +229,11 @@ export class PackageMaterialization {
    private buildFailures: Record<string, { reason: string }> = {};
    /**
     * For each extract in {@link buildFailures}, the generation bound when its
-    * failure was recorded (`""` for none): a bind that later accepts another
+    * failure was recorded (`0` for none): a bind that later accepts a newer
     * generation of it serves newer data than the failed build, so the
     * failure is forgotten ({@link pruneSupersededExtractFailures}).
     */
-   private extractFailureGenerations = new Map<string, string>();
+   private extractFailureGenerations = new Map<string, number>();
    /** {@link materializationDigest}, briefly kept for `/status` polls. */
    private digestMemo:
       | {
@@ -891,10 +891,12 @@ export class PackageMaterialization {
 
    /**
     * Forget each extract failure a bind has since superseded: a generation
-    * of that extract is bound now, and it is not the one bound when the
-    * build failed. A host's manifest bind, or another replica's build bound
-    * at reload, serves newer data than the failed build, which only a local
-    * build of it cleared before.
+    * of that extract is bound now that its readers accept, and it is newer
+    * than the one bound when the build failed. A host's manifest bind, or
+    * another replica's build bound at reload, serves newer data than the
+    * failed build, which only a local build of it cleared before. A bind
+    * back to an older generation, or a manifest its readers refuse as a
+    * whole, keeps the failure.
     */
    private pruneSupersededExtractFailures(): void {
       if (this.extractFailureGenerations.size === 0) return;
@@ -903,8 +905,7 @@ export class PackageMaterialization {
       for (const [id, atFailure] of this.extractFailureGenerations) {
          const extract = extracts.find((p) => p.sourceEntityId === id);
          if (!extract) continue;
-         const now = this.boundExtractGeneration(extract);
-         if (now === "" || now === atFailure) continue;
+         if (this.boundExtractGeneration(extract) <= atFailure) continue;
          next ??= { ...this.buildFailures };
          delete next[id];
          this.extractFailureGenerations.delete(id);
@@ -913,24 +914,29 @@ export class PackageMaterialization {
    }
 
    /**
-    * The generation of `extract` bound now that its readers accept, as an
-    * identity (`""` for none): which table, generation and build.
+    * The generation of `extract` bound now that its readers accept (`0` for
+    * none). Its readers judge the whole entry set (an older-address entry
+    * beside a newer generation of one target is ambiguous, and read as
+    * neither), so the set is checked first and the generation read from the
+    * entry they accept.
     */
-   private boundExtractGeneration(extract: PlannedExtract): string {
+   private boundExtractGeneration(extract: PlannedExtract): number {
       const accepts = this.owner.extractGenerationBound;
-      if (!accepts) return "";
-      return this.binding
-         .boundExtractEntries()
-         .filter((entry) => accepts.call(this.owner, [entry], extract))
-         .map((entry) =>
-            JSON.stringify([
-               entry.physicalTableName,
-               entry.extract?.generation ?? null,
-               entry.builtAt ?? null,
-            ]),
-         )
-         .sort()
-         .join("|");
+      if (!accepts) return 0;
+      const entries = this.binding.boundExtractEntries();
+      if (!accepts.call(this.owner, entries, extract)) return 0;
+      let generation = 0;
+      for (const entry of entries) {
+         const g = entry.extract?.generation;
+         if (
+            typeof g === "number" &&
+            g > generation &&
+            accepts.call(this.owner, [entry], extract)
+         ) {
+            generation = g;
+         }
+      }
+      return generation;
    }
 
    /**
