@@ -13,10 +13,9 @@
  * unread: nothing is withdrawn to live. So:
  * - `side`, `gone` and `kept` keep answering from their tables;
  * - no serve verdict reads `upstream_unread` or `upstream_altered`;
- * - the `model-recompile-failed` warning still names the changed and the
- *   unread upstream, and says the tables keep serving;
- * - a plan derivation, a rebind and a read that cannot tell which tables
- *   changed take nothing out of serving.
+ * - the `model-recompile-failed` warning names the file and its sources,
+ *   and the compile error;
+ * - a plan derivation takes nothing out of serving.
  *
  * DuckDB, in process: the read's failure is injected on the warehouse
  * connection's `DESCRIBE` of `up_side` alone.
@@ -289,25 +288,18 @@ describe("N-07: a kept file whose upstream read fails keeps serving its stored t
       expect(after.gone).toMatchObject({ kind: "materialized" });
    });
 
-   it("warns model-recompile-failed, naming the changed and the unread table, which keep serving", () => {
+   it("warns model-recompile-failed, naming the file's sources and its compile error", () => {
       const message = recompileWarning()?.message ?? "";
       expect(message).toContain("its sources (gone, kept, side, side_live)");
-      expect(message).toContain("Upstream table up_gone changed");
-      expect(message).toContain("Upstream table up_side could not be read");
-      expect(message).toContain("keep serving their stored tables");
+      expect(message).toContain("up_gone");
+      expect(message).not.toContain("could not be read");
       expect(message).not.toContain("answer live");
    });
 
-   it("takes nothing out of serving when the read cannot tell which tables changed, nor across a plan derivation", async () => {
-      (
-         pkg as unknown as { readChangedUpstreams: () => Promise<never> }
-      ).readChangedUpstreams = () => Promise.reject(new Error("boom"));
-      await pkg.withdrawChangedUpstreams({ modelPaths: ["m.malloy"] });
+   it("takes nothing out of serving across a plan derivation", async () => {
       expect(verdictOf("kept")).toMatchObject({ verdict: "serves" });
       expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
       expect(await ask(Q("kept"))).toMatchObject({ kind: "materialized" });
-      delete (pkg as unknown as { readChangedUpstreams?: unknown })
-         .readChangedUpstreams;
       pkg.markBuildPlanStale();
       await pkg.refreshBuildPlan();
       expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });

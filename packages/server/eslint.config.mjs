@@ -498,8 +498,9 @@ const importDirectionRule = {
 //   H2  no history in a comment there: no ticket number, `phase N`, `step N`
 //       or `pull request N` label, or date, and no plan or review label
 //       standing for a concept (`P10`, `G3`, `known limitation 29`,
-//       `question 14`, `g-mixed`): spell the concept. History belongs in the
-//       commit message.
+//       `question 14`, `g-mixed`, `option A`, `Evidence 8`, `rows 1 and 21`,
+//       `rule R12`, `case 2`, `decision 6`): spell the concept. History belongs
+//       in the commit message.
 //
 // Both allow no exceptions: their lists in materialization_allowlists.mjs are
 // empty, and src/service/materialization/layer_rules.spec.ts fails on any
@@ -556,10 +557,16 @@ export const HISTORY_IN_COMMENT =
  * Labels that collide with ordinary words (R1/R2, the leaks L1–L3, a
  * question Qn) count only in parentheses, as the plan cites them (`(R2)`);
  * a percentile (`P95`), a quarter (`Q1`) or a cache level (`L2`) do not.
+ * Also a numbered entry of a plan's or review's list: an option letter
+ * (`option A`, `option (b)`), `Evidence N`, `row N` or `rows N and M`,
+ * `rule RN`, `case N`, and a lower-case `decision N`. Not a module's own
+ * numbered list (incremental_policy.ts's `Rule 6`, which its spec's test
+ * names cite), nor docs/freshness.md's `Decision N`, which a comment cites
+ * with that doc.
  * Case-sensitive, so a duration (`2d`) or a directory (`r4`) is not one.
  */
 export const LABEL_IN_COMMENT =
-   /\b(?:P(?:1[0-4]|[1-9])|G[1-8]|A[1-7]|D[1-3]|H[1-6]|R(?:10|[3-9]))(?:-\d+)?\b|\((?:R[12]|L[1-3]|Q\d{1,2})\)|\bF-\d{2}\b/g;
+   /\b(?:P(?:1[0-4]|[1-9])|G[1-8]|A[1-7]|D[1-3]|H[1-6]|R(?:10|[3-9]))(?:-\d+)?\b|\((?:R[12]|L[1-3]|Q\d{1,2})\)|\bF-\d{2}\b|\boption (?:[A-Z]\b|\([a-z]\))|\bEvidence \d+\b|\b[Rr]ows? \d+\b|\b[Rr]ules? R\d+\b|\b[Cc]ases? \d+\b|\bdecision \d+\b/g;
 const noHistoryCommentsRule = {
    meta: {
       type: "suggestion",

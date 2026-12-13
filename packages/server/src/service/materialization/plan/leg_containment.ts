@@ -96,7 +96,6 @@ function journaled<T>(record: Record<string, T>): {
    };
 }
 
-/** What {@link checkpointParts} returns. */
 interface Checkpoint {
    /**
     * Take back what the leg wrote, except what must outlive it: a malformed
@@ -105,7 +104,6 @@ interface Checkpoint {
     * with those findings, and the model's load-failure lines.
     */
    restore(): Record<string, unknown>;
-   /** Keep what the leg wrote. */
    release(): void;
 }
 
@@ -183,7 +181,6 @@ interface PlanLeg {
    caches?: Map<string, unknown>[];
 }
 
-/** How a contained leg came out. */
 export type LegOutcome<T> =
    | { ok: true; value: T }
    | {

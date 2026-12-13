@@ -23,7 +23,13 @@
 // content check lands, which is the proof the injection is reachable.
 
 import { describe, expect, it } from "bun:test";
+import { sqlLiteralForType } from "./introspection_sql";
+import {
+   escapeSqlString,
+   sqlString as warehouseSqlString,
+} from "./materialization/run/warehouse_sql";
 import { persistNameProblems } from "./materialization/plan/persist_annotation_validation";
+import { sqlString } from "./quoting";
 
 describe("persistNameProblems identifier-injection hardening (F-3)", () => {
    // Each payload is a quoted persist name whose content breaks out of the
@@ -99,4 +105,118 @@ describe("persistNameProblems identifier-injection hardening (F-3)", () => {
          expect(persistNameProblems(line, "m.malloy")).toEqual([]);
       });
    }
+});
+
+/**
+ * Read `sql` as MySQL reads one string expression: a single-quoted literal
+ * (`''` a quote; with `escapes`, `\` escaping the next character), or
+ * `CONCAT(...)` of literals and `CHAR(92 USING utf8mb4)`. Returns the value,
+ * or undefined when anything is left over: the text broke out of the string.
+ */
+function readMySQLString(sql: string, escapes: boolean): string | undefined {
+   let at = 0;
+   const literal = (): string | undefined => {
+      if (sql[at] !== "'") return undefined;
+      at += 1;
+      let value = "";
+      while (at < sql.length) {
+         const c = sql[at];
+         if (escapes && c === "\\") {
+            const next = sql[at + 1];
+            if (next === undefined) return undefined;
+            const escaped: Record<string, string> = {
+               "0": "\0",
+               n: "\n",
+               r: "\r",
+               t: "\t",
+               Z: "\x1a",
+               b: "\b",
+            };
+            value += escaped[next] ?? next;
+            at += 2;
+         } else if (c === "'") {
+            if (sql[at + 1] === "'") {
+               value += "'";
+               at += 2;
+            } else {
+               at += 1;
+               return value;
+            }
+         } else {
+            value += c;
+            at += 1;
+         }
+      }
+      return undefined;
+   };
+   let value: string | undefined;
+   if (sql.startsWith("CONCAT(")) {
+      at = "CONCAT(".length;
+      value = "";
+      for (;;) {
+         const backslash = "CHAR(92 USING utf8mb4)";
+         let piece: string | undefined;
+         if (sql.startsWith(backslash, at)) {
+            at += backslash.length;
+            piece = "\\";
+         } else {
+            piece = literal();
+         }
+         if (piece === undefined) return undefined;
+         value += piece;
+         if (sql.startsWith(", ", at)) at += 2;
+         else if (sql[at] === ")") {
+            at += 1;
+            break;
+         } else return undefined;
+      }
+   } else {
+      value = literal();
+   }
+   return at === sql.length ? value : undefined;
+}
+
+describe("MySQL string literals cannot break out of their quotes", () => {
+   const payloads = [
+      "x\\' OR 1=1 -- ",
+      "x\\",
+      "a\\\\'; DROP TABLE t; -- ",
+      "o'brien",
+      "'; DROP TABLE t; #",
+      "\\'\\'",
+      "plain_table",
+   ];
+   // Every MySQL session clears NO_BACKSLASH_ESCAPES (dialects/mysql.ts), so
+   // each writer must read back exactly under backslash escapes.
+   const writers: Array<[string, (v: string) => string]> = [
+      ["quoting.sqlString", (v) => sqlString(v, "mysql")],
+      ["warehouse_sql.sqlString", (v) => warehouseSqlString(v, "mysql")],
+      [
+         "warehouse_sql.escapeSqlString",
+         (v) => `'${escapeSqlString(v, "mysql")}'`,
+      ],
+      ["sqlLiteralForType", (v) => sqlLiteralForType(v, "mysql")],
+   ];
+   for (const [name, write] of writers) {
+      for (const value of payloads) {
+         it(`${name} reads back ${JSON.stringify(value)} as one string`, () => {
+            expect(readMySQLString(write(value), true)).toBe(value);
+         });
+      }
+   }
+
+   // The one owner's form reads the same under NO_BACKSLASH_ESCAPES too.
+   for (const value of payloads) {
+      it(`quoting.sqlString reads back ${JSON.stringify(value)} whatever the sql_mode`, () => {
+         expect(readMySQLString(sqlString(value, "mysql"), false)).toBe(value);
+      });
+   }
+
+   it("the two sqlStrings write one MySQL literal", () => {
+      for (const value of payloads) {
+         expect(warehouseSqlString(value, "mysql")).toBe(
+            sqlString(value, "mysql"),
+         );
+      }
+   });
 });

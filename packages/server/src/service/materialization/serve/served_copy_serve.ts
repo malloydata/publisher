@@ -1636,7 +1636,7 @@ export class ServedCopyServe {
     * declares; and for one whose bases declare a measure, view or join it
     * inherits, which the re-root would otherwise lose. Undefined when
     * the source is neither, or no such ancestor is on the walk: a source with
-    * none keeps only its own blocks (decision 2). A base's given-reading
+    * none keeps only its own blocks. A base's given-reading
     * `where:` or dimension is never left out of a build (it refuses the
     * source at plan), so no block is kept to re-apply one.
     */

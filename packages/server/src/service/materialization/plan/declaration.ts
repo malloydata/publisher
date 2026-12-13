@@ -12,7 +12,7 @@
  * serve and text read too.
  *
  * Read by plan, and by `service/extracts` (the extract scan and the
- * `storage=` rewrite, rule R12): a table plan carries what it resolved.
+ * `storage=` rewrite): a table plan carries what it resolved.
  *
  * The placement rule, for every route alike: a table builds in the
  * database tier, in the source's own warehouse; `name=` names it, written
@@ -44,10 +44,8 @@ import {
    type NotedSourceDef,
 } from "../../governance/ir/declared_notes";
 
-/** A route's parsed tag. */
 export type RouteTag = ReturnType<typeof parseRouteTag>["tag"];
 
-/** A route's parse: its tag and the parser's log. */
 type RouteParse = ReturnType<typeof parseRouteTag>;
 
 /** Where a declaration asks its table to live: its own warehouse, under `name=` when given. */
@@ -266,9 +264,9 @@ export function materializeNotes<N extends { text: string }>(
 }
 
 /**
- * The keys a `#@ persist` source inherits along its `#@` chain, as the chain
- * has always given them: how its table refreshes and when it goes stale. Its
- * `name=` and `query_metadata` are its own.
+ * The keys a `#@ persist` source inherits along its `#@` chain: how its table
+ * refreshes and when it goes stale. Its `name=` and `query_metadata` are its
+ * own.
  */
 const INHERITED_KEYS = [
    "refresh",

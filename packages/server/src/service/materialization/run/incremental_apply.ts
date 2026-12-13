@@ -1221,8 +1221,8 @@ export interface IncrementalLineage {
 }
 
 /**
- * The parent table an incremental extension's build reads (extension chains,
- * case 2), as the run holds it when the extension builds.
+ * The parent table an incremental extension's build reads, as the run holds
+ * it when the extension builds.
  */
 export interface ExtensionParent {
    /** The parent's content address (its manifest key). */
@@ -1461,7 +1461,7 @@ async function ownDeltaStart(
 
 /**
  * What an incremental extension table's refresh may do over its parent's
- * table in this run (extension chains, case 2), as the run decided it from
+ * table in this run, as the run decided it from
  * the parent's step and the generation the extension last read:
  *  - `startAtMost`: the parent's own delta start this run; the extension's
  *    range starts no later, so every row the parent restated is read again

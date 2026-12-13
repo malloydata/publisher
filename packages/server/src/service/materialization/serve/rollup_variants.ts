@@ -1176,7 +1176,7 @@ export class RollupVariantServe {
    ): Promise<RollupAnswer> {
       const { localName } = query;
       // Past an entry-point gate, only a rollup whose base gate is enforced
-      // at read (built for it: rows 1 and 21) is offered.
+      // at read (built for it) is offered.
       if (query.gates && !this.host.rollupGateEnforcedAtRead(plan)) {
          throw contractSkip();
       }
