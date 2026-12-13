@@ -45,11 +45,13 @@
  *   filed under that ID (`admission_lookup.ts`).
  *
  * A field past the join bound, one Malloy cannot select alone (a measure),
- * and anything a read failed on is absent, which a lookup reads as unknown:
- * the comparison answers live. Never thrown: a failed read records nothing.
+ * and anything a read failed on is absent or `unread`, which a lookup reads
+ * as unknown: the comparison answers live. Never thrown.
  *
  * Kept per runtime, so a reload (a new runtime) starts from nothing and a
- * rebind of the same model replaces what it read. The compiles are kept per
+ * rebind of the same model replaces what it read, except that what a rebind
+ * could not read keeps what the previous read of that model found
+ * ({@link keepingLastRead}). The compiles are kept per
  * compiled model, so a rebind only reads the catalog again: a collation
  * altered in the warehouse is seen at the next bind.
  */
@@ -123,6 +125,12 @@ export interface FieldCapability {
     * BigQuery's, `binary` or `bigquery:<name>`.
     */
    readonly identity?: string;
+   /**
+    * The statement that reads it failed, so nothing is known of it (the
+    * collation reads `unknown`). A later read of the same model that also
+    * fails keeps what an earlier one found ({@link keepingLastRead}).
+    */
+   readonly unread?: true;
 }
 
 /** What a BigQuery connection's catalog held for a model's tables. */
@@ -1143,6 +1151,7 @@ async function postgresFields(
          out.set(fieldKey(r.leaf.path), {
             collation,
             ...(identity !== undefined ? { identity } : {}),
+            ...(raw === undefined ? { unread: true as const } : {}),
          });
       });
    }
@@ -1239,7 +1248,10 @@ export async function refreshStringCapabilities(
    const read: Promise<void> = readStringCapabilities(args).then(
       (capabilities) => {
          if (reading.get(runtime) === read) {
-            recordStringCapabilities(runtime, capabilities);
+            recordStringCapabilities(
+               runtime,
+               keepingLastRead(recorded.get(runtime), capabilities),
+            );
          }
       },
    );
@@ -1249,4 +1261,48 @@ export async function refreshStringCapabilities(
    } finally {
       if (reading.get(runtime) === read) reading.delete(runtime);
    }
+}
+
+/**
+ * `next`, a read of a model, keeping what `last`, the previous read of the
+ * same model (the same runtime), found for whatever `next` could not read: a
+ * connection whose read failed, a source or field left absent by a failed
+ * read, or a field whose statement failed ({@link FieldCapability.unread}).
+ * Whatever `next` did read replaces `last`, so a collation altered in the
+ * warehouse is still seen at the next bind that reads it.
+ *
+ * A stored table keeps serving over a broken upstream within its bound
+ * (docs/inputs.md, §5): an upstream table dropped since the last read fails
+ * every statement over its source, and judging the source with nothing
+ * would send its string comparisons live, to the dropped table. It is
+ * judged by how it compared strings when it was last read instead.
+ */
+export function keepingLastRead(
+   last: StringCapabilities | undefined,
+   next: StringCapabilities,
+): StringCapabilities {
+   if (!last) return next;
+   const connections = new Map(next.connections);
+   for (const [name, capability] of last.connections) {
+      if (!connections.has(name)) connections.set(name, capability);
+   }
+   const sources = new Map(next.sources);
+   for (const [name, before] of last.sources) {
+      const now = sources.get(name);
+      if (now === undefined) {
+         sources.set(name, before);
+         continue;
+      }
+      let fields: Map<string, FieldCapability> | undefined;
+      for (const [key, field] of before.fields) {
+         if (field.unread) continue;
+         const current = now.fields.get(key);
+         if (current === undefined || current.unread) {
+            fields ??= new Map(now.fields);
+            fields.set(key, field);
+         }
+      }
+      if (fields) sources.set(name, { ...now, fields });
+   }
+   return { connections, sources };
 }
