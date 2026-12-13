@@ -842,6 +842,77 @@ describe("a version's input contract, behind a host", () => {
       ).rejects.toBeInstanceOf(BadRequestError);
    });
 
+   describe("a contractLocation that holds no contract answers 400 CONTRACT_UNREADABLE", () => {
+      const answered = (error: unknown) =>
+         internalErrorToHttpError(error as Error, { log: false });
+      const expectUnreadable = (error: unknown, message: RegExp) => {
+         const answer = answered(error);
+         expect(answer.status).toBe(400);
+         expect(answer.json.reason).toBe("CONTRACT_UNREADABLE");
+         expect(answer.json.message).toMatch(message);
+      };
+
+      it("on a placement (publish)", async () => {
+         const absent = path.join(envPath, "absent.json");
+         const error = await publish(
+            await newEnvironment(),
+            source("1.0.0"),
+            absent,
+         ).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expectUnreadable(error, /^No contract at /);
+      });
+
+      it("on a manifest bind", async () => {
+         const env = await newEnvironment();
+         await publish(env, source("1.0.0"));
+         const bad = path.join(envPath, "bind-not-a-contract.json");
+         fs.writeFileSync(bad, JSON.stringify({ hello: "world" }));
+         const error = await env
+            .getVersionService()!
+            .setManifest(PKG, "1.0.0", null, bad)
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         expectUnreadable(error, /^The contract at .* is unusable: /);
+      });
+
+      it("on a reload", async () => {
+         const env = await newEnvironment();
+         await publish(env, source("1.0.0"));
+         const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+         const error = await env
+            .reloadVersionInputs(PKG, row, {
+               contractLocation: path.join(envPath, "reload-absent.json"),
+            })
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         expectUnreadable(error, /^No contract at /);
+      });
+
+      it("but not on a location outside where this server reads, which stays a plain 400", async () => {
+         const env = await newEnvironment();
+         await publish(env, source("1.0.0"));
+         const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+         const error = await env
+            .reloadVersionInputs(PKG, row, {
+               contractLocation: path.join(root, "outside.json"),
+            })
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         const answer = answered(error);
+         expect(answer.status).toBe(400);
+         expect(answer.json.reason).toBeUndefined();
+      });
+   });
+
    it("refuses a contractLocation that holds no contract", async () => {
       const bad = path.join(envPath, "not-a-contract.json");
       fs.writeFileSync(bad, JSON.stringify({ hello: "world" }));

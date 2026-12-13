@@ -69,6 +69,7 @@ import {
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   ContractLocationUnreadableError,
    ExtractCatalogUnreadableError,
    ExtractDeclarationsUnreadableError,
    ExtractDeclarationsRefusedError,
@@ -549,6 +550,13 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new BuildInstructionsInvalidError(
             "Instruction references unknown sourceEntityId 'e9'",
+         ),
+   ],
+   [
+      "ContractLocationUnreadableError",
+      () =>
+         new ContractLocationUnreadableError(
+            "No contract at gs://host/contracts/sales-1.0.0.json.",
          ),
    ],
    [

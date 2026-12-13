@@ -3161,6 +3161,42 @@
       ]
     }
   },
+  "ContractLocationUnreadableError": {
+    "class": "ContractLocationUnreadableError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "No contract at <storage path>.",
+        "reason": "CONTRACT_UNREADABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "No contract at gs://host/contracts/sales-1.0.0.json.",
+      "suggestions": [
+        "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
+        "Clear the version's recorded contract, capture it again with the capture load (reload=true&strict=true), and send the new contract's location."
+      ],
+      "reason": "CONTRACT_UNREADABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "No contract at gs://host/contracts/sales-1.0.0.json.",
+      "suggestions": [
+        "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
+        "Clear the version's recorded contract, capture it again with the capture load (reload=true&strict=true), and send the new contract's location."
+      ],
+      "reason": "CONTRACT_UNREADABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractDescribeOriginRefusedError": {
     "class": "ExtractDescribeOriginRefusedError",
     "http": {

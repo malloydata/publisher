@@ -6103,7 +6103,10 @@ components:
         than one results page): the query is refused rather than answered short, and a retry returns the same page.
         RESULT_SHAPE_MISMATCH (502) means the database answered but a row does not fit the schema Malloy declared for
         the result, so the result could not be built; not the caller's to fix, and the server logs the cause.
-        VERSION_ID_INVALID (400) means a version id that is not a version reference (`VersionRef`)."
+        VERSION_ID_INVALID (400) means a version id that is not a version reference (`VersionRef`).
+        CONTRACT_UNREADABLE (400) means a `contractLocation` a placement, a manifest bind or a reload names holds no
+        contract this server can read (nothing there, over the size limit, or not a contract); a malformed location,
+        or one outside the allowed roots, is INVALID_REQUEST."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -6167,6 +6170,7 @@ components:
         - RESOURCE_NOT_EMPTY
         - IDEMPOTENCY_KEY_REUSED
         - MANIFEST_UNAVAILABLE
+        - CONTRACT_UNREADABLE
         - VERSION_LOAD_FAILED
         - FILE_EXISTS
         - FILE_NOT_WRITABLE
