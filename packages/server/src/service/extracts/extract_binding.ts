@@ -198,6 +198,7 @@ import {
 } from "./extract_target_shape";
 import { extractPhysicalName, scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
+import { databricksNameParts } from "./databricks_names";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
@@ -778,7 +779,7 @@ function partsRequired(type: string | undefined): {
  * message), or undefined when it does. A file names itself only by URL or
  * absolute path.
  */
-function unqualifiedRead(
+export function unqualifiedRead(
    queryName: string,
    connection: string,
    path: string | undefined,
@@ -786,33 +787,35 @@ function unqualifiedRead(
    packageRoot: string,
 ): ExtractRefusal | { file: string } | { url: string } | undefined {
    if (type === "mysql") return mysqlUnqualified(queryName, connection, path);
-   // A Snowflake table is never a file or a URL, and its parts are split by
-   // its identifier rules: `"my.db".orders` names two parts, not three, and
-   // a quoted part may hold a `/`.
+   // A Snowflake or Databricks table is never a file or a URL, and its parts
+   // are split by its identifier rules: `"my.db".orders` names two parts on
+   // Snowflake, not three, `` `my.cat`.s.t `` three on Databricks, and a
+   // quoted part may hold a `/`.
    const snowflake = type === "snowflake";
+   const tableOnly = snowflake || type === "databricks";
    const outside = (): ExtractRefusal => ({
       code: "extract-file-outside-package",
       message: `${queryName} reads the file ${path} on ${connection}, outside the package: an extract reads a file by a path inside the package or by a URL`,
    });
    // A `file://` URL is an absolute path; any other URL names its file by
    // itself (extract_url_identity.ts).
-   if (!snowflake && path !== undefined && /^file:\/\//i.test(path)) {
+   if (!tableOnly && path !== undefined && /^file:\/\//i.test(path)) {
       return outside();
    }
-   if (!snowflake && path !== undefined && URL_SCHEME.test(path)) {
+   if (!tableOnly && path !== undefined && URL_SCHEME.test(path)) {
       return { url: path };
    }
    // An absolute local path is the server's, never the package's: the same
    // path can hold other data on another server, or tomorrow.
    if (
-      !snowflake &&
+      !tableOnly &&
       path !== undefined &&
       /^(?:\/|~|[A-Za-z]:[\\/])/.test(path)
    ) {
       return outside();
    }
    if (
-      !snowflake &&
+      !tableOnly &&
       path !== undefined &&
       (/[/\\*?]/.test(path) ||
          /\.(?:csv|tsv|parquet|json|jsonl|ndjson|xlsx|txt|gz|zst)$/i.test(path))
@@ -829,15 +832,17 @@ function unqualifiedRead(
    const { parts, part, prefixes } = partsRequired(type);
    // A Snowflake path that is not a well-formed name names no table: it is
    // refused as such (an empty part, a character a bare name cannot hold),
-   // never split on its dots.
+   // never split on its dots. A Databricks one names none of its parts.
    const named =
       path === undefined
          ? []
          : snowflake
            ? snowflakeNameParts(path)
-           : type === "sqlserver"
-             ? (sqlserverTableParts(path) ?? [])
-             : path.split(".");
+           : type === "databricks"
+             ? (databricksNameParts(path) ?? [])
+             : type === "sqlserver"
+               ? (sqlserverTableParts(path) ?? [])
+               : path.split(".");
    if (named === undefined) {
       return {
          code: "extract-table-unqualified",

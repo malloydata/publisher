@@ -116,6 +116,7 @@ import {
 } from "./connection";
 import {
    getStaticConnectionAttributes,
+   PACKAGE_SANDBOX_CONNECTION,
    storageDestinationRoot,
    processStorageDestinations,
    processStorageDestinationsOrThrow,
@@ -145,6 +146,10 @@ import {
    gateReadsOfSource,
    queryFilterReadsOfQuery,
 } from "./materialization";
+import {
+   ownedDuckDBCallsInFlight,
+   ownsUnopenedDuckDBConnection,
+} from "./duckdb_hard_close";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
@@ -563,6 +568,24 @@ export function extractFindingsOf(error: unknown): {
    return error instanceof ExtractDeclarationsRefusedError
       ? { extractFindings: error.findings }
       : {};
+}
+
+/**
+ * Whether `pkg` serves stored tables a build wrote into its own in-memory
+ * sandbox: closing that sandbox loses them until the next build, so memory
+ * pressure never unloads such a copy.
+ */
+function servesTablesFromItsSandbox(pkg: Package): boolean {
+   const mz = pkg.materialization();
+   if (!mz.hasBoundTableNameManifest()) return false;
+   // Unknown connections are taken to include the sandbox.
+   const connections = mz.planConnectionNames();
+   return connections === null || connections.has(PACKAGE_SANDBOX_CONNECTION);
+}
+
+/** A version's key in the build registry (registerVersionBuild). */
+function versionBuildKey(packageName: string, versionId: string): string {
+   return `${packageName}@${versionId}`;
 }
 
 export class Environment {
@@ -3685,7 +3708,7 @@ export class Environment {
             shareManifestFetches: (fn) => this.shareManifestFetches(fn),
             hostMarked: (loaded) => loaded.materialization().isHostOwned(),
             isVersionBuilding: (packageName, versionId) =>
-               this.versionBuilds.has(`${packageName}@${versionId}`),
+               this.isVersionBuilding(packageName, versionId),
             onVersionArchived: (packageName, versionId) =>
                this.versionArchivedHook?.(packageName, versionId),
             onVersionDeleted: (packageName, versionId) => {
@@ -4509,6 +4532,11 @@ export class Environment {
       }
    }
 
+   /** Whether a materialization of the version is registered and not yet settled (registerVersionBuild). */
+   private isVersionBuilding(packageName: string, versionId: string): boolean {
+      return this.versionBuilds.has(versionBuildKey(packageName, versionId));
+   }
+
    /**
     * Take a loaded version out of service now. Unloaded outright, unless a
     * build of it is running: then it leaves the cache now (the next read
@@ -4520,11 +4548,11 @@ export class Environment {
       versionId: string,
    ): "now" | "after its build" {
       const versions = this.versionService!;
-      const k = `${packageName}@${versionId}`;
-      if (!this.versionBuilds.has(k)) {
+      if (!this.isVersionBuilding(packageName, versionId)) {
          versions.cache.evict(packageName, versionId);
          return "now";
       }
+      const k = versionBuildKey(packageName, versionId);
       const detached = versions.cache.detach(packageName, versionId);
       if (detached) {
          const held = this.pendingVersionReleases.get(k) ?? [];
@@ -7104,6 +7132,70 @@ export class Environment {
     */
    public registerConfiguredPackage(packageName: string): void {
       this.transition(packageName, { type: "configure" });
+   }
+
+   /**
+    * Package copies held in memory whose sandbox a lookup has built but whose
+    * instance has not opened yet, so in no open-instance count. A copy builds
+    * its sandbox only on a lookup of `duckdb` or of an unnamed connection
+    * (its data files, or a model reading them), which its load makes: a copy
+    * with no sandbox after its load (a warehouse-only package) never opens
+    * one, and one whose sandbox is open is among the open instances.
+    */
+   public loadedPackageCopiesWithUnopenedSandbox(): number {
+      const copies = [
+         ...this.packages.values(),
+         ...(this.versionService?.cache.entries() ?? []).map(([, , v]) => v),
+      ];
+      return copies.filter((copy) =>
+         ownsUnopenedDuckDBConnection(copy.getMalloyConfig()),
+      ).length;
+   }
+
+   /**
+    * The loaded versions memory pressure may unload, least recently used
+    * first: each with when it was last served, whether it may be its
+    * package's `latest`, and whether in-flight work pins it: a DuckDB call
+    * on its own connections (its sandbox), a materialization of it
+    * registered and not yet settled (registerVersionBuild), from its
+    * planning to its last step, extract-only builds included, or stored
+    * tables it serves from its own in-memory sandbox, which an unload would
+    * lose. Loads and reads nothing.
+    */
+   public versionUnloadCandidates(): {
+      packageName: string;
+      versionId: string;
+      lastUsedAt: number;
+      mayBeLatest: boolean;
+      pinned: boolean;
+   }[] {
+      const versions = this.versionService;
+      if (!versions) return [];
+      return versions.cache
+         .leastRecentlyUsed()
+         .map(({ packageName, versionId, loaded, lastUsedAt }) => ({
+            packageName,
+            versionId,
+            lastUsedAt,
+            mayBeLatest: versions.mayBeLatest(packageName, versionId),
+            pinned:
+               ownedDuckDBCallsInFlight(loaded.getMalloyConfig()) > 0 ||
+               this.isVersionBuilding(packageName, versionId) ||
+               servesTablesFromItsSandbox(loaded),
+         }));
+   }
+
+   /**
+    * Unload one loaded version to free its memory: out of the cache, its
+    * connections released after the drain every retired generation gets
+    * (RETIRED_CONNECTION_DRAIN_MS), so a statement that already holds it
+    * finishes. It stays published: the next request for it loads it again,
+    * admitted as any load is.
+    */
+   public unloadVersionForMemory(packageName: string, versionId: string): void {
+      if (!this.versionService) return;
+      // A build registered since the pick keeps its copy until it settles.
+      this.takeOutOfService(packageName, versionId);
    }
 
    /**
