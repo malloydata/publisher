@@ -162,8 +162,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
 3. **Confirm check.** If a candidate was kept and any was screened (by
    search or on `focus`), serve the copy with every kept edit and run `R measure`, `R
    measure`, `R check`, `R decide` (its rule: `concepts.md`, "Confirm
-   check"). A drop drops every kept candidate and there is no pull
-   request. An INVALID
+   check"). While a search finding is still open, the first `R measure`
+   here is refused unless `--why "<why the search phase ends now>"`; the
+   reason is stored with the kept edit. A drop drops every kept candidate
+   and there is no pull request. An INVALID
    confirm check decides nothing: measure again or stop and report.
 
 4. **Pull request.** If an edit was kept (and confirmed) and your host's

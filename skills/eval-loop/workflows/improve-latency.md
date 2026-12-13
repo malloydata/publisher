@@ -131,7 +131,10 @@ simulated time as a table's.
       scaffold's `npm start` does). Build after the last edit: `malloy-pub
       materialize --url <model server> --environment <env> --package
       <target> --wait`. Then `R measure --confirm <candidate>` replays the
-      workload over the tables and decides by the latency keep rule. Only
+      workload over the tables, compares it with the base replay and
+      decides by the latency keep rule; both are stored
+      (`../reference/latency-data.md`). `summary.json`'s `compare` is a
+      copy. Only
       this replay finds a query the router refuses once the table exists.
       - Any edit to the watched copy unbinds the build: replay before the
         next edit.

@@ -16,8 +16,9 @@ or is reported with a count of the unknown ones.
 
 ## Per query: `timing`
 
-One row per replayed query, per replay (`R measure` on a latency task, from
-`query_replay.py`'s `results.jsonl`). Key: `run_id`, `query_id`.
+One row per replayed query, per replay: a history model view over the
+replay's Measurement, which `R measure` stores from `query_replay.py`'s
+`results.jsonl`. Key: `run_id`, `query_id`.
 
 | Column | Unit | Null means |
 |---|---|---|
@@ -64,6 +65,20 @@ One row per call a replay sent for a query, in order. Key: `run_id`,
 | `bytes` | bytes the warehouse scanned for this call | not reported |
 | `error` | the call's error, cut to 4,000 characters. `the call failed` for a replay that kept no text | the call ran |
 | `table_id`, `tier` | the table that answered this call, and its tier | no table answered, or not kept |
+
+## Per confirm: `comparison` and `decision`
+
+`R measure --confirm` compares the confirm replay with its base replay
+(Compare) and decides by the latency keep rule (Decide), and stores both
+with instrument `replay`. `summary.json`'s `compare` is a copy for reading,
+not what decides.
+
+| Column | What it is |
+|---|---|
+| `comparison.candidate_id`, `candidate_run_id`, `base_run_id` | the candidate and the run label of each side |
+| `comparison.base_kind` | the base: `beside` (replayed beside the confirm), `same_run` (a replay of the same workflow run) or `baseline` (another run's) |
+| `comparison_item.move` | `faster`, `slower` or `within`, by the run's band and floor. Null: either side did not time the query |
+| `decision.result`, `reason` | kept, dropped or undecided, and the reason code |
 
 ## Per build: `build`
 

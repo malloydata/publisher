@@ -62,7 +62,10 @@ route.
 
 Which table answered a query is in its path report, not in `servedFrom`
 (which names only the tier: `database`, `extract`, `live_fallback`).
-`run.json` also records each table's serve verdict (`serveVerdicts`).
+`run.json` also records each table's serve verdict (`serveVerdicts`), and
+what the replay was compared by: `baselineRun` (the `--baseline` replay),
+`touched` (the sources the edit touched), `rewritten` (the callers named
+with `--rewritten`) and `latencyBand` and `minDeltaMs` (the band and floor).
 
 ### Time what people ran
 

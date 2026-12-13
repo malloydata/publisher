@@ -88,9 +88,16 @@ in `record.py` lists every placeholder.
     performance), latest `status`, and `issue_key`, a hash of its target,
     cause and subject that names the same gap in every run.
   - Per keep-rule round: `result` and `reason`, every rule that failed, gains
-    and losses, each question's tallies, and `--explain` (`decision`,
-    `decision_question`). A candidate's outcome events say the same with the
+    and losses, and `--explain` (`decision`, instrument `answer`). Its
+    reading of each question is its `questions_json`; each question's
+    tallies are the items of the Comparison it names. A latency confirm
+    stores its Comparison and decision the same way, instrument `replay`
+    (`latency-data.md`). A candidate's outcome events say the same with the
     reason (`candidate_event`).
+  - Per check: its result, reasons and numbers, each split's tallies and
+    each side's runs (`check`), and the Comparison of its two sides. Each
+    flip is a Finding of run b's Scorecard, code `flip`. There are no
+    `check_run`, `check_split` or `flip` tables.
   - Per candidate: `R candidate`'s `--title` and `--what`. Write `--what` for
     the pull request's reviewer: what the edit is and why, with no golden
     value in it.
@@ -163,7 +170,7 @@ goldens it repaired or held. The folder is R's out folder, a local store's
 rows folder, or one `<table>.jsonl` per table saved from the history model:
 `R begin --resume <W> --print-queries` prints the query for each. A resume that
 finds no row of the run refuses. A check whose run folders are gone is
-compared from the stored answer rows; one that cannot be finished is dropped
+compared from its runs' stored Scorecards; one that cannot be finished is dropped
 with `R check --abandon`.
 
 ## Who sees a golden

@@ -273,8 +273,8 @@ answered it.
 The Golden for a query is the rows it returned on the base model, and its
 source is the base replay's own Measurement (`score --goldens-from <base
 measurement>`). Score (`boxes/score_replay.py`) checks each answer against
-its golden row with the replay's own comparison (`answer`, moved out of
-`query_replay.compare`, which now calls it). Statuses, best first: `same`,
+its golden row (`answer`). The replay's printed lines, accept and the
+latency confirm compare through it (`boxes/chain.py`). Statuses, best first: `same`,
 `unstable`, `data_moved`, `unverifiable`, `changed`, `failed`, `missing`, and
 `undecided` when there is no golden (the base query failed, or the text is not
 the golden's). A verdict's score is minus its median time in ms, for a query
