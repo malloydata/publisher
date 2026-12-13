@@ -1878,6 +1878,7 @@ def show_report(a, st: State) -> dict:
         rep["standing"] = standing_report(a, st, labels_now, n_now)
         rep["awaiting_signoff"] = awaiting_lines(a, st, rep["standing"]["awaiting_signoff"])
         rep["stale_routes"] = stale_route_lines(a, st, labels_now)
+        rep["questions"] = question_lines(a, st, labels_now)
         rep["unstable"] = [unstable_row(f) for f in unstable_findings(a, st, labels_now)]
     issues: dict[str, dict] = {}
     rep["diagnose"] = base_check(st)[0] if base else None
@@ -1927,24 +1928,47 @@ def box_diagnose_words(a, scorecard_id: str) -> str:
 
 
 def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
-    """The search loop for R show: where it stands, and the findings of its
-    current Scorecard over working questions (a held-out one is counted)."""
+    """The search loop for R show: where it stands, each working question's status on its current
+    Scorecard, and that Scorecard's findings over working questions (a held-out one is counted), each
+    with where it stands: still open (and which is next), aimed at by an edit kept at search, or one a
+    search edit cannot fix."""
     acc = search_account(a, st)
     if acc is None:
         return []
     from boxes import diagnose_rules, search_loop, store as box_store
     store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
     out = list(search_loop.account_lines(acc))
+    # Each working question's status at the search check, in the app's words (score_rules.SEARCH_STATUS_WORDS).
+    by: dict[str, list[str]] = {}
+    held = 0
+    for v in store.scorecard(acc["current_scorecard_id"]).items:
+        if splits.get(v["qid"], "") in WORKING_SPLITS:
+            by.setdefault(v["status"], []).append(v["qid"])
+        else:
+            held += 1
+    label = lambda k: (score_rules.SEARCH_STATUS_WORDS.get(k) or {}).get("label") or k  # noqa: E731
+    order = [k for k in score_rules.SEARCH_STATUS_WORDS if k in by] + [k for k in by if k not in score_rules.SEARCH_STATUS_WORDS]
+    out.append(f"search status of each working question on {acc['current_scorecard_id']}: "
+               + "; ".join(f"{label(k)} ({len(by[k])}): {', '.join(sorted(by[k]))}" for k in order)
+               + (f"; and {held} held out" if held else ""))
     found = store.findings(acc["current_scorecard_id"])
-    out.append(f"search findings on {acc['current_scorecard_id']} ({len(found)}; {box_diagnose_words(a, acc['current_scorecard_id'])} "
-               f"prints the evidence):")
+    still = [f.id for f in open_search_findings(a, st, acc)]
+    kept = [(s["candidate_id"], set(s["aims"])) for s in acc["steps"] if s["result"] == "kept"]
+    out.append(f"search findings on {acc['current_scorecard_id']} ({len(found)}, {len(still)} still open; "
+               f"{box_diagnose_words(a, acc['current_scorecard_id'])} prints the evidence):")
     for f in found:
         work = [i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS]
-        held = len(f.items) - len(work)
+        heldf = len(f.items) - len(work)
         cannot = diagnose_rules.search_fixable(f.cause, f.items)
-        out.append(f"  {f.id}: {f.cause}: {f.need} ({f.code or 'no code'}, owner {f.owner}): "
-                   f"{', '.join(work) or 'no working question'}" + (f" and {held} held out" if held else "")
-                   + (f"; search cannot fix this: {cannot}" if cannot else ""))
+        by_edit = sorted(cid for cid, aims in kept if aims & set(work))
+        where = (f"search cannot fix this: {cannot}" if cannot else
+                 ("still open, the next to aim an edit at" if f.id == still[0] else "still open") if f.id in still else
+                 f"not open: an edit kept at search aimed at it ({', '.join(by_edit)})" if by_edit else
+                 "not open: it names no working question")
+        out.append(f"  {f.id}: {f.cause}: {f.need} ({f.code or 'no code'}, owner {f.owner}"
+                   + (f", {f.failure_group}" if f.failure_group else "") + "): "
+                   f"{', '.join(work) or 'no working question'}" + (f" and {heldf} held out" if heldf else "")
+                   + f"; {where}")
     return out
 
 
@@ -1995,9 +2019,12 @@ def cmd_show(a) -> int:
                 out.append(f"  {q}: " + "; ".join(f"{k} {' '.join(v)}" for k, v in by.items()))
     if rep.get("model_reading"):
         mr = rep["model_reading"]
-        out.append(f"the model reader on the base model ({mr['subject']}): " + (
-            f"{len(mr['findings'])} finding(s)" if mr["read"] else
-            f"not read yet ({mr['how']}: one agent call, before the answer runs)"))
+        out.append("the model reader, once per run on the model it started from"
+                   + (f" ({mr['subject']}): {len(mr['findings'])} finding(s)"
+                      + ("" if mr.get("cost_usd") is None else f", ${mr['cost_usd']:.2f}") if mr["read"] else
+                      f": not read yet ({mr['how']}: one agent call)" if mr["ask"] else
+                      ": not read in this run. It is not read after a kept edit: the next run reads the kept "
+                      "model as its base"))
         out += [f"  {x}" for x in mr["findings"]]
     if rep["standing"]:
         sd = rep["standing"]
@@ -2013,13 +2040,19 @@ def cmd_show(a) -> int:
             elif x["reading"] in ("steady_other_route", "changing_routes"):
                 out.append(f"  {compare_rules.SERIES_READINGS[x['reading']]['words'].lower()}: {q}: right on "
                            f"{x['right']} of {x['tries']} tries")
+        if rep.get("questions"):
+            out.append(f"each working question on check {sd['check']}: its reading, then each try (outcome and a "
+                       f"wrong answer's tag, route check, search):")
+            out += [f"  {x}" for x in rep["questions"]]
     if rep["diagnose"] and not rep["clusters"] and undiagnosed_check(a, st):
         out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model: none "
                    f"stored; its runs were not diagnosed through R ({diagnose_words(a, st, rep['diagnose'])})")
     if rep["clusters"]:
         out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model (diagnose):")
         for i in rep["clusters"]:
-            out.append(f"  {i['issue']} {i['code']} owner {i['owner']}: {', '.join(i['working']) or 'no working question'}"
+            group = diagnose_rules.group_of(i["code"] or "")
+            out.append(f"  {i['issue']} {i['code']}" + (f" ({group})" if group else "")
+                       + f" owner {i['owner']}: {', '.join(i['working']) or 'no working question'}"
                        + (f" and {i['held_out']} held out" if i["held_out"] else ""))
     for c in rep["candidates"]:
         out.append(f"{c['id']}: {c['status']}, targets {', '.join(c['targets'])}"
@@ -2513,7 +2546,9 @@ def stored_answers(rows_dir: pathlib.Path, run_id: str) -> list[dict]:
         return []
     items = {r["qid"]: json.loads(r["event_json"] or "null") or {} for r in st.rows("measurement_item", run_id=run_id)}
     return [{"run_id": run_id, "qid": v["qid"], "split": v.get("split") or "", "verdict": v.get("verdict"),
-             "outcome": v.get("outcome"), "try_outcome": v.get("try_outcome"),
+             "outcome": v.get("outcome"), "try_outcome": v.get("try_outcome"), "wrong_tag": v.get("wrong_tag"),
+             "route_check": (v.get("route") or {}).get("check"),
+             "search": (v.get("search") or {}).get("retrieval"),
              "passed": {"pass": True, "fail": False}.get(v.get("outcome")) if v.get("counts", True) else None,
              "doubted": score_rules.golden_doubted({**(v.get("judge") or {}), "judge_doubt": v.get("judge_doubt")}),
              "no_golden": bool(v.get("no_golden")), "judge_reason": v.get("reason"), "model_gap": "; ".join((v.get("judge") or {}).get("model_gap") or []),
@@ -3081,6 +3116,7 @@ def cmd_end(a) -> int:
         status = "done"
     write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason)
     st["step"] = None
+    st["after_end"] = []
     st.save()
     record_commits(a, st)
     release_lock(a)
@@ -3121,18 +3157,23 @@ def standing_now(a, st: State) -> dict | None:
 
 
 def model_reading(a, st: State) -> dict | None:
-    """What the model reader (read_model.py, DI2) found on the base model: its stored Findings, whose
-    parent is the base check's Subject. None when the base run is not here."""
+    """What the model reader (read_model.py, DI2) found. The rule, said once here and in
+    improve-quality.md step 1: the model is read once per workflow run, on the model the run starts
+    from, before the base check; after a kept edit it is not read again in that run (the next run reads
+    the kept model as its base). So this reads the note of this workflow run, whatever the base is now,
+    and its Findings, whose parent is the Subject that was read. With no note, `ask` says whether R show
+    still asks for the reading: only until an edit is kept."""
     import read_model
-    from boxes import pin, store as box_store
-    try:
-        s = pin.subject_of_run(json.loads((run_dir(a, base_check(st)[1][0]) / "run.json").read_text()))
-    except (Refused, OSError, ValueError, IndexError, KeyError, pin.PinRefused):
-        return None
-    fs = box_store.Store(a.out, st["target"]).model_findings(s.id) if pathlib.Path(a.out).is_dir() else []
-    return {"subject": s.id, "read": bool(fs) or read_model.reading_file(a.out, s.id).is_file(),
-            "findings": read_model.lines(fs),
-            "how": f"R exec -- SCRIPT read_model.py ask --set {a.set_dir} --record {a.out}"}
+    from boxes import store as box_store
+    notes = read_model.read_in(a.out, st.get("workflow"))
+    how = f"R exec -- SCRIPT read_model.py ask --set {a.set_dir} --record {a.out}"
+    if not notes:
+        return {"subject": "", "read": False, "findings": [], "how": how, "ask": not kept_quality(st),
+                "cost_usd": None}
+    subject = notes[-1].get("subject") or ""
+    fs = box_store.Store(a.out, st["target"]).model_findings(subject) if pathlib.Path(a.out).is_dir() else []
+    return {"subject": subject, "read": True, "findings": read_model.lines(fs), "how": how, "ask": False,
+            "cost_usd": round(sum(float(n.get("cost_usd") or 0) for n in notes), 4) or None}
 
 
 def standing_of(sd: dict) -> str:
@@ -4420,8 +4461,12 @@ def run_cap(a, questions: int) -> float:
 
 def spent_usd(a, st: State) -> float:
     """What this workflow run has spent: every run of it, answers and judge,
-    plus the agent calls `eval.py optimize` made and the judge checks."""
+    plus the agent calls `eval.py optimize` made, the judge checks, the golden
+    agent's route rewrites and the model readings."""
+    import read_model
     total_ = float(st.get("agent_usd") or 0) + float(st.get("extra_usd") or 0)
+    # The model readings of this workflow run: read_model.py keeps each one's cost in its note.
+    total_ += sum(float(n.get("cost_usd") or 0) for n in read_model.read_in(a.out, st.get("workflow")))
     runs = workdir(a) / "runs"
     if runs.is_dir() and st.get("workflow"):
         for d in runs.iterdir():
@@ -4712,10 +4757,27 @@ def open_step(a, st: State, phase: str) -> list[str]:
     return [f"{c['id']}: R decide"]
 
 
+# What comes after R end, and the commands that do each: R show stops naming one once it ran.
+AFTER_END_VERBS = {"push": "pushed", "flush": "pushed", "publish-recording": "published"}
+
+
+def done_after_end(a, what: str) -> None:
+    """Note that a step after R end ran (AFTER_END_VERBS), so R show stops saying it waits. Only once the
+    step is ended: a push in the middle of a run leaves later rows to push."""
+    st = State.load(a.out)
+    if st.get("workflow") and not st.get("step"):
+        st["after_end"] = sorted({*(st.get("after_end") or []), what})
+        st.save()
+
+
 def after_end_words(a, st: State) -> str:
-    """What comes after R end, each command as it works typed: R push, then
-    the history app, then the reply."""
-    return (f"R push (R flush where your host loads once a turn), then {publish_words(a)}, then your reply")
+    """What comes after R end, each command as it works typed and only while it has not run since: R
+    push, then the history app, then the reply."""
+    done = set(st.get("after_end") or [])
+    left = [*([] if "pushed" in done else ["R push (R flush where your host loads once a turn)"]),
+            *([] if "published" in done else [publish_words(a)])]
+    return ", then ".join([*left, "your reply"]) if left else (
+        "its rows are pushed and the history app is built: your reply")
 
 
 def publish_words(a) -> str:
@@ -4840,8 +4902,8 @@ def baseline_steps(a, st: State) -> list[str]:
     if not tried:
         check = "the baseline check of the published model: R measure, R measure, R check (no --select)"
         # The model is read before any paid step (DI2): one agent call, noted beside the record's rows.
-        read = pathlib.Path(a.out, "model-reader")
-        if not (read.is_dir() and any(read.glob("*.json"))):
+        import read_model
+        if not read_model.read_in(a.out, st.get("workflow")):
             return [f"read the model before any answer run (one agent call): R exec -- SCRIPT read_model.py ask "
                     f"--set {a.set_dir} --record {a.out}", f"then {check}"]
         return [check]
@@ -6780,6 +6842,49 @@ def standing_report(a, st: State, labels: list[str], n: int) -> dict:
             "questions": {q: {"reading": readings.get(q), "right": sum(x in score_rules.RIGHT_OUTCOMES for x in o),
                               "tries": len([x for x in o if x is not None])}
                           for q, o in sorted(tries.items()) if splits.get(q, "") in WORKING_SPLITS}}
+
+
+# How a try's route check reads in R show (score_rules.ROUTE_CHECKS, by name).
+ROUTE_SHORT = {"expected": "the expected route", "other": "another route", "forbidden": "a forbidden field",
+               "unchecked": "route not checked"}
+
+
+def question_lines(a, st: State, labels: list[str]) -> list[str]:
+    """Each working question over these runs as Score and Compare read it: the reading over its tries
+    (compare_rules.SERIES_READINGS), then each try's outcome, a wrong answer's tag, its route check and
+    what search did for it (score_rules.TRY_OUTCOMES, WRONG_TAGS, ROUTE_CHECKS, ANSWER_SEARCH_WORDS).
+    Questions that read the same on every try share one line. A question steady right by the expected
+    route with search found on every try is counted, not listed. A held-out question is never named."""
+    splits = case_splits(a.set_dir)
+    words = {o["name"]: o["words"].lower() for o in score_rules.TRY_OUTCOMES.values()}
+    tries: dict[str, list[dict]] = {}
+    for label in labels:
+        for r in run_answers(a, label, st.get("rows_dir")):
+            if splits.get(r["qid"], "") in WORKING_SPLITS:
+                tries.setdefault(r["qid"], []).append(r)
+    same: dict[str, list[str]] = {}
+    plain = 0
+    for q, rows in sorted(tries.items()):
+        reading = compare_rules.series_reading(r.get("try_outcome") for r in rows)
+        if reading == "steady_right" and all(r.get("route_check") == "expected" and r.get("search") == "complete"
+                                             for r in rows):
+            plain += 1
+            continue
+
+        def one(r: dict) -> str:
+            tag = score_rules.WRONG_TAGS.get(r.get("wrong_tag") or "")
+            found = score_rules.ANSWER_SEARCH_WORDS.get(r.get("search") or "", {}).get("label") or "not checked"
+            return (words.get(r.get("try_outcome") or "", "no verdict") + (f" ({tag.lower()})" if tag else "")
+                    + f", {ROUTE_SHORT.get(r.get('route_check') or '', 'route not checked')}, search {found}")
+        said = compare_rules.SERIES_READINGS[reading]["words"].lower() if reading else compare_rules.NO_READING_WORDS
+        each = [one(r) for r in rows]
+        same.setdefault(f"{said}. " + (f"every try ({len(each)}): {each[0]}" if len(set(each)) == 1 and len(each) > 1
+                                       else "; ".join(f"try {i}: {x}" for i, x in enumerate(each, 1))), []).append(q)
+    out = [f"{', '.join(qs)}: {text}" for text, qs in same.items()]
+    if plain:
+        out.append(f"{plain} more working question(s): steady right, by the expected route, search found, on "
+                   f"every try")
+    return out
 
 
 def stale_route_lines(a, st: State, labels: list[str]) -> list[str]:
@@ -11648,6 +11753,8 @@ def main(argv: list[str]) -> int:
     rc = VERBS[a.command](a)
     if a.command in LATENCY_NEXT_VERBS:
         print_latency_next(a)
+    if a.command in AFTER_END_VERBS and not rc:
+        done_after_end(a, AFTER_END_VERBS[a.command])
     return rc
 
 

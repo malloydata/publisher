@@ -564,6 +564,20 @@ class ImproveQualityTest(Base):
         self.assertIn(f"Overfit: {row['candidate_id']} (describe edit): no overfit check: this kind of edit adds "
                       f"no definition and builds no field.", said)
 
+    def test_r_show_asks_for_the_model_reading_until_an_edit_is_kept_and_never_after(self):
+        """DI2, paid run 6 item 8: the model is read once per run, on the model it starts from. After a kept
+        edit R show said "not read yet" of the new base and printed the command again."""
+        self.baseline()
+        shown = self.R("show")[1]
+        self.assertIn("the model reader, once per run on the model it started from: not read yet (R exec -- "
+                      "SCRIPT read_model.py ask", shown)
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        shown = self.R("show")[1]
+        self.assertIn("the model reader, once per run on the model it started from: not read in this run. It is "
+                      "not read after a kept edit: the next run reads the kept model as its base", shown)
+        self.assertNotIn("read_model.py ask", shown)
+
     def test_check_prints_the_number_without_repaired_keys(self):
         # q1's key was repaired by an agent and no person has reviewed it.
         golden = {"kind": "rubric", "rubric": "anything"}
@@ -2071,6 +2085,11 @@ class SearchFirstTest(Base):
         self.assertIn("q5: route 1 (run: x) no longer runs: it names a field the model no longer has ('total' is "
                       "not defined); fix: have the golden agent write the routes again", shown)
         self.assertEqual(len(json.loads(self.R("show", "--json")[1])["stale_routes"]), 1)
+        # Paid run 6, item 3: R show printed only the reading over a question's tries. It now prints each
+        # try's outcome, its route check and what search did for it; questions that read alike share a line.
+        self.assertIn("each working question on check 1: its reading, then each try (outcome and a wrong "
+                      "answer's tag, route check, search):", shown)
+        self.assertIn("q5: steady right. every try (2): right, ", shown)
         # A question whose routes all still give their value is never listed, whatever route its answers took.
         self.assertNotIn("q4: route", shown)
 
@@ -2168,6 +2187,14 @@ class SearchFirstTest(Base):
         self.assertEqual(self.phase()["phase"], "search")
         # The evidence's command is whole: the record is R's out folder, and it runs.
         shown = self.R("show")[1]
+        # Paid run 6, items 3 and 18: each working question's search status, and which findings are still
+        # open and which is next, not only the first.
+        sc = self.state()["candidates"]["2"]["search"]["scorecard"]
+        self.assertIn(f"search status of each working question on {sc}: found (6): q4, q5, q6, q7, q8, q9; "
+                      f"shaky (3): q0, q1, q2; missed (1): q3", shown)
+        self.assertIn("(2, 1 still open; ", shown)
+        self.assertIn(f"q0, q1, q2; not open: an edit kept at search aimed at it ({wf}_c2)", shown)
+        self.assertIn("q3; still open, the next to aim an edit at", shown)
         cmd = re.search(r"(python3 \S+box\.py diagnose --record \S+ --scorecard \S+) prints the evidence", shown)
         self.assertTrue(cmd, shown)
         self.assertIn(f"--record {self.out} ", cmd[1])
@@ -2458,10 +2485,20 @@ class SearchFirstTest(Base):
                                  f"read_model.py ask --set {self.set} --record {self.out}",
                                  "then the baseline check of the published model: R measure, R measure, R check "
                                  "(no --select)"])
+        # A note left by an earlier run in this out folder does not hide the step: it names another run.
         (self.out / "model-reader").mkdir()
-        (self.out / "model-reader" / "sb-1.json").write_text("{}")
+        (self.out / "model-reader" / "sb-0.json").write_text(json.dumps({"subject": "sb-0", "workflow": "older",
+                                                                           "cost_usd": 0.9}))
+        self.assertTrue(self.first_next().startswith("read the model before any answer run"))
+        spent = record.spent_usd(argparse.Namespace(out=self.out, workdir=self.work, set_dir=self.set),
+                                 record.State.load(self.out))
+        (self.out / "model-reader" / "sb-1.json").write_text(json.dumps({"subject": "sb-1", "workflow": wf,
+                                                                           "cost_usd": 0.8}))
         self.assertEqual(self.first_next(), "the baseline check of the published model: R measure, R measure, "
                                             "R check (no --select)")
+        # What the reading cost is in the run's spend (paid run 6, item 2), and no other run's reading is.
+        self.assertEqual(record.spent_usd(argparse.Namespace(out=self.out, workdir=self.work, set_dir=self.set),
+                                          record.State.load(self.out)), round(spent + 0.8, 2))
         self.R("measure")
         self.assertEqual(self.first_next(), "check 1: run b (R measure)")
         self.R("measure")
@@ -2532,6 +2569,19 @@ class SearchFirstTest(Base):
         self.assertEqual(self.first_next(), "the step is ended: R push (R flush where your host loads once a turn), "
                                             "then R publish-recording --package <an editable copy of the history "
                                             "package>, then your reply")
+        # Paid run 6, item 17: after R push and R publish-recording, R show went on saying they were waiting.
+        a = argparse.Namespace(out=self.out)
+        record.done_after_end(a, record.AFTER_END_VERBS["push"])
+        self.assertEqual(self.first_next(), "the step is ended: R publish-recording --package <an editable copy of "
+                                            "the history package>, then your reply")
+        record.done_after_end(a, record.AFTER_END_VERBS["publish-recording"])
+        self.assertEqual(self.first_next(), "the step is ended: its rows are pushed and the history app is built: "
+                                            "your reply")
+        # No edit was flagged, and the model was not read in this run: after a kept edit R show does not ask.
+        shown = self.R("show")[1]
+        self.assertIn("the model reader, once per run on the model it started from (sb-1): 0 finding(s), $0.80",
+                      shown)
+        self.assertNotIn("not read yet", shown)
 
     def test_an_invalid_baseline_check_names_its_way_on(self):
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
