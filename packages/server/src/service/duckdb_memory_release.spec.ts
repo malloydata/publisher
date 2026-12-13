@@ -13,7 +13,11 @@ import os from "os";
 import path from "path";
 import { instanceIdOf, installDuckDBHardClose } from "./duckdb_hard_close";
 import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
-import { installDuckDBStatementGate } from "./duckdb_statement_gate";
+import {
+   installDuckDBStatementGate,
+   withStatementGate,
+   withStatementGatesIfFree,
+} from "./duckdb_statement_gate";
 import {
    runExclusiveOnNativeInstance,
    runInternalSQL,
@@ -466,6 +470,55 @@ describe("openSqueezeTargets", () => {
       } finally {
          await connection.close();
       }
+   });
+});
+
+describe("taking every session's gate for a squeeze", () => {
+   it("takes them all at once, so a statement that comes right after cannot stall it", async () => {
+      installDuckDBStatementGate();
+      const first = {};
+      const second = {};
+      const events: string[] = [];
+      const squeeze = withStatementGatesIfFree([first, second], async () => {
+         events.push("squeeze ran");
+      });
+      // A statement on the second session, started right after: a long one
+      // (a stream read to its end), held until the spec lets it go.
+      let unblock: () => void = () => {};
+      const blocker = new Promise<void>((resolve) => (unblock = resolve));
+      const statement = withStatementGate(second, async () => {
+         await blocker;
+         events.push("statement ran");
+      });
+      const settled = await Promise.race([
+         squeeze.then(() => "squeeze settled"),
+         new Promise((resolve) => setTimeout(() => resolve("stalled"), 200)),
+      ]);
+      unblock();
+      await Promise.all([squeeze, statement]);
+      expect(settled).toBe("squeeze settled");
+      expect(events).toEqual(["squeeze ran", "statement ran"]);
+   });
+
+   it("takes none while one is held", async () => {
+      installDuckDBStatementGate();
+      const first = {};
+      const second = {};
+      let unblock: () => void = () => {};
+      const holding = withStatementGate(
+         second,
+         () => new Promise<void>((resolve) => (unblock = resolve)),
+      );
+      await Promise.resolve();
+      let ran = false;
+      expect(
+         await withStatementGatesIfFree([first, second], async () => {
+            ran = true;
+         }),
+      ).toEqual({ ran: false });
+      expect(ran).toBe(false);
+      unblock();
+      await holding;
    });
 });
 

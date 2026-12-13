@@ -355,7 +355,12 @@ function opensLocked(activeDB: DuckDBActiveInstance): boolean {
  * started meanwhile would run under the squeezed limit and could fail. With
  * the gates held, such a statement waits for the restore. An instance with a
  * gate taken (a statement queued or running, a stream being read) is busy
- * and skipped; one whose gates are not installed is never squeezed.
+ * and skipped; one whose gates are not installed is never squeezed. The
+ * sessions are the ones on the instance when the squeeze starts: one that
+ * joins it during the squeeze holds no gate the squeeze took. The instances a
+ * squeeze reaches (a build's, an admin load's) are each a session of their
+ * own, joined by none; a storage destination's pool, which does take new
+ * sessions, is locked and never squeezed.
  */
 async function squeezeHoldingGates(
    activeDB: DuckDBActiveInstance,

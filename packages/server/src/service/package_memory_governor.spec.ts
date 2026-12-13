@@ -492,6 +492,33 @@ describe("PackageMemoryGovernor releases memory under pressure", () => {
       expect(passes).toBe(1);
    });
 
+   it("unloads nothing from a pass still running when the governor stops", async () => {
+      const rss = new FakeRssSampler(0.9 * ONE_GB);
+      let now = 0;
+      const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
+      const answers: boolean[] = [];
+      let stopDuring = false;
+      gov.setReleaser(
+         async ({ unload }) => {
+            if (stopDuring) gov.stop();
+            answers.push(unload());
+         },
+         () => now,
+      );
+      gov.tick();
+      await gov.whenReleased();
+      now += SUSTAINED_PRESSURE_MS;
+      gov.tick(); // sustained: this pass would unload
+      await gov.whenReleased();
+      now += RELEASE_INTERVAL_MS;
+      stopDuring = true; // shutdown lands during the next pass
+      gov.tick();
+      await gov.whenReleased();
+      expect(answers).toEqual([false, true, false]);
+      // No sample after the stop: back-pressure stays cleared for shutdown.
+      expect(gov.isBackpressured()).toBe(false);
+   });
+
    it("survives a failing pass", async () => {
       const rss = new FakeRssSampler(0.9 * ONE_GB);
       const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
