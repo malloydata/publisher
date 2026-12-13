@@ -995,6 +995,16 @@ class BothArms(unittest.TestCase):
         self.assertEqual(retr, ["p"])
         self.assertEqual(excluded, {"near_match, not in --verdicts": ["m"]})
 
+    def test_a_near_match_the_other_run_failed_is_diagnosed(self):
+        # The second paid run: top customer by spend was near_match in run a and no_match in run b. It was
+        # in neither list, so it was never diagnosed. Only a near match the other run passed is noise.
+        cases = {q: {"qid": q, "split": "dev"} for q in ("k", "m")}
+        theirs = {"k": {"verdict": "no_match"}, "m": {"verdict": "match"}}
+        excluded = {"near_match, not in --verdicts": ["k", "m"]}
+        failed, *_ = diagnose.both_arms([], [], [], excluded, cases, theirs, {"no_match"})
+        self.assertEqual(failed, ["k"])
+        self.assertEqual(excluded, {"near_match, not in --verdicts": ["m"]})
+
     def test_only_narrows_the_other_arm(self):
         cases = {q: {"qid": q, "split": "dev"} for q in ("a", "b")}
         theirs = {"a": {"verdict": "no_match"}, "b": {"verdict": "no_match"}}

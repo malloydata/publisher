@@ -15,10 +15,10 @@ attempt or an environment failure: those are the harness's or operations'.
 **Which cases.** `diagnose.py` selects them:
 
 - A fail (`no_match`) on a working (`dev`) case.
-- A case that was `near_match` in BOTH runs of a pair: the model fails to tell
-  apart two readings the question does. Take the stable list `flip_table.py`
-  prints and pass `--only <qids> --verdicts near_match`. Never diagnose a
-  `near_match` from one run alone.
+- With `--both-arms`, a case that was `near_match` in one run of a pair and
+  did not pass the other (`near_match` or `no_match`): the model fails to tell
+  apart two readings the question does. Never diagnose a `near_match` the
+  other run passed.
 - A passing case where a required entity never reached the agent: diagnose it
   for the retrieval miss alone, and record that the answer was right. "It worked
   anyway" is not a reason to leave the gap: the agent rebuilt the model's measure

@@ -772,8 +772,7 @@ def main() -> int:
 
     # Stable on both sides: the judge is not hedging at random, it is saying
     # the model cannot distinguish two readings the question does. That is a
-    # coverage finding for eval-diagnose, which selects no_match by default and
-    # so never sees these.
+    # coverage finding for eval-diagnose, which diagnoses them with --both-arms.
     stable_near = sorted(q for q in shared
                          if A[q]["verdict"] == "near_match"
                          and B[q]["verdict"] == "near_match")
@@ -784,8 +783,7 @@ def main() -> int:
               "coverage gap, not a rubric to soften:")
         for q in stable_near:
             print(f"    {q}")
-        print(f"  diagnose.py --only {','.join(stable_near)} "
-              f"--verdicts near_match")
+        print("  diagnose.py --both-arms diagnoses them (with --compare-run the other arm)")
 
     cfg_a, cfg_b = config(a_args.a), config(a_args.b)
     for line in pin_report(cfg_a, cfg_b):

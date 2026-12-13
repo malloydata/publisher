@@ -762,16 +762,17 @@ def both_arms(failed: list[str], passed: list[str], retrieval_only: list[str],
               only: str | None = None) -> tuple[list[str], list[str], list[str], list[str]]:
     """Widen `select_cases` to the other run of the same model (--both-arms).
 
-    A dev case that was near_match in both runs joins the failures: a stable
-    near_match is a finding, a one-armed one is the judge hedging. A dev case
-    that passed here and failed there is diagnosed from that run's evidence
+    A dev case that was near_match here and did not pass there (near_match
+    or a fail) joins the failures: a near_match no run passed is a finding;
+    one the other run passed is the judge hedging. A dev case that passed
+    here and failed there is diagnosed from that run's evidence
     (`other_only`). Updates `excluded` in place.
     Returns (failed, passed, retrieval_only, other_only).
     """
     dev = {q for q, c in cases.items() if c.get("split") == "dev"}
     key = "near_match, not in --verdicts"
     near = excluded.get(key, [])
-    both_near = [q for q in near if q in dev and (theirs.get(q) or {}).get("verdict") == "near_match"]
+    both_near = [q for q in near if q in dev and (theirs.get(q) or {}).get("verdict") in ("near_match", "no_match")]
     if both_near:
         failed = failed + [q for q in both_near if q not in failed]
         excluded[key] = [q for q in near if q not in both_near]
@@ -817,12 +818,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", default=None, help="comma-separated qids")
     slices.add_arguments(ap)
     ap.add_argument("--verdicts", default="no_match",
-                    help="comma-separated verdicts to diagnose. A near_match "
-                         "that is STABLE across two arms is a coverage "
-                         "finding, not judge noise, and repairing the rubric "
-                         "will not close it -- take the stable list from "
-                         "flip_table.py and pass --verdicts near_match. Never "
-                         "diagnose a one-armed near_match; that is noise.")
+                    help="comma-separated verdicts to diagnose. With "
+                         "--both-arms a near_match the other run did not pass "
+                         "is diagnosed too: it is a coverage finding, not judge "
+                         "noise. Never diagnose a near_match the other run "
+                         "passed; that is noise.")
     ap.add_argument("--no-retrieval-misses", action="store_true",
                     help="do not diagnose a case that answered correctly but "
                          "never received a required entity. Those are real "
