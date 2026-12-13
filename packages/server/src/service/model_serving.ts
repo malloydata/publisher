@@ -745,6 +745,13 @@ export class ModelServing {
          // input fails its binding check answers 409, and nothing reaches the
          // warehouse (docs/inputs.md, §5).
          await this.assertNotRefused(ctx, prepared, answer, pinned);
+         await this.assertNoKeyConflict(ctx, {
+            pinned,
+            prepared,
+            answer,
+            governed,
+            viewManifest,
+         });
          await this.assertExtractReads(prepared);
          await this.refuseUnbuiltIndexSource(ctx, {
             pinned,
@@ -985,6 +992,66 @@ export class ModelServing {
          t.sourceIDs.some((id) => reached.has(id)),
       );
       if (hit) this.throwUnserved(ctx, hit, asOf);
+   }
+
+   /**
+    * DECISION PENDING (Kyle): the rule for a compiler key whose tables the
+    * pin resolves in conflict (`KeyConflict`: two sources of one build bound
+    * to different tables, or one bound and one refused). The filed
+    * manifest never gives such a key to any of them by plan order
+    * (`PinnedStore.file`); this placeholder fails closed: a routed run whose
+    * compile looks up a key in conflict that its manifest does not hold
+    * (neither the answer's own table filed there, nor the table at that
+    * address) is refused with 409 `SOURCE_REFUSED` (`load-table-withdrawn`),
+    * before any statement runs. The alternative under decision answers it
+    * live instead. A bound table beside a live one is no conflict, and is
+    * filed as before.
+    */
+   private async assertNoKeyConflict(
+      ctx: QueryContext,
+      args: {
+         pinned: Pinned;
+         prepared: Prepared;
+         answer: Answer;
+         governed: Governed;
+         viewManifest: BuildManifest | undefined;
+      },
+   ): Promise<void> {
+      const { pinned, answer } = args;
+      if (answer.leg === "live") return;
+      const conflicts = pinned.store.conflicts;
+      if (conflicts.size === 0) return;
+      const own = answer.answer;
+      const read = routedRead(answer, pinned, args.viewManifest);
+      // A key the run's manifest holds is decided: the answer's own table
+      // claimed it, or it is that table's own address.
+      const held = read.effectiveBuildManifest?.entries ?? {};
+      const guarded = [...conflicts.values()].filter((c) => !(c.key in held));
+      if (guarded.length === 0) return;
+      const looked = new Set<string>();
+      const keys = new Set(guarded.map((c) => c.key));
+      try {
+         await preparedSQL(args.governed.runnable, {
+            givens: args.prepared.surfaceGivens,
+            buildManifest: lookingUp(read.effectiveBuildManifest, keys, looked),
+            virtualMap: own.virtualMap,
+         });
+      } catch {
+         // What the run would look up is not known: fail closed.
+         this.throwUnserved(
+            ctx,
+            { sourceName: guarded[0].sourceName, code: "load-table-withdrawn" },
+            pinned.asOf,
+         );
+      }
+      const hit = guarded.find((c) => looked.has(c.key));
+      if (hit) {
+         this.throwUnserved(
+            ctx,
+            { sourceName: hit.sourceName, code: "load-table-withdrawn" },
+            pinned.asOf,
+         );
+      }
    }
 
    /**
@@ -2389,6 +2456,28 @@ function routedRead(
          keyedTable,
       ),
    };
+}
+
+/**
+ * `manifest`, recording in `looked` each of `keys` Malloy looks up in it,
+ * whether or not it holds an entry there: what a compile would substitute
+ * by a key in conflict.
+ */
+function lookingUp(
+   manifest: BuildManifest | undefined,
+   keys: ReadonlySet<string>,
+   looked: Set<string>,
+): BuildManifest {
+   const target = manifest?.entries ?? {};
+   return {
+      ...(manifest ?? { strict: false }),
+      entries: new Proxy(target, {
+         get(t, key, receiver) {
+            if (typeof key === "string" && keys.has(key)) looked.add(key);
+            return Reflect.get(t, key, receiver);
+         },
+      }),
+   } as BuildManifest;
 }
 
 /** The table addresses a routed run read, from the entries it recorded. */

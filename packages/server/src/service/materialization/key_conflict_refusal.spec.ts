@@ -1,0 +1,186 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Two sources with the same SQL share one Malloy build key, so the build
+// manifest files one table under it. When the pin resolves their tables in
+// conflict (bound to different tables, or one bound and one refused), the
+// filed manifest gives the key to neither, and a routed run whose compile
+// looks it up is refused before any statement runs, rather than reading one
+// source's table for the other.
+//
+// DECISION PENDING (Kyle): refuse (this placeholder, fail closed) or answer
+// live. These specs pin the placeholder.
+
+import { describe, expect, it } from "bun:test";
+import { SourceRefusedError } from "../../errors";
+import { ModelServing, type ModelServingHost } from "../model_serving";
+import { makeSnapshot, pin, type RefusingTable } from "./domain/binding";
+import type { BuildManifest, FreshnessManifest } from "./domain/types";
+import type { Answer } from "./serve/leg";
+
+const NOW = new Date();
+const KEYS = { a1: "K", a2: "K" };
+
+const entry = (table: string) => ({
+   tableName: table,
+   dataAsOf: new Date(NOW.getTime() - 60_000).toISOString(),
+   freshnessWindowSeconds: 3600,
+});
+
+const refusing: RefusingTable = {
+   sourceName: "twin",
+   sourceIDs: ["twin@m"],
+   built: false,
+};
+
+interface Guard {
+   assertNoKeyConflict(
+      ctx: unknown,
+      args: {
+         pinned: unknown;
+         prepared: unknown;
+         answer: Answer;
+         governed: unknown;
+         viewManifest: BuildManifest | undefined;
+      },
+   ): Promise<void>;
+}
+
+const serving = () =>
+   new ModelServing({
+      packageName: "p",
+      modelPath: "m.malloy",
+   } as unknown as ModelServingHost) as unknown as Guard;
+
+/** A rollup answer, keyed under K when `keyedTo` names its table. */
+function rollupAnswer(keyedTo?: string): Answer {
+   return {
+      leg: "rollup",
+      considered: [],
+      answer: {
+         runnable: {},
+         tablesRead: undefined,
+         shapeBindings: [],
+         virtualMap: undefined,
+         graftScope: undefined,
+         ...(keyedTo
+            ? { keyedTable: { tableId: keyedTo, compilerKey: "K" } }
+            : {}),
+      },
+      runFailed: false,
+      databaseRead: new Set(),
+   } as unknown as Answer;
+}
+
+/** A runnable whose compile looks up the build key `key`, and what it found. */
+function compiling(key: string) {
+   const found: unknown[] = [];
+   return {
+      found,
+      governed: {
+         runnable: {
+            getPreparedResult: async (opts: {
+               buildManifest: BuildManifest;
+            }) => {
+               found.push(opts.buildManifest.entries[key]);
+               return { sql: "SELECT 1" };
+            },
+         },
+      },
+   };
+}
+
+async function guard(
+   snapshotEntries: Record<string, unknown>,
+   answer: Answer,
+   lookup: string,
+   refused?: ReadonlyMap<string, RefusingTable>,
+) {
+   const pinned = pin(
+      makeSnapshot(
+         [],
+         snapshotEntries as unknown as FreshnessManifest,
+         KEYS,
+         undefined,
+         undefined,
+         undefined,
+         refused,
+      ),
+      NOW,
+   );
+   const run = compiling(lookup);
+   const outcome = await serving()
+      .assertNoKeyConflict(
+         { request: {} },
+         {
+            pinned,
+            prepared: { surfaceGivens: undefined },
+            answer,
+            governed: run.governed,
+            viewManifest: undefined,
+         },
+      )
+      .then(
+         () => "answered",
+         (error: unknown) => error,
+      );
+   return { outcome, found: run.found };
+}
+
+describe("same-SQL sources in conflict (decision pending: refuse placeholder)", () => {
+   it("refuses a run that looks up the shared key of two sources bound to different tables", async () => {
+      const { outcome, found } = await guard(
+         { a1: entry("t1"), a2: entry("t2") },
+         rollupAnswer(),
+         "K",
+      );
+      // The filed manifest gave the key to neither table.
+      expect(found).toEqual([undefined]);
+      expect(outcome).toBeInstanceOf(SourceRefusedError);
+      expect((outcome as SourceRefusedError).finding.code).toBe(
+         "load-table-withdrawn",
+      );
+   });
+
+   it("refuses a run that looks up the shared key of one source bound and one refused", async () => {
+      const { outcome } = await guard(
+         { a1: entry("t1") },
+         rollupAnswer(),
+         "K",
+         new Map([["a2", refusing]]),
+      );
+      expect(outcome).toBeInstanceOf(SourceRefusedError);
+      expect((outcome as SourceRefusedError).sourceName).toBe("twin");
+   });
+
+   it("answers a run whose own table claims the shared key", async () => {
+      const { outcome, found } = await guard(
+         { a1: entry("t1"), a2: entry("t2") },
+         rollupAnswer("a2"),
+         "K",
+      );
+      expect(outcome).toBe("answered");
+      // Not compiled again: the key is decided.
+      expect(found).toEqual([]);
+   });
+
+   it("answers a run that never looks the shared key up", async () => {
+      const { outcome } = await guard(
+         { a1: entry("t1"), a2: entry("t2") },
+         rollupAnswer(),
+         "other",
+      );
+      expect(outcome).toBe("answered");
+   });
+
+   it("files and answers one source bound beside a live one, as before", async () => {
+      const { outcome, found } = await guard(
+         { a1: entry("t1") },
+         rollupAnswer(),
+         "K",
+      );
+      expect(outcome).toBe("answered");
+      // No conflict: no second compile.
+      expect(found).toEqual([]);
+   });
+});
