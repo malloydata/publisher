@@ -168,7 +168,7 @@ class PullTest(unittest.TestCase):
         self.assertEqual(n, 3)
         with (self.tmp / "rows" / "opt_verdict__w.csv").open() as f:
             self.assertEqual(list(next(csv.DictReader(f))), record.columns("verdict"))
-        q = record.stored_summary(self.tmp / "rows", "q-w-1a")
+        q = record.stored_summary(record.stored_answers(self.tmp / "rows", "q-w-1a"))
         self.assertEqual((q["passed"], q["scored"]), (3, 3))
 
     def test_the_eval_toml_version_pins_every_read(self):
