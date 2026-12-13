@@ -5325,6 +5325,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // finish keeps each verdict it had.
       if (outcome.inputs?.findings !== undefined) {
          const at = new Date();
+         // A bind's check is a load's, whatever check made this copy.
+         this.findingPhase = "load";
          this.inputFindings = outcome.inputs.findings.map((draft) =>
             finishFinding(
                draft,
@@ -5334,6 +5336,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   versionId: this.getVersionId(),
                },
                at,
+               this.findingPhase,
             ),
          );
          recordInputCheckIncomplete(

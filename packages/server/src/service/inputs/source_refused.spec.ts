@@ -301,6 +301,24 @@ source: orders is duckdb.table('data/orders.parquet')
          expect(pkg.getInputFindings().map((f) => f.code)).toContain(
             "load-nothing-servable",
          );
+         // A copy a query's re-check made, bound again by a manifest whose
+         // check refuses its last source: the loss is the bind's, a load's.
+         await writer.runSQL(
+            `COPY (SELECT 1 AS id, 2.5::DOUBLE AS amount) TO '${file}' (FORMAT PARQUET)`,
+         );
+         const requeried = await loadLone({
+            contract: captured,
+            phase: "query",
+         });
+         expect(requeried.refusedInputCount()).toBe(0);
+         await writer.runSQL(
+            `COPY (SELECT 1 AS id) TO '${file}' (FORMAT PARQUET)`,
+         );
+         await requeried.reloadAllModels({});
+         const nothing = requeried
+            .getInputFindings()
+            .find((f) => f.code === "load-nothing-servable");
+         expect(nothing?.phase).toBe("load");
       } finally {
          lone.cleanup();
       }

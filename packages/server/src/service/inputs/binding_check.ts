@@ -224,6 +224,11 @@ function wording(
             message: "The version's input contract could not be read.",
             why: "The contract stored for the version, or kept by its host, could not be read. The version compiles against its tables as they are, and its inputs are not checked. Send the version's contract again, or capture it with a reload that sets strict=true.",
          };
+      case "load-nothing-servable":
+         return {
+            message: "Every source of the version is refused.",
+            why: "Each source reads an input that fails its binding check, or depends on one that does. The version stays loaded and serves again, with no reload, as its inputs pass their check.",
+         };
       case "load-connection-unavailable":
          return {
             message: `The input of source ${source} could not be read: its connection is unavailable.`,
@@ -572,8 +577,7 @@ export function nothingServable(): FindingDraft {
       cause: "origin",
       code: "load-nothing-servable",
       severity: "error",
-      message: "Every source of the version is refused.",
-      why: "Each source reads an input that fails its binding check, or depends on one that does. The version stays loaded and serves again, with no reload, as its inputs pass their check.",
+      ...wording("load-nothing-servable", ""),
    } as FindingDraft;
 }
 

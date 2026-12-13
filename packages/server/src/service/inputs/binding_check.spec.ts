@@ -23,7 +23,9 @@ import {
    declaredDrafts,
    inputCheckMode,
    loadFindingId,
+   nothingServable,
    setInputCheckModeForTests,
+   statusFinding,
    nativeChange,
    type LoadFinding,
 } from "./binding_check";
@@ -753,6 +755,21 @@ describe("the binding check's rules", () => {
             (f) => f.code,
          ),
       ).toEqual(["load-type-field-mismatch"]);
+   });
+});
+
+describe("a version with nothing servable, as /status reports it", () => {
+   it("keeps its own wording, not a read failure's", () => {
+      const draft = nothingServable();
+      const reported = statusFinding({
+         ...draft,
+         id: "f",
+         phase: "load",
+         detectedAt: "t",
+      } as LoadFinding);
+      expect(reported.message).toBe(draft.message);
+      expect(reported.why).toBe(draft.why);
+      expect(reported.why).not.toContain("grant");
    });
 });
 
