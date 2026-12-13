@@ -5546,7 +5546,7 @@ def right_again(a, st: State, targets: list[str]) -> dict[str, str]:
     if not aimed:
         return {}
     try:
-        runs = [side_verdicts(a, [label], None) for label in base_check(st)[1]]
+        runs = [side_verdicts(a, [label], st.get("rows_dir")) for label in base_check(st)[1]]
     except Refused:  # a base run no longer here: nothing to read, so nothing is flagged
         return {}
     return {q: cid for q, cid in aimed.items()
