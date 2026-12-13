@@ -107,6 +107,7 @@ class FakeEval:
         self.reasons: dict[str, dict[str, str]] = {}  # label -> qid -> a score's reason (why no verdict)
         self.recovered: dict[str, list[str]] = {}  # label -> the qids its run answered a second time
         self.searches = lambda q: [{"target_type": "measure", "search_text": f"total {q}"}]  # what a run asks
+        self.answers: dict[str, dict[str, str]] = {}  # label -> qid -> the answer's text, else "It is 7 for <q>."
 
     def __call__(self, words, env_file, capture=False):
         self.calls.append(list(words))
@@ -149,7 +150,8 @@ class FakeEval:
                 art.mkdir(parents=True, exist_ok=True)
                 # An answer given again (--recover) is a new answer, so its Measurement is new too.
                 again = " Answered again." if q in self.recovered.get(label, []) else ""
-                (art / "answerer.jsonl").write_text(answer_fixtures.transcript(f"It is 7 for {q}.{again}"))
+                text = self.answers.get(label, {}).get(q, f"It is 7 for {q}.")
+                (art / "answerer.jsonl").write_text(answer_fixtures.transcript(f"{text}{again}"))
                 if vs.get(q):
                     doubt = "suspect" if q in self.doubted.get(label, []) else None
                     (art / "judge.md").write_text(answer_fixtures.reply(vs[q], doubt))
@@ -1317,7 +1319,8 @@ class RerunTest(Base):
         self.R("reject", "--reason", "other")
         self.R("end")
         self.assertIn("# improve-quality ended done (no transcript to audit, so nobody checked the held-out "
-                      f"goldens). Candidates: dropped 1 ({wf}_c1). Next: R push", self.err)
+                      f"goldens). Where the model stands, check 1 (2 tries): 10 of 10 right on every try. "
+                      f"Candidates: dropped 1 ({wf}_c1). Next: R push", self.err)
         self.assertIn("R publish-recording --package <copy>", self.err)
 
     def test_targets_are_dev_questions(self):
@@ -2154,12 +2157,12 @@ class RouteUnstableTest(unittest.TestCase):
         got = {line.split()[2].rstrip(":"): line for line in record.route_unstable(flips, {"j"})}
         self.assertIn("Start the repair agent", got["k"])
         self.assertIn("graded inconsistently", got["j"])
-        # A reading dimension no longer re-routes a slip to the model: the
-        # class names where to look, and diagnose's owner decides.
+        # A slip is the model's first: the answer changed between tries (eval-diagnose, "A question unstable
+        # across tries"). The class names where to look, and diagnose's owner decides.
         self.assertEqual(got["m"], "# unstable m: the answerer ignored what the model says (population), "
-                                   "owner agent-skill. Diagnose both runs (diagnose --both-arms); the owner "
+                                   "owner model. Diagnose both runs (diagnose --both-arms); the owner "
                                    "diagnose finds decides whether it is a target")
-        self.assertIn("owner agent-skill", got["s"])
+        self.assertIn("owner model", got["s"])
         self.assertIn("owner dataset", got["k"])
         self.assertIn("R check --recover answers it again", got["r"])
         # An open question is the set's, never re-routed to the model.
@@ -5326,6 +5329,125 @@ class StabilityTest(Base):
         self.assertEqual(r.stdout.splitlines(), [f"1|{len(QIDS)}|true|1.0.0"])
 
 
+class UnstableQuestionTest(ModelRepoBase):
+    """A question right on some tries and not on others is a failure with a
+    finding that says which half is flaky (eval-diagnose, "A question
+    unstable across tries"), a target like any other, and never counted
+    right."""
+
+    def check(self, text_b=None, verdict_b="no_match", cls="question_or_rubric"):
+        """A baseline check whose run b fails q1 (run a passes it), answering
+        `text_b` there, and fails q3 in both runs."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.verdicts[f"q-{wf}-1a"] = {**self.fake.default, "q3": "no_match"}
+        self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q1": verdict_b, "q3": "no_match"}
+        if text_b:
+            self.fake.answers[f"q-{wf}-1b"] = {"q1": text_b}
+        self.fake.classes["q1"] = cls
+        self.R("measure"), self.R("measure")
+        self.R("check")
+        return wf
+
+    def unstable(self):
+        return [r for r in self.rows("opt_finding__") if r["code"].startswith("UNSTABLE-")]
+
+    def test_different_answers_make_the_answer_flaky_and_the_model_owns_it(self):
+        self.check(text_b="It is 9 for q1.")
+        (f,) = self.unstable()
+        self.assertEqual((f["qids"], f["code"], f["owner"]), ("q1", "UNSTABLE-ANSWER", "model"))
+        self.assertIn("the answer is flaky", f["cause"])
+        self.assertIn(f"# unstable q1: right on 1 of 2 tries; the answer is flaky", self.err)
+        self.assertIn(f"finding {f['finding_id']}", self.err)
+
+    def test_the_same_answer_with_different_verdicts_makes_the_judge_flaky(self):
+        self.check()
+        (f,) = self.unstable()
+        self.assertEqual((f["code"], f["owner"]), ("UNSTABLE-JUDGE", "dataset"))
+        self.assertIn("a golden repair whose rubric says what counts", self.err)
+
+    def test_when_the_script_cannot_tell_it_asks_the_diagnoser(self):
+        self.check(text_b="It is 7 or 8 for q1.")
+        (f,) = self.unstable()
+        self.assertEqual((f["code"], f["owner"]), ("UNSTABLE-UNSORTED", "model"))
+        self.assertIn("diagnose both runs", self.err)
+
+    def test_an_answerer_slip_means_the_answer_is_flaky(self):
+        self.check(text_b="It is 7 or 8 for q1.", cls="answerer_slip")
+        self.assertEqual(self.unstable()[0]["code"], "UNSTABLE-ANSWER")
+
+    def test_a_near_match_beside_a_pass_is_unstable_too(self):
+        self.check(text_b="It is 9 for q1.", verdict_b="near_match")
+        self.assertEqual([f["qids"] for f in self.unstable()], ["q1"])
+
+    def test_the_check_counts_a_question_right_only_on_every_try(self):
+        self.check(text_b="It is 9 for q1.")
+        self.assertIn("# check 1, its two tries: 8 of 10 right on every try; 1 unstable; 1 right on no try",
+                      self.err)
+        self.assertNotIn("on average", self.err)
+
+    def test_r_show_lists_unstable_questions_apart_from_ones_wrong_on_every_try(self):
+        self.check(text_b="It is 9 for q1.")
+        shown = self.R("show")[1]
+        self.assertIn("where the base model stands, check 1 (2 tries): 8 of 10 right on every try; 1 unstable; "
+                      "1 right on no try", shown)
+        fid = self.unstable()[0]["finding_id"]
+        self.assertIn(f"  unstable, a failure to fix: q1: right on 1 of 2 tries; the answer is flaky: the tries "
+                      f"gave different answers (finding {fid}, owner model)", shown)
+        self.assertIn("  right on no try: q3: right on 0 of 2 tries", shown)
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual(rep["standing"]["questions"]["q1"], {"standing": "unstable", "right": 1, "tries": 2})
+        self.assertEqual([(u["qid"], u["finding"]) for u in rep["unstable"]], [("q1", fid)])
+
+    def test_r_end_counts_right_only_on_every_try_and_names_the_unstable(self):
+        self.check(text_b="It is 9 for q1.")
+        fid = self.unstable()[0]["finding_id"]
+        self.R("end")
+        self.assertIn(f"Where the model stands, check 1 (2 tries): 8 of 10 right on every try; 1 unstable; 1 right "
+                      f"on no try. Unstable, each a failure with a finding: q1 (finding {fid}).", self.err)
+
+    def test_r_candidate_takes_an_unstable_question_with_no_reason(self):
+        self.check(text_b="It is 9 for q1.")
+        st = self.state()
+        run = self.work / "runs" / st["checks"][str(st["baseline_check"])]["a"][0]
+        with (run / "findings.jsonl").open("a") as f:
+            # The base was diagnosed, and no finding of its diagnosis names q1.
+            e = {"kind": "issue", "issue_id": "x:model", "qids": ["q3"], "owner": "model",
+                 "component": "get_context/model", "primary_code": "MISSING", "diagnosis": "d"}
+            f.write(json.dumps(e) + "\n")
+            f.write(json.dumps({"kind": "issue_status", "issue_id": "x:model", "status": "open"}) + "\n")
+        self.R("candidate", "--targets", "q1,q3", "--title", "t")
+        self.assertEqual(self.state()["candidates"]["1"]["targets"], ["q1", "q3"])
+        self.assertNotIn("q1 is left out", self.err)
+        self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "")
+
+
+class UnstableSetAsideTest(Base):
+    """A decision that sets a question aside as unstable at the base points at
+    its finding, so setting aside is never the end of it."""
+
+    def test_the_set_aside_line_names_the_finding(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q4": "no_match"}
+        self.fake.answers[f"q-{wf}-1b"] = {"q4": "It is 9 for q4."}
+        self.R("measure"), self.R("measure"), self.R("check")
+        (fid,) = [r["finding_id"] for r in self.rows("opt_finding__") if r["code"] == "UNSTABLE-ANSWER"]
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc = 1
+        self.fake.accept_rules = {"score rises": {"ok": False, "detail": "net +0"}}
+        self.fake.accept_questions = [
+            {"qid": "q4", "split": "dev", "role": "unstable", "moved": "lost", "baseFailures": 1, "baseAttempts": 2,
+             "candidateFailures": 1, "candidateAttempts": 2}]
+        self.R("decide")
+        self.assertIn(f"# q4: set aside, unstable before the edit: see finding {fid}, aim an edit at it", self.err)
+        (q4,) = [q for q in self.questions() if q["qid"] == "q4"]
+        self.assertEqual((q4["role"], q4["finding"]), ("unstable", fid))
+        cid = self.state()["candidates"]["1"]["id"]
+        self.assertIn(f"q4 set aside as unstable: see finding {fid}", (self.out / "notes" / f"{cid}.md").read_text())
+
+
 class OutcomeTest(Base):
     """One pass rate (score_rules.pass_rate): passes over passes plus fails.
     A near match is neither, in the check's numbers and in every view of the
@@ -5370,10 +5492,11 @@ class OutcomeTest(Base):
         self.assertEqual(n, 10)
         self.assertIn("all 8 right of 10 asked; 8 of 8 decided (100%, likely 68% to 100%); "
                       "neither: 1 near match, 1 unsure; dev 8 of 8, 68% to 100%", line)
-        # The check's own number averages its two tries; the rest is whole answers over the tries.
+        # The check's own number counts a question right only when every try was; the rest is whole
+        # answers over the tries.
         line = next(x for x in self.err.splitlines() if x.startswith("# check 1, its two tries: "))
-        self.assertEqual(line, "# check 1, its two tries: 8 of 10 right on average; over its two tries, "
-                               "2 near match and 2 unsure were left out of the rate")
+        self.assertEqual(line, "# check 1, its two tries: 8 of 10 right on every try; 2 right on no try; over "
+                               "its two tries, 2 near match and 2 unsure were left out of the rate")
 
 
 class DecisionTest(Base):

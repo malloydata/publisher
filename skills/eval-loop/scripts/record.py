@@ -1653,6 +1653,13 @@ def show_report(a, st: State) -> dict:
                               "base": n == base, "lines": lines})
         for q, outs in verdicts.items():
             rep["working"].setdefault(q, {})[f"check {n}"] = outs
+    rep["standing"], rep["unstable"] = None, []
+    if base:
+        # Where the current model stands, every question counted whole, and the unstable ones as failures
+        # with their findings (eval-diagnose, "A question unstable across tries").
+        n_now, labels_now = current_check(st)
+        rep["standing"] = standing_report(a, st, labels_now, n_now)
+        rep["unstable"] = [unstable_row(f) for f in unstable_findings(a, st, labels_now)]
     issues: dict[str, dict] = {}
     rep["diagnose"] = base_check(st)[0] if base else None
     runs = set(base_check(st)[1]) if base else set()
@@ -1773,6 +1780,15 @@ def cmd_show(a) -> int:
         for q, by in sorted(rep["working"].items()):
             if any(o != "pass" for outs in by.values() for o in outs):
                 out.append(f"  {q}: " + "; ".join(f"{k} {' '.join(v)}" for k, v in by.items()))
+    if rep["standing"]:
+        sd = rep["standing"]
+        out.append(f"where the base model stands, check {sd['check']} ({sd['tries']} tries): {sd['line']}")
+        for u in rep["unstable"]:
+            out.append(f"  unstable, a failure to fix: {u['qid']}: right on {u['right']} of {u['tries']} tries; "
+                       f"{u['cause']} (finding {u['finding']}, owner {u['owner']}); fix: {u['fix']}")
+        for q, x in sd["questions"].items():
+            if x["standing"] == "wrong":
+                out.append(f"  right on no try: {q}: right on 0 of {x['tries']} tries")
     if rep["diagnose"] and not rep["clusters"]:
         out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model: none "
                    f"stored; its runs were not diagnosed through R ({diagnose_words(st, rep['diagnose'])})")
@@ -2273,7 +2289,8 @@ def stored_answers(rows_dir: pathlib.Path, run_id: str) -> list[dict]:
              "doubted": score_rules.golden_doubted({**(v.get("judge") or {}), "judge_doubt": v.get("judge_doubt")}),
              "no_golden": bool(v.get("no_golden")), "judge_reason": v.get("reason"), "model_gap": "; ".join((v.get("judge") or {}).get("model_gap") or []),
              "answer_text": items.get(v["qid"], {}).get("answer_text"),
-             "final_query": items.get(v["qid"], {}).get("final_query")} for v in sc.items]
+             "final_query": items.get(v["qid"], {}).get("final_query"),
+             "rows": items.get(v["qid"], {}).get("rows")} for v in sc.items]
 
 
 def model_entities(a) -> dict[str, set[str]] | None:
@@ -2828,12 +2845,45 @@ def cmd_end(a) -> int:
     if unaudited:
         raise Refused(f"the golden audit could not run, so nothing shows this run left the held-out goldens alone: "
                       f"{unaudited} The step is ended as stopped, golden_audit_failed.", unaudited.fix)
-    print(end_words(st, step["task"], status, reason), file=sys.stderr)
+    print(end_words(st, step["task"], status, reason, standing_words(a, st)), file=sys.stderr)
     return 0
 
 
-def end_words(st: State, task: str, status: str, reason: str) -> str:
-    """What `R end` says: how the step ended, what its candidates came to, and what to do next."""
+def standing_now(a, st: State) -> dict | None:
+    """Where the current model stands on its newest check (current_check):
+    the line that counts each question whole (standing_report), whether every
+    working question was right on every try, and each unstable one with its
+    finding. None before a valid check of every question, or when a run of
+    that check is no longer here."""
+    if not st.get("baseline_check"):
+        return None
+    try:
+        n, labels = current_check(st)
+        sd = standing_report(a, st, labels, n)
+        un = [unstable_row(f) for f in unstable_findings(a, st, labels)]
+    except Refused:
+        return None
+    return {"check": n, "tries": sd["tries"], "line": sd["line"], "all_right": sd["all_right"],
+            "unstable": [{"qid": u["qid"], "finding": u["finding"], "right": u["right"], "tries": u["tries"]}
+                         for u in un]}
+
+
+def standing_words(a, st: State) -> str:
+    """'Where the model stands, check 3 (3 tries): 12 of 15 right on every try;
+    1 unstable; 2 right on no try. Unstable, each a failure with a finding: q
+    (finding fd-...).' (standing_now); empty when there is nothing to count."""
+    sd = standing_now(a, st)
+    if sd is None:
+        return ""
+    return (f"Where the model stands, check {sd['check']} ({sd['tries']} tries): {sd['line']}."
+            + (" Unstable, each a failure with a finding: "
+               + ", ".join(f"{u['qid']} (finding {u['finding']})" for u in sd["unstable"]) + "."
+               if sd["unstable"] else ""))
+
+
+def end_words(st: State, task: str, status: str, reason: str, standing: str = "") -> str:
+    """What `R end` says: how the step ended, where the model stands (standing_words),
+    what its candidates came to, and what to do next."""
     by: dict[str, list[str]] = {}
     for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
         by.setdefault(c.get("last") or "open", []).append(c["id"])
@@ -2842,7 +2892,7 @@ def end_words(st: State, task: str, status: str, reason: str) -> str:
     pr = "" if not by.get("kept") or kept_pr else (
         " A kept edit has no pull request recorded: open one and run R pr --url <url>, or report where the edits are.")
     return (f"# {task} ended {status}" + (f" ({STEP_REASON_LABEL.get(reason, reason.replace('_', ' '))})" if reason else "")
-            + f". Candidates: {came}.{pr} Next: R push (R flush where your host loads once a turn), then "
+            + f".{' ' + standing if standing else ''} Candidates: {came}.{pr} Next: R push (R flush where your host loads once a turn), then "
               f"R publish-recording --package <copy>, then your reply.")
 
 
@@ -5032,6 +5082,11 @@ def cmd_check(a) -> int:
             flip_findings += flip_values(cards[ra["label"]], cards[rb["label"]], p["n"], rows)
     if flip_findings:
         record_store(a, st).write_findings("", flip_findings, batch=f"{st.wf}_{p['n']}_fl")
+    # A question the two runs disagree on is a failure with a finding (eval-diagnose,
+    # "A question unstable across tries"), whatever the flip classifier said.
+    unstable = unstable_findings(a, st, [r["label"] for r in p["a"] + p["b"]])
+    if unstable:
+        record_store(a, st).write_findings("", unstable, batch=f"{st.wf}_{p['n']}_un")
     compared = [i["qid"] for i in cmp_.items if i.get("base_measured") and i.get("candidate_measured")]
     changed = [i["qid"] for i in cmp_.items if flipped(i)]
     va = {q: v for r in p["a"] for q, v in r["verdicts"].items()}
@@ -5088,6 +5143,8 @@ def cmd_check(a) -> int:
               f"reported, not a test", file=sys.stderr)
     if changed:
         print(f"# unstable (the two runs disagree): {', '.join(sorted(changed))}", file=sys.stderr)
+    for f in unstable:
+        print(f"# unstable {unstable_words(f)}; fix: {f.items[0]['fix']}", file=sys.stderr)
     for side in ("a", "b"):
         if p[side]:
             print(f"# run {side} ({', '.join(r['label'] for r in p[side])}), passed of scored and the "
@@ -5443,24 +5500,146 @@ def ranges_line(side: list[dict]) -> str:
 
 
 def tries_line(sides: list[list[dict]]) -> str | None:
-    """A check's number over its tries, as the history app says it: right as
-    their average, the rest in whole answers over the tries
-    (score_rules.score_line with `tries`): '8 of 10 right on average; over
-    its two tries, 2 near match and 2 unsure were left out of the rate'. None
-    with fewer than two tries."""
-    from boxes import score_rules
+    """A check's number over its tries: each question counted whole, right
+    only when every try was (loop_rules.standings_line), then the answers
+    left out of the rate in whole answers over the tries
+    (score_rules.score_line with `tries`): '8 of 10 right on every try; 1
+    unstable; 1 right on no try; over its two tries, 2 near match and 2
+    unsure were left out of the rate'. None with fewer than two tries."""
+    from boxes import loop_rules
     sides = [s for s in sides if s]
     if len(sides) < 2:
         return None
-    right, asked, left = [], [], {"near": 0, "unsure": 0}
+    tries: dict[str, list] = {}
+    left = {"near": 0, "unsure": 0}
     for side in sides:
         outcomes = [answer_outcome(v) for r in side for v in (r.get("verdicts") or {}).values()]
-        right.append(side_splits(side).get("all", {}).get("passed", 0))
-        asked.append(len(outcomes))
         for k in left:
             left[k] += outcomes.count(k)
-    return (f"{round(sum(right) / len(right), 1):g} of {max(asked)} right on average; "
-            + score_rules.score_line(left, tries=len(sides)))
+        for r in side:
+            for q, v in (r.get("verdicts") or {}).items():
+                tries.setdefault(q, []).append(try_outcome(v))
+    stand = {q: loop_rules.question_standing(o) for q, o in tries.items()}
+    return loop_rules.standings_line(stand) + "; " + score_rules.score_line(left, tries=len(sides))
+
+
+def try_outcome(verdict: str | None) -> str | None:
+    """One try's outcome (score_rules.outcome): pass, fail or neither; None
+    for no verdict, which is not a try."""
+    return None if verdict is None else score_rules.outcome(verdict)
+
+
+def current_check(st: State) -> tuple[int, list[str]]:
+    """The newest check of the current model, and its runs: the confirm check
+    once it kept the edits it measured, else the base's (base_check). What
+    "right" is counted on: every try of it (loop_rules.question_standing)."""
+    cf = st.get("confirm") or {}
+    if cf.get("decided") == "kept" and cf.get("a") and cf.get("b"):
+        return int(cf["check"]), list(cf["a"]) + list(cf["b"])
+    return base_check(st)
+
+
+def tries_of(a, st: State, labels: list[str]) -> dict[str, list]:
+    """qid -> each try's outcome over these runs (try_outcome)."""
+    out: dict[str, list] = {}
+    for label in labels:
+        for q, v in side_verdicts(a, [label], st.get("rows_dir")).items():
+            out.setdefault(q, []).append(try_outcome(v))
+    return out
+
+
+def standing_report(a, st: State, labels: list[str], n: int) -> dict:
+    """Where each question stands over these runs (loop_rules.question_standing):
+    the line that counts every question, and each working question's standing,
+    passes and tries. A holdout or test question is counted, never named."""
+    from boxes import loop_rules
+    splits = case_splits(a.set_dir)
+    tries = tries_of(a, st, labels)
+    stand = {q: loop_rules.question_standing(o) for q, o in tries.items()}
+    return {"check": n, "tries": max((len([x for x in o if x is not None]) for o in tries.values()), default=0),
+            "line": loop_rules.standings_line(stand), "all_right": loop_rules.all_right(
+                {q: x for q, x in stand.items() if splits.get(q, "") in WORKING_SPLITS}),
+            "questions": {q: {"standing": stand[q], "right": o.count("pass"),
+                              "tries": len([x for x in o if x is not None])}
+                          for q, o in sorted(tries.items()) if splits.get(q, "") in WORKING_SPLITS}}
+
+
+def run_tries(a, st: State, label: str) -> list[dict]:
+    """One run's answers as unstable_half reads them: each working or held-out
+    question's outcome, result rows, prose and query. From the stored answers;
+    for a judged copy the record never holds (R repair), from its run folder."""
+    rows = run_answers(a, label, st.get("rows_dir"))
+    if rows:
+        return [{"run": label, "qid": r["qid"], "outcome": try_outcome(r["verdict"]), "rows": r.get("rows"),
+                 "answer_text": r.get("answer_text"), "final_query": r.get("final_query")} for r in rows]
+    import ledger
+    d = run_dir(a, label)
+    if not (d / "events.jsonl").is_file():
+        return []
+    by: dict[str, dict] = {}
+    for e in ledger.read_jsonl(d / "events.jsonl"):
+        if e.get("qid") and e.get("kind") in ("attempt", "score"):
+            by.setdefault(e["qid"], {})[e["kind"]] = e
+    return [{"run": label, "qid": q, "outcome": try_outcome((x.get("score") or {}).get("verdict")), "rows": None,
+             "answer_text": (x.get("attempt") or {}).get("answer_text"),
+             "final_query": (x.get("attempt") or {}).get("final_query")} for q, x in by.items()]
+
+
+def unstable_findings(a, st: State, labels: list[str]) -> list:
+    """A Finding (code UNSTABLE-*, diagnose_rules.unstable_half) for each
+    working question right on some tries of these runs and not on others:
+    which half is flaky, its owner and its fix, from the stored answers and
+    the flip classifier's classes stored for a pair of these runs. Each is
+    anchored on the newest run's Scorecard; its id is its content, so the
+    same runs always give the same finding. A held-out question is never
+    read."""
+    from boxes import values
+    splits = case_splits(a.set_dir)
+    by_q: dict[str, list[dict]] = {}
+    for label in labels:
+        for t in run_tries(a, st, label):
+            if splits.get(t["qid"], "") in WORKING_SPLITS:
+                by_q.setdefault(t["qid"], []).append(t)
+    store = record_store(a, st)
+    classes: dict[str, list[str]] = {}
+    for r in store.rows("finding"):
+        if r.get("code") != "flip":
+            continue
+        for i in json.loads(r.get("items_json") or "[]"):
+            if i.get("run_a") in labels and i.get("run_b") in labels and r.get("cause"):
+                classes.setdefault(i.get("qid"), []).append(r["cause"])
+    sc = next((c for c in (store.run_scorecard(lab) for lab in reversed(labels)) if c is not None), None)
+    out = []
+    for q, tries in sorted(by_q.items()):
+        outcomes = [t["outcome"] for t in tries]
+        if not diagnose_rules.unstable_tries(outcomes):
+            continue
+        half, why = diagnose_rules.unstable_half(tries, classes.get(q, []))
+        out.append(values.Finding(
+            instrument="answer", scorecard_id=sc.id if sc else "", measurement_id=sc.measurement_id if sc else "",
+            need="", cause=diagnose_rules.UNSTABLE_CAUSE[half], code=diagnose_rules.UNSTABLE_CODE[half],
+            owner=diagnose_rules.UNSTABLE_OWNER[half],
+            items=[{"qid": q, "split": splits.get(q, ""), "half": half, "why": why,
+                    "right": outcomes.count("pass"), "tries": len([o for o in outcomes if o is not None]),
+                    "outcomes": outcomes, "runs": [t["run"] for t in tries],
+                    "flip_classes": sorted(set(classes.get(q, []))),
+                    "component": diagnose_rules.UNSTABLE_COMPONENT[half], "fix": diagnose_rules.UNSTABLE_FIX[half]}],
+            model={}, at=now()))
+    return out
+
+
+def unstable_row(f) -> dict:
+    """What R show and the loop read of an unstable Finding."""
+    i = f.items[0]
+    return {"qid": i["qid"], "finding": f.id, "code": f.code, "owner": f.owner, "cause": f.cause,
+            "half": i["half"], "why": i["why"], "fix": i["fix"], "right": i["right"], "tries": i["tries"]}
+
+
+def unstable_words(f) -> str:
+    """'q1: right on 1 of 2 tries; the answer is flaky: ... (finding fd-..., owner model)'."""
+    u = unstable_row(f)
+    return (f"{u['qid']}: right on {u['right']} of {u['tries']} tries; {u['cause']} "
+            f"(finding {u['finding']}, owner {u['owner']})")
 
 
 def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers: dict, cmp_=None) -> None:
@@ -6108,10 +6287,18 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
         leaks_of=lambda d: propose_rules.leaks(d, a.set_dir), rejected=rejected_edits(a), golden_read=read,
         search_findings=search_findings)
     ok = {q.strip() for q in (getattr(a, "target_ok", "") or "").split(",") if q.strip()}
+    # An unstable question is a failure with a finding of its own (unstable_findings): a target with no reason.
+    unstable = {u["qid"]: u for u in map(unstable_row, unstable_findings(a, st, base_runs)) if u["qid"] in targets}
+    for q, u in unstable.items():
+        if u["half"] == "judge":
+            print(f"# {q}: its finding {u['finding']} says {u['cause']}, so the fix is likely the golden's: "
+                  f"{u['fix']}. An edit to the model may not change it.", file=sys.stderr)
     kept, gates = list(targets), []
     for r in got:
         if not r["passable"]:
             raise Refused(r["said"], r["fix"] if r["check"] != "golden_read" else f"{r['fix']}; {FRESH_SESSION}")
+        if r["check"] == "not_actionable" and r.get("qid") in unstable:
+            continue
         if r["check"] == "not_actionable" and r["qid"] not in ok:
             print(f"# {r['qid']} is left out of the targets: {r['said']} Keep it with --target-ok {r['qid']} "
                   f"--why \"<what a model doc would change for the agent>\".", file=sys.stderr)
@@ -6240,8 +6427,9 @@ def cmd_decide(a) -> int:
                       "--reason trade when it only reshuffles which questions pass")
     if rc in (0, 1, 5):
         siblings(a, st, c)
+    aside = set_aside_findings(a, st, c, base, r)
     write_decision(a, st, c["id"], rounds, result, d, explain=explain, flips=flips,
-                   explanation=(a.explain or "").strip() if d["result"] == "kept" else "")
+                   explanation=(a.explain or "").strip() if d["result"] == "kept" else "", findings=aside)
     # What decided it, so R candidate --reopen can tell when that changed.
     c["rule_version"] = int(r.get("ruleVersion") or 1)
     if d["reason"] != "more_runs":
@@ -6720,11 +6908,34 @@ def siblings(a, st: State, c: dict) -> None:
         print("# candidates for the same targets, by net:\n#   " + "\n#   ".join(rows), file=sys.stderr)
 
 
+def set_aside_findings(a, st: State, c: dict, base: list[str], r: dict) -> dict[str, str]:
+    """qid -> the finding of each question the keep rule set aside as unstable
+    at the base (role `unstable`), from the base runs it read
+    (unstable_findings), stored, said and noted, so setting a question aside
+    is never the end of it: its finding is a target."""
+    aside = [q["qid"] for q in r.get("questions") or [] if q.get("role") == "unstable" and q.get("qid")]
+    if not aside:
+        return {}
+    found = {f.items[0]["qid"]: f for f in unstable_findings(a, st, base) if f.items[0]["qid"] in aside}
+    if found:
+        record_store(a, st).write_findings("", list(found.values()), batch=f"{c['id']}_d{int(c.get('rounds') or 0)}_un")
+    for q in aside:
+        f = found.get(q)
+        print(f"# {q}: set aside, unstable before the edit: " + (
+            f"see finding {f.id}, aim an edit at it" if f else
+            "its base runs are not stored, so it has no finding here; R show names its finding"), file=sys.stderr)
+        if f:
+            notes(a, c["id"], f"{q} set aside as unstable: see finding {f.id} ({f.cause}), and aim an edit at it.")
+    return {q: f.id for q, f in found.items()}
+
+
 def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path, d: dict,
-                   explain: dict | None = None, flips: dict | None = None, explanation: str = "") -> None:
+                   explain: dict | None = None, flips: dict | None = None, explanation: str = "",
+                   findings: dict | None = None) -> None:
     """The keep rule's result for one round (`d`, decide_rules.decide_quality
     over accept.py's --result): the Comparison accept decided on, and a
-    `decision` row naming it, with its reading of each question."""
+    `decision` row naming it, with its reading of each question. `findings`
+    names the finding of each question set aside as unstable."""
     from boxes import store as box_store, values
     r = read_result(result)
     if d.get("result") not in DECISION_RESULTS:
@@ -6754,7 +6965,8 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path, d:
             "qid": q["qid"], "role": q.get("role") if q.get("role") in DECISION_ROLES else "other",
             "moved": q.get("moved") if q.get("moved") in DECISION_MOVES else "",
             "flip": flip_cid(flips.get(q["qid"])),
-            "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None}
+            "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None,
+            "finding": (findings or {}).get(q["qid"]) or None}
             for q in r.get("questions") or [] if q.get("qid")])}])
 
 
