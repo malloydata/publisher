@@ -187,11 +187,12 @@ export type OriginRowStream = {
  * (`runSQLStream`), by connection type. Each registers here with one entry.
  */
 export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map([
-   // The driver waits for the statement to finish before its first page,
-   // throws on a failed, cancelled or timed-out statement, and ends only on
-   // the server's last page (`hasMoreRows` false); a cancel of our own is
-   // the build's abort, which fails the stage.
-   ["databricks", Object.assign(databricksRowStream, { endsExplicitly: true })],
+   // Counted (no `endsExplicitly`): the driver's apache-arrow 13 reads a
+   // payload cut at an IPC message boundary as a clean end, and the driver
+   // checks no batch against its declared row count, so only the read's own
+   // total catches a truncated transfer. The unpartitioned count runs on
+   // one task, which a very large read pays for.
+   ["databricks", databricksRowStream],
 ]);
 
 /**

@@ -20,6 +20,7 @@ import {
 import { StagedOriginRefusedError } from "./staged_origin_refusal";
 import {
    ORIGIN_STREAMS,
+   StagedReadShortError,
    stageOriginRead,
    stagingDirectory,
 } from "./staged_origin_read";
@@ -262,9 +263,6 @@ describe("the staged read of a Databricks origin", () => {
          "databricks",
       );
       expect(ORIGIN_STREAMS.get("databricks")).toBe(databricksRowStream);
-      // The driver ends a read only on the server's last page, so the read
-      // is not counted (an unpartitioned window would run on one task).
-      expect(ORIGIN_STREAMS.get("databricks")?.endsExplicitly).toBe(true);
       const dir = await stagingDirectory();
       try {
          await expect(
@@ -277,6 +275,43 @@ describe("the staged read of a Databricks origin", () => {
          ).rejects.toThrow(
             "dbx has no Databricks configuration to open a build session from",
          );
+      } finally {
+         await dir.remove();
+      }
+   });
+
+   it("is counted, so a transfer cut short fails the build", async () => {
+      // apache-arrow 13 reads a payload cut at an IPC message boundary as a
+      // clean end, and the driver checks no declared row count: only the
+      // read's own total catches it.
+      const registered = ORIGIN_STREAMS.get("databricks")!;
+      const connection = recordConnectionType(
+         { name: "dbx", dialectName: "databricks" } as unknown as Connection,
+         "databricks",
+      );
+      const sent: string[] = [];
+      // The registered streamer's flags, over a driver that loses a row.
+      const cut = Object.assign(
+         (_c: Connection, sql: string) => {
+            sent.push(sql);
+            return (async function* () {
+               yield { a: 1, __publisher_total: 2 };
+            })();
+         },
+         { endsExplicitly: registered.endsExplicitly },
+      );
+      const dir = await stagingDirectory();
+      try {
+         await expect(
+            stageOriginRead(
+               { connection },
+               "SELECT a FROM t",
+               [{ name: "a", type: "INTEGER" }],
+               dir.dir,
+               { streams: new Map([["databricks", cut]]) },
+            ),
+         ).rejects.toBeInstanceOf(StagedReadShortError);
+         expect(sent[0]).toContain("COUNT(*) OVER () AS __publisher_total");
       } finally {
          await dir.remove();
       }

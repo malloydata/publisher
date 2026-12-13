@@ -495,7 +495,10 @@ Origin rules the type mapping and the collation reads carry:
   `hex`, `to_json`, `st_aswkt` or a cast to `STRING`. A build reads on a session of its own, set
   up as the connection's live session is and refused (never retried) unless its time zone reads back as UTC, and
   writes each decimal, wide integer, float, date and timestamp as text at the origin, since the
-  driver hands them over inexactly. Dates and timestamps are read from year 1 to 9999: a build that
+  driver hands them over inexactly. The read counts its own rows (`COUNT(*) OVER ()`) and fails when
+  fewer arrive: the driver's Arrow reader takes a transfer cut at a message boundary for a clean end
+  and checks no batch against its declared row count. That unpartitioned count runs on one task,
+  which a very large read pays for. Dates and timestamps are read from year 1 to 9999: a build that
   meets one outside that range, at the top of a column or inside an array or a struct, fails with
   `extract-precision-lost`, since the text's year is the year of the era (2 BC would read as 0002).
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.

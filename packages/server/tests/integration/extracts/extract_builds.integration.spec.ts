@@ -1771,8 +1771,8 @@ describe.skipIf(!url)("extract builds", () => {
                   ? config
                   : saved.environment.getApiConnection(name),
          },
-         // Production's exact read; only the driver is recorded, and it
-         // ends explicitly, as production's registered streamer does.
+         // Production's exact read; only the driver is recorded, with the
+         // registered streamer's flags (it is counted).
          originStreams: new Map([
             [
                "databricks",
@@ -1797,6 +1797,8 @@ describe.skipIf(!url)("extract builds", () => {
                               __publisher_witness_0: null,
                               __publisher_range_1: 1,
                               __publisher_witness_1: null,
+                              // The staged read counts its own rows.
+                              __publisher_total: answer.length,
                            };
                         }
                      })();
@@ -1819,25 +1821,28 @@ describe.skipIf(!url)("extract builds", () => {
          const g1 = await build(p, 1);
          expect(g1.failure).toBeUndefined();
          expect(sent).toEqual([`DESCRIBE QUERY ${p.sql}\n`]);
-         // The exact read, uncounted: the driver ends a read explicitly.
+         // The exact read, inside the staged read's row count.
          expect(streamed[0].sql).toContain(
             "date_format(__o.`updated_at`, 'yyyy-MM-dd HH:mm:ss.SSSSSS') AS `updated_at`",
          );
          expect(streamed[0].sql).toContain(
             "CASE WHEN coalesce((CAST(__o.`updated_at` AS DATE) < DATE'0001-01-01' OR CAST(__o.`updated_at` AS DATE) > DATE'9999-12-31'), false) THEN 0 ELSE 1 END AS `__publisher_range_0`",
          );
-         expect(streamed).toEqual([
-            {
-               sql: databricksExactSelect(
-                  p.sql,
-                  describeRows.map((r) => ({
-                     name: r.col_name,
-                     originType: r.data_type,
-                  })),
-               ),
-               config: "databricks",
-            },
-         ]);
+         expect(streamed.map((x) => x.config)).toEqual(["databricks"]);
+         expect(
+            streamed[0].sql.startsWith(
+               "SELECT __publisher_read.*, COUNT(*) OVER () AS __publisher_total FROM (",
+            ),
+         ).toBe(true);
+         expect(streamed[0].sql).toContain(
+            databricksExactSelect(
+               p.sql,
+               describeRows.map((r) => ({
+                  name: r.col_name,
+                  originType: r.data_type,
+               })),
+            ),
+         );
          expect(g1.entry.schema).toEqual([
             { name: "id", type: "BIGINT" },
             { name: "updated_at", type: "TIMESTAMP" },
@@ -1874,7 +1879,7 @@ describe.skipIf(!url)("extract builds", () => {
          expect(g2.failure).toBeUndefined();
          const deltaSql = streamed[1].sql;
          expect(
-            deltaSql.startsWith("SELECT CAST(__o.`id` AS STRING) AS `id`"),
+            deltaSql.includes("SELECT CAST(__o.`id` AS STRING) AS `id`"),
          ).toBe(true);
          expect(deltaSql).toContain(
             "`updated_at` >= TIMESTAMP '2026-01-02 00:00:00.000000'",
