@@ -1034,12 +1034,12 @@ class BeforeAndAfter(Served):
         self.assertNotIn("rerun", {r["run_id"] for r in tries})
 
     def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
-        """The app's score line names near matches and unsure answers apart (score_rules.score_line), and its
-        rate is right over decided."""
+        """The app's score line names unsure answers apart (score_rules.score_line), and its rate is right
+        over decided. The fixture's old near match is wrong now (convert_record.py): no near match is counted."""
         got = SERVER.rows("unsure", "run: quality_history -> { where: target = 't'; select: check_n, right_avg, "
                                     "near_avg, unsure_avg, wrong_avg, decided_avg, tries, near_total, unsure_total; "
                                     "order_by: check_n }")
-        self.assertEqual(tuple(got[0].values()), (1, 1.5, 1.0, 0.5, 1.0, 2.5, 2, 2, 1))
+        self.assertEqual(tuple(got[0].values()), (1, 1.5, 0, 0.5, 2, 3.5, 2, 0, 1))
 
     def test_a_check_with_a_voided_try_is_no_quality_measurement(self):
         """Try b of the kept change's check voided: try a alone, with the check's VALID verdict, became the
