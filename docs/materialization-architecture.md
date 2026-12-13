@@ -142,7 +142,9 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
 - **Divergence 8. Ownership and reclaim: generational tables follow their own retention.** Generations are
   write-once and may be the host's; an incremental generation shares its base's table; dropping a
   DuckLake table frees no files until its snapshots expire. So the reclaimer keeps them except when
-  their version is archived or deleted, and expires their snapshots when it drops them
+  their version is archived or deleted, and expires their snapshots when it drops them. Only an
+  auto run's generations take this path: one a host instructed is the host's to drop, archived
+  version or not ([extracts](extracts.md#manifest-entries))
   (`materialization/domain/table_ledger.ts`, `materialization/run/reclaimer.ts`). Stored tables
   take this rule when they move onto generations, and an ingest shares it.
 - **Divergence 9. Index: `#(index)` has no plan entry, instruction or manifest entry**, because it is not a

@@ -1264,8 +1264,10 @@ Each loaded version that declares extracts reports one `ExtractStatus` per targe
 its load did not refuse also has a row in the package's `serveVerdicts`, beside its stored tables
 (`tier` `extract`, `serves` or `awaiting_build`). In v1 there is one list, `VersionStatus.serveVerdicts`,
 a row per planned table of every kind, and each extract's row carries its `ExtractStatus` as
-`extract`. Neither is present on a version that declares none, on one not loaded, or on one whose
-load failed on a declaration finding (`loadErrors` names it).
+`extract`. The v0 `extracts` list, and the extract rows, are absent on a version that declares no
+extract. `serveVerdicts` is present on a loaded version that plans a table, one with no extracts
+included, and absent on one not loaded or whose load failed on a declaration finding (`loadErrors`
+names it).
 
 **Publisher is one replica and reports only its own state.** The control plane aggregates. Its
 activation gate, which waits for an extract to be built AND bound on every serving replica, holds
