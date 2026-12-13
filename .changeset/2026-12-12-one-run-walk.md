@@ -8,4 +8,6 @@ One walk of a run's tables, whatever their kind
 
 **[breaking] An extract that reads no failed table is built when every stored source fails.** A run whose every stored source failed or was refused failed before any extract was attempted. Each extract that reads none of them is now built, and the run commits with the stored sources' failures recorded. A run that builds nothing at all still fails, and its failures now name the extracts too.
 
+**[breaking] A run cancelled while its extracts build settles `CANCELLED`.** A cancel was checked before each stored table only: one that landed during the extracts let each remaining extract fail on the stopped run, and the run committed. The walk now checks it before every table of any kind, and the run settles `CANCELLED`, committing nothing, as a cancel during the stored tables always did.
+
 See [docs/upgrading-to-0.25.md](docs/upgrading-to-0.25.md#run-outcomes-pr3).

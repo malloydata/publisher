@@ -15,11 +15,13 @@
  * The walk is serial, as each builder's own loop was. A builder records its
  * node's failure itself and returns, so one failed table stops only the
  * tables that read it (each builder refuses a node whose upstream failed);
- * it throws only to stop the run.
+ * it throws only to stop the run. A stop requested on the run's signal
+ * stops the walk before its next node, of any kind.
  *
  * Effects: none of its own; each builder's.
  */
 
+import { BuildCancelledError } from "../domain/build_cancelled";
 import type { ManifestEntry, SourceFailure } from "../domain/types";
 
 /** One table of the walk (name pending: Kyle). */
@@ -105,11 +107,17 @@ export function builtByAll(builders: readonly MechanismBuilder[]): number {
    return builders.reduce((n, b) => n + b.built(), 0);
 }
 
-/** Build every node of `builders` in {@link walkOrder}. */
+/**
+ * Build every node of `builders` in {@link walkOrder}. Throws
+ * `BuildCancelledError` once `signal` is aborted, before the next node of
+ * any mechanism: a cancelled run builds nothing more and settles CANCELLED.
+ */
 export async function walkBuildGraph(
    builders: readonly MechanismBuilder[],
+   signal?: AbortSignal,
 ): Promise<void> {
    for (const { builder, node } of walkOrder(builders)) {
+      if (signal?.aborted) throw new BuildCancelledError();
       await builder.build(node);
    }
 }

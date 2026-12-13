@@ -513,28 +513,16 @@ export class InstructedBuild {
             entries: () => run.entries,
             readFrom: () => run.readFrom,
          }) ?? [];
-      // Stopped during the last stored source: the stored loop has nothing
-      // left to check before, so the run settles CANCELLED here, before any
-      // table of another mechanism, rather than committing a partial
-      // manifest that would serve.
-      let storedDone = false;
-      const storedPhaseDone = () => {
-         if (storedDone) return;
-         storedDone = true;
-         if (run.signal?.aborted) throw new BuildCancelledError();
-      };
-      // One walk of every table, whatever its mechanism (run_walk.ts).
-      await walkBuildGraph([
-         this.storedBuilder(run, builds, tables, connections),
-         ...others.map((builder) => ({
-            ...builder,
-            build: async (node: WalkNode) => {
-               storedPhaseDone();
-               await builder.build(node);
-            },
-         })),
-      ]);
-      storedPhaseDone();
+      // One walk of every table, whatever its mechanism (run_walk.ts): a
+      // cancel stops it before its next node, of any kind.
+      await walkBuildGraph(
+         [this.storedBuilder(run, builds, tables, connections), ...others],
+         run.signal,
+      );
+      // Stopped during the last table: the walk has nothing left to check
+      // before, so the run settles CANCELLED here rather than committing a
+      // partial manifest that would serve.
+      if (run.signal?.aborted) throw new BuildCancelledError();
       recordUnresolvedInstructions(run, instructions, options.refusedAtPlan);
       const settled = settleRefusals(run);
       const otherFailures = Object.assign(

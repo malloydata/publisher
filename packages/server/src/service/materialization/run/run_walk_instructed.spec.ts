@@ -4,6 +4,7 @@
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { beforeEach, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
+import { BuildCancelledError } from "../domain/build_cancelled";
 import {
    BuildRunFailedError,
    failedRunManifestOf,
@@ -192,5 +193,58 @@ describe("one walk of a run's tables, whatever their mechanism", () => {
       expect(
          Object.keys(failedRunManifestOf(err)?.failures ?? {}).sort(),
       ).toEqual(["bbad000000000000", "e__x0"]);
+   });
+
+   it("settles a run cancelled after its stored tables CANCELLED, building no extract", async () => {
+      const log: string[] = [];
+      const cancel = new AbortController();
+      const runSQL = sinon.stub().callsFake(async (sql: string) => {
+         // The stop lands as the stored table's build finishes.
+         if (String(sql).startsWith("CREATE TABLE")) cancel.abort();
+      });
+      const err = await execute({
+         compiled: plan(["s"], runSQL),
+         instructions: [instruction("bs00000000000000", "s_v1")],
+         otherBuilders: extractLike([], log),
+         signal: cancel.signal,
+      }).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(BuildCancelledError);
+      expect(log).toEqual([]);
+   });
+
+   it("settles a run cancelled during an extract CANCELLED, building the extracts after it no more", async () => {
+      const log: string[] = [];
+      const cancel = new AbortController();
+      const runSQL = sinon.stub().resolves();
+      const twoExtracts = (): MechanismBuilder[] => [
+         {
+            mechanism: "extract",
+            nodes: () => [
+               { keys: [extractKey("a")], upstreams: [] },
+               { keys: [extractKey("b")], upstreams: [] },
+            ],
+            build: async (node) => {
+               log.push(node.keys[0]);
+               cancel.abort();
+            },
+            built: () => log.length,
+            entries: () => ({}),
+            failures: () => ({}),
+         },
+      ];
+      const err = await execute({
+         compiled: plan(["s"], runSQL),
+         instructions: [instruction("bs00000000000000", "s_v1")],
+         otherBuilders: twoExtracts,
+         signal: cancel.signal,
+      }).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(BuildCancelledError);
+      expect(log).toEqual([extractKey("a")]);
    });
 });

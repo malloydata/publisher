@@ -171,6 +171,7 @@ their kind. The tables it builds and their answers are unchanged; these outcomes
 | A run | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | Every stored source failed or was refused, and an `#(extract)` reads none of them | `FAILED` before any extract was attempted: no extract was built | The extract is built, and the run commits (`MANIFEST_FILE_READY`) with each stored source's failure in its `failures`, as a run where one stored source of several fails always did | A host that read a `FAILED` run as "nothing was written" reads `failures` on a committed run, as it already does for a partial failure. Nothing otherwise |
+| Cancelled while its extracts build | Each extract not yet built failed on the stopped run, and the run committed the tables built before the stop, with those failures | `CANCELLED`, as a run cancelled while its stored tables build always was: the walk stops before its next table of any kind, and nothing is committed. A generation written before the stop is in no manifest: in `auto` mode it is kept with the version's other generations ([retention](extracts.md#building-a-generation)), and the next run builds the generation after it | A host that resumes after a cancel starts a new run, as it does after a cancel during the stored tables |
 | Every stored source failed or was refused, and every extract failed too | `FAILED`; its failed-run `failures` named the stored sources only (the extracts were never attempted) | `FAILED`; its `failures` name every stored source and every extract | Nothing |
 
 ## 3. Operators
