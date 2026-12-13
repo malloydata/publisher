@@ -5,6 +5,7 @@ import { ResourceRepository } from "../DatabaseInterface";
 import { ConnectionRepository } from "./ConnectionRepository";
 import type { CatalogDriver } from "../catalog_driver";
 import { EnvironmentRepository } from "./EnvironmentRepository";
+import { applyEnvironmentChange } from "./environment_change";
 import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
@@ -73,6 +74,8 @@ export function createDuckDBRepository(
          environments.updateEnvironment(id, updates, options),
       deleteEnvironment: (id, within) =>
          writing(() => environments.deleteEnvironmentCascade(id, within)),
+      applyEnvironmentChange: (environmentId, change) =>
+         writing(() => applyEnvironmentChange(db, environmentId, change)),
 
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),

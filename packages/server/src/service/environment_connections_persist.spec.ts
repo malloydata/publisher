@@ -99,6 +99,63 @@ async function connectionNames(current: EnvironmentStore) {
       .sort();
 }
 
+/** Every repository method `run` calls on `store`'s real repository, in order. */
+async function repositoryCalls(
+   store: EnvironmentStore,
+   run: () => Promise<unknown>,
+): Promise<string[]> {
+   const manager = store.storageManager;
+   const real = manager.getRepository();
+   const calls: string[] = [];
+   const recording = new Proxy(real, {
+      get: (target, key, receiver) => {
+         const value = Reflect.get(target, key, receiver);
+         if (typeof value !== "function") return value;
+         return (...args: unknown[]) => {
+            calls.push(String(key));
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+         };
+      },
+   });
+   const original = manager.getRepository;
+   manager.getRepository = () => recording;
+   try {
+      await run();
+   } finally {
+      manager.getRepository = original;
+   }
+   return calls;
+}
+
+describe("an environment PATCH writes what it carried, and nothing else", () => {
+   it("a readme alone writes the environment's change and no connection, destination or package row", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a"), pg("b")],
+      } as never);
+      const calls = await repositoryCalls(first, () =>
+         first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never),
+      );
+      expect(calls).toEqual(["applyEnvironmentChange"]);
+   });
+
+   it("a connection list writes that list, in one change", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+      } as never);
+      const calls = await repositoryCalls(first, () =>
+         first.updateEnvironment(ENV, {
+            name: ENV,
+            connections: [pg("a"), pg("b")],
+         } as never),
+      );
+      expect(calls).toEqual(["applyEnvironmentChange"]);
+   });
+});
+
 describe("environment connection list persistence", () => {
    it("keeps a connection a PATCH removed gone after a restart", async () => {
       const first = await openStore();
@@ -396,20 +453,20 @@ describe("environment connection list persistence", () => {
          return originalExclusive.call(this, fn) as Promise<T>;
       };
 
-      // The PATCH's sync reads row "a" after it has snapshotted the in-memory
-      // list. Right there, run the POST, and let it go as far as it can: to
-      // the end when nothing serializes it, which forces the bad interleaving
-      // (its row lands between the snapshot and the pruning listing).
+      // The PATCH writes its list after it has taken the in-memory one.
+      // Right there, run the POST, and let it go as far as it can: to the end
+      // when nothing serializes it, which forces the bad interleaving (its
+      // row lands before the list that does not hold it is written).
       let post: Promise<void> | undefined;
       let armed = false;
-      const originalGet = repository.getConnectionByName;
-      repository.getConnectionByName = async (environmentId, name) => {
-         if (armed && name === "a") {
+      const originalApply = repository.applyEnvironmentChange;
+      repository.applyEnvironmentChange = async (environmentId, change) => {
+         if (armed) {
             armed = false;
             post = service.addConnection(ENV, "b", pg("b"));
             await Promise.race([post, blocked]);
          }
-         return originalGet.call(repository, environmentId, name);
+         return originalApply.call(repository, environmentId, change);
       };
 
       try {
@@ -421,7 +478,7 @@ describe("environment connection list persistence", () => {
          expect(post).toBeDefined();
          await post;
       } finally {
-         repository.getConnectionByName = originalGet;
+         repository.applyEnvironmentChange = originalApply;
          Environment.prototype.runConnectionUpdateExclusive = originalExclusive;
       }
 
@@ -434,15 +491,15 @@ describe("environment connection list persistence", () => {
       expect(await connectionNames(second)).toEqual(["a", "b"]);
    });
 
-   it("fails the update when the connection write fails, instead of answering success", async () => {
+   it("fails the update and changes nothing when its write fails, instead of answering success", async () => {
       const first = await openStore();
       await first.addEnvironment({
          name: ENV,
          connections: [pg("a")],
       } as never);
       const repository = first.storageManager.getRepository();
-      const original = repository.createConnection;
-      repository.createConnection = () =>
+      const original = repository.applyEnvironmentChange;
+      repository.applyEnvironmentChange = () =>
          Promise.reject(new Error("disk full"));
       try {
          const failure = await first
@@ -455,15 +512,19 @@ describe("environment connection list persistence", () => {
                (error: unknown) => error,
             );
          expect(failure).toBeInstanceOf(ConnectionSaveError);
-         expect((failure as Error).message).toContain('"b"');
+         expect((failure as Error).message).toContain("nothing changed");
          // The storage error is logged, not sent.
          expect((failure as Error).message).not.toContain("disk full");
          expect(
             internalErrorToHttpError(failure as Error, { log: false }).status,
          ).toBe(500);
       } finally {
-         repository.createConnection = original;
+         repository.applyEnvironmentChange = original;
       }
+      // Memory is as it was, and so is what a restart reads back.
+      expect(await connectionNames(first)).toEqual(["a"]);
+      const second = await restart();
+      expect(await connectionNames(second)).toEqual(["a"]);
    });
 });
 

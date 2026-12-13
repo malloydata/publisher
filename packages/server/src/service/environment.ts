@@ -565,6 +565,15 @@ export function extractFindingsOf(error: unknown): {
       : {};
 }
 
+/** What an environment request changed: an absent field was not carried. */
+export interface EnvironmentUpdate {
+   readme?: string;
+   /** The connection list's new state, credentials merged in. */
+   connections?: ApiConnection[];
+   /** The storage destination list's new state. */
+   storageDestinations?: ApiConnection[];
+}
+
 export class Environment {
    private packages: Map<string, Package> = new Map();
    /**
@@ -831,7 +840,17 @@ export class Environment {
       }
    }
 
-   public async update(payload: ApiEnvironment) {
+   /**
+    * Apply a create-or-PATCH body. `persist`, when given, writes what the
+    * body changed (the readme, and each list it carries as the list's new
+    * state) before anything else changes: under the connection lock, after
+    * every check that can refuse, and before the README file and memory, so a
+    * write that fails leaves the environment as it was.
+    */
+   public async update(
+      payload: ApiEnvironment,
+      options: { persist?: (change: EnvironmentUpdate) => Promise<void> } = {},
+   ) {
       const payloadConnections = payload.connections;
       if (payloadConnections || payload.storageDestinations !== undefined) {
          await this.runConnectionUpdateExclusive(async () => {
@@ -900,6 +919,17 @@ export class Environment {
                   nextMalloyConfig?.apiConnections ?? this.apiConnections,
                   nextDestinations ?? this.destinations,
                );
+               await options.persist?.({
+                  ...(payload.readme !== undefined
+                     ? { readme: payload.readme }
+                     : {}),
+                  ...(nextMalloyConfig
+                     ? { connections: nextMalloyConfig.apiConnections }
+                     : {}),
+                  ...(nextDestinations
+                     ? { storageDestinations: nextDestinations }
+                     : {}),
+               });
                if (payload.readme !== undefined) {
                   await this.writeEnvironmentReadme(payload.readme);
                   this.metadata.readme = payload.readme;
@@ -934,6 +964,7 @@ export class Environment {
             }
          });
       } else if (payload.readme !== undefined) {
+         await options.persist?.({ readme: payload.readme });
          await this.writeEnvironmentReadme(payload.readme);
          this.metadata.readme = payload.readme;
       }
@@ -3572,6 +3603,15 @@ export class Environment {
     * `environmentId`. Idempotent per id. `hooks` are what only the store
     * knows: how to fetch a location, and how to write the package's row.
     */
+   /**
+    * The id of this environment's catalog row, once it is bound (every
+    * served environment is): what a write of one of its resources keys its
+    * row by, without reading the environment's row.
+    */
+   public catalogId(): string | null {
+      return this.boundEnvironmentId;
+   }
+
    public bindVersions(
       registry: VersionRegistry,
       environmentId: string,

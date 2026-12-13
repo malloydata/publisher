@@ -1,0 +1,100 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
+import type { EnvironmentChange, NamedSettings } from "../DatabaseInterface";
+import { newId } from "./rows";
+
+/**
+ * Write what an environment request changed, and nothing else, in one
+ * transaction: its description when the readme changed, and each list it
+ * carried (connections, storage destinations) as the list's desired state.
+ * A row whose settings are unchanged is left as it is; one no longer listed
+ * is deleted; a new name is inserted. A name is never deleted and inserted
+ * again, which DuckDB would refuse as a duplicate key in one transaction.
+ */
+export async function applyEnvironmentChange(
+   db: CatalogDriver,
+   environmentId: string,
+   change: EnvironmentChange,
+): Promise<void> {
+   if (
+      change.description === undefined &&
+      change.connections === undefined &&
+      change.storageDestinations === undefined
+   ) {
+      return;
+   }
+   await db.transaction(async (tx) => {
+      const now = new Date().toISOString();
+      if (change.description !== undefined) {
+         await tx.run(
+            "UPDATE environments SET description = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?",
+            [change.description, now, environmentId],
+         );
+      }
+      if (change.connections !== undefined) {
+         await replaceList(
+            tx,
+            "connections",
+            environmentId,
+            change.connections,
+            now,
+         );
+      }
+      if (change.storageDestinations !== undefined) {
+         await replaceList(
+            tx,
+            "storage_destinations",
+            environmentId,
+            change.storageDestinations,
+            now,
+         );
+      }
+   });
+}
+
+async function replaceList(
+   tx: CatalogQueries,
+   table: "connections" | "storage_destinations",
+   environmentId: string,
+   next: readonly NamedSettings[],
+   now: string,
+): Promise<void> {
+   const rows = await tx.all<{
+      id: string;
+      name: string;
+      type: string;
+      config: unknown;
+   }>(`SELECT id, name, type, config FROM ${table} WHERE environment_id = ?`, [
+      environmentId,
+   ]);
+   const wanted = new Set(next.map((item) => item.name));
+   for (const row of rows) {
+      if (!wanted.has(row.name)) {
+         await tx.run(`DELETE FROM ${table} WHERE id = ?`, [row.id]);
+      }
+   }
+   const byName = new Map(rows.map((row) => [row.name, row]));
+   for (const item of next) {
+      const config = JSON.stringify(item.config);
+      const row = byName.get(item.name);
+      if (!row) {
+         await tx.run(
+            `INSERT INTO ${table} (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [newId(), environmentId, item.name, item.type, config, now, now],
+         );
+      } else if (row.type !== item.type || sameJson(row.config) !== config) {
+         await tx.run(
+            `UPDATE ${table} SET type = ?, config = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
+            [item.type, config, now, row.id],
+         );
+      }
+   }
+}
+
+/** A stored JSON value spelled as JSON.stringify spells it. */
+function sameJson(stored: unknown): string {
+   const value = typeof stored === "string" ? JSON.parse(stored) : stored;
+   return JSON.stringify(value);
+}

@@ -105,6 +105,15 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       id: string,
       within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<void>;
+   /**
+    * What one environment request changed, in one transaction: its
+    * description, and each list it carried as that list's desired state
+    * (environment_change.ts). Nothing it did not carry is read or written.
+    */
+   applyEnvironmentChange(
+      environmentId: string,
+      change: EnvironmentChange,
+   ): Promise<void>;
 
    // Packages
    listPackages(environmentId: string): Promise<PackageRecord[]>;
@@ -411,6 +420,20 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       environmentId: string,
       table: LedgerTableIdentity,
    ): Promise<void>;
+}
+
+/** A named entry of a connection or destination list, as its row stores it. */
+export interface NamedSettings {
+   name: string;
+   type: string;
+   config: Record<string, unknown>;
+}
+
+/** What one environment request changed; an absent field was not carried. */
+export interface EnvironmentChange {
+   description?: string;
+   connections?: readonly NamedSettings[];
+   storageDestinations?: readonly NamedSettings[];
 }
 
 export interface EnvironmentRecord {

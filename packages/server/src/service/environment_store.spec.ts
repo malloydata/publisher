@@ -284,6 +284,33 @@ const storageManager = stubStorageManager({
             (row) => row.environmentId !== environmentId,
          );
       },
+
+      // A request's change: a destination list carried is its desired state,
+      // as the repository's transaction applies it.
+      applyEnvironmentChange: async (
+         environmentId: string,
+         change: {
+            storageDestinations?: {
+               name: string;
+               type: string;
+               config: Record<string, unknown>;
+            }[];
+         },
+      ): Promise<void> => {
+         if (!change.storageDestinations) return;
+         mockDbDestinations = [
+            ...mockDbDestinations.filter(
+               (row) => row.environmentId !== environmentId,
+            ),
+            ...change.storageDestinations.map((entry) => ({
+               id: `${environmentId}-${entry.name}`,
+               environmentId,
+               name: entry.name,
+               type: entry.type,
+               config: entry.config,
+            })),
+         ];
+      },
    }),
 });
 

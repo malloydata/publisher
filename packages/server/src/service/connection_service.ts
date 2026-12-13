@@ -9,6 +9,10 @@ import { buildEnvironmentMalloyConfig } from "./connection";
 import { mergeConnectionUpdate } from "./connection_public_view";
 import { refuseListedDestinationSchema } from "./destination_overlap";
 import { connectionDialectOf } from "./dialects";
+import type {
+   ConnectionRecord,
+   ResourceRepository,
+} from "../storage/DatabaseInterface";
 import type { ConnectionAdmin } from "./environment_ports";
 import { parseEnvironmentName } from "./identity";
 
@@ -68,6 +72,49 @@ export class ConnectionService {
       this.environmentStore = environmentStore;
    }
 
+   /**
+    * The loaded environment and its catalog row's id, from memory: a write of
+    * one connection reads no other resource's row. An environment not yet
+    * bound to its row (none that is served) is looked up by name.
+    */
+   private async environmentRow(environmentName: string) {
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const repository = this.environmentStore.storageManager.getRepository();
+      let environmentId = environment.catalogId?.() ?? null;
+      if (!environmentId) {
+         const row = await repository.getEnvironmentByName(environmentName);
+         if (!row) {
+            throw new Error(
+               `Environment "${environmentName}" not found in database`,
+            );
+         }
+         environmentId = row.id;
+      }
+      return { environment, environmentId, repository };
+   }
+
+   /** The connection's own row, or ConnectionNotFoundError. */
+   private async connectionRow(
+      repository: ResourceRepository,
+      environmentId: string,
+      environmentName: string,
+      connectionName: string,
+   ) {
+      const row = await repository.getConnectionByName(
+         environmentId,
+         connectionName,
+      );
+      if (!row) {
+         throw new ConnectionNotFoundError(
+            `Connection "${connectionName}" not found in environment "${environmentName}"`,
+         );
+      }
+      return row;
+   }
+
    public async getConnection(environmentName: string, connectionName: string) {
       await this.environmentStore.finishedInitialization;
 
@@ -115,33 +162,18 @@ export class ConnectionService {
          `Adding connection "${connectionName}" to environment "${environmentName}"`,
       );
 
-      const repository = this.environmentStore.storageManager.getRepository();
-      const dbEnvironment =
-         await repository.getEnvironmentByName(environmentName);
-
-      if (!dbEnvironment) {
-         throw new Error(
-            `Environment "${environmentName}" not found in database`,
-         );
-      }
-
-      const existingDbConn = await repository.getConnectionByName(
-         dbEnvironment.id,
-         connectionName!,
-      );
-
-      if (existingDbConn) {
-         throw new Error(
-            `Connection "${connectionName}" already exists in environment "${environmentName}".`,
-         );
-      }
-
-      const environment = await this.environmentStore.getEnvironment(
-         parseEnvironmentName(environmentName),
-         false,
+      const { environment, environmentId, repository } =
+         await this.environmentRow(environmentName);
+      const duplicate = new Error(
+         `Connection "${connectionName}" already exists in environment "${environmentName}".`,
       );
       await runEnvironmentConnectionUpdate(environment, async () => {
          const existingConnections = environment.listApiConnections();
+         // Checked under the lock, against what the environment holds; the
+         // row's unique key backs it up.
+         if (existingConnections.some((c) => c.name === connectionName)) {
+            throw duplicate;
+         }
          const nextMalloyConfig = buildEnvironmentMalloyConfig(
             [...existingConnections, connection],
             environment.metadata.location || "",
@@ -156,11 +188,23 @@ export class ConnectionService {
                nextMalloyConfig.apiConnections,
                environment.listStorageDestinations(),
             );
-            await this.environmentStore.addConnection(
-               connection,
-               dbEnvironment.id,
-               repository,
-            );
+            try {
+               await repository.createConnection({
+                  environmentId,
+                  name: connectionName,
+                  type: connection.type as ConnectionRecord["type"],
+                  config: connection,
+               });
+            } catch (err) {
+               if (
+                  this.environmentStore.storageManager
+                     .getCatalogDriver()
+                     .isUniqueViolation(err)
+               ) {
+                  throw duplicate;
+               }
+               throw err;
+            }
          });
 
          updateEnvironmentConnections(environment, nextMalloyConfig);
@@ -188,12 +232,13 @@ export class ConnectionService {
          `Updating connection "${connectionName}" in environment "${environmentName}"`,
       );
 
-      const { dbEnvironment, dbConnection, repository } =
-         await this.getConnection(environmentName, connectionName);
-
-      const environment = await this.environmentStore.getEnvironment(
-         parseEnvironmentName(environmentName),
-         false,
+      const { environment, environmentId, repository } =
+         await this.environmentRow(environmentName);
+      const dbConnection = await this.connectionRow(
+         repository,
+         environmentId,
+         environmentName,
+         connectionName,
       );
       await runEnvironmentConnectionUpdate(environment, async () => {
          const existingConnections = environment.listApiConnections();
@@ -231,11 +276,10 @@ export class ConnectionService {
                nextMalloyConfig.apiConnections,
                environment.listStorageDestinations(),
             );
-            await this.environmentStore.updateConnection(
-               updatedConnection,
-               dbEnvironment.id,
-               repository,
-            );
+            await repository.updateConnection(dbConnection.id, {
+               type: updatedConnection.type as ConnectionRecord["type"],
+               config: updatedConnection,
+            });
          });
 
          updateEnvironmentConnections(environment, nextMalloyConfig);
@@ -262,14 +306,13 @@ export class ConnectionService {
          `Deleting connection "${connectionName}" from environment "${environmentName}"`,
       );
 
-      const { dbConnection, repository } = await this.getConnection(
+      const { environment, environmentId, repository } =
+         await this.environmentRow(environmentName);
+      const dbConnection = await this.connectionRow(
+         repository,
+         environmentId,
          environmentName,
          connectionName,
-      );
-
-      const environment = await this.environmentStore.getEnvironment(
-         parseEnvironmentName(environmentName),
-         false,
       );
       await runEnvironmentConnectionUpdate(environment, async () => {
          if (typeof environment.listApiConnections !== "function") {

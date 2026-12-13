@@ -90,6 +90,7 @@ import {
    Environment,
    STAGING_DIR_NAME,
    type PackageListingOptions,
+   type EnvironmentUpdate,
 } from "./environment";
 import {
    builtinDirectoryOwner,
@@ -3167,10 +3168,76 @@ export class EnvironmentStore
             `Environment ${environmentName} not found`,
          );
       }
-      const updatedEnvironment = await existingEnvironment.update(environment);
+      const repository = this.storageManager.getRepository();
+      const environmentId =
+         existingEnvironment.catalogId() ??
+         (await repository.getEnvironmentByName(environmentName))?.id;
+      if (!environmentId) {
+         throw new Error(
+            `Environment "${environmentName}" not found in database`,
+         );
+      }
+      // Writes only what the body carried, before memory changes: a readme
+      // alone writes the description, and no connection or package.
+      const updatedEnvironment = await existingEnvironment.update(environment, {
+         persist: (change) =>
+            this.persistEnvironmentUpdate(
+               environmentName,
+               environmentId,
+               change,
+            ),
+      });
       this.environments.set(environmentName, updatedEnvironment);
-      await this.addEnvironmentToDatabase(updatedEnvironment);
+      // v0 answers with the environment's packages loaded, as before.
+      await updatedEnvironment.loadRegisteredPackages();
       return updatedEnvironment;
+   }
+
+   /**
+    * One environment request's change, written in one transaction. A failure
+    * changes nothing, in the database or (the caller has not applied it yet)
+    * in memory, and answers a ConnectionSaveError the caller can retry.
+    */
+   private async persistEnvironmentUpdate(
+      environmentName: string,
+      environmentId: string,
+      change: EnvironmentUpdate,
+   ): Promise<void> {
+      const settingsOf = (list: ApiConnection[] | undefined) =>
+         list?.map((entry) => ({
+            name: entry.name as string,
+            type: entry.type as string,
+            config: entry as Record<string, unknown>,
+         }));
+      try {
+         await this.storageManager
+            .getRepository()
+            .applyEnvironmentChange(environmentId, {
+               ...(change.readme !== undefined
+                  ? { description: change.readme }
+                  : {}),
+               ...(change.connections
+                  ? { connections: settingsOf(change.connections) }
+                  : {}),
+               ...(change.storageDestinations
+                  ? {
+                       storageDestinations: settingsOf(
+                          change.storageDestinations,
+                       ),
+                    }
+                  : {}),
+            });
+      } catch (error) {
+         connectionSaveFailureCounter().add(1, { path: "request" });
+         logger.error(
+            `Environment "${environmentName}" was not updated: its change could not be saved`,
+            { environmentName, error },
+         );
+         throw new ConnectionSaveError(
+            `Environment "${environmentName}" was not updated: its change could not be saved, and nothing changed. Retry the request.`,
+            (change.connections ?? []).map((c) => c.name as string),
+         );
+      }
    }
 
    public async deleteEnvironment(

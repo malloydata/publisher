@@ -1,0 +1,103 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { ResourceRepository } from "../DatabaseInterface";
+import { openSpecCatalog } from "../../test_helpers/spec_catalog";
+import { createDuckDBRepository } from "./DuckDBRepository";
+
+const pg = (name: string, host: string) => ({
+   name,
+   type: "postgres",
+   config: { name, type: "postgres", postgresConnection: { host } },
+});
+
+describe("applyEnvironmentChange: one request's change, and nothing else", () => {
+   let close: () => Promise<void>;
+   let repo: ResourceRepository;
+   let envId: string;
+
+   beforeEach(async () => {
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      close = catalog.close;
+      repo = createDuckDBRepository(catalog.db);
+      envId = (await repo.createEnvironment({ name: "env", path: "/tmp/env" }))
+         .id;
+      for (const c of [pg("keep", "k"), pg("change", "old"), pg("drop", "d")]) {
+         await repo.createConnection({
+            environmentId: envId,
+            name: c.name,
+            type: "postgres",
+            config: c.config,
+         });
+      }
+   });
+
+   afterEach(async () => {
+      await close().catch(() => undefined);
+   });
+
+   async function rows() {
+      return (await repo.listConnections(envId))
+         .map((c) => ({
+            name: c.name,
+            host: (c.config.postgresConnection as { host: string }).host,
+            revision: c.revision,
+         }))
+         .sort((a, b) => a.name.localeCompare(b.name));
+   }
+
+   it("a readme alone writes the description, and no connection", async () => {
+      const before = await rows();
+      await repo.applyEnvironmentChange(envId, { description: "hello" });
+      const env = await repo.getEnvironmentById(envId);
+      expect([env?.description, env?.revision]).toEqual(["hello", 2]);
+      expect(await rows()).toEqual(before);
+   });
+
+   it("a list is its desired state: changed rows update, unchanged ones stay as they are, new ones insert, unlisted ones go", async () => {
+      await repo.applyEnvironmentChange(envId, {
+         connections: [pg("keep", "k"), pg("change", "new"), pg("add", "a")],
+      });
+      expect(await rows()).toEqual([
+         { name: "add", host: "a", revision: 1 },
+         { name: "change", host: "new", revision: 2 },
+         { name: "keep", host: "k", revision: 1 },
+      ]);
+      // A list carrying no connections leaves the environment's own row alone.
+      expect((await repo.getEnvironmentById(envId))?.revision).toBe(1);
+   });
+
+   it("leaves a list the request did not carry alone", async () => {
+      await repo.upsertStorageDestination({
+         environmentId: envId,
+         name: "lake",
+         type: "ducklake",
+         config: { a: 1 },
+      });
+      await repo.applyEnvironmentChange(envId, {
+         connections: [pg("keep", "k")],
+      });
+      expect(
+         (await repo.listStorageDestinations(envId)).map((d) => d.name),
+      ).toEqual(["lake"]);
+   });
+
+   it("writes all of it or none of it", async () => {
+      const before = await rows();
+      const err = await repo
+         .applyEnvironmentChange(envId, {
+            description: "never",
+            connections: [
+               pg("keep", "k"),
+               // config is NOT NULL: this insert fails after the deletes.
+               { name: "broken", type: "postgres", config: undefined as never },
+            ],
+         })
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(await rows()).toEqual(before);
+      expect((await repo.getEnvironmentById(envId))?.description).toBeFalsy();
+   });
+});
