@@ -123,7 +123,7 @@ async function build(
                   ? {
                        mode: "incremental" as const,
                        base: {
-                          generation: base.extract!.generation,
+                          generation: base.generation!,
                           entry: base,
                        },
                     }

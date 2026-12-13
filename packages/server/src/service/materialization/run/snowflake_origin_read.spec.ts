@@ -393,7 +393,7 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
                      ? {
                           mode: "incremental" as const,
                           base: {
-                             generation: base.extract!.generation,
+                             generation: base.generation!,
                              entry: base,
                           },
                        }

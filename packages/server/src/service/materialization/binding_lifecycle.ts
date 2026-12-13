@@ -43,6 +43,7 @@ import {
    refreshStringCapabilities,
 } from "./serve/source_capability";
 import { stopsReadAt } from "./domain/freshness";
+import { entryGeneration } from "./domain/extract_generation";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
@@ -1703,7 +1704,7 @@ export class BindingLifecycle implements BoundTables {
             address,
             JSON.stringify([
                e.physicalTableName,
-               e.extract?.generation ?? null,
+               entryGeneration(e) ?? null,
                e.dataAsOf ?? null,
                e.builtAt ?? null,
             ]),

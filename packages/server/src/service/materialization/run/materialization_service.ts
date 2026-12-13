@@ -1128,6 +1128,16 @@ export class MaterializationService {
          if (split.problems.length > 0) {
             throw new BuildInstructionsInvalidError(split.problems.join("; "));
          }
+         if (split.generationAliases > 0) {
+            logger.warn(
+               "An extract's build instruction named its generation as extract.generation. Deprecated: send BuildInstruction.generation",
+               { packageName, count: split.generationAliases },
+            );
+            recordDeprecatedUsage(
+               "extract_generation",
+               split.generationAliases,
+            );
+         }
          // Before the plan's checks, which a run of extracts alone skips: no
          // run may carry a retired ledger entry past this point.
          refuseRetiredLedgerPlaces(options.ledger);

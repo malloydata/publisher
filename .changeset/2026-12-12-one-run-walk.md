@@ -10,4 +10,6 @@ One walk of a run's tables, whatever their kind
 
 **[breaking] A run cancelled while its extracts build settles `CANCELLED`.** A cancel was checked before each stored table only: one that landed during the extracts let each remaining extract fail on the stopped run, and the run committed. The walk now checks it before every table of any kind, and the run settles `CANCELLED`, committing nothing, as a cancel during the stored tables always did.
 
+**[feat] A top-level `generation` on the build instruction and the manifest entry.** For every kind built in generations (today an extract), `BuildInstruction.generation` and `ManifestEntry.generation` (v0 and v1) name the generation; `extract.generation` is read as their deprecated alias for one release, and a manifest entry carries both. An instruction or entry whose two differ is refused.
+
 See [docs/upgrading-to-0.25.md](docs/upgrading-to-0.25.md#run-outcomes-2506).

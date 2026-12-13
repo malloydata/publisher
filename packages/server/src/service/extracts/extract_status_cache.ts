@@ -12,6 +12,7 @@
 import { outsideQueryPin } from "./extract_pin";
 import type { components } from "../../api";
 import type { ManifestEntry } from "../materialization/domain/types";
+import { entryGeneration } from "../materialization/domain/extract_generation";
 
 type ExtractStatus = components["schemas"]["ExtractStatus"];
 
@@ -171,7 +172,7 @@ export class ExtractStatusCache {
       }
       const named = new Map(
          entries.flatMap((e) =>
-            e.extract ? [[e.extract.address, e.extract.generation]] : [],
+            e.extract ? [[e.extract.address, entryGeneration(e)]] : [],
          ),
       );
       return cache.statuses.map((s) => {

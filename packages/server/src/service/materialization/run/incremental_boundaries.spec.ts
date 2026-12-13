@@ -457,7 +457,7 @@ async function extractRefresh(
                      ? {
                           mode: "incremental" as const,
                           base: {
-                             generation: base.extract!.generation,
+                             generation: base.generation!,
                              entry: base,
                           },
                        }

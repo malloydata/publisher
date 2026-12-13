@@ -55,6 +55,9 @@ What a host asks one run to build. Defined today by:
 One build: its states, trigger, cancellation, and the slot it holds. Defined today by:
 
 - v0 `Materialization` and `MaterializationStatus`, v1 `Run` and `RunStatus`;
+- one walk of the run's build graph (`materialization/run/run_walk.ts`): every table, whatever
+  its kind, after every table of the run it reads, each built by its mechanism's builder (stored
+  or extract); a cancel stops the walk before its next table of any kind;
 - [build a materialization](materialization.md#build-a-materialization): states, the auto-load,
   cancellation, one active run per slot;
 - [package versions](package-versions.md#materializations): per-version slots;
@@ -114,14 +117,19 @@ open finding: to be removed, or kept with a stated reason. Paths are under
    the open question is whether it should be a property of the freshness rule instead of the kind
    ([freshness](freshness.md), Decision 6).
 3. **Instruction: only an extract carries a generation, a fixed table name, or a destination.**
-   An extract's instruction requires `extract.generation` and the name `<address>__g<n>`; other
+   The generation is a top-level `generation` on the instruction and the manifest entry, for every
+   kind built in generations (#2506; `extract.generation` is its deprecated alias for one release),
+   so only the fixed table name and the destination remain the extract's.
+   An extract's instruction requires a generation and the name `<address>__g<n>`; other
    kinds take the table name the host chooses
    (`materialization/domain/extract_instructions.ts:147-150,179-181,193-197`). Only an extract's
    instruction may carry a `destination`: on a stored table it is retired, and refused
    (`materialization/run/run_instructions.ts:1409-1419`).
-4. **Run: extracts build in a pass of their own** after the stored tables
-   (`materialization/run/materialization_service.ts:1468,2084,2100`), and in auto mode only an
-   extract chooses its generation (`materialization/run/extract_auto_orders.ts:4-8`).
+4. **Run: extracts build in a pass of their own.** REMOVED in #2506: a run walks its tables once
+   (`materialization/run/run_walk.ts`), a builder per mechanism, so a table of any kind follows
+   every table of the run it reads, and a pipeline built in place is one more builder. Kept: in auto
+   mode only an extract chooses its generation (`materialization/run/extract_auto_orders.ts:4-8`),
+   a property of the generational builder.
 5. **Manifest: freshness is stamped on every entry but an extract's**
    (`materialization/run/freshness_stamp.ts:192-198`), so an extract's entry has `dataAsOf` and no
    window, fallback or max ([extracts](extracts.md#manifest-entries)).

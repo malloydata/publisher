@@ -14826,6 +14826,19 @@ components:
             source's own connection, a managed database's included. An empty
             or non-string value is refused (400 `BUILD_INSTRUCTIONS_INVALID`),
             never read as absent.
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The generation this build writes, for a table built in
+            generations (today an extract's): the suffix of its table's name
+            for a full generation, the next number of the address's one
+            sequence for an incremental one. Required on an extract's
+            instruction, here or as the deprecated `extract.generation`, and
+            refused (400) on any other. When both are sent they must be equal,
+            or the request answers 400. `extract.generation` is read as an
+            alias of this field for one release.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -15461,6 +15474,17 @@ components:
       properties:
         sourceEntityId:
           type: string
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The generation of a table built in generations (today an
+            extract's), as the build instruction chose it. Publisher writes it
+            here and, for one release, also as the deprecated
+            `extract.generation`; it reads this field first, and an entry
+            whose two values differ is refused. A host stores and echoes
+            whichever it was given.
         extract:
           $ref: "#/components/schemas/ExtractManifestFields"
           description: >-
@@ -16071,16 +16095,15 @@ components:
         `failures` entry answers what only the catalog can tell: a
         `base.entry` snapshot that does not exist on that table, and a head
         that is not that snapshot.
-      required: [generation]
       properties:
         generation:
           type: integer
           format: int64
           minimum: 1
+          deprecated: true
           description: >-
-            The generation this build writes: the suffix of its table's name
-            for a full generation, the next number of the address's one
-            sequence for an incremental one.
+            DEPRECATED: send `BuildInstruction.generation`. Read as its alias
+            for one release; when both are sent they must be equal.
         mode:
           type: string
           enum: [full, incremental]
@@ -16202,7 +16225,7 @@ components:
         replica reports it), then drops it through the admin API's catalog
         route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
         which checks nothing.
-      required: [target, address, generation, snapshot]
+      required: [target, address, snapshot]
       properties:
         target:
           type: string
@@ -16215,10 +16238,14 @@ components:
           type: integer
           format: int64
           minimum: 1
+          deprecated: true
           description: >-
-            The generation, as the build instruction chose it. Publisher orders
-            nothing by it: a host may bind an older generation again (a
-            rollback to the last good table) by echoing its entry.
+            DEPRECATED: read `ManifestEntry.generation`, which Publisher
+            writes beside it and reads first. Written for one release, and
+            read when the entry has no top-level `generation`. Publisher
+            orders nothing by the generation: a host may bind an older
+            generation again (a rollback to the last good table) by echoing
+            its entry.
         snapshot:
           type: integer
           format: int64

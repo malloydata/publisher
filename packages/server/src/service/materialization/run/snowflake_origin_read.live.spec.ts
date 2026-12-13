@@ -415,7 +415,7 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                         ? {
                              mode: "incremental" as const,
                              base: {
-                                generation: base.extract!.generation,
+                                generation: base.generation!,
                                 entry: base,
                              },
                           }

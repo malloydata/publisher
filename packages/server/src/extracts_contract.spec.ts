@@ -25,6 +25,8 @@ type Schema = {
    pattern?: string;
    readOnly?: boolean;
    minItems?: number;
+   minimum?: number;
+   deprecated?: boolean;
    $ref?: string;
    items?: Schema;
    allOf?: Schema[];
@@ -267,7 +269,17 @@ describe("the extracts contract", () => {
          expect(flat(instruction.description)).toContain(
             "a build is refused when generation N is already recorded, as a table or a snapshot",
          );
-         expect(instruction.required).toEqual(["generation"]);
+         // The generation is the instruction's own (D-A): `extract.generation`
+         // is its deprecated alias for one release, so neither is required
+         // by the schema; the run's create requires one of the two.
+         expect(instruction.required).toBeUndefined();
+         expect(instruction.properties?.generation?.deprecated).toBe(true);
+         const top = schemas.BuildInstruction.properties?.generation;
+         expect(top?.type).toBe("integer");
+         expect(top?.minimum).toBe(1);
+         expect(flat(top?.description)).toContain(
+            "`extract.generation` is read as an alias of this field for one release",
+         );
          expect(instruction.description).toContain(
             "`<address>__g<generation>`",
          );
@@ -340,9 +352,20 @@ describe("the extracts contract", () => {
          expect(flat(fields.description)).toContain(
             "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          );
-         // Every generation, a full one included, carries its snapshot.
+         // Every generation, a full one included, carries its snapshot. Its
+         // generation is the entry's own (D-A); `extract.generation` is its
+         // deprecated mirror, written for one release.
          expect(sorted(fields.required ?? [])).toEqual(
-            sorted(["target", "address", "generation", "snapshot"]),
+            sorted(["target", "address", "snapshot"]),
+         );
+         expect(fields.properties?.generation?.deprecated).toBe(true);
+         const entryGeneration = propertyOf(
+            schemas.ManifestEntry,
+            "generation",
+         );
+         expect(entryGeneration?.type).toBe("integer");
+         expect(flat(entryGeneration?.description)).toContain(
+            "it reads this field first, and an entry whose two values differ is refused",
          );
          expect(fields.properties?.address?.pattern).toBe(ADDRESS);
          expect(fields.description).toContain("`dataAsOf`");

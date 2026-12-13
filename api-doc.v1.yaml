@@ -4628,6 +4628,19 @@ components:
           description: An extract's instruction only, the storage destination over the extract's target catalog that its
             generation is written into (see `ExtractInstruction`). On any other instruction it is refused (400
             `INVALID_REQUEST`, naming `destinationName`); a stored table builds only in its source's own connection.
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The generation this build writes, for a table built in
+            generations (today an extract's): the suffix of its table's name
+            for a full generation, the next number of the address's one
+            sequence for an incremental one. Required on an extract's
+            instruction, here or as the deprecated `extract.generation`, and
+            refused (400) on any other. When both are sent they must be equal,
+            or the request answers 400. `extract.generation` is read as an
+            alias of this field for one release.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -6382,16 +6395,15 @@ components:
         `failures` entry answers what only the catalog can tell: a
         `base.entry` snapshot that does not exist on that table, and a head
         that is not that snapshot.
-      required: [generation]
       properties:
         generation:
           type: integer
           format: int64
           minimum: 1
+          deprecated: true
           description: >-
-            The generation this build writes: the suffix of its table's name
-            for a full generation, the next number of the address's one
-            sequence for an incremental one.
+            DEPRECATED: send `BuildInstruction.generation`. Read as its alias
+            for one release; when both are sent they must be equal.
         refresh:
           type: string
           enum: [full, incremental]
@@ -6513,7 +6525,7 @@ components:
         replica reports it), then drops it through the admin API's catalog
         route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
         which checks nothing.
-      required: [target, address, generation, snapshot]
+      required: [target, address, snapshot]
       properties:
         target:
           type: string
@@ -6526,10 +6538,14 @@ components:
           type: integer
           format: int64
           minimum: 1
+          deprecated: true
           description: >-
-            The generation, as the build instruction chose it. Publisher orders
-            nothing by it: a host may bind an older generation again (a
-            rollback to the last good table) by echoing its entry.
+            DEPRECATED: read `ManifestEntry.generation`, which Publisher
+            writes beside it and reads first. Written for one release, and
+            read when the entry has no top-level `generation`. Publisher
+            orders nothing by the generation: a host may bind an older
+            generation again (a rollback to the last good table) by echoing
+            its entry.
         snapshot:
           type: integer
           format: int64
@@ -7784,6 +7800,17 @@ components:
             - sourceEntityId
             - sourceName
           properties:
+            generation:
+              type: integer
+              format: int64
+              minimum: 1
+              description: >-
+                The generation of a table built in generations (today an
+                extract's), as the build instruction chose it. Publisher writes it
+                here and, for one release, also as the deprecated
+                `extract.generation`; it reads this field first, and an entry
+                whose two values differ is refused. A host stores and echoes
+                whichever it was given.
             extract:
               $ref: "#/components/schemas/ExtractManifestFields"
               description: >-
