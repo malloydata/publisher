@@ -286,6 +286,20 @@ class EditChecks(unittest.TestCase):
                       'came back names it, for the searches "total sales revenue", "order date" (1 of the 2 stored '
                       'tries)', pr.reach_refusal(run7)["said"])
         self.assertNotIn("customers", pr.reach_refusal(run7)["said"])
+        # Paid run 8, sent the scope the answerers sent: the new field came back, and `total_sales` did not,
+        # as it had not for the same searches on the base. Every paid try was right. The edit is held to
+        # what it changed: an old field out of reach before it stops nothing.
+        run8 = [{"qid": "summer", "tries": [
+            {"status": "miss", "missing": [total], "named": [], "unchanged": [total],
+             "searched": ["total sales revenue", "order date"]}] * 2}]
+        self.assertEqual(pr.unreached(run8), [])
+        self.assertIsNone(pr.reach_refusal(run8))
+        # The field the edit added is held, beside an old one that is not.
+        probe = [{"qid": "summer", "tries": [
+            {"status": "miss", "missing": [season, total], "named": [], "unchanged": [total],
+             "searched": ["total sales revenue", "order date"]}]}]
+        self.assertEqual(pr.unreached(probe), [{"qid": "summer", "missing": [season], "tries": 1, "of": 1,
+                                                "searched": ["total sales revenue", "order date"]}])
         self.assertIn("#(doc)", r["fix"])
         self.assertIn("#(index)", r["fix"])
         self.assertIn("search guide", r["fix"])

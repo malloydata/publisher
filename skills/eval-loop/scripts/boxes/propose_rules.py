@@ -137,6 +137,15 @@ MIN_SOURCE_CHARS = 8
 # back is still within reach when a description that did come back names it:
 # the answerer reads that name and can ask for it. A field neither returned
 # nor named is one the answerer never sees.
+#
+# The edit is held to what it changed. A field the model already had, which
+# the same try's searches did not return before the edit either, is not the
+# edit's doing: that answerer found it another way (it listed the source),
+# and will again. Such a field is said, and stops nothing (`unchanged`).
+# Paid run 8's define edit was right on every paid try; sent the scope the
+# answerers sent, the check read `total_sales` as not returned for "total
+# sales revenue", as it was not on the base. A field the edit added, or one
+# that came back before and no longer does, is held.
 SEARCH_REACH_GATE = "search_unreached"
 # The kinds that change the model's fields by what they are: read only when
 # the fields of the model an edit stands on were never stored, so the two
@@ -287,18 +296,22 @@ def unreached(questions: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     being {"status" (Score's search status of it on the served edit),
     "missing" (the needs of its closest route that did not come back on their
     source), "named" (those of them a description that came back names),
-    "searched" (the search texts that were sent)}. A question given as one
-    try (its own `status`, `missing`, `searched`) is read as that try.
+    "unchanged" (those of them the model already had and the same try's
+    searches did not return before the edit either), "searched" (the search
+    texts that were sent)}. A question given as one try (its own `status`,
+    `missing`, `searched`) is read as that try.
 
     A try does not reach the route when its status is `miss` and a need
-    neither came back nor is named in what came back. The question is
+    neither came back, nor is named in what came back, nor was out of reach
+    of the same searches before the edit. The question is
     unreached when any stored try is; the first such try is the one named,
     with how many tries of how many. A question with nothing to find, or one
     that could not be judged, is said by its own status."""
     out = []
     for q in questions:
         tries = q.get("tries") if q.get("tries") is not None else [q]
-        lost = [(t, [n for n in t.get("missing") or [] if n not in (t.get("named") or [])])
+        lost = [(t, [n for n in t.get("missing") or []
+                     if n not in (t.get("named") or []) and n not in (t.get("unchanged") or [])])
                 for t in tries if t.get("status") == "miss"]
         lost = [(t, ns) for t, ns in lost if ns]
         if lost:

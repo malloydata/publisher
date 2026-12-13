@@ -242,7 +242,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       edit the searches each stored try of the base sent, each try on its
       own, and reads whether they return every field of a route written for
       it. A field that does not come back still counts when a description
-      that did come back names it: the answerer reads the name. When a field
+      that did come back names it: the answerer reads the name. A field the
+      model already had, which the same searches did not return before the
+      edit either, is not held against the edit: that answerer found it
+      another way, and `R measure` names it and goes on. When a field
       is neither returned nor named for some try, `R measure` stops and names
       the field, the question and that try's searches: an answerer that
       searches the same way would never see the

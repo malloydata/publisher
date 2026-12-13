@@ -5917,9 +5917,10 @@ def reach_check(a, st: State, n: int, c: dict, server, content: str, asked: bool
 def reach_tries(a, store, s, runs: list[str], aimed: list[str], send, timeout: int) -> dict[str, list[dict]]:
     """Each stored try's own searches for the aimed questions, sent to the served edit and read against
     its routes (the search instrument's Measure and Score, nothing stored): qid -> one entry for each run
-    that searched for it, {"run", "status", "missing", "named", "searched"}. `named` are the missing
-    needs a description that came back names (the event's docTokens, as Diagnose reads them): the
-    answerer sees that name and can ask for the field."""
+    that searched for it, {"run", "status", "missing", "named", "unchanged", "searched"}. `named` are the
+    missing needs a description that came back names (the event's docTokens, as Diagnose reads them): the
+    answerer sees that name and can ask for the field. `unchanged` are the missing needs the edit did not
+    change the reach of (then_out_of_reach): the rule holds the edit only to what it changed."""
     from boxes import chain, measure_search as measure_search_box, pin, score_rules as sr_, score_search
     out: dict[str, list[dict]] = {}
     for lab in runs:
@@ -5927,6 +5928,7 @@ def reach_tries(a, store, s, runs: list[str], aimed: list[str], send, timeout: i
             w, k, where = chain.searched_workload(a.set_dir, [run_dir(a, lab)])
         except (OSError, ValueError, SystemExit):
             continue
+        before = then_out_of_reach(a, store, lab)
         items = [it for it in w.items if it["qid"] in aimed and where.get(it["qid"]) == chain.FROM_RUN]
         if not items:
             continue
@@ -5941,8 +5943,41 @@ def reach_tries(a, store, s, runs: list[str], aimed: list[str], send, timeout: i
                 "run": lab, "status": v["status"], "missing": missing,
                 # A joined field's path is named by its last part (customers.customer_id).
                 "named": [n for n in missing if sr_.split_id(n)[2].split(".")[-1] in docs],
+                "unchanged": [n for n in missing if before(v["qid"], n)],
                 "searched": [t.get("search_text") or "" for t in (item.get("request") or {}).get("search_targets") or []]})
     return out
+
+
+def then_out_of_reach(a, store, label: str):
+    """(qid, need) -> was this need already out of reach of the searches a stored try sent, on the model
+    that try was measured on? Yes when that model had the field (the fields Pin stored for the run's
+    Subject) and no search with a target that the try's answerer sent for the question returned it (the
+    run's own tool_call events). Then the edit did not change its reach: the answerer found the field
+    another way, by listing its source, say. No when the field is new since that model, when a search
+    returned it then, or when the run's fields or events cannot be read: the edit is then held to it."""
+    from boxes import pin, score_rules as sr_
+    sys.path.insert(0, str(HERE.parent.parent / "eval-import" / "scripts"))
+    from targets_from_run import first_attempt_calls
+    import ledger
+    try:
+        run = run_dir(a, label)
+        subject = pin.subject_of_run(json.loads((run / "run.json").read_text()))
+        # The fields of that model version, under whichever Subject Pin stored them (the run's own, or the
+        # search check's pin of the same content).
+        ids = [subject.id, *(r["subject_id"] for r in store.rows("subject", content_hash=subject.content_hash))]
+        fields = next((fs for fs in (store.subject_fields(i) for i in dict.fromkeys(ids)) if fs), [])
+        had = {(f["kind"], f["source"], f["name"]) for f in fields}
+        events = ledger.read_jsonl(run / "events.jsonl")
+    except (Refused, SystemExit, OSError, ValueError, KeyError, pin.PinRefused):
+        return lambda qid, need: False
+    returned: dict[str, set[str]] = {}
+
+    def came_back(qid: str) -> set[str]:
+        if qid not in returned:
+            returned[qid] = {str(e) for c in first_attempt_calls(events, qid) if c.get("search_targets")
+                             for e in ((c.get("rankedSummary") or {}).get("entityIds") or [])}
+        return returned[qid]
+    return lambda qid, need: bool(had) and sr_.split_id(need) in had and need not in came_back(qid)
 
 
 def reach_question(q: dict) -> dict:
@@ -5966,6 +6001,7 @@ def reach_words(got: dict | None) -> str:
         tries = q.get("tries") or [q]
         bad = propose_rules.unreached([{"qid": q["qid"], "tries": tries}])
         leads = sorted({n for t in tries for n in t.get("named") or []})
+        old = sorted({n for t in tries for n in t.get("unchanged") or [] if n not in (t.get("named") or [])})
         if bad:
             b = bad[0]
             said = (f"NOT reached on {b['tries']} of {b['of']} stored tr{'ies' if b['of'] != 1 else 'y'}: "
@@ -5974,7 +6010,9 @@ def reach_words(got: dict | None) -> str:
         elif any(t.get("status") in (*propose_rules.REACHED_STATUSES, "miss") for t in tries):
             said = (f"reached on every stored try ({len(tries)})"
                     + (f": {', '.join(leads)} did not come back, and a description that came back names it"
-                       if leads else ""))
+                       if leads else "")
+                    + (f"{';' if leads else ':'} {', '.join(old)} did not come back, as it did not for these "
+                       f"searches before the edit, which the edit is not held to" if old else ""))
         else:
             said = f"{label(q['status'])}" + (f" ({q['why']})" if q.get("why") else "")
         out.append(f"{q['qid']}: {said}" + ("" if q.get("new_route") else " (its routes were not written again)"))

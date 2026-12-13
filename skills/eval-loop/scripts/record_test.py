@@ -2634,6 +2634,43 @@ class SearchFirstTest(Base):
             self.assertIn("(went past with a reason: the package's search guide now names the season)",
                           self.R("show")[1])
 
+    def test_an_edit_is_held_to_the_fields_it_changed_the_reach_of(self):
+        """Paid run 8 with the answerers' own scope: the season field came back, and `total_sales` did not,
+        as it had not for the same searches on the base. Every paid try was right, because those answerers
+        list the source. A field the model already had, out of reach of the same searches before the edit,
+        is said and stops nothing. The field the edit added still stops it."""
+        from boxes import pin
+        import run_baseline
+        SEASON = "dimension:s:season"
+        field = lambda name, kind="dimension": {"model_path": "", "source": "s", "name": name, "kind": kind,  # noqa: E731
+                                                "described": True, "indexed": False}
+        old = [field("total", "measure"), field("region"), field("city")]
+        pin.fields = lambda server: (old + ([field("season")] if self.served in ("added", "unfindable") else []), None)
+        self.baseline()
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q3", "--title", "define the season", "--edit-kind", "define",
+               "--attested-by", "the finance handbook, s3", "--target-ok", "q3",
+               "--why", "the season is asked for and not defined")
+        # The route reads the city, which no search of the base returned for q3, and the new season.
+        returns = {"added": [self.TOTAL, SEASON], "unfindable": [self.TOTAL]}
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None: search_response(returns[self.served], args)
+        paid = len(self.answer_runs())
+        with contextlib.ExitStack() as stack:
+            for h in self.golden_agent_writes({"q3": [self.CITY, SEASON]}, []):
+                stack.enter_context(h)
+            self.served = "unfindable"
+            said = self.refused("measure")
+            self.assertIn("q3: dimension:s:season did not come back", said)
+            self.assertNotIn("dimension:s:city", said)
+            self.assertEqual(len(self.answer_runs()), paid)
+            self.served = "added"
+            self.assertEqual(self.R("measure")[0], 0)
+        self.assertIn("q3: reached on every stored try (2): dimension:s:city did not come back, as it did not for "
+                      "these searches before the edit, which the edit is not held to", self.err)
+        self.assertIn("just run", self.err)
+        self.assertIn("(free, before its answer run): pass", self.err)
+        self.assertEqual(len(self.answer_runs()), paid + 1)
+
     def test_a_field_a_returned_description_names_is_within_reach(self):
         """Paid run 7's customer count: no stored search returned delivered_customer_count, the description
         of the measure that did come back named it, and every answerer asked for it and was right. A name
