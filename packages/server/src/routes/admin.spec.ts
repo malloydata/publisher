@@ -1141,30 +1141,41 @@ describe("the admin listener's Host and Origin guard", () => {
    });
 
    it("refuses a cross-origin POST with an oversized body as 403, before the body is read", async () => {
-      let res;
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => {}) as never,
+      );
       try {
-         res = await request(guardedApp())
-            .post(CATALOGS)
-            .set("Origin", "http://localhost:3000")
-            .set("Content-Type", "application/json")
-            .send(JSON.stringify({ filler: "x".repeat(2_000_000) }));
-      } catch (err) {
-         // The guard answers and closes before the body is read. On Windows
-         // the client, still writing the body, sees that close as a reset
-         // before it reads the 403, which is still a refusal before the body
-         // is read. The other cross-origin cases assert the 403 itself.
-         if (
-            process.platform === "win32" &&
-            (err as NodeJS.ErrnoException).code === "ECONNRESET"
-         ) {
-            return;
+         let res;
+         try {
+            res = await request(guardedApp())
+               .post(CATALOGS)
+               .set("Origin", "http://localhost:3000")
+               .set("Content-Type", "application/json")
+               .send(JSON.stringify({ filler: "x".repeat(2_000_000) }));
+         } catch (err) {
+            // The guard answers and closes before the body is read. On
+            // Windows the client, still writing the body, sees that close as
+            // a reset before it reads the 403; the guard's own log line below
+            // still says it refused.
+            if (
+               process.platform !== "win32" ||
+               (err as NodeJS.ErrnoException).code !== "ECONNRESET"
+            ) {
+               throw err;
+            }
          }
-         throw err;
+         if (res !== undefined) {
+            expect([res.status, res.body.reason]).toEqual([
+               403,
+               "CROSS_ORIGIN_REFUSED",
+            ]);
+         }
+         expect(warn.mock.calls.map((call) => (call as unknown[])[1])).toEqual([
+            expect.objectContaining({ path: CATALOGS, status: 403 }),
+         ]);
+      } finally {
+         warn.mockRestore();
       }
-      expect([res.status, res.body.reason]).toEqual([
-         403,
-         "CROSS_ORIGIN_REFUSED",
-      ]);
    });
 
    it("fails construction on an entry outside the grammar", () => {
