@@ -6,6 +6,7 @@ import { recordInputCheckDuration } from "./inputs/inputs_metrics";
 import { settings } from "../settings";
 import {
    contractsMalloyText,
+   ContractTypeUncheckedError,
    decodeContract,
    type PackageLoadInputs,
    type VersionContract,
@@ -4267,6 +4268,11 @@ export class Environment {
                location: recorded,
             };
          } catch (error) {
+            const cause = (error as { cause?: unknown }).cause;
+            const unchecked =
+               cause instanceof ContractTypeUncheckedError
+                  ? [cause.unchecked]
+                  : undefined;
             logger.warn(
                "A version's recorded contract location could not be read; it compiles live",
                {
@@ -4280,6 +4286,7 @@ export class Environment {
                   capture: false,
                   unreadable:
                      "the location its host recorded could not be read",
+                  ...(unchecked ? { uncheckedTypes: unchecked } : {}),
                },
             };
          }
@@ -4294,6 +4301,10 @@ export class Environment {
                load: { contract: decodeContract(JSON.parse(stored.contract)) },
             };
          } catch (error) {
+            const unchecked =
+               error instanceof ContractTypeUncheckedError
+                  ? [error.unchecked]
+                  : undefined;
             // Never captured again on its own: a capture now would adopt
             // whatever changed since as the version's baseline (inputs.md,
             // decided 2026-12-12). It compiles live and says so; a reload
@@ -4311,6 +4322,7 @@ export class Environment {
                   capture: false,
                   unreadable:
                      "the contract this server stored could not be read",
+                  ...(unchecked ? { uncheckedTypes: unchecked } : {}),
                },
             };
          }

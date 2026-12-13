@@ -180,6 +180,7 @@ import {
 } from "../service/governance/ir/column_reads";
 import {
    buildContract,
+   ContractTypeUncheckedError,
    decodeContract,
    nativeTypeOf,
 } from "../service/inputs/contract";
@@ -193,6 +194,7 @@ import {
    checkDeclaredPrecision,
    checkInferred,
    checkIncomplete,
+   inputTypeUnchecked,
    virtualTypeConflict,
    contractLarge,
    declaredDrafts,
@@ -2755,6 +2757,14 @@ async function captureContract(
       ];
       return { contract, ...(findings.length > 0 ? { findings } : {}) };
    } catch (error) {
+      // A declared type the check cannot declare: no capture, and the load
+      // says which input and columns run unchecked.
+      if (error instanceof ContractTypeUncheckedError) {
+         return {
+            captureError: errMessage(error),
+            findings: [inputTypeUnchecked(error.unchecked)],
+         };
+      }
       return { captureError: errMessage(error) };
    }
 }

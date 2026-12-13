@@ -470,6 +470,29 @@ export function inferredContractsOf(
 /** Thrown for a stored or supplied contract this release cannot read. */
 export class ContractUnreadableError extends Error {}
 
+/** One declared input whose type holds columns the binding check cannot declare. */
+export interface UncheckedInputType {
+   connectionName: string;
+   handle: string;
+   fields: string[];
+}
+
+/**
+ * A contract refused because a declared input's type holds a column no
+ * `type:` text can declare (a `json` column, say): the check file would leave
+ * it out, so the contract is refused whole, and the version compiles live,
+ * unchecked (`load-input-type-unchecked`, docs/inputs.md, decided
+ * 2026-12-12).
+ */
+export class ContractTypeUncheckedError extends ContractUnreadableError {
+   constructor(
+      message: string,
+      readonly unchecked: UncheckedInputType,
+   ) {
+      super(message);
+   }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
    return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -621,8 +644,13 @@ export function decodeContract(raw: unknown): VersionContract {
             )
             .map((f) => String(f.name));
          if (unrenderable.length > 0) {
-            fail(
-               `inputs[${i}] declares ${unrenderable.join(", ")} with a type the binding check cannot declare`,
+            throw new ContractTypeUncheckedError(
+               `The contract is unreadable: inputs[${i}] declares ${unrenderable.join(", ")} with a type the binding check cannot declare`,
+               {
+                  connectionName: x.connectionName as string,
+                  handle,
+                  fields: unrenderable,
+               },
             );
          }
          // A declared input's columns are its type's: read from its
@@ -688,6 +716,13 @@ export interface PackageLoadInputs {
     * not finish keeps its verdict (docs/inputs.md, decided 2026-12-12).
     */
    previousVerdicts?: ReadonlyMap<string, InputVerdict>;
+   /**
+    * With `unreadable`, when the contract was refused because a declared
+    * input's type holds columns the check cannot declare: the load reports
+    * `load-input-type-unchecked` for each, in place of
+    * `load-contract-unreadable`.
+    */
+   uncheckedTypes?: UncheckedInputType[];
 }
 
 /**

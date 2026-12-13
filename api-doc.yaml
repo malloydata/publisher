@@ -6633,6 +6633,9 @@ components:
             `load-connection-unavailable`, `load-contract-large`,
             `load-contract-unreadable` (warn: the contract could not be read,
             so the version compiles live and is not checked),
+            `load-input-type-unchecked` (warn: the contract was refused because
+            a declared input's type holds a column the binding check cannot
+            declare, such as `json`; the version runs with no input checks),
             `load-check-incomplete` (warn: the check could not read all of
             an input by the load's deadline; the source keeps the verdict it
             had), `load-virtual-type-conflict` (warn: two declarations of one

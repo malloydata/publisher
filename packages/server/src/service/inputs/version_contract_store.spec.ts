@@ -156,6 +156,49 @@ describe("a version's input contract, standalone", () => {
       );
    });
 
+   it("reports load-input-type-unchecked, naming the input and its columns, when a stored contract declares a type the check cannot declare", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      // A declared input whose type holds a json column: the check file
+      // cannot declare it, so the contract is refused whole.
+      const unchecked = {
+         formatVersion: 1,
+         capturedAt: "2026-12-12T00:00:00.000Z",
+         inputs: [
+            {
+               connectionName: "duckdb",
+               handle: "events",
+               kind: "virtual",
+               origin: "declared",
+               columns: [],
+               schema: { fields: [{ name: "payload", type: "json" }] },
+            },
+         ],
+      };
+      await db.run(
+         `UPDATE version_contracts SET contract = ?
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [JSON.stringify(unchecked), ENV_ID, PKG, "1.0.0"],
+      );
+      const env = await newEnvironment();
+      const restarted = await version(env, "1.0.0");
+      const findings = restarted.getInputFindings();
+      expect(findings.map((f) => f.code)).toEqual([
+         "load-input-type-unchecked",
+      ]);
+      expect(findings[0]).toMatchObject({
+         severity: "warn",
+         cause: "contract",
+         detail: { virtualName: "events", tableColumns: ["payload"] },
+      });
+      expect(findings[0].why).toContain("no input checks");
+      // It surfaces on /status, in the caller's form.
+      expect(
+         env.inputFindingsForStatus()[0]?.findings.map((f) => f.code),
+      ).toEqual(["load-input-type-unchecked"]);
+      // Compiled live, never re-captured on its own.
+      expect(restarted.capturedInputContract()).toBe(false);
+   });
+
    it("is not kept for a publish refused after its load", async () => {
       const env = await newEnvironment();
       const location = source("1.0.0");
