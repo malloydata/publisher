@@ -11434,8 +11434,9 @@ components:
         stale:
           type: boolean
           description: >-
-            True when a table that answered is past its freshness window and
-            within its freshness bound: it still serves, marked stale
+            True when a table the answer read (the one that answered, a
+            joined side, or another `%{}` embed) is past its freshness window
+            and within its freshness bound: it still serves, marked stale
             (docs/inputs.md, §5). Absent otherwise.
         via:
           type: string

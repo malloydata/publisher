@@ -217,6 +217,11 @@ export interface QueryPathInput {
    /** For a served copy answer: the bindings whose tables the routed query read. */
    storageTablesRead?: readonly ServedCopyTable[];
    /**
+    * For a rollup answer: the other stored tables its variant read (a joined
+    * side), each of which marks the answer stale when past its window.
+    */
+   rollupTablesRead?: readonly ServedCopyTable[];
+   /**
     * The `sourceID`s the queried source's own `%{}` embeds read, when it is
     * a `.sql()` source (`ownSqlEmbedReach`): the tables of a union it reads
     * in its own place, each named `used`.
@@ -379,6 +384,18 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
 
    for (const t of tables) if (t.unbuilt) skip(t, "NOT_BUILT");
 
+   // Stale is a fact of every table the answer read, not only the one
+   // `servedBy` names: a joined side, or a second `%{}` embed.
+   if (!input.runFailed) {
+      for (const id of input.databaseRead ?? []) tally.noteRead(id);
+      for (const b of [
+         ...(input.storageTablesRead ?? []),
+         ...(input.rollupTablesRead ?? []),
+      ]) {
+         tally.noteRead(stateOfBinding(input, b, freshStorage).tableId);
+      }
+   }
+
    const warnings = applyServeVerdicts(considered, skipped, input);
    // A gate's skip never names what the gate reads, and a grain dimension may
    // be one: the grain is left off it, whichever decided the skip.
@@ -412,6 +429,11 @@ interface PathTally {
    skipped: Set<ApiCandidate>;
    readonly servedBy: ApiServer;
    markUsed(t: TableState): void;
+   /**
+    * A table the answer read beside the one that answered (a joined side,
+    * a second `%{}` embed): past its window, it marks the answer stale.
+    */
+   noteRead(tableId: string | undefined): void;
    skip(
       t: TableState,
       reason: SkipReason,
@@ -498,6 +520,11 @@ function pathTally(
       if (t.tableId && staleTables?.has(t.tableId)) answeredStale = true;
       if (answeredStale) servedBy = { ...servedBy, stale: true };
    };
+   const noteRead = (tableId: string | undefined) => {
+      if (!tableId || !staleTables?.has(tableId)) return;
+      answeredStale = true;
+      if (servedBy.kind !== "live") servedBy = { ...servedBy, stale: true };
+   };
    const skip = (
       t: TableState,
       reason: SkipReason,
@@ -527,6 +554,7 @@ function pathTally(
          return servedBy;
       },
       markUsed,
+      noteRead,
       skip,
    };
 }

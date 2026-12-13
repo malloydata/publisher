@@ -591,6 +591,59 @@ describe("buildQueryPath", () => {
       expect(accessPathOf(fresh)?.servedBy.stale).toBeUndefined();
    });
 
+   it("marks the answer stale when a joined table it read is past its window, though the table that answered is fresh", () => {
+      const tables = catalog([planned("orders"), planned("regions")], {
+         id_orders: "orders_t",
+         id_regions: "regions_t",
+      });
+      const report = buildQueryPath(
+         input({
+            catalog: tables,
+            chain: ["orders@file:///m.malloy"],
+            databaseRead: new Set(["id_orders", "id_regions"]),
+            staleTables: new Set(["id_regions"]),
+         }),
+      );
+      expect(report.servedBy).toEqual({
+         kind: "materialized",
+         tableId: "id_orders",
+         tier: "database",
+         stale: true,
+      });
+      expect(accessPathOf(report)?.servedBy.stale).toBe(true);
+      // A failed stored read answered live: nothing it named was read.
+      const failed = buildQueryPath(
+         input({
+            catalog: tables,
+            chain: ["orders@file:///m.malloy"],
+            databaseRead: new Set(["id_regions"]),
+            staleTables: new Set(["id_regions"]),
+            runFailed: true,
+         }),
+      );
+      expect(failed.servedBy.stale).toBeUndefined();
+   });
+
+   it("marks a served copy answer stale when a second table it read is past its window", () => {
+      const daily = storageOf("daily");
+      const orders = storageOf("orders");
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")]),
+            storage: { all: [daily, orders], fresh: [daily, orders] },
+            considered: [{ kind: "served", outcome: "used" }],
+            chain: ["daily@file:///m.malloy"],
+            storageTablesRead: [daily, orders],
+            staleTables: new Set(["id_orders"]),
+         }),
+      );
+      expect(report.servedBy).toMatchObject({
+         kind: "materialized",
+         tableId: "id_daily",
+         stale: true,
+      });
+   });
+
    it("names each candidate's source, and a rollup's grain, unless the caller cannot list the source", () => {
       const byRegion = planned("orders_by_region", "rollup");
       const byDay = planned("orders_by_day", "rollup");
