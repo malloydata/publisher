@@ -706,7 +706,7 @@ source: X is duckdb.table('parent') extend {
          const stubRunnable = await buildEphemeralRunnable(text, "X", duckdb);
          await expect(
             model.assertAuthorizedForRunnable(stubRunnable, { GROUPS: [1] }),
-         ).resolves.toBeUndefined();
+         ).resolves.toBeDefined();
       } finally {
          await duckdb.close();
       }
@@ -735,7 +735,7 @@ source: X is duckdb.table('parent') extend {
          const stubRunnable = await buildEphemeralRunnable(text, "X", duckdb);
          await expect(
             model.assertAuthorizedForRunnable(stubRunnable, {}),
-         ).resolves.toBeUndefined();
+         ).resolves.toBeDefined();
       } finally {
          await duckdb.close();
       }

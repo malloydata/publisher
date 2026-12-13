@@ -17,7 +17,10 @@ import {
    type QueryMaterializer,
    type Result,
 } from "@malloydata/malloy";
-import type { GovernedRunnable } from "./governance/governed_runnable";
+import {
+   callerMaterializer,
+   type CallerRunnable,
+} from "./governance/governed_runnable";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { getDefaultQueryRowLimit } from "../config";
 import {
@@ -111,7 +114,7 @@ export interface PreparedRun {
  */
 export async function prepareAndRun(
    /** Only a runnable governance returned runs (`./governance/governed_runnable`). */
-   runnable: GovernedRunnable,
+   runnable: CallerRunnable,
    options: PrepareOptions,
    run: {
       abortSignal: AbortSignal | undefined;
@@ -124,7 +127,7 @@ export async function prepareAndRun(
    },
 ): Promise<PreparedRun> {
    return withSpan("publisher.query.execute", {}, () =>
-      prepareAndRunUntraced(runnable, options, run),
+      prepareAndRunUntraced(callerMaterializer(runnable), options, run),
    );
 }
 
@@ -136,16 +139,30 @@ export async function prepareAndRun(
  * recorded the same way.
  */
 export async function preparedSQL(
-   runnable: GovernedRunnable,
+   runnable: CallerRunnable,
    options: PrepareOptions,
 ): Promise<string> {
-   const prepared = await runnable.getPreparedResult({
+   const prepared = await callerMaterializer(runnable).getPreparedResult({
       ...options,
       buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
    });
    return prepared.sql;
 }
 
+/**
+ * The SQL `runnable` compiles to under `options`, exactly as given (no
+ * manifest default: the runtime's own applies, as the query route's
+ * compile sees it): `/compile`'s `sql`, from the runnable its check-only
+ * governance returned.
+ */
+export function compiledSQL(
+   runnable: CallerRunnable,
+   options: PrepareOptions,
+): Promise<string> {
+   return callerMaterializer(runnable).getSQL(options);
+}
+
+/** {@link prepareAndRun}'s body, on the runnable behind the brand. */
 async function prepareAndRunUntraced(
    runnable: QueryMaterializer,
    options: PrepareOptions,

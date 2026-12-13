@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { rawTableFacts } from "./compile_facts";
 import { settings } from "../settings";
 import {
    finishFinding,
@@ -6698,19 +6699,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // That literal sits in a Malloy string, so the module escapes it
       // (quotes, backslashes and any control character a file name holds).
       const malloyString = stringLiteral(tableLiteral);
-      const model = runtime.loadModel(
-         `source: temp is duckdb.table(${malloyString})`,
-      );
-      const modelDef = await model.getModel();
-      const fields = (modelDef._modelDef.contents["temp"] as SourceDef).fields;
-      const schema = fields.map((field): ApiColumn => {
+      const { fields, rowCount } = await rawTableFacts(runtime, malloyString);
+      const schema = (fields as SourceDef["fields"]).map((field): ApiColumn => {
          return { type: field.type, name: field.name };
       });
-      const runner = model.loadQuery(
-         "run: temp->{aggregate: row_count is count()}",
-      );
-      const result = await runner.run();
-      const rowCount = result.data.value[0].row_count?.valueOf() as number;
       return { name: databasePath, rowCount, columns: schema };
    }
 

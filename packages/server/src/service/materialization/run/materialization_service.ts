@@ -78,7 +78,11 @@ import {
 } from "./build_failure_class";
 import { autoExtractOrders } from "./extract_auto_orders";
 import { buildExtracts, type StoredRead } from "./extract_build";
-import { ExtractBuildRefusedError } from "./extract_build_errors";
+import {
+   ExtractBuildRefusedError,
+   ExtractCallerDependentError,
+} from "./extract_build_errors";
+import { EXTRACT_GATE_REFUSAL } from "../domain/gate_refusal";
 import type {
    ExtractBuildOrder,
    PlannedExtract,
@@ -374,6 +378,9 @@ async function storedReadFor(
    }
    const answered = await target.pkg.storedReadOf(p, built.entries);
    if ("notAnswered" in answered) {
+      if (answered.code === EXTRACT_GATE_REFUSAL) {
+         throw new ExtractCallerDependentError(answered.notAnswered);
+      }
       throw new ExtractBuildRefusedError(
          `${answered.notAnswered}: it is built over its stored upstreams' tables, never from the origin's raw rows`,
       );

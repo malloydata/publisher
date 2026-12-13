@@ -79,6 +79,7 @@ const ALLOWED: Record<string, number> = {
    "server/src/service/caller_joins.ts": 7,
    "server/src/service/compile_document.ts": 2,
    "server/src/service/compile_restriction.ts": 9,
+   "server/src/service/compile_facts.ts": 1,
    "server/src/service/compile_source.ts": 5,
    "server/src/service/drill_metadata.ts": 1,
    "server/src/service/entities/field_helpers.ts": 3,
@@ -100,7 +101,7 @@ const ALLOWED: Record<string, number> = {
    "server/src/service/model.ts": 3,
    "server/src/service/notebook_lint.ts": 5,
    "server/src/service/notebook.ts": 24,
-   "server/src/service/package.ts": 2,
+   "server/src/service/package.ts": 1,
    "server/src/service/report_manifest.ts": 2,
    "server/src/service/result_records.ts": 1,
 };

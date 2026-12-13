@@ -126,7 +126,11 @@ export interface MaterializationPackage extends BuildPlanPackage {
            columns: string[];
            reads: ReadonlySet<string>;
         }
-      | { notAnswered: string }
+      | {
+           notAnswered: string;
+           /** `extract-caller-dependent` when governance refused its query. */
+           code?: string;
+        }
    >;
    /**
     * Resolves once the plan reflects the current connections (a connection

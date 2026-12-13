@@ -34,6 +34,8 @@
  * the build source, not the rollup, against the plan's addresses.
  */
 
+import type { SqlBuildSource } from "../../governance/governed_runnable";
+import { buildSQL, declaredBuild } from "../../build_statement";
 import { mkSourceID } from "../../source_identity";
 import type {
    Model as MalloyModel,
@@ -663,9 +665,8 @@ function warnWarehouse(modelPath: string, error: unknown): void {
  * join-to-rollup branch reads that source's key as unknown and declines.
  */
 export function parentKeyCheckCompiler(materializer: {
-   loadQuery(text: string): {
+   loadQuery(text: string): SqlBuildSource & {
       getPreparedQuery(): Promise<unknown>;
-      getSQL(): Promise<string>;
    };
 }): (text: string) => Promise<string> {
    return async (text) => {
@@ -678,7 +679,7 @@ export function parentKeyCheckCompiler(materializer: {
                : "the check reads a given, so it would describe one caller's rows, not each caller's",
          );
       }
-      return query.getSQL();
+      return buildSQL(declaredBuild(query));
    };
 }
 
@@ -992,7 +993,9 @@ async function compileRollupKeyChecks(
       const keyColumn = plan.grainDimensions[0];
       if (text === undefined || keyColumn === undefined) continue;
       try {
-         const sql = await materializer.loadQuery(text).getSQL();
+         const sql = await buildSQL(
+            declaredBuild(materializer.loadQuery(text)),
+         );
          plan.keyCheck = { keyColumn, sql };
       } catch (error) {
          reportPlanDiagnostic(

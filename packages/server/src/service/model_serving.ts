@@ -151,11 +151,18 @@ import {
 import { responseBytes } from "./statement_usage";
 import { type CallerRegion } from "./caller_joins";
 import type { ModelQueryMetadataInput, QueryMetadata } from "./query_metadata";
-import type { GovernRequest, QueryGovernor } from "./governance/query_governor";
+import {
+   BuildQueryCallerDependentError,
+   type GovernRequest,
+   type QueryGovernor,
+} from "./governance/query_governor";
+import { EXTRACT_GATE_REFUSAL } from "./materialization/domain/gate_refusal";
+import type {
+   BuildRunnable,
+   CallerRunnable,
+} from "./governance/governed_runnable";
+import { buildPrepared } from "./build_statement";
 
-type GovernedRunnable = Awaited<
-   ReturnType<QueryGovernor["govern"]>
->["runnable"];
 import {
    recordAuthorizeGuardRejection,
    recordRowLevelGateDecision,
@@ -437,7 +444,7 @@ interface Prepared {
 
 /** The query as governance left it. */
 interface Governed {
-   readonly runnable: GovernedRunnable;
+   readonly runnable: CallerRunnable;
    readonly request: GovernRequest;
    readonly decision: Awaited<ReturnType<QueryGovernor["govern"]>>["decision"];
    readonly compiledSource: string | undefined;
@@ -1064,25 +1071,28 @@ export class ModelServing {
            columns: string[];
            reads: ReadonlySet<string>;
         }
-      | { notAnswered: string }
+      | {
+           notAnswered: string;
+           /** Set when governance refused it: never retried. */
+           code?: typeof EXTRACT_GATE_REFUSAL;
+        }
    > {
       this.assertCompiled();
       const materializer = this.host.modelMaterializer();
       if (!materializer) return { notAnswered: "its model did not compile" };
       await this.host.ensureSharedQueryModel(materializer);
+      // Author text, as the extract's declaration wrote it.
+      const authorRunnable = materializer.loadQuery(queryString);
       const route = await routeQuery(
          variantsOf(
             legs,
-            {
-               queryString,
-               givens: undefined,
-               // Author text, as the extract's declaration wrote it.
-               authorRunnable: materializer.loadQuery(queryString),
-            },
+            { queryString, givens: undefined, authorRunnable },
             pinned,
             { modelPath: this.host.modelPath },
          ),
-         // The copied query reads no gate (extract-caller-dependent).
+         // No leg is vetoed here: governBuild below refuses a gated query
+         // whichever leg answers (the extract scan refused it first, as
+         // extract-caller-dependent, at load).
          async () => false,
          { recordMetrics: false, timed: false },
       );
@@ -1103,9 +1113,24 @@ export class ModelServing {
          pinned,
          this.host.withoutPreaggregateEntries(pinnedManifest(pinned)),
       );
+      // Policy over data (K-1): a build has no caller, so governance fails
+      // closed on anything caller-dependent, on the leg's own compile and
+      // on live's.
+      let governed: BuildRunnable<QueryMaterializer>;
+      try {
+         governed = await this.host.governor.governBuild({
+            runnable: answer.answer.runnable,
+            live: authorRunnable,
+         });
+      } catch (error) {
+         if (error instanceof BuildQueryCallerDependentError) {
+            return { notAnswered: error.message, code: EXTRACT_GATE_REFUSAL };
+         }
+         throw error;
+      }
       const read = new Set<string>();
       // As the run stage compiles it, with no default row limit.
-      const compiled = await answer.answer.runnable.getPreparedResult({
+      const compiled = await buildPrepared(governed, {
          buildManifest: recordingManifest(routed.effectiveBuildManifest, read),
          ...(answer.answer.virtualMap
             ? { virtualMap: answer.answer.virtualMap }
@@ -1358,7 +1383,7 @@ export class ModelServing {
          // Binds the givens, a grafted gate's among them; no SQL runs. A
          // routed runnable (a simulated table's) reads its tables through
          // the answer's map and the pinned manifest.
-         await governed.runnable.getPreparedResult({
+         await preparedSQL(governed.runnable, {
             givens: prepared.surfaceGivens,
             buildManifest:
                answer.leg === "live"
@@ -1974,7 +1999,7 @@ export class ModelServing {
     */
    private unboundGateGivenDenial(
       err: unknown,
-      runnable: QueryMaterializer,
+      runnable: CallerRunnable,
       givens: Record<string, unknown> | undefined,
       label: string,
    ): AccessDeniedError | undefined {
@@ -2194,7 +2219,7 @@ async function roundStoredAnswerAsLive(
    result: PreparedRun["result"],
    liveRunnable: QueryMaterializer,
    served: {
-      runnable: QueryMaterializer;
+      runnable: Pick<QueryMaterializer, "getPreparedQuery">;
       bindings: readonly Binding[];
    },
 ): Promise<void> {

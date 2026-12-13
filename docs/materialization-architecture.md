@@ -98,6 +98,66 @@ Whether a query is answered from a built table, and why not. Defined today by:
 
 The v1 spec carries no serve verdict today; where it lives in v1 is open.
 
+## Policy over data (rule K-1)
+
+A query reaches SQL in two layers, always in this order:
+
+1. **Data binding** (per version). Which relation answers each source: the built table, the
+   extract generation, or live. The pin decides it once per query, the same for every caller.
+   It never carries a gate, a given or a filter.
+2. **Routing.** The legs (served copy, persisted view or query, rollup, extract read, live)
+   produce one runnable, together with the model it was compiled from (`graftScope`).
+3. **Policy** (per caller). `govern()` grafts every `#(access_filter)` onto that same model,
+   and holds the routed answer to live's gate set (`sameGateSet`, `proveGates`). It checks
+   `#(authorize)` and the `#(carries)` ceiling.
+4. **SQL generation.** It binds the givens, and the `virtualMap` or build manifest from step 1.
+
+A data choice can change *which relation* a source reads, never *which rows* of it a caller sees.
+That holds because every runnable that reaches SQL went through step 3.
+
+The code enforces the order by type, not by convention. A compiled query becomes SQL in exactly
+three modules, one per kind (`packages/server/src/service/`):
+
+| Kind | Made only by | Becomes SQL only in | What comes out |
+|---|---|---|---|
+| `CallerRunnable` | `QueryGovernor.govern()` | `query_execution.ts` | a caller's rows (`prepareAndRun`); that run's SQL (`preparedSQL`); `/compile`'s `sql` (`compiledSQL`) |
+| `BuildRunnable` | `declaredBuild()` (an author's declaration) and `QueryGovernor.governBuild()` (an extract's query routed over stored tables) | `build_statement.ts` | the SQL a build runs to fill a table, and the checks it runs before writing |
+| inspection (`CompileFacts`) | `compileFacts()` | `compile_facts.ts` | facts only, never SQL text: the result's shape, which tables the SQL reads, its digest, and the build IDs it looks up. Through `readMetadata`, a describe's column types or a column's collation (never a row value), and a package data file's row count |
+
+- **Neither brand can generate SQL by itself.** Neither is assignable to a Malloy
+  `QueryMaterializer`.
+- **The specs that pin the rule:**
+  - `governance/sql_generation_sites.spec.ts` finds every read of a Malloy SQL method (`run`,
+    `getPreparedResult`, `getSQL` and the rest) with the type checker, and fails on any outside
+    the three modules. There is no list of allowed sites.
+  - `governance/governed_runnable_audit.spec.ts` pins who mints and unwraps each brand.
+- **`governBuild()` fails closed.** A build has no caller and no givens. It refuses a query that
+  carries any gate, reads any given, or whose gate walk cannot decide. The refusal is
+  `extract-caller-dependent`, the finding the extract scan raises for the same query at load. It is
+  never retried.
+- **A built table holds every caller's rows.** Every read of it is a `CallerRunnable`, so it is
+  governed. The plan's refusals keep any access decision out of a build: `tableKeepsGates`,
+  `assertTierEligible` and `extract-caller-dependent`.
+
+**The one exception: raw SQL routes.** `sqlQuery`, `sqlSource` and `sqlTemporaryTable`, environment-
+and package-scoped, run the caller's SQL on a connection through `Connection.runSQL`.
+
+- They compile no model, so there is no gate for policy to apply.
+- They are out of this rule by construction.
+- The gateway must restrict them ([security posture](security-posture.md), item 4).
+
+**Specs that show a gate holds on every leg:**
+
+| Leg | Spec |
+|---|---|
+| served copy | `tests/component/r4/g3_gates.component.spec.ts` |
+| persisted view | `tests/component/r4/persisted_view.component.spec.ts` |
+| persisted query | `tests/component/r4/persisted_query.component.spec.ts` |
+| rollup | `tests/component/r4/gated_rollup.component.spec.ts` |
+| live | `tests/component/authorize/row_level_enforcement.spec.ts`, `tests/component/authorize/gate_semantics.spec.ts` |
+| extract read | `tests/integration/extracts/extracts_binding.integration.spec.ts` ("filters a copy's rows per caller by an #(access_filter) on its target's own source"; opt-in, needs Postgres) |
+| extract over a stored source (build) | `tests/component/r4/build_route_governed.component.spec.ts` |
+
 ## Known divergences
 
 Each is verified on main at the commit this page was written against (`be8cd4e43`), and each is an

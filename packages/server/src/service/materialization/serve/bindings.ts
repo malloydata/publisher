@@ -39,27 +39,6 @@ export function optsOutOfPersist(def: DerivedSourceDef): boolean {
 }
 
 /**
- * Whether `sql` reads the table at `tablePath` (as its binding
- * spells it): the path right after a `FROM` or `JOIN`, and not followed by
- * more of a name. A bare substring test is not enough: a database table's
- * path is often one quoted name (`"orders"`), which a result column of the
- * same name (`AS "orders"`) also spells.
- */
-export function sqlReadsTable(sql: string, tablePath: string): boolean {
-   return sqlTableReads(sql, tablePath) > 0;
-}
-
-/** How many times `sql` reads the table at `tablePath` ({@link sqlReadsTable}). */
-export function sqlTableReads(sql: string, tablePath: string): number {
-   const path = tablePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-   return (
-      sql.match(
-         new RegExp(`\\b(?:FROM|JOIN)\\s+${path}(?![\\w$".\x60])`, "gi"),
-      ) ?? []
-   ).length;
-}
-
-/**
  * Assemble the per-call `virtualMap` (`connectionName -> handle -> table
  * path`). Core pastes each path verbatim: a binding's path is already
  * canonical for its own connection's dialect.

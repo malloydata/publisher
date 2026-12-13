@@ -14,6 +14,7 @@
  * reported as a coded package warning.
  */
 
+import { compileFacts } from "../../compile_facts";
 import type { AuthorReroot } from "./served_copy_columns";
 import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
 import { CompiledCopyLanes } from "./served_copy_lanes";
@@ -846,13 +847,13 @@ export class ServedCopyServe {
       const attempt = await this.beginAttempt(compiled, queryString, givens);
       const { runnable, virtualMap, prepared, decline } = attempt;
       await this.checkSourceDeclines(attempt, "chain");
-      const { sql, tablesRead } = await readsRerootedTables(attempt);
+      const { compiledSql, tablesRead } = await readsRerootedTables(attempt);
       await checkGateColumnsKept(attempt, tablesRead);
       await this.checkSourceDeclines(attempt, "zone");
       await this.checkResultShape(attempt, tablesRead);
       const pairsRead = await pairsReadPerTable(
          attempt,
-         sql,
+         compiledSql,
          (compiled.pairs ?? []).filter((p) =>
             tablesRead.some((b) => b.tablePath === p.tablePath),
          ),
@@ -1013,7 +1014,7 @@ export class ServedCopyServe {
          }
          const served = resultShapeOf(
             await compiling(() =>
-               runnable.getPreparedResult({
+               compileFacts(runnable, {
                   virtualMap,
                   givens: givens as never,
                }),

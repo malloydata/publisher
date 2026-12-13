@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { compiledSQL } from "./query_execution";
+import type { CallerRunnable } from "./governance/governed_runnable";
 import {
    assertRefinementWhere,
    assertTimezoneReads,
@@ -180,12 +182,12 @@ export function packageRelativeModelPath(
  * path only keeps "hidden is indistinguishable from nonexistent"; a target the
  * boundary does not hide keeps its informative 403.
  */
-async function denyHiddenAsNotQueryable(
+async function denyHiddenAsNotQueryable<T>(
    convert: () => void | Promise<void>,
-   gate: () => Promise<void>,
-): Promise<void> {
+   gate: () => Promise<T>,
+): Promise<T> {
    try {
-      await gate();
+      return await gate();
    } catch (error) {
       if (error instanceof AccessDeniedError) {
          // The conversion must resolve the target at least as well as the gate
@@ -870,13 +872,15 @@ async function resolveGateModel(
  * The authorize gate on a compiled runnable: the gate model's own namespace
  * when it is the target file's, otherwise the gates the runnable's ModelDef
  * carries. A denial on a target the boundary hides answers as not queryable.
+ * Resolves to the runnable governance returned (check-only): the only one
+ * `/compile`'s SQL is made from.
  */
 function gateCompiledRunnable(
    ctx: CompileContext,
    gateModel: Model,
    runnable: QueryMaterializer,
    callerRegion?: CallerRegion,
-): Promise<void> {
+): Promise<CallerRunnable> {
    const { hasExactGateModel, source, givens } = ctx;
    return denyHiddenAsNotQueryable(
       () => {
@@ -1290,7 +1294,7 @@ async function compileAppendDocument(
                                   runnable,
                                   givens ?? {},
                                ),
-                 )
+                 ).then(() => undefined)
                : Promise.resolve(),
          constructs: (text) => refuseConstructs(ctx, baseModel, text, true),
          document: (text) => refuseConstructs(ctx, baseModel, text, false),
@@ -1559,8 +1563,9 @@ async function compileVirtualFile(
       // by what it derives from is never skipped. (A `source: x is gated`
       // alias carries the gate: only its OWN `#(authorize)` replaces it, and
       // caller text may not declare one.)
+      let governed: CallerRunnable | undefined;
       if (queryMaterializer && gateModel) {
-         await gateCompiledRunnable(
+         governed = await gateCompiledRunnable(
             ctx,
             gateModel,
             queryMaterializer,
@@ -1577,6 +1582,16 @@ async function compileVirtualFile(
          : undefined;
       if (rerooted) {
          queryMaterializer = rerooted.materializer;
+         // The SQL is the re-rooted query's, so that is what is governed
+         // for it, as the query route governs the re-rooted call.
+         if (includeSql && gateModel) {
+            governed = await gateCompiledRunnable(
+               ctx,
+               gateModel,
+               queryMaterializer,
+               ctx.callerRegion,
+            );
+         }
          // A refinement the copy cannot answer is refused without SQL too.
          if (!includeSql && rerooted.refined) {
             try {
@@ -1616,9 +1631,12 @@ async function compileVirtualFile(
          modelDef.queryList,
          ctx.callerRegion,
       );
-      if (includeSql && queryMaterializer && hasRunnable) {
+      // Policy over data (K-1): SQL only from the runnable governance
+      // returned. With no gate model (a package that serves no model) there
+      // is nothing to govern with, so there is no SQL either.
+      if (includeSql && governed && hasRunnable) {
          try {
-            sql = await queryMaterializer.getSQL({ givens });
+            sql = await compiledSQL(governed, { givens });
          } catch (error) {
             // A bad caller given surfaces as a Malloy `runtime-given-*`
             // error: a 400, not a silently omitted `sql`. The prefix is

@@ -54,6 +54,12 @@
  * altered in the warehouse is seen at the next bind.
  */
 
+import {
+   compileFacts,
+   probeKey,
+   readMetadata,
+   type ProbeSql,
+} from "../../compile_facts";
 import { runBounded } from "../domain/bounded_pool";
 import {
    type Connection,
@@ -102,7 +108,6 @@ import {
    isColumnError,
    isUncollatableType,
    POSTGRES_COLLATION,
-   unfinalizedPostgresSQL,
 } from "./collation/postgres";
 import { errorCodeOf } from "../../../error_code";
 
@@ -334,7 +339,7 @@ export function stringLeaves(struct: unknown): StringLeaf[] {
  */
 const compiled = new WeakMap<
    object,
-   Map<string, Promise<{ sql: string; column: string }[] | undefined>[]>
+   Map<string, Promise<{ probe: ProbeSql; column: string }[] | undefined>[]>
 >();
 
 /** The probes of `sourceName`'s `leaves`, compiled once per model and reader. */
@@ -343,7 +348,7 @@ function probesOf(
    scope: "column" | "dataset",
    sourceName: string,
    leaves: readonly StringLeaf[],
-): Promise<{ sql: string; column: string }[] | undefined>[] {
+): Promise<{ probe: ProbeSql; column: string }[] | undefined>[] {
    let byModel = compiled.get(args.modelDef);
    if (!byModel) {
       byModel = new Map();
@@ -352,12 +357,7 @@ function probesOf(
    const key = `${scope}\u0000${sourceName}`;
    let probes = byModel.get(key);
    if (!probes) {
-      probes = probeQueries(
-         args,
-         sourceName,
-         leaves,
-         scope === "column" ? unfinalizedPostgresSQL : (sql) => sql,
-      );
+      probes = probeQueries(args, sourceName, leaves, scope === "column");
       byModel.set(key, probes);
    }
    return probes;
@@ -1007,16 +1007,15 @@ async function bigqueryAuthorFields(
             // Each probe text, with the leaves whose columns it selects.
             const bySql = new Map<
                string,
-               { leaf: StringLeaf; column: string }[]
+               { leaf: StringLeaf; probe: ProbeSql; column: string }[]
             >();
             const add = (
                leaf: StringLeaf,
-               col: { sql: string; column: string },
-            ) =>
-               bySql.set(col.sql, [
-                  ...(bySql.get(col.sql) ?? []),
-                  { leaf, ...col },
-               ]);
+               col: { probe: ProbeSql; column: string },
+            ) => {
+               const key = probeKey(col.probe);
+               bySql.set(key, [...(bySql.get(key) ?? []), { leaf, ...col }]);
+            };
             let probed = 0;
             if (all) {
                all.forEach((col, j) => add(leaves[j], col));
@@ -1030,15 +1029,17 @@ async function bigqueryAuthorFields(
                });
             }
             if (probed < leaves.length) gap = "probe_failed";
-            for (const [sql, cols] of bySql) {
-               if (!sent.has(sql) && sent.size >= MAX_DRY_RUNS) {
+            for (const [key, cols] of bySql) {
+               if (!sent.has(key) && sent.size >= MAX_DRY_RUNS) {
                   gap ??= "past_limit";
                   continue;
                }
-               sent.add(sql);
-               const read = await catalog.resultCollations(
-                  sql,
-                  cols.map((c) => [c.column]),
+               sent.add(key);
+               const read = await readMetadata([cols[0].probe], ([sql]) =>
+                  catalog.resultCollations(
+                     sql,
+                     cols.map((c) => [c.column]),
+                  ),
                );
                gap ??= read.gap;
                for (const c of cols) {
@@ -1089,7 +1090,7 @@ async function postgresFields(
       probesOf(args, "column", sourceName, leaves),
    );
    const out = new Map<string, FieldCapability>();
-   const reads: { leaf: StringLeaf; sql: string; column: string }[] = [];
+   const reads: { leaf: StringLeaf; probe: ProbeSql; column: string }[] = [];
    // One compile per source, or one per field after it failed.
    if (all) {
       all.forEach((col, j) => reads.push({ leaf: leaves[j], ...col }));
@@ -1105,46 +1106,54 @@ async function postgresFields(
    // (the source's SQL refused, a lock timeout, a refused or lost
    // connection) leaves the batch unknown: every single-column statement
    // carries the same source SQL and would fail the same way.
+   // Judged before it leaves the read (readMetadata): a collation and its
+   // identity, never a value.
+   const judge = (raw: unknown): FieldCapability => {
+      const judgedRow =
+         typeof raw === "string"
+            ? (JSON.parse(raw) as Record<string, unknown>)
+            : (raw as Record<string, unknown> | null | undefined);
+      const collation = postgresJudged(judgedRow ?? undefined);
+      const identity =
+         typeof judgedRow?.id === "string" ? judgedRow.id : undefined;
+      return { collation, ...(identity !== undefined ? { identity } : {}) };
+   };
    const read = async (
       batch: typeof reads,
-   ): Promise<(Record<string, unknown> | undefined)[]> => {
+   ): Promise<readonly FieldCapability[]> => {
       let failure: unknown;
-      const rows = await io.rows(collationStatement(batch)).catch((err) => {
-         failure = err;
-         return undefined;
-      });
-      if (rows !== undefined) {
-         const row = rows[0];
-         return batch.map((_, j) =>
-            row
-               ? (fieldOf(row, `c${j}`) as Record<string, unknown>)
-               : undefined,
-         );
-      }
+      const judged = await readMetadata(
+         batch.map((r) => r.probe),
+         async (sqls) => {
+            const rows = await io
+               .rows(
+                  collationStatement(
+                     batch.map((r, j) => ({ sql: sqls[j], column: r.column })),
+                  ),
+               )
+               .catch((err) => {
+                  failure = err;
+                  return undefined;
+               });
+            if (rows === undefined) return undefined;
+            const row = rows[0];
+            return batch.map((_, j) =>
+               judge(row ? fieldOf(row, `c${j}`) : undefined),
+            );
+         },
+      );
+      if (judged !== undefined) return judged;
       if (batch.length === 1 || !isColumnError(failure)) {
-         return batch.map(() => undefined);
+         return batch.map(() => judge(undefined));
       }
-      const each: (Record<string, unknown> | undefined)[] = [];
+      const each: FieldCapability[] = [];
       for (const r of batch) each.push(...(await read([r])));
       return each;
    };
    for (let i = 0; i < reads.length; i += COLUMNS_PER_STATEMENT) {
       const batch = reads.slice(i, i + COLUMNS_PER_STATEMENT);
       const judged = await read(batch);
-      batch.forEach((r, j) => {
-         const raw = judged[j];
-         const judgedRow =
-            typeof raw === "string"
-               ? (JSON.parse(raw) as Record<string, unknown>)
-               : (raw as Record<string, unknown> | null | undefined);
-         const collation = postgresJudged(judgedRow ?? undefined);
-         const identity =
-            typeof judgedRow?.id === "string" ? judgedRow.id : undefined;
-         out.set(fieldKey(r.leaf.path), {
-            collation,
-            ...(identity !== undefined ? { identity } : {}),
-         });
-      });
+      batch.forEach((r, j) => out.set(fieldKey(r.leaf.path), judged[j]));
    }
    return out;
 }
@@ -1157,12 +1166,12 @@ function probeQueries(
    args: CapabilityReadArgs,
    sourceName: string,
    leaves: readonly StringLeaf[],
-   /** The compiled SQL as the probe reads it (Postgres: unfinalized). */
-   finalize: (sql: string) => string,
-): Promise<{ sql: string; column: string }[] | undefined>[] {
+   /** Read as Postgres's probe reads it: with its final stage taken off. */
+   unfinalized: boolean,
+): Promise<{ probe: ProbeSql; column: string }[] | undefined>[] {
    const compile = async (
       chosen: readonly StringLeaf[],
-   ): Promise<{ sql: string; column: string }[] | undefined> => {
+   ): Promise<{ probe: ProbeSql; column: string }[] | undefined> => {
       const dims = chosen
          .map(
             (l, i) =>
@@ -1173,17 +1182,20 @@ function probeQueries(
          .map((_, i) => `probe_value_${i} is gate_probe_value__${i}`)
          .join(", ");
       try {
-         const { sql } = await args
-            .load(
+         // An inspection: only the warehouse's collation of each column
+         // leaves (readMetadata), never a value of it.
+         const facts = await compileFacts(
+            args.load(
                `run: ${identifier(sourceName)} extend { dimension: ${dims} } -> { select: ${select}; limit: 1 }`,
-            )
-            .getPreparedResult({
+            ),
+            {
                ...(args.givens ? { givens: args.givens } : {}),
                buildManifest: EMPTY_BUILD_MANIFEST,
-            } as never);
-         const read = finalize(sql);
+            } as never,
+         );
+         const probe = facts.probe({ unfinalized });
          return chosen.map((_, i) => ({
-            sql: read,
+            probe,
             column: `probe_value_${i}`,
          }));
       } catch {
