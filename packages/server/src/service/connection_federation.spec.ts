@@ -521,7 +521,7 @@ describe("federateSourceForPassthrough", () => {
    it("rejects a source type with no native passthrough", async () => {
       const { conn } = stubbedConnection();
       await expect(
-         federateSourceForPassthrough(conn, "mysql" as unknown as "postgres", {
+         federateSourceForPassthrough(conn, "trino" as unknown as "postgres", {
             name: "x",
          }),
       ).rejects.toThrow(/no native query-passthrough/i);
@@ -532,6 +532,55 @@ describe("federateSourceForPassthrough", () => {
       await expect(
          federateSourceForPassthrough(conn, "bigquery", { name: "x" }),
       ).rejects.toThrow(/BigQuery connection configuration missing/i);
+   });
+
+   describe("mysql", () => {
+      /** A stubbed connection whose session reports `sqlMode`. */
+      const mysqlConnection = (sqlMode: string) => {
+         const conn = new DuckDBConnection("build", ":memory:");
+         const sql: string[] = [];
+         sinon.stub(conn, "runSQL").callsFake(async (q: string) => {
+            sql.push(q);
+            const rows = q.includes("@@SESSION.sql_mode")
+               ? [{ sql_mode: sqlMode }]
+               : [];
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            return { rows, totalRows: rows.length, runStats: {} } as any;
+         });
+         return { conn, sql };
+      };
+      const config = {
+         name: "src_my",
+         mysqlConnection: { host: "my.example", user: "u", password: "p" },
+      };
+
+      it("attaches READ_ONLY under a fresh alias, pins the read's session, and asks its sql_mode before any read", async () => {
+         const { conn, sql } = mysqlConnection("STRICT_TRANS_TABLES");
+         const result = await federateSourceForPassthrough(
+            conn,
+            "mysql",
+            config,
+         );
+         expect(result.sourceType).toBe("mysql");
+         expect(result.handle).toMatch(FEDERATED_ALIAS);
+         expect(sql).toContain(
+            "SET mysql_session_time_zone = '+00:00'; SET mysql_tinyint1_as_boolean = false; SET mysql_bit1_as_boolean = true; SET mysql_query_timeout_enabled = false;",
+         );
+         expect(sql.at(-1)).toBe(
+            `SELECT * FROM mysql_query('${result.handle}', 'SELECT @@SESSION.sql_mode AS sql_mode')`,
+         );
+      });
+
+      it("refuses a session that reads \\ in a string literal as itself, naming the connection", async () => {
+         const { conn } = mysqlConnection(
+            "STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES",
+         );
+         await expect(
+            federateSourceForPassthrough(conn, "mysql", config),
+         ).rejects.toThrow(
+            "MySQL reads \\ in a string literal as itself on src_my (sql_mode NO_BACKSLASH_ESCAPES), where an extract's SQL escapes with it: clear NO_BACKSLASH_ESCAPES from the server's global sql_mode",
+         );
+      });
    });
 });
 

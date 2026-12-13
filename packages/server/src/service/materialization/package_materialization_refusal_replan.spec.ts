@@ -227,7 +227,7 @@ describe("a run's plan that plans what the package's plan refused", () => {
       // Derived, but not this package's plan: refused, and the plan stays.
       expect([derived, result]).toEqual([1, false]);
       expect(m.isBuildPlanUnavailable()).toBe(false);
-      expect(m.getBuildPlan()).toBe(plan);
+      expect(m.getBuildPlan({ mechanism: "stored" })).toBe(plan);
    });
 
    it("keeps the plan in force when the re-derivation fails", async () => {
@@ -239,6 +239,6 @@ describe("a run's plan that plans what the package's plan refused", () => {
       expect([derived, result]).toEqual([1, false]);
       expect(m.isBuildPlanUnavailable()).toBe(false);
       expect(m.isBuildPlanStale()).toBe(false);
-      expect(m.getBuildPlan()).toBe(plan);
+      expect(m.getBuildPlan({ mechanism: "stored" })).toBe(plan);
    });
 });

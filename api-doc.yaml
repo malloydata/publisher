@@ -1055,10 +1055,10 @@ paths:
         `<head>::"<type>"`. The head is the requested column's `code`, or its name when it
         has no code, written as it is when it is a name or a call
         (`^[A-Za-z_][\w.]*(\([^()]*\))?$`) and as `(<code>)` otherwise; never the output
-        name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR` and `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers). The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
+        name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`, `CHAR`, `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers); `CHAR` and `DECIMAL(p,s)` are MySQL's, whose `CAST` takes neither `text` nor `numeric`. The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
 
-        Cast families. Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`),
-        numeric (`NUMERIC`, `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers)
+        Cast families. Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`, `CHAR`),
+        numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers)
         or float (`float8` only). A finding may relay a cast only of a family its code
         admits, as the client's own describe would offer one: `extract-type-unmapped` a text
         or numeric cast, and `float8` only when the relayed column's `originType` is `real`
@@ -1073,7 +1073,7 @@ paths:
         Edits and notes. A `set_column_compare` edit is relayed only under
         `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time
         check of the annotation, which no describe produces, so it never crosses the proxy),
-        and a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`. Every
+        and a cast in the same fix must be a text cast: `text`, `STRING`, `VARCHAR` or `CHAR`. Every
         edit's `column` is an asked name and the root of the finding's `location.column`,
         and a fix holds at most one `set_query_column`. Every
         relayed fix's `note` is the client's own, and the remote's note is never shown: for
@@ -5853,6 +5853,58 @@ components:
                   sandbox is down; a package is listed once per version. Absent
                   for a package held in the single unversioned slot, and for
                   the other kinds.
+        duckdbMemoryOvercommit:
+          type: object
+          readOnly: true
+          description: >-
+            Present only when the DuckDB instances this process holds could
+            together hold more memory than it has: the sum of each instance's
+            `memory_limit` (the open instances, a package sandbox built and
+            still opening, the native instances it holds outside its cache, the
+            dead ones not yet closed, and the metadata store) exceeds the
+            memory ceiling (`memory.maxBytes`, else the tightest cgroup limit
+            on the process, else the host's memory). Each instance
+            stays inside its own limit while the process is OOM-killed. Lower
+            `duckdb.memoryLimit`, raise `duckdb.memoryBudgetInstances` when the
+            limit is derived, or give the process more memory. Absent when the
+            caps fit.
+          required:
+            - memoryLimitSource
+            - instances
+            - committedBytes
+            - memoryCeilingBytes
+            - memoryCeilingSource
+          properties:
+            memoryLimit:
+              type: string
+              description: >-
+                The `memory_limit` every instance but a storage destination's
+                opens with, as DuckDB reads it (`256MiB`). Absent under `off`,
+                where each instance takes DuckDB's own default.
+            memoryLimitSource:
+              type: string
+              enum: [configured, derived, "off"]
+              description: >-
+                `configured`: the operator set `duckdb.memoryLimit`.
+                `derived`: unset, so half the memory ceiling divided by
+                `duckdb.memoryBudgetInstances`. `off`: DuckDB's per-instance
+                default, counted at 80% of the memory DuckDB detects (the
+                cgroup or host memory, independent of `memory.maxBytes`) each.
+            instances:
+              type: integer
+              description: The DuckDB instances counted.
+            committedBytes:
+              type: integer
+              format: int64
+              description: The sum of their memory limits, in bytes.
+            memoryCeilingBytes:
+              type: integer
+              format: int64
+              description: The memory the process may use, in bytes.
+            memoryCeilingSource:
+              type: string
+              enum: [memory.maxBytes, cgroup, host]
+              description: Where the memory ceiling came from.
         frozenConfig:
           type: boolean
           description:
@@ -6658,8 +6710,9 @@ components:
             catalog; its verdict is `serves` while a generation of it is
             bound that its readers accept, within its `freshness.max=`,
             else `awaiting_build`, and its queries are never answered
-            live). An extract refused at load has no verdict; its
-            `MaterializationItem` says why.
+            live), in a dry run's preview and, since 0.25.0, in a served
+            package's `serveVerdicts` too. An extract refused at load has no
+            verdict; its `MaterializationItem` says why.
         verdict:
           type: string
           description: >-
@@ -7055,12 +7108,16 @@ components:
           type: array
           readOnly: true
           description: >-
-            Server-computed, read-only: for each source the package
-            materializes (each `#@ persist` source and each synthesized
-            rollup), whether queries are answered from its table, and when
-            not, why and what to change. Recomputed on every read from the
-            build plan and the binding as they stand, so it moves with each
-            bind. Absent when the package materializes nothing.
+            Server-computed, read-only: for each table the package plans, of
+            every kind (each stored source, persisted view or query and
+            synthesized rollup, and, since 0.25.0, each `#(extract)` its load
+            did not refuse, `tier` `extract`), whether queries are answered
+            from its table, and when not, why and what to change. An
+            extract's row is `serves` or `awaiting_build`, never `live`; its
+            generation facts stay on the `/status` entry's `extracts`.
+            Recomputed on every read from the build plan and the binding as
+            they stand, so it moves with each bind. Absent when the package
+            materializes nothing.
 
 
             A `live` verdict is the package-level form of a live fallback

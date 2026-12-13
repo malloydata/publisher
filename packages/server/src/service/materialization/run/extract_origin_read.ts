@@ -13,7 +13,9 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { DUCKDB } from "../../dialects/duckdb";
+import { MYSQL } from "../../dialects/mysql";
 import { POSTGRES } from "../../dialects/postgres";
+import { DATABRICKS } from "../../dialects/databricks";
 import { SNOWFLAKE } from "../../dialects/snowflake";
 import { SQLSERVER } from "../../dialects/sqlserver";
 import { quoteIdentifier } from "../../quoting";
@@ -26,7 +28,9 @@ import { extractTargetFormOf } from "../domain/extract_generation";
 import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { subselectFor } from "../subselect";
 import { resultRows } from "./build_read_cost";
+import { databricksOriginRead } from "./databricks_origin_read";
 import { duckdbOriginRead } from "./duckdb_origin_read";
+import { mysqlOriginRead } from "./mysql_origin_read";
 import { snowflakeOriginRead } from "./snowflake_origin_read";
 import {
    ExtractBuildFindingError,
@@ -66,6 +70,7 @@ export function refuseReservedOutputs(names: Iterable<string>): void {
 export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
    DUCKDB.type,
    SQLSERVER.type,
+   DATABRICKS.type,
 ]);
 
 /**
@@ -74,6 +79,7 @@ export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
  */
 export const DESCRIBED_PASSTHROUGHS: ReadonlySet<string> = new Set([
    SNOWFLAKE.type,
+   MYSQL.type,
 ]);
 
 /**
@@ -215,6 +221,8 @@ const ORIGIN_READS: ExtractOriginReads = new Map([
    [DUCKDB.type, duckdbOriginRead],
    [SNOWFLAKE.type, snowflakeOriginRead],
    [SQLSERVER.type, sqlserverOriginRead],
+   [MYSQL.type, mysqlOriginRead],
+   [DATABRICKS.type, databricksOriginRead],
 ]);
 
 /**
