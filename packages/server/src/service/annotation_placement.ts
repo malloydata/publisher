@@ -514,7 +514,9 @@ export function invalidCodes(): string[] {
 /** Every `<route>-unparseable` code {@link unparseableRouteFindings} can write. */
 export function parseCodes(): string[] {
    const codes = Object.entries(PUBLISHER_ROUTES).flatMap(([route, spec]) =>
+      // A retired route's note has one finding, its own (`ownedRoute`).
       spec.reserved ||
+      spec.deprecation === "fail" ||
       spec.payload !== "tag" ||
       route === "" ||
       route === "!" ||

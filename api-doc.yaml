@@ -1939,7 +1939,10 @@ paths:
         it, in the shape a package's serving state carries. Since the dry run builds and binds
         nothing, no item is `bound` and none `serves`: each is `awaiting_build` (with `serves`
         `after_build`, or `live` and the reason it would answer live), `not_buildable`, or
-        `refused` with its reason. The tree's `publisher.json`
+        `refused` with its reason. Each `#(extract)` is an item (`kind` `extract`) and, unless
+        its load refused it, a serve verdict (`tier` `extract`), and a package whose only stored
+        sources are extracts answers its `buildPlan` (its extracts' entries) and
+        `materializationSummary` like any other. The tree's `publisher.json`
         must declare a valid version, as a versioned publish requires (400
         `PACKAGE_VERSION_MISSING` or `PACKAGE_VERSION_INVALID`), and the 200 names it as
         `versionId`. Version lifecycle checks (a version that already exists, `latest`) are not
@@ -6214,8 +6217,8 @@ components:
       type: object
       description: >-
         One thing a package materializes (a `#(materialize)` or `#@ persist`
-        source, a persisted view or named query, or a `#(rollup)`), and
-        its fate: the one row the build plan's refusals, the last build's
+        source, a persisted view or named query, a `#(rollup)`, or an
+        `#(extract)`), and its fate: the one row the build plan's refusals, the last build's
         failures and the serve verdicts are joined into.
       required: [name, kind, sourceID, tier, mode, state, serves]
       properties:
@@ -6228,8 +6231,11 @@ components:
             rolls up.
         kind:
           type: string
-          enum: [persist, materialize, view, query, rollup]
-          description: The annotation that declared it.
+          enum: [persist, materialize, view, query, rollup, extract]
+          description: >-
+            The annotation that declared it. `extract`: an `#(extract)`
+            (since 0.25.0; `name` is its query, a view as `s.v`), whose
+            queries read its copy and are never answered live.
         source:
           type: string
           description: A view's source, or a rollup's base source.
@@ -6256,13 +6262,17 @@ components:
           description: The package-relative model that declares it.
         tier:
           type: string
-          enum: [database]
+          enum: [database, extract]
           description: >-
-            Where its table lives: the source's own connection (`database`).
+            Where its table lives: the source's own connection (`database`),
+            or, for an `extract` item, the managed DuckLake catalog its
+            generations are written to (`extract`).
         destination:
           type: string
           description: >-
-            The connection the table is built on. Absent when not known.
+            The connection the table is built on (for an `extract` item, its
+            storage destination, else the managed connection `into=` names).
+            Absent when not known.
         mode:
           $ref: "#/components/schemas/MaterializationMode"
         state:
@@ -6287,13 +6297,17 @@ components:
           description: >-
             How queries on it are answered right now. `serves`: from its
             bound table. `after_build`: nothing is bound yet; they are
-            answered live now and from its table once a build binds one.
+            answered live now and from its table once a build binds one (an
+            `extract` item's are never answered live: they fail 409
+            `EXTRACT_AWAITING_BUILD` until then).
             `live`: answered live, for `reason`, and a build alone does not
             change that (a failed item with nothing bound is `live`).
             `extract`: a `refused` item with no table of its own whose queries
             are answered from the copy of the extract it reads, never live
             (`reason` `extract_reader_stored`). `not_judged`: no serve verdict
-            was computed: any other refused item, or a draft a compile planned
+            was computed: any other refused item (a refused `extract` item,
+            `reason` `extract_finding`, whose queries fail 409
+            `EXTRACT_REFUSED`, included), or a draft a compile planned
             without binding. Releases before 0.23.0 said `not_judged` for an
             `extract` item.
         queries:
@@ -6388,14 +6402,14 @@ components:
                 type: string
               kind:
                 type: string
-                enum: [persist, materialize, view, query, rollup]
+                enum: [persist, materialize, view, query, rollup, extract]
               sourceID:
                 type: string
               modelPath:
                 type: string
               tier:
                 type: string
-                enum: [database]
+                enum: [database, extract]
               state:
                 type: string
                 enum: [bound, awaiting_build, not_buildable, refused, failed]
@@ -6466,15 +6480,19 @@ components:
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
             `load-type-field-widened`, `load-type-field-precision`,
             `load-table-missing`, `load-table-unreadable`,
-            `load-connection-unavailable` or `load-contract-large`. An open set.
+            `load-connection-unavailable`, `load-contract-large` or
+            `load-input-columns-added`. An open set.
         severity:
           type: string
-          enum: [error, warn]
+          enum: [error, warn, info]
           description: >-
             `error` for a finding that would refuse what it breaks once
             refusal ships; `warn` refuses nothing (`load-type-field-widened`,
-            `load-type-field-precision`, `load-contract-large`). In this
-            release no finding refuses anything.
+            `load-type-field-precision`, `load-contract-large`); `info`
+            refuses nothing and reports no fault
+            (`load-input-columns-added`: the table or query gained columns
+            since the version's contract was captured). In this release no finding
+            refuses anything.
         message:
           type: string
           description: What is wrong, for a person, in model names only.
@@ -6506,7 +6524,10 @@ components:
             `contractOrigin` (`declared` or `inferred`), `connection`,
             `table` and `tableColumns` (the contract columns concerned);
             `compilerCode`, Malloy's code, for a declared contract. On
-            `load-contract-large`, `columns` and `tables`.
+            `load-input-columns-added`, `columnsAdded`: the table's or query's columns
+            its schema did not have when the contract was captured, in the names and order the
+            connection reports. On `load-contract-large`, `columns` and
+            `tables`.
     InferredContract:
       type: object
       description: >-
@@ -6625,14 +6646,20 @@ components:
             `persist` for a source whose `#@ persist` cannot be attributed to
             its own statement or a source it is built on,
             `view` for `#(materialize)` (or a bare `#@ persist`) on a view,
-            `query` for the same on a named `query:`, and `rollup` for a rollup the publisher
-            synthesized (`#(rollup)`). A string,
+            `query` for the same on a named `query:`, `rollup` for a rollup the publisher
+            synthesized (`#(rollup)`), and `extract` for an `#(extract)` (since
+            0.25.0). A string,
             not an enum, so a new kind of variant needs no client change.
         tier:
           type: string
           description: >-
             Where its table lives: `database` (the source's own connection's
-            database), always.
+            database), or `extract` (an `#(extract)`'s managed DuckLake
+            catalog; its verdict is `serves` while a generation of it is
+            bound that its readers accept, within its `freshness.max=`,
+            else `awaiting_build`, and its queries are never answered
+            live). An extract refused at load has no verdict; its
+            `MaterializationItem` says why.
         verdict:
           type: string
           description: >-
@@ -7729,7 +7756,8 @@ components:
             `PackageServingState.serveVerdicts` reports it once published,
             plus each stored source's named views compiled against a serve
             shape declared from the plan's output columns, which needs no
-            built table. A served package reports its verdicts at
+            built table, and, since 0.25.0, each `#(extract)` its load did not
+            refuse (`tier` `extract`, `awaiting_build`). A served package reports its verdicts at
             `GET …/packages/{packageName}/status`.
           items:
             $ref: "#/components/schemas/ServeVerdict"
@@ -8249,6 +8277,16 @@ components:
             first model binding it, `subject` the source, the message
             naming the columns and which applies; `warn`; see
             docs/materialization.md).
+            `extract-refused`: an `#(extract)` refused at load, its build
+            plan entry carrying a `refusal` (a column whose type no DuckDB
+            type holds, an origin that cannot describe what its query reads
+            when the query cannot compile against it, an upstream the plan
+            refused); the message names its file and line, its
+            target, and the refusal's code and message, which names the
+            column and its type when one is the cause (one per extract,
+            `model` its file, `subject` its query, a view as `s.v`;
+            `reason` the refusal's code in snake_case, such as
+            `extract_type_unmapped`; `warn`; see docs/extracts.md).
             `entities-…` (`entities-parameterized-source`,
             `entities-multiple-required-filters`,
             `entities-required-filter-missing-dimension`,
@@ -8271,7 +8309,8 @@ components:
             `model-recompile-failed`; the `UnreadReason` on
             `database-table-unreadable`; the kept table's reason on
             `table-kept`; the serve verdict's reason on a
-            `materialization-*` verdict warning; the rule a cell breaks on
+            `materialization-*` verdict warning; the refusal's code, in
+            snake_case, on `extract-refused`; the rule a cell breaks on
             `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
             `required_filter`, `restricted_mode`, `compile_error`). Always snake_case. An open
             string; absent on a finding that has none.
@@ -14128,7 +14167,10 @@ components:
             never by recomputing the upstream from raw, in any build, when
             that table cannot be read where it is built: one over an upstream
             that declares a persisted table but is itself refused, or not
-            planned, so it has none, or whose table cannot be grouped from
+            planned, so it has none (a stored source under a dot-directory is
+            never planned), one that reads its stored upstream only through
+            another file's import (its own model must import the upstream's
+            file), or one whose upstream's table cannot be grouped from
             exactly. `message` names the upstream and
             why. Terminal until the model changes; the declaration is
             answered live).
@@ -14176,7 +14218,10 @@ components:
             `time_zone` (the source sets its own time zone, which its stored
             columns cannot follow at read), and
             `generated_build_failed` (Publisher could not write or compile its
-            generated build, a Publisher bug worth reporting).
+            generated build, a Publisher bug worth reporting; or its file's
+            `export { … }` list leaves it out, so its build cannot import it,
+            which `message` says: a stored source must be exported by its
+            file).
 
 
             A `#(rollup)` rollup: `hidden_field`
@@ -16065,9 +16110,13 @@ components:
             beside `refresh: delta`. It is the finding the package warning
             `incremental-merge-key-not-unique` names, carried here so
             a host reads it from the run, on any replica, rather than from a
-            log. Absent when the key held, when the check could not run
-            (`incremental-check-failed`), and for a source with no
-            `merge_key=`.
+            log. On an entry the run carried without building the source, it
+            is the earlier build's finding, carried as it was, not a check
+            this run made. Every replica builds the warning from the bound
+            manifest's field, so a host that stores and serves manifests
+            keeps it as written. Absent when the key held, when the check
+            could not run (`incremental-check-failed`), and for a source with
+            no `merge_key=`.
           properties:
             mergeKeys:
               type: array
