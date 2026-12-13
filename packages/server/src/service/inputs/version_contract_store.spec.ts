@@ -335,6 +335,65 @@ describe("a version's input contract, behind a host", () => {
       );
    });
 
+   it("checks a repeat placement against the contract it names, not the copy served", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source("1.0.0"));
+      expect(first.capturedInputContract()).toBe(true);
+      const forms = first.inputsAnswer().contract!;
+      const hosted = path.join(envPath, "hosted-repeat.json");
+      fs.writeFileSync(
+         hosted,
+         JSON.stringify({
+            ...forms,
+            schema: {
+               ...forms.schema,
+               capturedAt: "2002-02-02T00:00:00.000Z",
+            },
+         }),
+      );
+      // The same content placed again, naming the host's contract.
+      const placed = await publish(env, source("1.0.0"), hosted);
+      expect(placed).not.toBe(first);
+      expect(placed.getLoadedContractLocation()).toBe(hosted);
+      expect(placed.getInputContract()?.capturedAt).toBe(
+         "2002-02-02T00:00:00.000Z",
+      );
+   });
+
+   it("drops a copy loaded against a placement's location when the placement then fails", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source("1.0.0"));
+      const forms = first.inputsAnswer().contract!;
+      const hosted = path.join(envPath, "hosted-failed.json");
+      fs.writeFileSync(hosted, JSON.stringify(forms));
+      const write = spyOn(repo, "setPackageDescription").mockRejectedValue(
+         new Error("description write failed"),
+      );
+      try {
+         const location = source("1.0.0");
+         await expect(
+            env.getVersionService()!.publish(
+               PKG,
+               async (stagingPath) => {
+                  await fs.promises.cp(location, stagingPath, {
+                     recursive: true,
+                  });
+               },
+               {
+                  sourceLocation: location,
+                  promotion: "on-publish",
+                  contractLocation: hosted,
+                  description: "new",
+               },
+            ),
+         ).rejects.toThrow(/description write failed/);
+      } finally {
+         write.mockRestore();
+      }
+      const cached = env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(cached?.getLoadedContractLocation()).not.toBe(hosted);
+   });
+
    it("keeps its previous location when the manifest bind naming a new one fails", async () => {
       const env = await newEnvironment();
       const first = await publish(env, source("1.0.0"));
