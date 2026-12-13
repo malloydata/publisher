@@ -141,12 +141,13 @@ TMP: pathlib.Path
 SERVER: history_server.Served | None = None
 WF = ""
 LOST_WF = ""
+DECIDED = ""
 
 
 def setUpModule():
     """One Publisher for every test here, serving: the search loop's record while its kept change waits for its
     answer check (`wait`) and after it (`done`), and history_model_test's fixtures (target `t`)."""
-    global TMP, SERVER, WF, LOST_WF
+    global TMP, SERVER, WF, LOST_WF, DECIDED
     history_server.need_server(unittest.TestCase)
     TMP = pathlib.Path(tempfile.mkdtemp())
     loop = _Loop()
@@ -161,6 +162,12 @@ def setUpModule():
         LOST_WF = lost.make(TMP / "out-lost")
     finally:
         lost.tearDown()
+    decided = _Decided()
+    decided.setUp()
+    try:
+        DECIDED = decided.make(TMP / "out-decided")
+    finally:
+        decided.tearDown()
     two = _TwoMeasures()
     two.setUp()
     try:
@@ -168,7 +175,8 @@ def setUpModule():
     finally:
         two.tearDown()
     packages = {"wait": package(TMP / "out-wait", TMP / "wait"), "done": package(TMP / "out-done", TMP / "done"),
-                "two": package(TMP / "out-two", TMP / "two"), "lost": package(TMP / "out-lost", TMP / "lost")}
+                "two": package(TMP / "out-two", TMP / "two"), "lost": package(TMP / "out-lost", TMP / "lost"),
+                "decided": package(TMP / "out-decided", TMP / "decided")}
     for name, writers in FIXTURES.items():
         packages[name] = package(fixture(name, *writers), TMP / name, FIXTURE_TARGETS.get(name, "t"))
     SERVER = history_server.Served(TMP / "server", packages)
@@ -247,6 +255,28 @@ class _TwoMeasures(record_test.Base):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
         shutil.copytree(self.out, dest)
+
+
+class _Decided(record_test.Base):
+    """record_test's DecisionTest: a candidate kept on its second round, with q3 lost, wrong on one try with it
+    and a near match on another. A fixture, not a test."""
+
+    def runTest(self):
+        pass
+
+    def make(self, dest: pathlib.Path) -> str:
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc = 4
+        self.R("decide")
+        for _ in range(2 * record.RERUNS):
+            self.R("measure", "--rerun")
+        self.fake.accept_rc = 0
+        self.fake.accept_rules = {"twice": {"ok": True}, "score rises": {"ok": True}}
+        self.R("decide")
+        shutil.copytree(self.out, dest)
+        return self.state()["candidates"]["1"]["id"]
 
 
 def edits(d: pathlib.Path) -> None:
@@ -520,6 +550,14 @@ class ChangeFamily(Served):
         # Kept by its answer check under the confirm rule for edits kept at search (the confirm keep stores the
         # change's kept event again, with that reason).
         self.assertEqual([e for e in life if e[0] == "kept"], [("kept", "search_gain_held")])
+
+    def test_a_question_s_evidence_counts_its_wrong_tries_apart_from_its_failed_ones(self):
+        """A change's page says "wrong before" and "wrong with it" from the fails alone: a near match failed, but
+        is neither right nor wrong (words.js wrongOfTries). Both views the page reads carry both counts."""
+        for view in ("by_question", "story"):
+            q3 = next(r for r in self.run_view("decided", "candidate_evidence", view, f"candidate_id = '{DECIDED}'")
+                      if r["qid"] == "q3")
+            self.assertEqual((q3["candidate_failed"], q3["candidate_fails"], q3["base_fails"]), (2, 1, 0), view)
 
     def test_decisions_are_the_answer_rule_s_and_the_search_check_s(self):
         """A latency confirm's decision is read through its Comparison (query_pairs), never here."""

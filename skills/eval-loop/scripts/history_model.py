@@ -2535,8 +2535,9 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
   // that failed on it, filtered by candidate_id.
   view: by_question is {{
     where: is_target or regression or lost or candidate_failed > 0
-    select: qid, question, split, role, is_target, regression, moved, flip, flip_title, base_failed, base_attempts,
-      candidate_failed, candidate_attempts, failed_answer_key, failed_judge_reason, decision_statistic
+    select: qid, question, split, role, is_target, regression, moved, flip, flip_title, base_failed, base_fails,
+      base_attempts, candidate_failed, candidate_fails, candidate_attempts, failed_answer_key, failed_judge_reason,
+      decision_statistic
     order_by: is_target desc, regression desc, candidate_failed desc, qid
     limit: 2000
   }}
@@ -2553,8 +2554,8 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
   // the candidates list writes its "why" from.
   view: story is {{
     where: is_target or regression or lost
-    select: candidate_id, qid, question, is_target, regression, lost, flip, flip_title, base_failed, base_attempts,
-      candidate_failed, candidate_attempts, decision_statistic, decision_result, decision_gained, decision_lost,
+    select: candidate_id, qid, question, is_target, regression, lost, flip, flip_title, base_failed, base_fails,
+      base_attempts, candidate_failed, candidate_fails, candidate_attempts, decision_statistic, decision_result, decision_gained, decision_lost,
       decision_net, decision_triggers, decision_explanation
     order_by: candidate_id, qid
     limit: 5000
