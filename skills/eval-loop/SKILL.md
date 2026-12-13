@@ -149,8 +149,11 @@ when the set, the server or the repository changes.
 
 A checkpoint is a git commit of the model repository after an acceptance
 check accepts. It is not a report and not a remote publish. In a workflow run
-(`R`), R records it: `R decide` stores the kept edit with its diff and, once
-committed, its commit, and `R pr` its pull request. Write no `checkpoint`
+(`R`), you commit each kept edit, whether kept at search or by `R decide`,
+before the next `R candidate`: one commit of the model's files, with the
+candidate id in the message. R stores the kept edit with its diff, and its
+commit once it sees one, when the next candidate opens or at `R end`; it says
+so when it finds none. `R pr` stores the pull request. Write no `checkpoint`
 event there; the steps below are for a run without `R`.
 
 1. Commit the model files in one commit, with the run's label, `runId` and the

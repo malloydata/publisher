@@ -298,7 +298,7 @@ function editView(e, c = {}) {
   const pr = webUrl(e.pr_url) || webUrl(c.pr_url)
   const sha = (v) => (v ? h('code', { text: shortCommit(v), title: v }) : null)
   return h('div', { class: 'edit' }, h('p', { class: 'edit__count', text: editCount(e) }),
-    facts([['Its commit', e.commit ? sha(e.commit) : e.base_commit ? 'Not committed when it was decided' : null], ['Started from', sha(e.base_commit)], ['Branch', e.branch], ['Pull request', pr ? ext(pr, pr) : null]]),
+    facts([['Its commit', e.commit ? sha(e.commit) : e.base_commit ? 'Not committed yet: R stores the commit when the next candidate opens or the run ends' : null], ['Started from', sha(e.base_commit)], ['Branch', e.branch], ['Pull request', pr ? ext(pr, pr) : null]]),
     files.map((f, i) => fileDiff(f, i === 0 && lines <= DIFF_OPEN_LINES)), editCut(e) ? missing(editCut(e)) : null)
 }
 // A candidate's own change, then the change it undoes (a flaw planted for a demo is named so).

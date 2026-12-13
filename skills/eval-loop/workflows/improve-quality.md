@@ -147,7 +147,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       (`../reference/pinning-a-run.md`).
    4. (person-run) **Measure:** in the search phase, `R measure --search`,
       free. Dropped: undo the edit and go back to 2.1; no answer run starts.
-      Kept: back to 2.1, until the phase ends; then the answer phase. In the answer
+      Kept: commit it, then back to 2.1, until the phase ends; then the
+      answer phase. In the answer
       phase: `R measure --select focus`, `R measure`, `R check`; use
       `all` (no `--select`) when you want every working answer now, for
       example an edit to a default most questions read. Note any fallback
@@ -160,7 +161,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         id), or `R reject --reason trade`. A
         golden or dropped edit only the finished edit holds needs `R decide
         --why "..."`.
-      - **kept**: the next candidate builds on it. **dropped**: write what
+      - **kept**: commit the model's files now (SKILL.md, "Checkpoint");
+        the next candidate builds on it. **dropped**: write what
         the next attempt should know in its note. Back to 2.1.
       - **undecided, more runs needed**: when `R` can serve each model it
         runs the reruns itself; otherwise serve the model it prints and run

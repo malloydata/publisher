@@ -2906,6 +2906,7 @@ def cmd_end(a) -> int:
     write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason)
     st["step"] = None
     st.save()
+    record_commits(a, st)
     release_lock(a)
     if held:
         print(f"# Incomplete: needs a person: {', '.join(held)}. The repair agent could not settle "
@@ -6187,6 +6188,7 @@ def cmd_candidate(a) -> int:
                           **({"noise": noise, "workload": (st.get("replay_workloads") or {}).get(base_runs[0])}
                              if kind == "latency" else {})}
     # Where the edit starts: its change is the diff from here (record_change).
+    record_commits(a, st)
     repo = model_repo(a)
     if repo:
         point = repo_point(repo)
@@ -7767,6 +7769,40 @@ def record_change(a, st: State, c: dict) -> None:
         edit_id=c["id"], candidate_id=c["id"], workflow_run_id=st.wf, target=st.get("target"), diff=diff,
         base_commit=c["base_commit"], commit=head["commit"] if clean else None,
         branch=head["branch"] or c.get("branch"), pr_url=c.get("pr_url"))])
+
+
+def record_commits(a, st: State) -> None:
+    """Store the commit of each kept edit the record holds none for. The
+    workflow says to commit a kept edit to the model repo before the next
+    candidate (improve-quality.md, step 2.5); R records it here, when the
+    next candidate opens and at R end. A commit holds the edit when the model's
+    files differ from the edit's base exactly as its stored diff does. A kept
+    edit still in the working tree is flagged, not refused."""
+    repo = model_repo(a)
+    if not repo:
+        return
+    head = repo_point(repo)["commit"]
+    kept = [c for _, c in kept_quality(st) if c.get("base_commit")]
+    later = [c.get("base_commit") for _, c in sorted(st.cands().items(), key=lambda x: int(x[0]))] + [head]
+    for c in kept:
+        path = a.out / f"{table_name('model_edit', c['id'])}.csv"
+        if not path.is_file():
+            continue
+        with path.open(newline="") as f:
+            rows = [{k: (v if v != "" else None) for k, v in r.items() if k != "key"} for r in csv.DictReader(f)]
+        if not rows or rows[0].get("commit"):
+            continue
+        for x in dict.fromkeys(x for x in later if x and x != c["base_commit"]):
+            diff = model_diff(a, repo, c["base_commit"], x)
+            if diff and cap_diff(diff)[0] == (rows[0].get("diff") or "") \
+                    and str(len(diff.encode())) == str(rows[0].get("diff_bytes")):
+                write(a.out, "model_edit", c["id"], [{**r, "commit": x} for r in rows])
+                print(f"# {c['id']}: kept, and committed since: stored its commit {x[:12]}", file=sys.stderr)
+                break
+        else:
+            print(f"# {c['id']}: kept, and its edit is not committed. Commit the model's files (git commit) "
+                  f"before the next candidate: R stores the commit then, and the run's page shows it",
+                  file=sys.stderr)
 
 
 def with_pr_url(a, cid: str, url: str) -> None:

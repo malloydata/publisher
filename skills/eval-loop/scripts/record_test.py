@@ -942,6 +942,29 @@ class ModelChangeTest(ModelRepoBase):
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
         self.assertEqual(self.git("status", "--porcelain"), "?? model/new.malloy")
 
+    def test_a_kept_edit_committed_after_it_was_decided_gets_its_commit_when_r_next_runs(self):
+        # Paid run 4: each kept edit was committed after R decided it, so its page said "Not committed when it
+        # was decided" for good. The workflow says to commit it before the next candidate; R records the commit.
+        self.candidate()
+        (self.repo / "model" / "m.malloy").write_text("source: s is t\n")
+        self.decide()
+        (row,) = self.rows("opt_model_edit__")
+        self.assertEqual(row["commit"], "")
+        self.git("commit", "-qam", "the kept edit")
+        head = self.git("rev-parse", "HEAD")
+        self.R("candidate", "--targets", "q2", "--title", "u")
+        self.assertIn(f"stored its commit {head[:12]}", self.err)
+        (row,) = [r for r in self.rows("opt_model_edit__") if r["candidate_id"].endswith("_c1")]
+        self.assertEqual(row["commit"], head)
+
+    def test_r_flags_a_kept_edit_left_uncommitted_when_the_next_candidate_opens(self):
+        self.candidate()
+        (self.repo / "model" / "m.malloy").write_text("source: s is t\n")
+        self.decide()
+        self.R("candidate", "--targets", "q2", "--title", "u")
+        self.assertIn("is not committed", self.err)
+        self.assertIn("git commit", self.err)
+
     def test_a_rejected_edit_is_stored_too_and_no_repo_stores_nothing(self):
         self.candidate()
         (self.repo / "model" / "m.malloy").write_text("source: s is u\n")
