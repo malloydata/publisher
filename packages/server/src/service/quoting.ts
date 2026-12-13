@@ -3,6 +3,7 @@
 
 import {
    DatabricksDialect,
+   decodeDottedTablePath,
    DuckDBDialect,
    getDialect,
    MySQLDialect,
@@ -12,6 +13,13 @@ import {
    TrinoDialect,
 } from "@malloydata/malloy";
 import { registeredDialect } from "./materialization/domain/dialect";
+import {
+   BACKSLASH_LINE_BREAKS,
+   QUOTE_DOUBLED,
+   QUOTE_DOUBLED_BACKSLASH,
+   type StringLiteralRule,
+   stringLiteral,
+} from "./materialization/domain/sql_literal";
 
 /**
  * The segment after the last dot of a table path (`s.t` -> `t`). Not a rename
@@ -82,7 +90,7 @@ export function quoteIdentifier(identifier: string, dialect: string): string {
          "an identifier cannot contain NUL",
       );
    }
-   if (dialect === "standardsql") {
+   if (rulesOf(dialect).backslashQuoting) {
       // MALLOY-GAP(unfiled): Dialect.sqlQuoteIdentifier refusing . and control characters for StandardSQL
       if (identifier === "") {
          throw new UnquotableIdentifierError(
@@ -143,21 +151,12 @@ export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
 export function sqlString(value: string, dialect: string): string {
    const known = registeredDialect(dialect);
    // MALLOY-GAP(unfiled): Dialect.sqlLiteralString for every registered dialect, in a form Publisher's bounded statement reader reads the same way
+   // An expression, not a literal rule: see mysqlString.
    if (known === MYSQL_SQL) return mysqlString(value);
-   if (known === TRINO_SQL || known === PRESTO_SQL || known === SQLSERVER_SQL) {
-      return getDialect(known).sqlLiteralString(value);
-   }
-   if (known === BIGQUERY_SQL) {
-      return `'${value
-         .replace(/\\/g, "\\\\")
-         .replace(/'/g, "\\'")
-         .replace(/\n/g, "\\n")
-         .replace(/\r/g, "\\r")}'`;
-   }
-   if (known === SNOWFLAKE_SQL || known === DATABRICKS_SQL) {
-      return doubledQuoteString(value.replace(/\\/g, "\\\\"));
-   }
-   return doubledQuoteString(value);
+   const rule = (known && SQL_STRING_RULES[known]) ?? QUOTE_DOUBLED;
+   return rule === "malloy"
+      ? getDialect(dialect).sqlLiteralString(value)
+      : stringLiteral(value, rule);
 }
 
 /**
@@ -187,6 +186,21 @@ const MYSQL_SQL = new MySQLDialect().name;
 const TRINO_SQL = new TrinoDialect().name;
 const PRESTO_SQL = getDialect("presto").name;
 const SQLSERVER_SQL = getDialect("sqlserver").name;
+
+/**
+ * {@link sqlString}'s rule for each registered dialect that does not take
+ * the quote-doubled default: "malloy" for Malloy's own literal.
+ */
+const SQL_STRING_RULES: Readonly<
+   Partial<Record<string, StringLiteralRule | "malloy">>
+> = {
+   [TRINO_SQL]: "malloy",
+   [PRESTO_SQL]: "malloy",
+   [SQLSERVER_SQL]: "malloy",
+   [BIGQUERY_SQL]: BACKSLASH_LINE_BREAKS,
+   [SNOWFLAKE_SQL]: QUOTE_DOUBLED_BACKSLASH,
+   [DATABRICKS_SQL]: QUOTE_DOUBLED_BACKSLASH,
+};
 
 /**
  * {@link sqlString} and {@link quoteIdentifier} for SQL that only ever runs on
@@ -219,7 +233,7 @@ export function sqlStringConstant(value: string, dialect: string): string {
  * dialect: main's form where a statement wrote that for every dialect.
  */
 export function doubledQuoteString(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
+   return stringLiteral(value, QUOTE_DOUBLED);
 }
 
 /**
@@ -261,6 +275,33 @@ function quotePathParts(parts: readonly string[], dialect: string): string {
 }
 
 /**
+ * Each dialect's table-path rules, as data: what {@link TablePath} reads,
+ * folds and renders by. A dialect with no row takes none of them.
+ */
+interface TablePathRules {
+   /**
+    * How the engine folds an unquoted identifier, ASCII letters only: Postgres
+    * `A`-`Z` to lower case (its `downcase_identifier` leaves a multibyte
+    * character alone), Snowflake `a`-`z` to UPPER.
+    */
+   readonly foldUnquoted?: "lower" | "upper";
+   /** The catalog lower-cases every part ({@link catalogTablePath}). */
+   readonly catalogLowerCase?: boolean;
+   /**
+    * BigQuery's quoted identifier: in a backtick part `\` escapes the next
+    * character, one backtick pair may hold the whole dotted path, and a quoted
+    * part cannot hold a dot, a control character or nothing at all.
+    */
+   readonly backslashQuoting?: boolean;
+   /** A domain-scoped project ID is one segment ({@link lenientSegments}). */
+   readonly domainScopedProject?: boolean;
+   /** The target of a rename is qualified ({@link QUALIFIED_RENAME_TARGET}). */
+   readonly qualifiedRenameTarget?: boolean;
+   /** A strict reading is Malloy's own ({@link malloyTablePath}). */
+   readonly malloyStrictReading?: boolean;
+}
+
+/**
  * Dialects whose `ALTER TABLE ... RENAME TO` target must be QUALIFIED, because a
  * bare one resolves (on some or all backends) against the session's container,
  * moving the table. Safe to widen, costly to leave narrow: the failure it
@@ -289,11 +330,24 @@ function quotePathParts(parts: readonly string[], dialect: string): string {
  * Databricks is not covered by the sweep and stays out, keeping its current
  * behaviour; add it once measured.
  */
-const QUALIFIED_RENAME_TARGET_DIALECTS = new Set([
-   "snowflake",
-   "mysql",
-   "trino",
-]);
+const QUALIFIED_RENAME_TARGET = { qualifiedRenameTarget: true } as const;
+
+const TABLE_PATH_RULES: Readonly<Record<string, TablePathRules>> = {
+   [POSTGRES_SQL]: { foldUnquoted: "lower" },
+   [SNOWFLAKE_SQL]: { foldUnquoted: "upper", ...QUALIFIED_RENAME_TARGET },
+   [BIGQUERY_SQL]: { backslashQuoting: true, domainScopedProject: true },
+   [MYSQL_SQL]: QUALIFIED_RENAME_TARGET,
+   [TRINO_SQL]: QUALIFIED_RENAME_TARGET,
+   [DATABRICKS_SQL]: { catalogLowerCase: true },
+   [SQLSERVER_SQL]: { malloyStrictReading: true },
+};
+
+/** `dialect`'s {@link TablePathRules}; none for a dialect with no row. */
+function rulesOf(dialect: string): TablePathRules {
+   return Object.hasOwn(TABLE_PATH_RULES, dialect)
+      ? TABLE_PATH_RULES[dialect]
+      : {};
+}
 
 /**
  * Dialect-quote the TARGET of an `ALTER TABLE ... RENAME TO`: the full path on
@@ -302,7 +356,7 @@ const QUALIFIED_RENAME_TARGET_DIALECTS = new Set([
  */
 function quoteRenameTarget(tableName: string, dialect: string): string {
    const parts = manifestTableParts(tableName, dialect);
-   return QUALIFIED_RENAME_TARGET_DIALECTS.has(dialect)
+   return rulesOf(dialect).qualifiedRenameTarget
       ? quotePathParts(parts, dialect)
       : quoteIdentifier(parts[parts.length - 1], dialect);
 }
@@ -409,7 +463,7 @@ function parseTablePath(
       dottedParts = false,
    }: TablePathReading & { dottedParts?: boolean } = {},
 ): TablePathPart[] | undefined {
-   const bigQuery = dialect === "standardsql";
+   const bigQuery = rulesOf(dialect).backslashQuoting === true;
    const parts: TablePathPart[] = [];
    let i = 0;
    for (;;) {
@@ -507,25 +561,25 @@ function quotable(
    dottedParts = false,
 ): boolean {
    if (identifier === "" || identifier.includes("\0")) return false;
-   if (dialect !== "standardsql") return true;
+   if (!rulesOf(dialect).backslashQuoting) return true;
    if (CONTROL_CHARACTER.test(identifier)) return false;
    return dottedParts || !identifier.includes(".");
 }
 
 /**
- * How `dialect` folds an unquoted identifier, ASCII letters only, as the
- * engine does: Postgres `A`-`Z` to lower case (its `downcase_identifier`
- * leaves a multibyte character alone), Snowflake `a`-`z` to UPPER.
+ * How `dialect` folds an unquoted identifier, as the engine does
+ * ({@link TablePathRules.foldUnquoted}).
  */
 function foldUnquoted(identifier: string, dialect: string): string {
    // MALLOY-GAP(unfiled): Dialect.foldUnquotedIdentifier
-   if (dialect === "postgres") {
-      return identifier.replace(/[A-Z]/g, (c) => c.toLowerCase());
+   switch (rulesOf(dialect).foldUnquoted) {
+      case "lower":
+         return identifier.replace(/[A-Z]/g, (c) => c.toLowerCase());
+      case "upper":
+         return identifier.replace(/[a-z]/g, (c) => c.toUpperCase());
+      default:
+         return identifier;
    }
-   if (dialect === "snowflake") {
-      return identifier.replace(/[a-z]/g, (c) => c.toUpperCase());
-   }
-   return identifier;
 }
 
 /**
@@ -577,6 +631,108 @@ function manifestTableParts(tableName: string, dialect: string): string[] {
 }
 
 /**
+ * A path an author wrote, read strictly as `dialect` reads it, each part as
+ * the catalog stores it: an unquoted part folded ({@link foldUnquoted}),
+ * every part lower-cased where the catalog compares without case
+ * ({@link TablePathRules.catalogLowerCase}). Undefined when it is not a
+ * well-formed dotted name.
+ */
+function catalogTablePath(
+   path: string,
+   dialect: string,
+): TablePathPart[] | undefined {
+   const rules = rulesOf(dialect);
+   if (rules.malloyStrictReading) return malloyTablePath(path, dialect);
+   return parseTablePath(path, dialect, { strict: true })?.map((p) => ({
+      value: rules.catalogLowerCase
+         ? p.value.toLowerCase()
+         : p.quoted
+           ? p.value
+           : foldUnquoted(p.value, dialect),
+      quoted: p.quoted,
+   }));
+}
+
+/**
+ * A path as Malloy's own dialect reads a `.table()` path
+ * (`sqlValidateTableName`, then `decodeDottedTablePath`): SQL Server's
+ * bracketed parts (`[my.db]`, `]]` inside one a `]`).
+ */
+function malloyTablePath(
+   path: string,
+   dialect: string,
+): TablePathPart[] | undefined {
+   const malloy = getDialect(dialect);
+   const escapeStyle = malloy.identifierEscapeStyle;
+   const validated = malloy.sqlValidateTableName(path);
+   if (!validated.ok || escapeStyle === "unset") return undefined;
+   const decoded = decodeDottedTablePath(validated.canonical, {
+      quoteChar: malloy.identifierQuoteChar,
+      escapeStyle,
+      bareIdentRegex: malloy.tablePathBareIdentRegex,
+      dialectName: malloy.name,
+   });
+   return decoded.ok ? decoded.segments : undefined;
+}
+
+/** A table path's parts named, as the catalog stores them. */
+interface NamedTablePath {
+   readonly database?: TablePathPart;
+   readonly schema?: TablePathPart;
+   readonly table: TablePathPart;
+}
+
+/** {@link catalogTablePath}'s parts named; undefined when it is not one to three parts. */
+function namedTablePath(
+   path: string,
+   dialect: string,
+): NamedTablePath | undefined {
+   const parts = catalogTablePath(path, dialect);
+   if (!parts || parts.length > 3) return undefined;
+   const [table, schema, database] = [...parts].reverse();
+   return {
+      ...(database ? { database } : {}),
+      ...(schema ? { schema } : {}),
+      table,
+   };
+}
+
+/**
+ * A connection's database, catalog or schema setting as the catalog stores
+ * the name: one identifier ({@link catalogTablePath}), a string. A value that
+ * is not one identifier is kept as written, as `{ raw: value }`: an object,
+ * so no identifier's name, a quoted one included (`"raw:my-db"`), can equal
+ * it. Undefined for an unset or blank setting.
+ */
+function settingName(
+   value: string | null | undefined,
+   dialect: string,
+): string | { readonly raw: string } | undefined {
+   if (value === undefined || value === null || value.trim() === "") {
+      return undefined;
+   }
+   const parts = catalogTablePath(value, dialect);
+   return parts && parts.length === 1 ? parts[0].value : { raw: value.trim() };
+}
+
+/**
+ * The dotted segments of a path Malloy or this server already wrote, split
+ * leniently and never refused: on its dots, and under
+ * {@link TablePathRules.domainScopedProject} its backticks dropped first, a
+ * segment holding a colon running to the first dot after it
+ * (`` `example.com:proj`.ds.t `` is three segments).
+ */
+function lenientSegments(path: string, dialect: string): string[] {
+   if (!rulesOf(dialect).domainScopedProject) return path.split(".");
+   const text = path.split("`").join("");
+   const colon = text.indexOf(":");
+   if (colon < 0) return text.split(".");
+   const dot = text.indexOf(".", colon);
+   if (dot < 0) return [text];
+   return [text.slice(0, dot), ...text.slice(dot + 1).split(".")];
+}
+
+/**
  * Table paths, the one owner of reading, folding and rendering one, shaped
  * like the table-path API a Malloy `Dialect` should own (`parseTablePath`,
  * `foldUnquotedIdentifier`, `renderTablePath`), over Publisher's own reading
@@ -585,6 +741,10 @@ function manifestTableParts(tableName: string, dialect: string): string[] {
  * - `parse`: a path's parts with whether each was quoted, or undefined
  *   ({@link readTablePath}); `parts` the parts alone ({@link tablePathParts});
  *   `foldedParts` each unquoted part folded ({@link foldedTablePathParts}).
+ * - `catalogParse`: a path an author wrote, each part as the catalog stores
+ *   it ({@link catalogTablePath}); `named` its parts as database, schema and
+ *   table; `settingName` a connection's one-name setting.
+ * - `segments`: a written path split leniently ({@link lenientSegments}).
  * - `foldUnquoted`: an unquoted identifier as the dialect folds it.
  * - `render`: parts dialect-quoted and joined ({@link quotePathParts});
  *   `renderManifest` and `manifestParts` a bound table name
@@ -598,6 +758,10 @@ export const TablePath = Object.freeze({
    parse: readTablePath,
    parts: tablePathParts,
    foldedParts: foldedTablePathParts,
+   catalogParse: catalogTablePath,
+   named: namedTablePath,
+   settingName,
+   segments: lenientSegments,
    foldUnquoted,
    render: quotePathParts,
    renderManifest: quoteManifestTablePath,

@@ -27,6 +27,7 @@ import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import type { components } from "../../../api";
 import { DATABRICKS } from "../../dialects/databricks";
 import { quoteIdentifier } from "../../quoting";
+import { BACKSLASH, stringLiteral } from "../domain/sql_literal";
 import {
    extractTargetFormOf,
    type PlannedExtract,
@@ -82,10 +83,7 @@ function exactExpression(
       // A NULL struct stays NULL: named_struct alone would build one of
       // NULL members.
       return `CASE WHEN ${ref} IS NULL THEN NULL ELSE named_struct(${members
-         .map(
-            (m) =>
-               `'${m.f.name.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', ${m.value}`,
-         )
+         .map((m) => `${stringLiteral(m.f.name, BACKSLASH)}, ${m.value}`)
          .join(", ")}) END`;
    }
    return undefined;

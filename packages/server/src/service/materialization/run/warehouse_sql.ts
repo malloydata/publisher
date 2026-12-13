@@ -58,6 +58,14 @@ import {
    registeredDialect,
    type DialectName,
 } from "../domain/dialect";
+import {
+   BACKSLASH,
+   BACKSLASH_LINE_BREAKS,
+   escapeStringBody,
+   QUOTE_DOUBLED,
+   QUOTE_DOUBLED_BACKSLASH,
+   stringLiteral,
+} from "../domain/sql_literal";
 
 /**
  * The `default` of a switch over a registered dialect, where `knownDialect` is
@@ -81,8 +89,7 @@ function unregistered(knownDialect: undefined): void {
 export function sqlString(value: string, dialect: string): string {
    switch (registeredDialect(dialect)) {
       case "databricks":
-         // MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
-         return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+         return stringLiteral(value, BACKSLASH);
       default:
          return dialectString(value, dialect);
    }
@@ -100,32 +107,20 @@ export function sqlString(value: string, dialect: string): string {
  * syntax error) and takes `\'`; its backslashes are escaped first so they
  * cannot pair with that escape.
  */
-// MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
 export function escapeSqlString(value: string, dialect?: string): string {
-   const knownDialect = registeredDialect(dialect);
-   switch (knownDialect) {
+   switch (registeredDialect(dialect)) {
       case "standardsql":
-         return bigQueryNewlines(
-            value.replace(/\\/g, "\\\\").replace(/'/g, "\\'"),
-         );
+         return escapeStringBody(value, BACKSLASH_LINE_BREAKS);
       case "snowflake":
       case "mysql":
          // MySQL: every session reads `\` as an escape (MYSQL_SESSION_SETUP_SQL
          // clears NO_BACKSLASH_ESCAPES, and a session that keeps it is
          // refused), so a backslash is doubled, or a value ending in one
          // swallows the closing quote.
-         return value.replace(/'/g, "''").replace(/\\/g, "\\\\");
+         return escapeStringBody(value, QUOTE_DOUBLED_BACKSLASH);
       default:
-         return value.replace(/'/g, "''");
+         return escapeStringBody(value, QUOTE_DOUBLED);
    }
-}
-
-/**
- * A BigQuery string body with its line breaks escaped (`\n`, `\r`), which a
- * quoted BigQuery string cannot hold raw. Its backslashes are escaped first.
- */
-function bigQueryNewlines(escaped: string): string {
-   return escaped.replace(/\n/g, "\\n").replace(/\r/g, "\\r");
 }
 
 /** A column of a result row, whatever case the driver reports it in; `key` is lower-case. */
