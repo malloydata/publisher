@@ -97,7 +97,7 @@ beforeAll(() => {
 }, 180_000);
 
 /** Whether `type` (or a member of its union) compiles a query, or is `any`. */
-function compilesOrAny(type: ts.Type, member: string): boolean {
+function compilesOrAny(type: ts.Type): boolean {
    if (type.flags & ts.TypeFlags.Any) return true;
    const parts = type.isUnion() ? type.types : [type];
    return parts.some((t) =>
@@ -129,10 +129,7 @@ function sqlSites(): Site[] {
          if (
             ts.isPropertyAccessExpression(node) &&
             SQL_MEMBERS.has(node.name.text) &&
-            compilesOrAny(
-               checker.getTypeAtLocation(node.expression),
-               node.name.text,
-            )
+            compilesOrAny(checker.getTypeAtLocation(node.expression))
          ) {
             at(node, node.name.text);
          }
@@ -140,10 +137,7 @@ function sqlSites(): Site[] {
             ts.isElementAccessExpression(node) &&
             ts.isStringLiteralLike(node.argumentExpression) &&
             SQL_MEMBERS.has(node.argumentExpression.text) &&
-            compilesOrAny(
-               checker.getTypeAtLocation(node.expression),
-               node.argumentExpression.text,
-            )
+            compilesOrAny(checker.getTypeAtLocation(node.expression))
          ) {
             at(node, node.argumentExpression.text);
          }
@@ -158,7 +152,7 @@ function sqlSites(): Site[] {
                if (
                   member !== undefined &&
                   SQL_MEMBERS.has(member) &&
-                  compilesOrAny(from, member)
+                  compilesOrAny(from)
                ) {
                   at(element, member);
                }
