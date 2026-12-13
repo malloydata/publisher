@@ -16,12 +16,14 @@ source: search_card is scorecard extend {
   measure: working_items is v.count() { where: wi.working = true or wi.working is null }
   #(doc) Working items search found: ready or shaky.
   measure: working_found is v.count() { where: (wi.working = true or wi.working is null) and v.found = true }
+  #(doc) Items the model has nothing to find for: it does not define a term the question rests on. Neither found nor missed, and counted on their own so the statuses add up to the items.
+  measure: nothing_to_find is v.count() { where: v.status = 'nothing_to_find' }
 }
 
 #(doc) Each search Scorecard's counts, one row each.
 source: search_card_counts is search_card -> {
   group_by: scorecard_id, measurement_id, `at`, items, ready, shaky, miss, undecided, recall_exact
-  aggregate: working_items, working_found
+  aggregate: working_items, working_found, nothing_to_find
 } extend {
   primary_key: scorecard_id
   #(doc) Items search found, every item: ready or shaky.
@@ -33,12 +35,12 @@ source: search_card_counts is search_card -> {
 #(doc) The first search Scorecard made of each Measurement: the one its search check reads.
 source: search_card_first is search_card_counts -> {
   group_by: scorecard_id, measurement_id, `at`, items, ready, shaky, miss, undecided, recall_exact,
-    working_items, working_found, found, working_found_share
+    working_items, working_found, nothing_to_find, found, working_found_share
   calculate: nth is row_number() { partition_by: measurement_id; order_by: `at` asc }
 } -> {
   where: nth = 1
   select: scorecard_id, measurement_id, items, ready, shaky, miss, undecided, recall_exact, working_items,
-    working_found, found, working_found_share
+    working_found, nothing_to_find, found, working_found_share
 }
 
 #(doc) The newest search Decision made on each Comparison. A search decision and an answer decision share a candidate id, so only decisions of the search instrument are read.
@@ -88,11 +90,12 @@ source: search_check_rows is measurement extend {
 source: search_check_facts is search_check_rows -> {
   group_by:
     run_id, workflow_run_id, target, started_at, candidate_id is change_id, is_base is change_id is null,
-    s.scorecard_id, s.items, s.ready, s.shaky, s.miss, s.undecided, s.found, s.working_items, s.working_found,
-    s.working_found_share, s.recall_exact,
+    s.scorecard_id, s.items, s.ready, s.shaky, s.miss, s.undecided, s.nothing_to_find, s.found, s.working_items,
+    s.working_found, s.working_found_share, s.recall_exact,
     c.comparison_id, c.base_scorecard_id, items_gained is c.gained, items_lost is c.lost,
     base_working_found is b.working_found, base_working_items is b.working_items, base_ready is b.ready,
     base_shaky is b.shaky, base_miss is b.miss, base_undecided is b.undecided,
+    base_nothing_to_find is b.nothing_to_find,
     base_working_found_share is b.working_found_share,
     d.decision_id, decided_at is d.`at`, d.result, reason_code is d.reason, d.explanation, d.failed_rules,
     items_lost_list is d.regressions, d.loop_base_found, d.loop_base_items, d.loop_lost,
@@ -137,8 +140,10 @@ source: search_checks is search_check_facts extend {
   #(doc) Every search check, oldest first: the points of the found-over-time chart.
   view: over_time is {
     select: run_id, workflow_run_id, started_at, candidate_id, is_base, state, is_current, scorecard_id,
-      items, ready, shaky, miss, undecided, found, working_items, working_found, working_found_share, recall_exact,
+      items, ready, shaky, miss, undecided, nothing_to_find, found, working_items, working_found,
+      working_found_share, recall_exact,
       base_scorecard_id, base_working_found, base_working_items, base_ready, base_shaky, base_miss, base_undecided,
+      base_nothing_to_find,
       items_gained, items_lost, items_lost_list, result, reason_code, explanation, failed_rules,
       decided_at, answer_checked, answer_reason_code, bar_reached, loop_base_found, loop_base_items, loop_lost
     order_by: started_at, run_id
@@ -163,26 +168,44 @@ source: search_finding_causes is finding_item extend {
     owners is string_agg_distinct(f.owner, ',') { order_by: f.owner }
 }
 
-#(doc) Each question at each search check: found, shaky or missed, the searches sent, what came back first, and for one not found the causes and owners Diagnose named.
+#(doc) For each question, the newest kept change whose model version has routes that lack no term: the change that defined what the question rests on. The routes are those written for the model version the change was measured on (never its baseline's), so a question whose term a kept change defined is listed here once its routes were written again.
+source: defined_by_kept is measurement extend {
+  where: (candidate_id ?? '') != '' and (role is null or role != 'baseline')
+  join_one: le is candidate_last_event on le.candidate_id = candidate_id
+  join_many: r is route on r.subject_id = subject_id
+} -> {
+  where: (le.last_event = 'kept' | 'pr_opened' | 'merged' | 'published')
+    and r.qid is not null and (r.query ?? '') != ''
+    and (r.missing_json is null or r.missing_json = '' or r.missing_json = '[]')
+  group_by: target, qid is r.qid
+  aggregate: defined_by is max(candidate_id)
+} extend {
+  primary_key: defined_key
+  dimension: defined_key is concat(target, '|', qid)
+}
+
+#(doc) Each question at each search check: found, shaky or missed, the searches sent, what came back first, and for one not found the causes and owners Diagnose named. `defined_by` names a kept change whose model version defines the term a question with nothing to find rested on at this check.
 source: search_items is verdict extend {
   where: instrument = 'search'
   join_one: k is search_checks on k.scorecard_id = scorecard_id
   join_one: mi is measurement_item on mi.run_id = k.run_id and mi.qid = qid
   join_one: fc is search_finding_causes on fc.scorecard_id = scorecard_id and fc.qid = qid
+  join_one: db is defined_by_kept on db.defined_key = concat(k.target, '|', qid)
 } -> {
   where: k.run_id is not null
   select:
     `key` is concat(k.run_id, '|', qid), k.run_id, k.workflow_run_id, k.target, k.started_at, k.candidate_id,
     k.is_base, k.scorecard_id, k.is_current, qid, status, found is found = true, mi.searches,
     searches_sent is coalesce(mi.searches_sent, 0), mi.first_hits,
-    error is pick null when mi.error = '' else mi.error, fc.causes, fc.owners
+    error is pick null when mi.error = '' else mi.error, fc.causes, fc.owners,
+    defined_by is pick db.defined_by when status = 'nothing_to_find' and db.defined_by != coalesce(k.candidate_id, '') else null
 } extend {
   primary_key: `key`
   #(doc) Each question at the newest search check of the model in use, missed first.
   view: current is {
     where: is_current
     select: `key`, qid, status, found, searches, searches_sent, first_hits, error, causes, owners, run_id,
-      workflow_run_id, started_at, candidate_id
+      workflow_run_id, started_at, candidate_id, defined_by
     order_by: found, status, qid
     limit: 5000
   }

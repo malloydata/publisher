@@ -38,6 +38,7 @@ source: candidate_reach is candidate_life -> {
     pr_number is max(pr_number)
     pr_url is max(pr_url) { where: pr_url != '' }
     last_at is max(`at`)
+    first_at is min(`at`)
 } extend {
   primary_key: candidate_id
 }
@@ -288,6 +289,9 @@ source: candidate_status is candidate_as_stored extend {
       pick 'the agent running the loop judged that it only traded which questions pass' when orr.outcome_reason = 'trade'
       pick 'kept at search but its answer check lost a question that passed before' when orr.outcome_reason = 'lost_at_confirm'
       pick 'kept at search for what search gained and its answer check lost no question' when orr.outcome_reason = 'search_gain_held'
+      pick 'its targets passed and the working questions passed more often with it and no rule failed' when orr.outcome_reason = 'keep_rule_held'
+      pick 'kept at the search check: search got better for the questions it was aimed at and lost nothing it had found' when orr.outcome_reason = 'search_rule_held'
+      pick 'with every kept edit the score rose on every question and no held-out question broke' when orr.outcome_reason = 'confirm_held'
       pick 'its answer check also measured edits kept at search and lost a question that passed before: nothing tells which edit lost it' when orr.outcome_reason = 'lost_with_search_edits'
       pick 'more tries are needed before the keep rule can say' when orr.outcome_reason = 'more_runs'
       pick 'its targets had too few tries' when orr.outcome_reason = 'targets_tried'
@@ -332,6 +336,8 @@ source: candidate_status is candidate_as_stored extend {
     version is vr.version
     #(doc) When it last moved: its newest event, or its reopening.
     last_event_at is greatest(rc.last_at, ro.reopened_at ?? rc.last_at)
+    #(doc) When it was tried: its first event, the moment it was opened. A list in time order puts it here, not at its last event.
+    tried_at is rc.first_at
     #(doc) Screened on `focus`: its effect is counted on its focus questions alone.
     screened_on_focus is fc.candidate_id is not null
     base_a is pick ft.base_a when fc.candidate_id is not null else rt.base_a
@@ -854,14 +860,14 @@ source: candidates is candidate_listed extend {
   #(doc) Each candidate with where it got to and its effect: the Changes page's rows, newest first.
   view: candidate_row is {
     group_by: candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
-      target_qids, status, summary, gates, why, run_caveat, edit_kind, attested_source,
+      target_qids, status, summary, gates, why, run_caveat, edit_kind, attested_source, overfit, overfit_siblings,
       candidate_status.title, candidate_status.titled, candidate_status.n,
       candidate_status.undecided, candidate_status.stop_reason_label,
       candidate_status.base_a, candidate_status.base_b, candidate_status.cand_a, candidate_status.cand_b,
       candidate_status.out_of, candidate_status.screened_on_focus,
       candidate_status.status_label, candidate_status.kind_label, candidate_status.pr_number,
       candidate_status.pr_url, candidate_status.version, candidate_status.reason,
-      candidate_status.reason_words, candidate_status.last_event_at,
+      candidate_status.reason_words, candidate_status.last_event_at, candidate_status.tried_at,
       candidate_status.predicted_basis, candidate_status.predicted_metric,
       candidate_status.effect_kind, candidate_status.effect_from, candidate_status.effect_unit,
       candidate_status.effect_before, candidate_status.effect_before_of,

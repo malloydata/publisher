@@ -217,7 +217,11 @@ ANSWER_WITH_OVERRIDE = """select a.* replace (
 # What the set's questions need from the model: one row per question and entity
 # its golden requires (`answer.entities_required`, `kind:source:field`), with how
 # often retrieval delivered it to the answerer. Only questions still measured.
-ENTITY_NEEDS = """select n.*, c.split, c.question, n.target || '|' || n.qid || '|' || n.entity as need_key
+# A need read off a query's own fields has the kind `field` (score_rules.same_field): its kind is the model's,
+# looked up in the fields Pin stored for the target (subject_field), and stays `field` only for a column the
+# model does not list.
+ENTITY_NEEDS = """select n.target, n.qid, n.entity, coalesce(f.kind, n.kind) as kind, n.source_name, n.field,
+      n.answered, n.delivered, c.split, c.question, n.target || '|' || n.qid || '|' || n.entity as need_key
     from (select target, qid, entity, split_part(entity, ':', 1) as kind,
                  split_part(entity, ':', 2) as source_name, nullif(split_part(entity, ':', 3), '') as field,
                  count(*) as answered, count(*) filter (where list_contains(delivered, entity)) as delivered
@@ -229,6 +233,9 @@ ENTITY_NEEDS = """select n.*, c.split, c.question, n.target || '|' || n.qid || '
                 from ({answer_counted}) where coalesce(entities_required, '') != '')
           where entity != ''
           group by all) n
+    left join (select target, "source" as source_name, name, min(kind) as kind from ({subject_field})
+               group by all) f
+      on n.kind = 'field' and f.target = n.target and f.source_name = n.source_name and f.name = n.field
     left join ({case}) c on c.target = n.target and c.qid = n.qid
     where coalesce(c.state, 'selected') = 'selected'"""
 
@@ -364,7 +371,8 @@ source: search_hits is {db}.sql(\"\"\"{search_hit}\"\"\") extend {{
 source: needs is {db}.sql(\"\"\"{entity_needs}\"\"\") extend {{
   primary_key: need_key
   dimension: kind_label is pick 'Dimension' when kind = 'dimension' pick 'Measure' when kind = 'measure'
-    pick 'View' when kind = 'view' pick 'Source' when kind = 'source' pick 'Join' when kind = 'join' else kind
+    pick 'View' when kind = 'view' pick 'Source' when kind = 'source' pick 'Join' when kind = 'join'
+    pick 'Field' when kind = 'field' else kind
   measure:
     question_count is count(qid)
     # percent
@@ -545,7 +553,7 @@ def sources(refs: dict[str, str]) -> dict[str, str]:
     part("answer_stored", answer_from_values(), "workflow_scorecards verdict measurement_stored measurement_item")
     part("answer", ANSWER_WITH_OVERRIDE, "answer_stored answer_override")
     part("answer_counted", ANSWER_COUNTED, "answer measurement_void")
-    part("entity_needs", ENTITY_NEEDS, "answer_counted case")
+    part("entity_needs", ENTITY_NEEDS, "answer_counted case subject_field")
     part("search_scorecards", SEARCH_SCORECARDS, "scorecard verdict workload_item subject",
          held_out=", ".join(f"'{x}'" for x in HELD_OUT_SPLITS))
     part("search_comparisons", SEARCH_COMPARISONS, "comparison decision candidate_stored search_scorecards")

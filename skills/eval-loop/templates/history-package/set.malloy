@@ -67,15 +67,15 @@ source: goldens is golden_ranked -> {
 #(doc) The newest stored golden of each question and content hash: the row a set member's `golden_sha` names.
 source: golden_every is golden_ranked -> {
   where: newest_of_content = 1
-  select: target, qid, revision, `at`, kind, status, agree, derived_at, content_sha
+  select: target, qid, revision, `at`, kind, status, authority, agree, derived_at, content_sha
 }
 
 #(doc) Each revision of each question's golden, the one written last at that revision.
 source: golden_revisions is golden_ranked -> {
   where: newest_of_revision = 1
-  select: target, qid, revision, workflow_run_id, `at`, kind, status, agree, derived_at, data_as_of, value_json,
-    canonical_query, verify_query, agreement_note, truth_package, needs_review_because, verified_by, golden_json,
-    record_json, content_sha
+  select: target, qid, revision, workflow_run_id, `at`, kind, status, authority, agree, derived_at, data_as_of,
+    value_json, canonical_query, verify_query, agreement_note, truth_package, needs_review_because, verified_by,
+    golden_json, record_json, content_sha
 }
 
 #(doc) Each person's review of a golden revision (R review): accept or reject, by whom, and the golden it read (`golden_sha`). The newest of each question and revision. pull_set.py reads it.
@@ -153,7 +153,7 @@ source: golden_history is golden_revisions extend {
     reviewed_at is r.`at`
   #(doc) One question's golden, newest revision first, filtered by qid.
   view: revisions is {
-    select: revision, kind, status, agree, derived_at, data_as_of, stored_at, workflow_run_id,
+    select: revision, kind, status, authority, agree, derived_at, data_as_of, stored_at, workflow_run_id,
       review_decision, reviewer, reviewed_at, value_json, canonical_query, verify_query, agreement_note,
       truth_package, needs_review_because, verified_by, golden_json, record_json
     order_by: revision desc

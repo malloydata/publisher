@@ -82,6 +82,8 @@ source: questions_read is question_rows extend {
     golden_kind is g.kind
     golden_revision is g.revision
     golden_agree is g.agree
+    #(doc) Who settles its golden (golden_rules.AUTHORITIES, by name); empty for one that states none.
+    golden_authority is g.authority
     golden_derived_at is g.derived_at
     #(doc) Its golden's status after a person's review: verified or invalid for one that needed review or was repaired, else as stored.
     golden_status is
@@ -116,8 +118,8 @@ source: questions_read is question_rows extend {
 #(doc) One row per question of the set the latest run measured: its case (`question` and the stored case columns), its split and state, its golden's kind and status (never its value), how its answers did and how often people asked it. See questions_read for each rule. pull_set.py reads every column.
 source: questions is questions_read -> {
   select: `key`, target, qid, revision, workflow_run_id, `at`, question, question_sha, split, state, `source`, family,
-    patterns, tags, extra_json, content_sha, golden_kind, golden_revision, golden_agree, golden_derived_at,
-    golden_status, effective_status, effective_status_label, answers_right, answers_scored, asks, users,
+    patterns, tags, extra_json, content_sha, golden_kind, golden_revision, golden_agree, golden_authority,
+    golden_derived_at, golden_status, effective_status, effective_status_label, answers_right, answers_scored, asks, users,
     first_seen, last_seen
 } extend {
   primary_key: `key`
@@ -130,7 +132,7 @@ source: questions is questions_read -> {
   #(doc) Every question, with its golden's status and never its value.
   view: by_question is {
     select: qid, question, split, state, `source`, golden_kind, golden_status, effective_status, effective_status_label,
-      golden_revision, golden_agree, golden_derived_at, answers_right, answers_scored, asks
+      golden_revision, golden_agree, golden_authority, golden_derived_at, answers_right, answers_scored, asks
     order_by: qid
     limit: 5000
   }

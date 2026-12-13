@@ -98,6 +98,13 @@ source: candidate_evidence is decision_item extend {
     order_by: is_target desc, regression desc, candidate_failed desc, qid
     limit: 2000
   }
+  #(doc) The questions a change's decision set aside with a stored reason (compare.pool): one whose golden's fixed part changed since the run began awaits sign-off (the reason starts with compare_rules.AWAITING_SIGNOFF). Filtered by candidate_id or by workflow_run_id. Never a golden: who signs a repair off is in the golden's own repair note, which a page reads one question at a time (golden_history -> revisions).
+  view: set_aside is {
+    where: role = 'set_aside' and (set_aside_why ?? '') != ''
+    select: candidate_id, workflow_run_id, qid, question, set_aside_why
+    order_by: candidate_id, qid
+    limit: 2000
+  }
   #(doc) How many questions of each split one candidate's decision compared, filtered by candidate_id: the split the keep rule ran on, which a later rescore of the runs does not change.
   view: splits is {
     group_by: split

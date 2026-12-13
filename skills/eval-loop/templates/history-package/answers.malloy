@@ -131,15 +131,16 @@ source: answers is answer extend {
   view: by_run is {
     select: `key`, run_id, workflow_run_id, measurement_label, measured_at, measurement_role, measurement_rerun,
       measurement_candidate, split, verdict, passed, outcome, no_golden, flip_cause, `seconds`, turns,
-      retrieval_group, entities_needed, entities_found, try_outcome, wrong_tag, route_check, model_version
+      retrieval_group, retrieval_state, entities_needed, entities_found, try_outcome, wrong_tag, route_check,
+      stale_routes, model_version
     order_by: measured_at desc, run_id
     limit: 2000
   }
   #(doc) One measurement's answers, filtered by run_id.
   view: by_question is {
     select: `key`, qid, question, split, verdict, passed, outcome, flip_cause, doubted, no_golden, `seconds`,
-      turns, tool_calls, input_tokens, output_tokens, retrieval_group, recall, entities_needed, entities_found,
-      try_outcome, wrong_tag
+      turns, tool_calls, input_tokens, output_tokens, retrieval_group, retrieval_state, recall, entities_needed,
+      entities_found, try_outcome, wrong_tag, route_check
     order_by: split, qid
     limit: 5000
   }
@@ -155,7 +156,8 @@ source: answers is answer extend {
   #(doc) One measurement's answers that were not right, filtered by run_id, each with the judge's reason: the Quality page's "why not all of them".
   view: misses is {
     where: outcome_code != 'pass'
-    select: `key`, qid, question, split, outcome, outcome_code, doubted, no_golden, flip_cause, flip_owner, judge_reason
+    select: `key`, qid, question, split, outcome, outcome_code, doubted, no_golden, flip_cause, flip_owner, judge_reason,
+      retrieval_group, retrieval_state, try_outcome, wrong_tag
     order_by: split, qid
     limit: 1000
   }
@@ -241,6 +243,9 @@ source: retrieval_point_rows is measurement_labelled extend {
     missed_wrong is a.count() { where: a.retrieval_group = 'missed_wrong' }
     missed_neither is a.count() { where: a.retrieval_group = 'missed_neither' }
     not_checkable is a.count() { where: a.retrieval_group = 'not_checkable' }
+    nothing_right is a.count() { where: a.retrieval_group = 'not_checkable' and a.retrieval_state = 'nothing_to_find' and a.outcome_code = 'pass' }
+    nothing_wrong is a.count() { where: a.retrieval_group = 'not_checkable' and a.retrieval_state = 'nothing_to_find' and a.outcome_code = 'fail' }
+    nothing_neither is a.count() { where: a.retrieval_group = 'not_checkable' and a.retrieval_state = 'nothing_to_find' and a.outcome_code = 'unsure' }
     unsure is a.count() { where: a.outcome_code = 'unsure' }
     not_scored is a.count() { where: a.retrieval_group = 'not_scored' }
     checked is a.count() { where: a.retrieval_group ~ r'^(found|missed)_(right|wrong|neither)$' }
@@ -271,7 +276,7 @@ source: retrieval_points is retrieval_point_rows extend {
     where: in_use = true or full_candidate = true
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, full_candidate, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
-      missed_wrong, missed_neither, not_checkable, unsure, not_scored, checked, found, mean_recall, found_share,
+      missed_wrong, missed_neither, not_checkable, nothing_right, nothing_wrong, nothing_neither, unsure, not_scored, checked, found, mean_recall, found_share,
       entities_needed is entities_needed ?? 0, entities_found is entities_found ?? 0, entity_share, pass_rate
     order_by: started_at
     limit: 5000
@@ -280,7 +285,7 @@ source: retrieval_points is retrieval_point_rows extend {
   view: in_run is {
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
-      missed_wrong, missed_neither, not_checkable, unsure, not_scored, checked, found, mean_recall, found_share,
+      missed_wrong, missed_neither, not_checkable, nothing_right, nothing_wrong, nothing_neither, unsure, not_scored, checked, found, mean_recall, found_share,
       entities_needed is entities_needed ?? 0, entities_found is entities_found ?? 0, entity_share, pass_rate
     order_by: started_at
     limit: 2000
@@ -290,7 +295,7 @@ source: retrieval_points is retrieval_point_rows extend {
     where: is_latest = true
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
-      missed_wrong, missed_neither, not_checkable, unsure, not_scored, checked, found, mean_recall, found_share,
+      missed_wrong, missed_neither, not_checkable, nothing_right, nothing_wrong, nothing_neither, unsure, not_scored, checked, found, mean_recall, found_share,
       entities_needed is entities_needed ?? 0, entities_found is entities_found ?? 0, entity_share, pass_rate
     order_by: target
     limit: 5000
@@ -378,6 +383,54 @@ source: golden_authority is golden -> {
     select: revision, authority
     order_by: revision desc
     limit: 200
+  }
+}
+
+#(doc) Each model version a workflow run measured: one row per run and Subject, its base and each change it measured.
+source: run_subject is measurement -> {
+  where: (subject_id ?? '') != '' and (workflow_run_id ?? '') != ''
+  group_by: workflow_run_id, subject_id
+}
+
+#(doc) What was found without scoring an answer's value. An agent's read of the model before any answer run (instrument `model_reader`): two definitions or two descriptions of one thing, a default that is not stated, a wrong route left reachable, a description that teaches something that fails. And what a script flagged from an answer run's record alone (instrument `answer`): routes of a golden that are stale on that model version. Each has its failure group (`failure_group`, diagnose_rules.FAILURE_GROUPS), who owns the fix, the fields it names (`need`) and, in `items_json`, what a script checked of the agent's claim.
+source: model_findings is finding extend {
+  where: instrument = 'model_reader' | 'answer'
+  primary_key: finding_id
+  join_one: s is subject on s.subject_id = subject_id
+  join_one: m is measurement on m.measurement_id = measurement_id
+  dimension:
+    #(doc) The model version it was read on (the package's content hash); empty for a finding of an answer run.
+    model_version is s.content_hash ?? ''
+    #(doc) The answer measurement a script read it from; null for a read of the model.
+    run_id is m.run_id
+  #(doc) Every such finding of a target, newest first.
+  view: every is {
+    select: finding_id, instrument, code, owner, failure_group, cause, need, qids, items, items_json,
+      workflow_run_id, run_id, model_version, `at`
+    order_by: `at` desc, finding_id
+    limit: 500
+  }
+}
+
+#(doc) The same findings, one row for each workflow run a finding belongs to. A finding of an answer run belongs to its run. A read of the model belongs to every run that measured that model version: the model is read once per version.
+source: run_model_findings is model_findings extend {
+  join_many: rs is run_subject on rs.subject_id = subject_id
+} -> {
+  group_by: finding_id, in_run is workflow_run_id ?? rs.workflow_run_id, target, instrument, code, owner,
+    failure_group, cause, need, qids, items, items_json, run_id, model_version, found_at is `at`
+} -> {
+  where: in_run is not null
+  select: finding_id, workflow_run_id is in_run, target, instrument, code, owner, failure_group, cause, need,
+    qids, items, items_json, run_id, model_version, found_at
+} extend {
+  primary_key: finding_run_key
+  dimension: finding_run_key is concat(finding_id, '|', workflow_run_id)
+  #(doc) One run's findings, filtered by workflow_run_id, oldest first.
+  view: in_run is {
+    select: finding_id, instrument, code, owner, failure_group, cause, need, qids, items, items_json, run_id,
+      model_version, `at` is found_at
+    order_by: `at`, finding_id
+    limit: 500
   }
 }
 

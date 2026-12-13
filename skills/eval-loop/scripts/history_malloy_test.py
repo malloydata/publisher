@@ -612,7 +612,7 @@ def answer_page(d: pathlib.Path) -> None:
     """Two tries of five questions on one model version, as the boxes store them: the golden's routes, each
     query the answers ran, and each try's outcome, route check and search status. A person overrode q3's
     second try to right by another route."""
-    from boxes import fixtures, values
+    from boxes import fixtures, score_rules, values
     from boxes.store import Store
     st, s, at = Store(d, "t"), fixtures.SUBJECT, "2026-12-11T00:00:00+00:00"
     w = values.Workload(set_name="q", version="v1", items=[{"qid": q, "question": f"question {q}"} for q in PAGE_TRIES])
@@ -638,7 +638,8 @@ def answer_page(d: pathlib.Path) -> None:
                              "verdict": "match" if right else "no_match", "outcome": "pass" if right else "fail",
                              "counts": True, "split": "dev", "judge_doubt": None, "doubted": False,
                              "try_outcome": out, "wrong_tag": tag, "route": {"check": check},
-                             "search": {"retrieval": got, "stale_routes": stale}})
+                             "search": {"retrieval": got, "stale_routes": stale,
+                                        "group": score_rules.answer_search_group(got, "pass" if right else "fail")}})
         m = values.Measurement(instrument="answer", workload_id=w.id, subject_id=s.id, search_mode=s.search_mode,
                                started_at=f"2026-12-11T0{n}:00:00+00:00", ended_at=at, finished=True, items=items)
         sc = values.Scorecard(instrument="answer", measurement_id=m.id, golden_id="ky-1", workload_id=w.id,
@@ -664,7 +665,71 @@ def answer_page(d: pathlib.Path) -> None:
             for r, a in ((1, "data"), (2, "business_definition"))])
 
 
-FIXTURES = {"answer_page": (answer_page,), "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
+def page_more(d: pathlib.Path) -> None:
+    """answer_page, and what the pages read beside it: a define edit kept at search with no attested source,
+    opened two hours before it was kept and measured on the same model version; one more answer whose needs
+    were read off its own query (kind `field`), with the model's fields stored; the model reader's finding and a
+    stale-routes finding; and a question the change's decision set aside to await sign-off, whose repair a
+    review agent signs."""
+    import csv
+    from boxes import compare_rules, fixtures, values
+    from boxes.store import Store
+    answer_page(d)
+    w, s, st = history_model_test.write, fixtures.SUBJECT, Store(d, "t")
+    ms = {r["run_id"]: r["measurement_id"] for f in d.glob(f"{record.PREFIX}measurement__*.csv")
+          for r in csv.DictReader(f.open())}
+    w(d, "candidate", [{"candidate_id": "w1_c1", "workflow_run_id": "w1", "kind": "quality", "n": 1,
+                        "edit_kind": "define", "attested_source": "", "gates": "source_missing",
+                        "why": "the owner is away", "overfit": "held", "overfit_siblings": "q2,q4"}])
+    w(d, "candidate_event", [
+        {"candidate_id": "w1_c1", "workflow_run_id": "w1", "at": "2026-12-11T03:00:00+00:00", "event": "open"},
+        {"candidate_id": "w1_c1", "workflow_run_id": "w1", "at": "2026-12-11T05:00:00+00:00", "event": "kept",
+         "reason": "search_gain_held"}])
+    # Its answer run, on the model version the routes were written for: q6's needs are its own query's fields.
+    work = values.Workload(set_name="q", version="v1", items=[{"qid": "q6", "question": "question q6"}])
+    m = values.Measurement(instrument="answer", workload_id=work.id, subject_id=s.id, search_mode=s.search_mode,
+                           started_at="2026-12-11T04:00:00+00:00", ended_at="2026-12-11T04:10:00+00:00", finished=True,
+                           items=[{"qid": "q6", "request": {"question": "question q6", "settings": {}},
+                                   "latency_s": 1.0, "error": None, "event": {"qid": "q6", "answer_text": "an answer"}}])
+    sc = values.Scorecard(instrument="answer", measurement_id=m.id, golden_id="ky-1", workload_id=work.id,
+                          workload_version=work.version, subject_id=s.id, search_mode=s.search_mode,
+                          statuses=["pass", "unsure", "fail"], totals={"items": 1}, at="2026-12-11T04:10:00+00:00",
+                          items=[{"qid": "q6", "status": "pass", "score": 1.0, "verdict": "match", "outcome": "pass",
+                                  "counts": True, "split": "dev", "judge_doubt": None, "doubted": False,
+                                  "try_outcome": "right_other_route", "wrong_tag": None, "route": {"check": "other"},
+                                  "search": {"retrieval": "complete", "stale_routes": False,
+                                             "entities_required": "field:customers:customer_count,field:customers:made_up",
+                                             "entities_delivered": "field:customers:customer_count"}}])
+    st.write_workload(work)
+    st.write_measurement(m, s, work, run_id="r_c", bookkeeping={
+        "workflow_run_id": "w1", "check_n": 2, "side": "a", "role": "candidate", "candidate_id": "w1_c1",
+        "base_version": "0.1.0"})
+    st.write_scorecard(sc)
+    st.write_subject_fields(s.id, [{"model_path": "m.malloy", "source": "customers", "name": "customer_count",
+                                    "kind": "measure", "described": True, "indexed": False}])
+    w(d, "finding", [
+        {"finding_id": "fd-read", "instrument": "model_reader", "subject_id": s.id, "code": "AMBIGUOUS",
+         "owner": "model", "failure_group": "X3", "cause": "Two fields carry one label",
+         "need": "dimension:order_items:gross_margin, measure:order_items:total_margin", "items": 1,
+         "qids": "(model)", "items_json": json.dumps([{"qid": "(model)", "checked": "not checked by a script"}]),
+         "at": "2026-12-11T00:30:00+00:00"},
+        {"finding_id": "fd-stale", "workflow_run_id": "w1", "instrument": "answer", "measurement_id": ms["r_a"],
+         "code": "STALE-ROUTES", "owner": "dataset", "failure_group": "X13", "cause": "stale routes", "items": 1,
+         "qids": "q4", "items_json": json.dumps([{"qid": "q4", "why": "route 1 fails"}]),
+         "at": "2026-12-11T01:30:00+00:00"}])
+    why = f"{compare_rules.AWAITING_SIGNOFF} (aaaa then, bbbb now)"
+    w(d, "decision", [{"decision_id": "d-c1", "candidate_id": "w1_c1", "workflow_run_id": "w1", "instrument": "answer",
+                       "round": 1, "result": "kept", "comparison_id": "cp-1", "at": "2026-12-11T05:00:00+00:00"}])
+    w(d, "decision_item", [{"candidate_id": "w1_c1", "workflow_run_id": "w1", "round": 1, "qid": "q2",
+                            "comparison_id": "cp-1", "role": "set_aside", "moved": ""}])
+    w(d, "comparison_item", [{"comparison_id": "cp-1", "workflow_run_id": "w1", "qid": "q2", "seq": 1,
+                              "moved": "set_aside", "why": why}])
+    w(d, "golden", [{"qid": "q2", "revision": 1, "workflow_run_id": "w1", "at": "2026-12-11T04:30:00+00:00",
+                     "kind": "value", "status": "repaired", "authority": "model_definition",
+                     "golden_json": json.dumps({"repair": {"act": "repair", "signs": "review_agent"}})}])
+
+
+FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
             "split": (record_test.retrieval_split,), "latency": (latency_run,), "latency_band": (latency_band,),
             "latency_kept3": (latency_kept_unreplayed,), "latency_last": (latency_rejected_last,),
@@ -757,6 +822,15 @@ class SearchFamily(Served):
             got = self.run_view("done", source, view, where)
             if source.startswith("search_"):
                 self.assertTrue(got, f"{source} -> {view} by {field}")
+
+    def test_the_statuses_of_a_check_add_up_to_its_questions(self):
+        """Nothing to find is a count of its own, on the check and on the check it was compared with."""
+        rows = self.run_view("done", "search_checks", "over_time")
+        self.assertTrue(rows)
+        for r in rows:
+            self.assertEqual(r["ready"] + r["shaky"] + r["miss"] + r["nothing_to_find"] + r["undecided"], r["items"], r)
+            if not r["is_base"]:
+                self.assertIsNotNone(r["base_nothing_to_find"])
 
     def test_the_questions_a_change_moved(self):
         moved = self.run_view("wait", "search_moves", "of_candidate", f"candidate_id = '{self.wf}_c2'")
@@ -895,7 +969,8 @@ class AnswerPage(Served):
             "q2": ("right_other_route", "", "other", "short", False),
             # The model does not define the term: nothing to find, never a miss.
             "q3": ("wrong", "another_definition", "unchecked", "nothing_to_find", False),
-            # Right, and search returned what its query read, while the routes said it missed: stale routes.
+            # A route stored for it on this model version no longer gives the golden's value: its routes are stale,
+            # whatever search did for the answer.
             "q4": ("right", "", "other", "complete", True),
             "q5": ("followed_policy", "", "unchecked", "not_checkable", False)})
 
@@ -945,6 +1020,77 @@ class AnswerPage(Served):
         (meta,) = SERVER.rows("answer_page", "run: set_meta -> { select: set_json, revision; order_by: revision desc; "
                                              "limit: 1 } + { where: target = 't' }")
         self.assertEqual(json.loads(meta["set_json"])["conventions"][0]["id"], "summer")
+
+
+class PageMore(Served):
+    """What the pages read beside an answer: the groups for nothing to find, when a change was tried, the change
+    that defined a term, the findings made without a score, what awaits sign-off, and who settles a golden."""
+
+    def test_a_try_counts_its_answers_with_nothing_to_find_by_verdict_apart_from_the_unchecked(self):
+        got = {r["run_id"]: (r["not_checkable"], r["nothing_right"], r["nothing_wrong"], r["nothing_neither"])
+               for r in self.run_view("answer_page", "retrieval_points", "in_run", "workflow_run_id = 'w1'", "t")}
+        # Try a: q3 wrong with nothing to find, q5 not checked. Try b: a person overrode q3 to right.
+        self.assertEqual(got, {"r_a": (2, 0, 1, 0), "r_b": (2, 1, 0, 0)})
+        states = {r["qid"]: (r["retrieval_group"], r["retrieval_state"])
+                  for r in self.run_view("answer_page", "answers", "by_question", "run_id = 'r_a'", "t")}
+        self.assertEqual((states["q3"], states["q5"]), (("not_checkable", "nothing_to_find"),
+                                                       ("not_checkable", "not_checkable")))
+        (miss,) = self.run_view("answer_page", "answers", "misses", "run_id = 'r_a'", "t")
+        self.assertEqual((miss["qid"], miss["retrieval_state"], miss["try_outcome"], miss["wrong_tag"]),
+                         ("q3", "nothing_to_find", "wrong", "another_definition"))
+
+    def test_a_change_is_placed_in_time_by_when_it_was_tried_and_says_what_it_states(self):
+        (c,) = self.run_view("page_more", "candidates", "candidate_row", "candidate_id = 'w1_c1'", "t")
+        self.assertEqual((c["tried_at"][:16], c["last_event_at"][:16]), ("2026-12-11T03:00", "2026-12-11T05:00"))
+        self.assertEqual((c["status"], c["reason"], c["reason_words"]),
+                         ("kept", "search_gain_held", record.decide_rules.REASON_WORDS["search_gain_held"]))
+        # A define edit with no attested source: flagged by the gate its row stores, with the reason given.
+        self.assertEqual((c["edit_kind"], c["attested_source"] or "", c["gates"], c["why"]),
+                         ("define", "", "source_missing", "the owner is away"))
+        # The overfit note the run's end stored with it: its key (compare_rules.OVERFIT_WORDS) and the siblings read.
+        self.assertEqual((c["overfit"], c["overfit_siblings"]), ("held", "q2,q4"))
+
+    def test_a_kept_change_names_the_questions_whose_terms_its_model_version_defines(self):
+        got = SERVER.rows("page_more", "run: defined_by_kept -> { select: qid, defined_by; order_by: qid }")
+        # q3's routes still say the model lacks a term, and q5 has no route: neither is defined by the change.
+        self.assertEqual([(r["qid"], r["defined_by"]) for r in got],
+                         [("q1", "w1_c1"), ("q2", "w1_c1"), ("q4", "w1_c1")])
+        # With no kept change measured on the model version, nothing is named.
+        self.assertEqual(SERVER.rows("answer_page", "run: defined_by_kept -> { select: qid }"), [])
+
+    def test_a_need_read_off_a_query_takes_its_kind_from_the_model_s_fields(self):
+        got = {r["entity"]: (r["kind"], r["kind_label"], r["source_name"], r["field"])
+               for r in self.run_view("page_more", "needs", "by_entity", "", "t")}
+        self.assertEqual(got["field:customers:customer_count"], ("measure", "Measure", "customers", "customer_count"))
+        # One the model does not list stays a field, said with a capital like the other kinds.
+        self.assertEqual(got["field:customers:made_up"], ("field", "Field", "customers", "made_up"))
+
+    def test_the_findings_made_without_a_score_of_the_target_and_of_one_run(self):
+        every = self.run_view("page_more", "model_findings", "every", "", "t")
+        self.assertEqual([(r["finding_id"], r["instrument"], r["failure_group"], r["run_id"], r["model_version"])
+                          for r in every], [("fd-stale", "answer", "X13", "r_a", ""),
+                                            ("fd-read", "model_reader", "X3", None, "c0ffee")])
+        # A read of the model has no run of its own: it belongs to each run that measured that model version.
+        mine = self.run_view("page_more", "run_model_findings", "in_run", "workflow_run_id = 'w1'", "t")
+        self.assertEqual([(r["finding_id"], r["code"], r["owner"]) for r in mine],
+                         [("fd-read", "AMBIGUOUS", "model"), ("fd-stale", "STALE-ROUTES", "dataset")])
+        self.assertEqual(json.loads(mine[1]["items_json"])[0]["why"], "route 1 fails")
+        self.assertEqual(self.run_view("page_more", "run_model_findings", "in_run", "workflow_run_id = 'w9'", "t"), [])
+
+    def test_a_question_set_aside_to_await_sign_off_comes_with_its_golden_s_repair_note(self):
+        from boxes import compare_rules
+        for where in ("workflow_run_id = 'w1'", "candidate_id = 'w1_c1'"):
+            (row,) = self.run_view("page_more", "candidate_evidence", "set_aside", where, "t")
+            self.assertEqual((row["candidate_id"], row["qid"]), ("w1_c1", "q2"))
+            self.assertTrue(row["set_aside_why"].startswith(compare_rules.AWAITING_SIGNOFF))
+            # No list carries a golden: who signs is read from the question's own golden, one question at a time.
+            self.assertNotIn("golden_json", row)
+        (rev,) = self.run_view("page_more", "golden_history", "revisions", "qid = 'q2'", "t")
+        self.assertEqual(json.loads(rev["golden_json"])["repair"]["signs"], "review_agent")
+
+    def test_each_revision_of_a_golden_says_who_settles_it(self):
+        got = self.run_view("answer_page", "golden_history", "revisions", "qid = 'q3'", "t")
+        self.assertEqual([(r["revision"], r["authority"]) for r in got], [(2, "business_definition"), (1, "data")])
 
 
 class StabilityFamily(Served):
@@ -1295,8 +1441,8 @@ class Compiles(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     """Only this module's own tests: not the record_test methods _Loop inherits."""
     suite = unittest.TestSuite()
-    for case in (SearchFamily, CheckFamily, AnswerFamily, AnswerPage, StabilityFamily, ChangeFamily, LatencyFamily, BeforeAndAfter,
-                 StoredRecord, Compiles):
+    for case in (SearchFamily, CheckFamily, AnswerFamily, AnswerPage, PageMore, StabilityFamily, ChangeFamily, LatencyFamily,
+                 BeforeAndAfter, StoredRecord, Compiles):
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite
 
