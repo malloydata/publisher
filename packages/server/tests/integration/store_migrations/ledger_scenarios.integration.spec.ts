@@ -14,7 +14,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { DuckDBConnection } from "../../../src/storage/duckdb/DuckDBConnection";
-import { MIGRATION_CHECKSUMS } from "../../../src/storage/migrations/checksums";
+import {
+   MIGRATION_CHECKSUMS,
+   MIGRATION_PREVIOUS_CHECKSUMS,
+} from "../../../src/storage/migrations/checksums";
 import { MIGRATIONS } from "../../../src/storage/migrations/index";
 import { pollUntil, spawnServer } from "../../harness/spawn_server";
 
@@ -113,9 +116,17 @@ const label = (id: number) => {
    return `${String(m.id).padStart(4, "0")}_${m.name}`;
 };
 
-/** The ledger as this release records it: every migration, its checksum. */
+/**
+ * The ledger as this release records it: every migration, its checksum, or a
+ * rewritten migration's original one (runner.ts).
+ */
 const expected = () =>
-   MIGRATIONS.map((m) => [m.id, m.name, MIGRATION_CHECKSUMS[label(m.id)]]);
+   MIGRATIONS.map((m) => [
+      m.id,
+      m.name,
+      MIGRATION_PREVIOUS_CHECKSUMS[label(m.id)]?.[0] ??
+         MIGRATION_CHECKSUMS[label(m.id)],
+   ]);
 const asRecorded = (rows: Row[]) =>
    rows.map((r) => [r.version, r.name, r.checksum]);
 

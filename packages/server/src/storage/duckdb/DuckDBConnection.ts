@@ -263,8 +263,13 @@ export class DuckDBConnection implements CatalogDriver {
       });
    }
 
-   isUniqueViolation(err: unknown): boolean {
-      return isUniqueViolation(err);
+   isUniqueViolation(err: unknown, column?: string): boolean {
+      // DuckDB names the key's value, not the index: `Duplicate key "col: v"`.
+      return (
+         isUniqueViolation(err) &&
+         (column === undefined ||
+            (err as Error).message.includes(`Duplicate key "${column}:`))
+      );
    }
 
    async get<T>(query: string, params?: unknown[]): Promise<T | null> {

@@ -61,6 +61,29 @@ describe("the catalog driver", () => {
          expect(driver.isUniqueViolation(missing)).toBe(false);
       });
 
+      it("tells a duplicate on one key column from one on another, and a NOT NULL failure from either", async () => {
+         db = new DuckDBConnection(":memory:");
+         await db.initialize();
+         const driver: CatalogDriver = db;
+         await driver.run(
+            "CREATE TABLE slots (id INTEGER PRIMARY KEY, active_key VARCHAR UNIQUE, note VARCHAR NOT NULL)",
+         );
+         await driver.run("INSERT INTO slots VALUES (1, 'a', 'x')");
+         const onSlot = await driver
+            .run("INSERT INTO slots VALUES (2, 'a', 'x')")
+            .catch((e: unknown) => e);
+         const onId = await driver
+            .run("INSERT INTO slots VALUES (1, 'b', 'x')")
+            .catch((e: unknown) => e);
+         const notNull = await driver
+            .run("INSERT INTO slots VALUES (3, 'c', NULL)")
+            .catch((e: unknown) => e);
+         expect(driver.isUniqueViolation(onSlot, "active_key")).toBe(true);
+         expect(driver.isUniqueViolation(onId, "active_key")).toBe(false);
+         expect(driver.isUniqueViolation(onId)).toBe(true);
+         expect(driver.isUniqueViolation(notNull)).toBe(false);
+      });
+
       it("commits a transaction's statements together, or none of them", async () => {
          db = new DuckDBConnection(":memory:");
          await db.initialize();

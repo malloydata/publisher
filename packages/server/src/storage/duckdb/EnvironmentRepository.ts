@@ -62,19 +62,15 @@ export class EnvironmentRepository {
             updatedAt: now,
          };
       } catch (err: unknown) {
-         const error = err as Error;
-         // If unique constraint violation, return existing environment
-         if (
-            error.message?.includes("UNIQUE") ||
-            error.message?.includes("Constraint")
-         ) {
+         // A duplicate name: another create got there first.
+         if (this.db.isUniqueViolation(err)) {
             const existing = await this.getEnvironmentByName(environment.name);
             if (existing) {
                logger.info("Returning existing environment");
                return existing;
             }
          }
-         throw error;
+         throw err;
       }
    }
 

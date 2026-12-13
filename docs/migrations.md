@@ -190,7 +190,7 @@ Sometimes a shipped migration has to change without changing what it does to a s
 database, say. Then the change is not a fix, so it does not belong in a new migration, and the stores that applied
 the old copy must keep opening. `bun run generate-migration-checksums --accept-previous <label>` takes the file's new
 checksum and records the old one in `MIGRATION_PREVIOUS_CHECKSUMS`, the migration's accepted earlier checksums. A
-store that recorded one of them opens; the boot logs `store_migration_earlier_copy` naming the migration. A checksum
+store that recorded one of them opens; the boot logs `store_migration_earlier_copy` at `debug`, naming the migration. A checksum
 that is neither the current one nor a listed earlier one is still refused.
 
 Every store keeps the original checksum, the first one listed. A store that recorded it keeps it, and a store that

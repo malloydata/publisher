@@ -15,7 +15,11 @@ import { DuckDBConnection } from "../duckdb/DuckDBConnection";
 import { initializeSchema, RETRIEVAL_CACHE_TABLES } from "../duckdb/schema";
 import { MIGRATIONS } from "./index";
 import { MIGRATION_CHECKSUMS, MIGRATION_PREVIOUS_CHECKSUMS } from "./checksums";
-import { fileChecksums, mergeChecksums } from "./file_checksums";
+import {
+   checksumsModule,
+   fileChecksums,
+   mergeChecksums,
+} from "./file_checksums";
 import {
    type Migration,
    migrationChecksum,
@@ -626,8 +630,11 @@ describe("a migration rewritten after it shipped", () => {
       const row = (await readLedger(db)).find((r) => r.version === 2);
       expect(row?.checksum).toBe(EARLIER);
       // The release before knows 0002 only by its original checksum.
+      // It knows each migration by its original checksum, 0002's included.
       const releaseBefore = (m: Migration) =>
-         m.id === 2 ? EARLIER : migrationChecksum(m);
+         m.id === 2
+            ? EARLIER
+            : (migrationPreviousChecksums(m)[0] ?? migrationChecksum(m));
       await expect(
          migrate(db, MIGRATIONS, releaseBefore, () => []),
       ).resolves.toBeDefined();
@@ -748,6 +755,17 @@ describe("the checksum generator", () => {
          },
       );
       expect(m.previous).toEqual({ "0001_a": ["a0", "a1"] });
+   });
+
+   it("writes each migration's earlier checksums into the module, and leaves out an empty list", () => {
+      const text = checksumsModule(
+         { "0001_a": "a2", "0002_b": "b1" },
+         { "0001_a": ["a0", "a1"], "0002_b": [] },
+      );
+      expect(text).toContain(
+         'export const MIGRATION_PREVIOUS_CHECKSUMS: Readonly<\n   Record<string, readonly string[]>\n> = {\n   "0001_a": [\n      "a0",\n      "a1",\n   ],\n};',
+      );
+      expect(text).not.toContain('"0002_b": [');
    });
 
    it("carries the earlier lists of migrations it does not touch", () => {

@@ -60,6 +60,14 @@ if (unknown.length > 0) {
    process.exit(2);
 }
 
+const both = [...rewrite].filter((label) => acceptPrevious.has(label));
+if (both.length > 0) {
+   console.error(
+      `${both.join(", ")}: named in both --rewrite and --accept-previous. --rewrite drops the recorded checksum (a migration that has not shipped); --accept-previous keeps it accepted (one that has). Name each migration in one.`,
+   );
+   process.exit(2);
+}
+
 const { merged, added, rewritten, changed, removed, previous, accepted } =
    mergeChecksums(MIGRATION_CHECKSUMS, current, rewrite, {
       acceptPrevious,
@@ -74,7 +82,13 @@ if (accepted.length)
    console.log(
       `rewritten, earlier checksum still accepted: ${accepted.join(", ")}`,
    );
-if (changed.length || removed.length) {
+const notAccepted = [...acceptPrevious].filter((l) => !accepted.includes(l));
+for (const label of notAccepted) {
+   console.error(
+      `--accept-previous ${label}: its file has not changed since its checksum was recorded, or it is new, so there is no earlier checksum to accept.`,
+   );
+}
+if (changed.length || removed.length || notAccepted.length) {
    for (const label of changed) {
       console.error(
          `left unchanged: ${label}. Its file (or a module it imports, such as guards.ts) changed after its checksum was recorded, ` +

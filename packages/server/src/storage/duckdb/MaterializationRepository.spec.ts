@@ -371,6 +371,8 @@ describe("MaterializationRepository edges (real DuckDB)", () => {
                'Constraint Error: Duplicate key "id: dup" violates primary key constraint.',
             );
          },
+         // How the embedded store tells a duplicate on one key column.
+         isUniqueViolation: DuckDBConnection.prototype.isUniqueViolation,
       } as unknown as DuckDBConnection);
       const err = await repo.create(ENV_ID, PKG, "PENDING").catch((e) => e);
       expect(err).not.toBeInstanceOf(DuplicateActiveMaterializationError);

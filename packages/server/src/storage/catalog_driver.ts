@@ -26,6 +26,9 @@ export interface CatalogDriver extends CatalogQueries {
     * between them.
     */
    transaction<T>(fn: (tx: CatalogQueries) => Promise<T>): Promise<T>;
-   /** Whether `err` is this database refusing a duplicate unique or primary key. */
-   isUniqueViolation(err: unknown): boolean;
+   /**
+    * Whether `err` is this database refusing a duplicate unique or primary
+    * key; with `column`, a duplicate on that key column only.
+    */
+   isUniqueViolation(err: unknown, column?: string): boolean;
 }
