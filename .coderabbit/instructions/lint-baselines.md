@@ -5,6 +5,8 @@ paths:
   - "packages/server/driveless_file_url_baseline.mjs"
   - ".trivyignore.yaml"
   - "eslint.config.mjs"
+  - "packages/*/eslint.config.mjs"
+  - "packages/*/src/**"
   - "scripts/ci/docs-only.mjs"
 ---
 <!--

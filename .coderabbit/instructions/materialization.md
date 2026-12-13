@@ -18,8 +18,9 @@ records, not tables.
 A stored answer is admitted only through `admitRead` and then `govern()`; a fact that cannot be read
 fails closed and answers live, and no table is built over a gate reached only through a join
 (docs/materialization.md, "The rules a stored answer is held to"). Publisher drops a table only when
-it can prove the table is its own; a run delete removes records, and `name=` tables are never
-dropped. A content address hashes the connection digest and the build SQL, never a credential:
+it can prove the table is its own (docs/materialization.md, "The rename rule"); a run delete removes
+records; a table at an author's exact `name=` outside `scope: "version"` is kept and listed, never
+reclaimed. A content address hashes the connection digest and the build SQL, never a credential:
 changing what is hashed re-addresses every table, a silent full rebuild after the upgrade. A member
 added to the materialization facade, or to an allowlist in `materialization_allowlists.mjs`, is a
 reviewed widening.

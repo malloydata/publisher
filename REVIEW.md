@@ -20,14 +20,15 @@ more and confirm each item was applied to each changed file. A point that alread
 thread on this pull request is not raised again.
 
 **Before a finding is posted**, check it: find the code that produces the input or state it needs,
-and read the guard, `catch` or transaction around the line. If nothing produces it, or a guard
-already handles it, drop it. Say what the code does in exact words (throws, is caught and returns
+and read the guard, `catch` or transaction around the line. A client of a public surface (REST,
+MCP, SDK, CLI, a package an author writes) counts as a producer of anything that surface accepts.
+If nothing produces it, or a guard already handles it, drop it. Say what the code does in exact words (throws, is caught and returns
 `X`, is swallowed), and lead with what breaks for a user or operator.
 
 **A later review** (`@coderabbitai review`, `@coderabbitai resume`, or a push reviewed on its own)
 checks the fixes. It reads each earlier finding against the code now, and comments only on lines
-changed since the last review, with no nits. A fix that is incomplete, or that breaks something,
-is a finding on the changed line. A line the earlier review read and did not comment on gets no
+changed since the last review, with no nits. A fix that is incomplete, or that breaks something
+elsewhere, is a finding on the changed line, naming where it breaks. A line the earlier review read and did not comment on gets no
 comment now.
 
 **Every finding is an inline comment** on the line where the fix goes. That includes an
@@ -198,7 +199,8 @@ origin:
 | **made worse** | It is on `main`, and this pull request makes it worse or more frequent |
 | **pre-existing** | It is on `main` and unchanged; always a Follow-up, never blocking |
 
-Every finding other than a Nit names what observably breaks; one that cannot is a Nit. A hazard
+Every finding other than a Nit names what observably breaks; one that cannot is a Nit, except the
+heads-ups the checklist asks for as Follow-ups (a Malloy upgrade's). A hazard
 that needs a state no supported run mode reaches is a Follow-up, not a Must fix: two server
 processes on one root (one process per store is the rule), an operator changing permissions on
 or hand-editing files the server owns between boots, a value in a file only the server writes
@@ -214,8 +216,8 @@ does, say the behavior is deliberate rather than calling it a bug.
   its presence agree (changesets and release notes are not reviewed, but whether the change is
   breaking, and so needs `!`, is); DCO sign-off; the generated settings and annotation
   references; migration checksums; the skills bundle; that every error class has an error-table
-  row; the never-log check in the modules it lists; and the main-thread check's verdict on the
-  operations and package sizes it drives (checklist item 8 covers the rest).
+  row; and the never-log check in the modules it lists. Not the main-thread check: it is not a
+  required check, so checklist item 8 applies to every change.
 - Generated files: the REST clients and `src/api.ts` are built at build time and never in a diff.
 - Style the formatter owns.
 

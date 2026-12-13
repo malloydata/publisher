@@ -17,4 +17,5 @@ Also: `compatibleWithPrior` speaks only for the release immediately before; a ba
 code that reads a backfilled column accepts what the older release still writes (usually NULL); on
 DuckDB, dropping, renaming or retyping a column fails on a table with an index or foreign key, so it
 is expand then contract; a new migration has a case in `migrations.spec.ts`; a changed (not added)
-line in `checksums.ts` means a shipped migration was edited.
+line in `checksums.ts` for a migration a release has shipped means a shipped migration was edited
+(one not yet shipped may take a new checksum with `--rewrite`).

@@ -14,8 +14,9 @@ flag any change but an added optional field. A deprecated tool or argument keeps
 replacement in its description, and is counted with `recordDeprecatedUsage`.
 
 A tool that runs caller SQL, returns table statistics or writes a package or connection is an
-operator action (docs/security-posture.md), and MCP has no environment scoping, so a tool that walks
-every environment, or whose environment or package argument is optional, widens what a caller sees.
-Caller Malloy text (`compile_model`) passes the caller-text guard. The tools-list and `get_context`
-goldens under `src/mcp/testdata/` are the contract diff: read a change there as a removed argument,
-a changed default or a changed description.
+operator action (docs/security-posture.md), and the unscoped `/mcp` endpoint has no environment
+scoping, so a tool there that walks every environment, or whose environment or package argument is
+optional, widens what a caller sees. A package-scoped MCP URL already pins both
+(`mcp/package_scope.ts`). Caller Malloy text (`compile_model`) passes the caller-text guard. The
+tools-list and `get_context` goldens under `src/mcp/testdata/` are the contract diff: read a change
+there as a removed argument, a changed default or a changed description.
