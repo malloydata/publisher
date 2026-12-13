@@ -11139,12 +11139,12 @@ components:
       type: object
       readOnly: true
       description: "A loaded version's materialized items (each `#(materialize)` or `#@ persist` source, `#@ persist` view
-        or named query, and `#(rollup)`) as counts by `state`, and the items queries are not answered from a table for
-        right now (any not `bound`, or bound and answered live), each with its reason code. The same shape and values as
+        or named query, `#(rollup)`, and, since 0.25.0, `#(extract)`) as counts by `state`, and the items not `bound` (whatever serves them: a `failed` item whose earlier table or
+        generation still serves is listed) or bound and answered live, each with its reason code. The same shape and values as
         v0's `PackageStatusEntry.materializationDigest`, except that a `reason` is spelled UPPER_SNAKE (v0's
-        `build_failed` and `extract_reader_stored` are `BUILD_FAILED` (name pending: Kyle) and `EXTRACT_READER_STORED`
-        here), and without v0's
-        `tier`, which is always `database` there. Absent when the version materializes nothing."
+        `build_failed`, `extract_reader_stored` and `extract_finding` are `BUILD_FAILED` (name pending: Kyle),
+        `EXTRACT_READER_STORED` and `EXTRACT_FINDING` here), and without v0's `tier`, which `kind` already implies
+        (`extract` for an extract, `database` for every other item). Absent when the version materializes nothing."
       required:
         - mode
         - counts
@@ -11204,6 +11204,10 @@ components:
                   - view
                   - query
                   - rollup
+                  - extract
+                description: "What declared it: v0's `MaterializationItem.kind`. `extract`, an `#(extract)`, whose
+                  queries read its copy and are never answered live (until a generation of it is bound they fail
+                  409 `EXTRACT_AWAITING_BUILD`; a refused one, `reason` `EXTRACT_FINDING`, fails `EXTRACT_REFUSED`)."
               sourceID:
                 type: string
               modelPath:

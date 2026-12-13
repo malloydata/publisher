@@ -677,7 +677,7 @@ query: b_extract is deep -> { select: * }
       expect(byName.b_extract).toEqual([]);
    });
 
-   it('reads #(column) compare="exact" on the extract query\'s outputs, and leaves every unreadable note to the #(column) check', async () => {
+   it('reads #(column) compare="exact" on the extract query\'s outputs, and reports every unreadable note on them as the #(column) check would', async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "m.malloy": `#(column) compare="nocase"
@@ -699,10 +699,20 @@ query: a_extract is pg.table('public.t') -> {
 `,
          }),
       });
-      // One owner: the package's #(column) check reports each of these, so
-      // the scan reports none, and only a note that reads cleanly counts.
-      expect(scan.findings).toEqual([]);
-      expect(scan.declarations.map((d) => d.exactCompare)).toEqual([["name"]]);
+      // The package's #(column) check reads the rewritten model, which no
+      // longer holds the extract query's body, so the scan reports each
+      // unreadable note on an output (M-13), with that check's code and
+      // wording; the note on `elsewhere` and the misspelled route are the
+      // package checks' own. Only a note that reads cleanly counts.
+      expect(scan.findings.map((f) => [f.code, f.line])).toEqual([
+         ["column-invalid", 7],
+         ["column-unknown-key", 9],
+         ["column-unparseable", 11],
+      ]);
+      expect(scan.findings[0].message).toBe(
+         '#(extract) on a_extract: `#(column) compare="nocase"`: compare="nocase" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note',
+      );
+      expect(scan.declarations.map((d) => d.exactCompare)).toEqual([]);
    });
 
    it('reads a #(column) compare="exact" written before a field statement as the field it names', async () => {
