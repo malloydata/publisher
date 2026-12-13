@@ -107,6 +107,39 @@ const isJsonObject = (value: unknown): value is Record<string, unknown> =>
 let gcsClient: Storage | undefined;
 let s3Client: S3 | undefined;
 
+/**
+ * The object `bucket`/`key` as a stream, through the client's own
+ * authorized request with `signal`: aborting it stops the request and the
+ * download, wherever it is. (`File.createReadStream` takes no signal, and
+ * destroying it before its response arrives leaves the download running.)
+ * A missing object throws with `code` 404, as the client's own errors do.
+ */
+async function gcsObjectStream(
+   bucket: string,
+   key: string,
+   signal: AbortSignal,
+): Promise<NodeJS.ReadableStream> {
+   gcsClient ??= new Storage();
+   const url =
+      `${gcsClient.apiEndpoint}/storage/v1/b/${encodeURIComponent(bucket)}` +
+      `/o/${encodeURIComponent(key)}?alt=media`;
+   try {
+      const res = await gcsClient.authClient.request<NodeJS.ReadableStream>({
+         url,
+         responseType: "stream",
+         signal,
+      });
+      return res.data;
+   } catch (error) {
+      const status = (error as { response?: { status?: unknown } } | null)
+         ?.response?.status;
+      if (typeof status === "number" && error && typeof error === "object") {
+         (error as { code?: unknown }).code = status;
+      }
+      throw error;
+   }
+}
+
 function parseBucketUri(
    uri: string,
    scheme: "gs://" | "s3://",
@@ -189,8 +222,7 @@ export async function readLocationBounded(
    const read = async (): Promise<Uint8Array> => {
       if (uri.startsWith("gs://")) {
          const { bucket, key } = parseBucketUri(uri, "gs://");
-         gcsClient ??= new Storage();
-         stream = gcsClient.bucket(bucket).file(key).createReadStream();
+         stream = await gcsObjectStream(bucket, key, abort.signal);
       } else if (uri.startsWith("s3://")) {
          const { bucket, key } = parseBucketUri(uri, "s3://");
          s3Client ??= new S3({ followRegionRedirects: true });
