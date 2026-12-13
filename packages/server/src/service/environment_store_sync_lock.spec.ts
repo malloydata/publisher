@@ -65,6 +65,30 @@ describe("addPackageToDatabase", () => {
       expect(calls).toEqual([["ensurePackage", "env-1", "sales", true]]);
    });
 
+   it("logs a package row that does not save rather than failing the package change that applied", async () => {
+      const store = {
+         getEnvironment: async () => ({
+            catalogId: () => "env-1",
+            loadListedPackage: async () => ({ name: "sales" }),
+            withPackageLock: packageLocks(new Set()),
+         }),
+         storageManager: {
+            getRepository: () => ({
+               ensurePackage: async () => {
+                  throw new Error("disk full");
+               },
+            }),
+         },
+      };
+      await expect(
+         EnvironmentStore.prototype.addPackageToDatabase.call(
+            store as unknown as EnvironmentStore,
+            "env",
+            "sales",
+         ),
+      ).resolves.toBeUndefined();
+   });
+
    it("writes nothing for a package the environment does not list", async () => {
       const calls: unknown[] = [];
       const store = {

@@ -822,6 +822,44 @@ export class Environment {
       void this.reloadEnvironmentMetadata();
    }
 
+   /**
+    * Write README.md, then `persist` the request's change: a README that
+    * cannot be written writes nothing to the store, and a store write that
+    * fails puts the README back as it was (removed, if there was none), so a
+    * failed request changes neither.
+    */
+   private async writeReadmeThenPersist(
+      readme: string | undefined,
+      persist: () => Promise<void>,
+   ): Promise<void> {
+      const readmePath = path.join(this.environmentPath, "README.md");
+      const previous =
+         readme === undefined
+            ? undefined
+            : await fs.promises.readFile(readmePath, "utf-8").catch(() => null);
+      await this.writeEnvironmentReadme(readme);
+      try {
+         await persist();
+      } catch (error) {
+         if (readme !== undefined) {
+            await (
+               previous === null
+                  ? fs.promises.rm(readmePath, { force: true })
+                  : fs.promises.writeFile(readmePath, previous ?? "", "utf-8")
+            ).catch((restoreError: unknown) =>
+               logger.error(
+                  "Could not put README.md back after the environment's change did not save",
+                  {
+                     environmentName: this.environmentName,
+                     error: restoreError,
+                  },
+               ),
+            );
+         }
+         throw error;
+      }
+   }
+
    private async writeEnvironmentReadme(readme?: string): Promise<void> {
       if (readme === undefined) return;
 
@@ -919,19 +957,22 @@ export class Environment {
                   nextMalloyConfig?.apiConnections ?? this.apiConnections,
                   nextDestinations ?? this.destinations,
                );
-               await options.persist?.({
-                  ...(payload.readme !== undefined
-                     ? { readme: payload.readme }
-                     : {}),
-                  ...(nextMalloyConfig
-                     ? { connections: nextMalloyConfig.apiConnections }
-                     : {}),
-                  ...(nextDestinations
-                     ? { storageDestinations: nextDestinations }
-                     : {}),
-               });
+               await this.writeReadmeThenPersist(payload.readme, () =>
+                  options.persist
+                     ? options.persist({
+                          ...(payload.readme !== undefined
+                             ? { readme: payload.readme }
+                             : {}),
+                          ...(nextMalloyConfig
+                             ? { connections: nextMalloyConfig.apiConnections }
+                             : {}),
+                          ...(nextDestinations
+                             ? { storageDestinations: nextDestinations }
+                             : {}),
+                       })
+                     : Promise.resolve(),
+               );
                if (payload.readme !== undefined) {
-                  await this.writeEnvironmentReadme(payload.readme);
                   this.metadata.readme = payload.readme;
                }
             } catch (error) {
@@ -964,9 +1005,15 @@ export class Environment {
             }
          });
       } else if (payload.readme !== undefined) {
-         await options.persist?.({ readme: payload.readme });
-         await this.writeEnvironmentReadme(payload.readme);
-         this.metadata.readme = payload.readme;
+         const readme = payload.readme;
+         // Under the same lock as a PATCH that carries lists, so two PATCHes
+         // cannot leave the file, the store and memory with different readmes.
+         await this.runConnectionUpdateExclusive(async () => {
+            await this.writeReadmeThenPersist(readme, async () => {
+               await options.persist?.({ readme });
+            });
+            this.metadata.readme = readme;
+         });
       }
 
       return this;

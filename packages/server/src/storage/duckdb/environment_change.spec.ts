@@ -126,6 +126,62 @@ describe("applyEnvironmentChange: one request's change, and nothing else", () =>
       ]).toEqual([before?.description, "1.0.0", before?.revision]);
    });
 
+   it("moves no revision for a resend that orders the same settings' keys differently", async () => {
+      const [before] = (await repo.listConnections(envId)).filter(
+         (c) => c.name === "keep",
+      );
+      await repo.applyEnvironmentChange(envId, {
+         connections: [
+            {
+               name: "keep",
+               type: "postgres",
+               config: {
+                  postgresConnection: { host: "k" },
+                  type: "postgres",
+                  name: "keep",
+               },
+            },
+            pg("change", "old"),
+            pg("drop", "d"),
+         ],
+      });
+      const [after] = (await repo.listConnections(envId)).filter(
+         (c) => c.name === "keep",
+      );
+      expect(after.revision).toBe(before.revision);
+   });
+
+   it("writes none of it when the destination list, the last part, fails", async () => {
+      await repo.upsertStorageDestination({
+         environmentId: envId,
+         name: "lake",
+         type: "ducklake",
+         config: { a: 1 },
+      });
+      const before = await rows();
+      const destinationsBefore = await repo.listStorageDestinations(envId);
+      const err = await repo
+         .applyEnvironmentChange(envId, {
+            description: "never",
+            connections: [pg("keep", "k"), pg("change", "edited")],
+            storageDestinations: [
+               // config is NOT NULL: this insert fails after the rest wrote.
+               { name: "broken", type: "ducklake", config: undefined as never },
+            ],
+         })
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(await rows()).toEqual(before);
+      const env = await repo.getEnvironmentById(envId);
+      expect([env?.description ?? null, env?.revision]).toEqual([null, 1]);
+      expect(
+         (await repo.listStorageDestinations(envId)).map((d) => [
+            d.name,
+            d.revision,
+         ]),
+      ).toEqual(destinationsBefore.map((d) => [d.name, d.revision]));
+   });
+
    it("writes all of it or none of it", async () => {
       const before = await rows();
       const err = await repo
