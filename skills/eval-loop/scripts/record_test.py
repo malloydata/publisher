@@ -1218,6 +1218,28 @@ class RerunTest(Base):
         prs = {r["candidate_id"] for r in self.rows("opt_candidate_event__") if r["event"] == "pr_opened"}
         self.assertEqual(prs, {f"{wf}_c1", f"{wf}_c2"})
 
+    def test_a_doubt_the_repair_agent_clears_counts_the_question_in_targets_and_in_the_keep_rule(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.doubted = {f"q-{wf}-1b": ["q1"]}
+        self.R("measure"), self.R("measure"), self.R("check")
+        reason = "The judge doubted the window; the rubric, golden and question are right and agree with the data."
+        self.assertIn("no doubt to clear", self.refused("repair", "--qid", "q2", "--clear", "--reason", reason))
+        self.assertIn("takes no other change", self.refused("repair", "--qid", "q1", "--clear", "--hold",
+                                                            "--reason", reason))
+        self.R("repair", "--qid", "q1", "--clear", "--reason", reason)
+        self.assertIn("q1: the judge's doubt of its golden is cleared (1 base run(s) copied as -cl1)", self.err)
+        meta = json.loads((self.work / "runs" / f"q-{wf}-1b-cl1" / "run.json").read_text())
+        self.assertEqual((meta["doubtedGoldens"], meta["doubtsCleared"][0]["qid"]), ([], "q1"))
+        # R candidate no longer leaves it out, and the keep rule reads the copy.
+        self.R("candidate", "--targets", "q1,q2", "--title", "t")
+        self.assertNotIn("q1 is left out of the targets", self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["targets"], ["q1", "q2"])
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rules = {"score rises": {"ok": True}}
+        self.R("decide")
+        self.assertIn(str(self.work / "runs" / f"q-{wf}-1b-cl1"), self.accepts()[-1])
+
     def test_a_question_doubted_in_the_baseline_is_no_target(self):
         class Every(dict):
             def get(self, k, d=None):

@@ -5326,7 +5326,7 @@ def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tupl
     kept, gates = [], []
     for q in targets:
         why = ("doubted_target", "the judge doubted its golden in the baseline check, so the keep rule holds it "
-               "for repair and does not count it as fixed") if q in doubted else (
+               "for repair unless a candidate run matches that golden") if q in doubted else (
               ("mixed_target", "the judge check gave it mixed verdicts, so a failure there is usually the "
                "rubric's") if q in mixed else None)
         if why is None:
@@ -5337,7 +5337,8 @@ def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tupl
             gates.append(why[0])
         else:
             print(f"# {q} is left out of the targets: {why[1]}. Start the repair agent for it "
-                  f"(reference/repair-agent.md); or keep it with --target-ok {q} --why \"<the reason>\".",
+                  f"(reference/repair-agent.md){'; when it finds nothing wrong, R repair --qid ' + q + ' --clear' if q in doubted else ''}"
+                  f"; or keep it with --target-ok {q} --why \"<the reason>\".",
                   file=sys.stderr)
     for q in sorted(ok - set(targets)):
         print(f"# --target-ok {q}: not one of --targets, so it does nothing.", file=sys.stderr)
@@ -5420,7 +5421,7 @@ def cmd_candidate(a) -> int:
             raise Refused(f"targets must be dev questions; {', '.join(not_dev)} is not.",
                           "name only dev questions in --targets")
         ck0 = st["checks"][str(st["baseline_check"])]
-        targets, flagged = flagged_targets(a, st, targets, doubted_in(a, st.get("base_labels") or ck0["a"] + ck0["b"]))
+        targets, flagged = flagged_targets(a, st, targets, doubted_in(a, rejudged(st, st.get("base_labels") or ck0["a"] + ck0["b"])))
         gates += flagged
         if not targets:
             raise Refused("every target was left out (see above), so the candidate targets nothing.",
@@ -6325,6 +6326,11 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
         r_verb(a, "repair", "--qid", qid, "--hold", "--reason", reason)
         return "held"
     print(f"# {qid}: the repair agent found nothing to repair ({outcome})", file=sys.stderr)
+    if outcome == "nothing" and qid in doubted_in(a, rejudged(st, base_labels_now(st))):
+        try:
+            r_verb(a, "repair", "--qid", qid, "--clear", "--reason", reason)
+        except Refused as exc:
+            print(f"# {qid}: the doubt stays: {str(exc).splitlines()[0][:200]}", file=sys.stderr)
     return "nothing"
 
 
@@ -7683,6 +7689,10 @@ def cmd_repair(a) -> int:
       a person". A person decides it, or lets an agent decide (--decide).
     --retire --decide: a person let an agent decide a held question, and it
       retires it. A new case revision with state `retired`.
+    --clear: the judge doubted the golden, and the question, its rubric and its
+      golden are all right. No new revision: the base's runs are copied
+      (<run>-cl<n>) without that doubt, and the keep rule and R candidate read
+      the copies, so both count the question by its results.
 
     A change of key, rubric or wording also says what its answer needs:
     `--needs "<entity ids>"` (a new case revision with those expectedEntities)
@@ -7709,6 +7719,11 @@ def cmd_repair(a) -> int:
                       '--reason "<one paragraph: the judge\'s doubt, what you found, what changed>"')
     modes = [m for m, on in (("--hold", a.hold), ("--retire", a.retire), ("--question", a.question is not None))
              if on]
+    if a.clear:
+        if modes or a.golden or a.decide:
+            raise Refused("--clear says nothing was wrong, so it takes no other change.",
+                          "R repair --qid <qid> --clear --reason \"...\" alone")
+        return clear_doubt(a, st, reason)
     if len(modes) > 1 or (a.golden and (a.hold or a.retire)):
         raise Refused(f"{' and '.join(modes + (['--golden'] if a.golden else []))} together.",
                       "one of: --golden, --question (with --golden if the golden changes too), --hold, "
@@ -7885,6 +7900,64 @@ def cmd_repair(a) -> int:
     if changed in ("key", "rubric", "question"):
         print(f"# {a.qid} needs: {needs_words(case.get('expectedEntities'))}"
               f"{'' if needs is not None else ' (unchanged)'}", file=sys.stderr)
+    return 0
+
+
+def clear_doubt(a, st: State, reason: str) -> int:
+    """R repair --clear: the judge doubted a golden, and the repair agent found
+    the question, its rubric and its golden all right. Each base run that
+    doubted it is copied to <run>-cl<k> with the doubt cleared (the judge's
+    word kept as `judge_doubt_was`), and mapped like a rejudged copy, so the
+    keep rule and R candidate's targets read the same runs and both count the
+    question by its results."""
+    import shutil
+    from boxes.score_rules import DOUBTED
+    qid = a.qid
+    oc = st.open_candidate()
+    if oc and oc[1].get("kind") == "quality":
+        raise Refused(f"candidate {oc[1]['id']} is open, and clearing a doubt changes the base it is compared "
+                      f"with.", "R decide or R reject it, then clear the doubt")
+    base = rejudged(st, base_labels_now(st))
+    if qid not in doubted_in(a, base):
+        raise Refused(f"the judge doubted no golden of {qid} in the base's runs, so there is no doubt to clear.",
+                      "nothing to do; a doubt raised with a candidate is decided by the keep rule")
+    k = int(st.get("repair_rows", 0)) + 1
+    m = dict(st.get("rejudged") or {})
+    copied = []
+    for lab in dict.fromkeys(base):
+        src = run_dir(a, lab)
+        meta = json.loads((src / "run.json").read_text()) if (src / "run.json").is_file() else {}
+        if not any(d.get("qid") == qid for d in meta.get("doubtedGoldens") or []):
+            continue
+        new = f"{lab}-cl{k}"
+        dst = run_dir(a, new)
+        if not dst.exists():
+            shutil.copytree(src, dst)
+            meta.update(runId=new, label=new,
+                        doubtedGoldens=[d for d in meta["doubtedGoldens"] if d.get("qid") != qid],
+                        doubtsCleared=[*(meta.get("doubtsCleared") or []), {"qid": qid, "reason": reason}])
+            (dst / "run.json").write_text(json.dumps(meta, indent=1))
+            ev = dst / "events.jsonl"
+            if ev.is_file():
+                out = []
+                for line in ev.read_text().splitlines():
+                    e = json.loads(line) if line.strip() else None
+                    if (isinstance(e, dict) and e.get("kind") == "score" and e.get("qid") == qid
+                            and e.get("judge_doubt") in DOUBTED):
+                        e.update(judge_doubt_was=e["judge_doubt"], judge_doubt="verified")
+                        line = json.dumps(e, ensure_ascii=False)
+                    out.append(line)
+                ev.write_text("\n".join(out) + "\n")
+        m[lab] = new
+        copied.append(new)
+    st["rejudged"] = m
+    st["repair_rows"] = k
+    st.setdefault("repairs", []).append({"qid": qid, "changed": "cleared", "reason": reason, "at": now(),
+                                         "base_runs": len(copied)})
+    st.save()
+    notes(a, f"{st.wf}_repairs", f"{qid}: the judge's doubt cleared. {reason}")
+    print(f"# {st['target']}: {qid}: the judge's doubt of its golden is cleared ({len(copied)} base run(s) copied "
+          f"as -cl{k}). It counts in R candidate's targets and in the keep rule by its results.", file=sys.stderr)
     return 0
 
 
@@ -8873,6 +8946,9 @@ def parser() -> argparse.ArgumentParser:
     rp.add_argument("--hold", action="store_true",
                     help="it cannot be settled here: not scored until a person decides it")
     rp.add_argument("--retire", action="store_true", help="with --decide: retire a held question")
+    rp.add_argument("--clear", action="store_true",
+                    help="the judge doubted the golden, and question, rubric and golden are all right: clears "
+                         "the doubt, so the question counts in targets and in the keep rule again")
     rp.add_argument("--decide", action="store_true",
                     help="a person let an agent decide this held question; recorded as the agent's choice")
     rp.add_argument("--record", type=pathlib.Path, default=None,

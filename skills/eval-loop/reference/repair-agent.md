@@ -84,7 +84,10 @@ something to check.
      not exist, or says something false about the data. Reword it so it asks
      what its golden answers. This is the only reason to change a question.
    - **Nothing**: all four agree and the answers were wrong. Report that the
-     answerer is at fault; the improve loop owns it.
+     answerer is at fault; the improve loop owns it. When the judge doubted
+     the golden (`suspect`), store that the doubt is cleared: `R repair --qid
+     <qid> --clear --reason "..."`. Until then the question is left out of
+     the targets.
 4. **Store what you settled**, one command each. (Started by `R`: skip the
    commands; derive as in 4.1 and reply.) `R repair` refuses while a
    candidate is open, so the conductor decides or rejects it first. Once
@@ -166,7 +169,8 @@ derivations: your own on the truth model, an independent agent's that saw only
 the question and the raw tables, and a direct query of the raw data. `R`
 stores it as `repaired` only when all three return the same rows
 (`golden_rules.REPAIR_DERIVATIONS_AUTOMATIC`; a manual repair needs
-`REPAIR_DERIVATIONS_MANUAL`), and otherwise holds the question. It counts
+`REPAIR_DERIVATIONS_MANUAL`), and otherwise holds the question. On `nothing`
+it clears a doubt the base's runs raised (`R repair --clear`). It counts
 against the run's limits. A person still approves each repair
 (`R review --accept` or `--reject`).
 
@@ -176,8 +180,10 @@ answered again, alone, once for each base run, in a copy of the run
 (`<run>-rq<n>`).
 
 **Reply to the conductor:** the question id; which parts you found wrong; what
-you stored (`repaired`, `reworded`, `held`) and why, in one sentence; and, for
-a model finding, what is wrong in the model and the query that shows it. For a
+you stored (`repaired`, `reworded`, `held`, `cleared`) and why, in one
+sentence; and, for a model finding, what is wrong in the model and the
+evidence: the docs it quotes, and a truth-model query (`truth_query.py`) when
+one shows it. You never query the model being optimized. For a
 holdout or test question write `[golden]` wherever a value, row or figure from
 the golden or rubric would go, and never send its golden's value, query or
 rubric wording: the conductor may never see a held-out golden, and nothing
