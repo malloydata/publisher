@@ -16,11 +16,32 @@ const LONG_REQUEST_MS = 600_000;
 export function longTimeouts<T extends http.Server>(
    server: T,
    timeoutMs: number = LONG_REQUEST_MS,
+   options: { requestTimeoutMs?: number } = {},
 ): T {
-   server.timeout = timeoutMs;
+   // The socket's inactivity timeout, which ends a request still running:
+   // a listener whose requests may ask for longer passes that bound.
+   server.timeout = options.requestTimeoutMs ?? timeoutMs;
    server.keepAliveTimeout = timeoutMs;
    server.headersTimeout = timeoutMs;
    return server;
+}
+
+/** What a query socket outlasts a query's own timeout by, so the query's own 504 is answered first. */
+export const QUERY_SOCKET_MARGIN_MS = 30_000;
+
+/**
+ * The socket timeout of a listener that runs queries: long enough for the
+ * longest timeout a request may ask for (`query.maxTimeoutMs`) and a margin,
+ * never under `base` (ten minutes); `0` (no timeout) when `query.maxTimeoutMs`
+ * sets no cap, since a request may then ask for any timeout.
+ */
+export function querySocketTimeoutMs(
+   maxTimeoutMs: number,
+   base: number = LONG_REQUEST_MS,
+   margin: number = QUERY_SOCKET_MARGIN_MS,
+): number {
+   if (maxTimeoutMs === 0) return 0;
+   return Math.min(2_147_483_647, Math.max(base, maxTimeoutMs + margin));
 }
 
 /**

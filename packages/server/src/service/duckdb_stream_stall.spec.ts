@@ -170,15 +170,17 @@ describe("a DuckDB stream whose fetch stalls", () => {
    });
 
    it("times each fetch on its own, so a slow stream that keeps returning rows runs past the bound", async () => {
-      withStallMs("400");
+      // Each fetch stays far inside the bound, so a loaded machine's slower
+      // fetches do not reach it, and the stream runs well past it in all.
+      withStallMs("1000");
       const probe = slowEveryFetch(connection, 150);
       const started = Date.now();
-      // Five chunks of 2048 rows and the empty end: six fetches of 150 ms.
-      expect(await drain(connection, "SELECT i FROM range(10240) r(i)")).toBe(
-         10240,
+      // Ten chunks of 2048 rows and the empty end: eleven fetches of 150 ms.
+      expect(await drain(connection, "SELECT i FROM range(20480) r(i)")).toBe(
+         20480,
       );
-      expect(Date.now() - started).toBeGreaterThan(400);
-      expect(probe.fetches()).toBeGreaterThan(3);
+      expect(Date.now() - started).toBeGreaterThan(1000);
+      expect(probe.fetches()).toBeGreaterThan(7);
       expect(probe.interrupts()).toBe(0);
    });
 

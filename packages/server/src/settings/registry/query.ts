@@ -6,7 +6,6 @@ import {
    DEFAULT_MAX_QUERY_ROWS,
    DEFAULT_MAX_RESPONSE_BYTES,
    DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
-   DEFAULT_POSTGRES_POOL_MAX,
    DEFAULT_QUERY_ROW_LIMIT,
    DEFAULT_QUERY_TIMEOUT_MS,
 } from "../../constants";
@@ -58,6 +57,16 @@ export const query = [
       aliases: { env: ["PUBLISHER_QUERY_TIMEOUT_MS"] },
    }),
    setting({
+      key: "query.maxTimeoutMs",
+      // The longest timer the runtime keeps: a longer one fires at once.
+      type: integer({ min: 0, max: 2_147_483_647 }),
+      default: (resolving) => resolving.get("query.timeoutMs") as number,
+      description:
+         "Longest timeout a query request may ask for, in ms; 0 sets no cap.",
+      notes: "The most a query request's own `timeoutMs` may ask for (the REST query route and MCP `execute_query`); a request over it is refused with HTTP 400 (MCP `InvalidParams`) naming the cap. Defaults to {query.timeoutMs}, so nothing changes until an operator raises it, for long scans a caller asks for by name. The REST and MCP listeners keep a request's socket open for this long plus 30 s, never less than 10 minutes, so a query that asked for more than 10 minutes is not cut off; headers and keep-alive keep their 10 minutes. `0` sets no cap, and the sockets then set no timeout.",
+      defaultText: "{query.timeoutMs}",
+   }),
+   setting({
       key: "query.maxConcurrent",
       type: integer({ min: 0 }),
       default: DEFAULT_MAX_CONCURRENT_QUERIES,
@@ -75,14 +84,6 @@ export const query = [
          env: ["PUBLISHER_QUERY_METADATA"],
          today: { reads: "on-off" },
       },
-   }),
-   setting({
-      key: "postgres.poolMax",
-      type: integer({ min: 1 }),
-      default: DEFAULT_POSTGRES_POOL_MAX,
-      description: "Open sessions per plain Postgres connection.",
-      notes: "Per-process cap on open database sessions for each Postgres connection, including one reached through an SSH proxy. Each query uses its own session and closes it; when all are busy a query waits up to 30 s for one, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`, naming the connection. Across a fleet the ceiling is roughly this value times the pods serving the environment, so size it against the role's `CONNECTION LIMIT`. Must be a positive integer.",
-      aliases: { env: ["PUBLISHER_POSTGRES_POOL_MAX"] },
    }),
    setting({
       key: "snowflake.applicationName",
@@ -114,7 +115,7 @@ export const query = [
       default: 0,
       description:
          "Process RSS ceiling for the memory governor, in bytes; 0 turns the governor off.",
-      notes: "Enables the RSS-based memory governor. When set, the governor samples process RSS every `PUBLISHER_MEMORY_CHECK_INTERVAL_MS` ms and rejects new package loads and queries with HTTP 503 once RSS crosses `PUBLISHER_MEMORY_HIGH_WATER_FRACTION \u00d7 PUBLISHER_MEMORY_MAX_BYTES`, until it drops below `PUBLISHER_MEMORY_LOW_WATER_FRACTION \u00d7`. Unset or `0` disables.",
+      notes: "Enables the RSS-based memory governor. When set, the governor samples process RSS every `PUBLISHER_MEMORY_CHECK_INTERVAL_MS` ms and rejects new package loads and queries with HTTP 503 once RSS crosses `PUBLISHER_MEMORY_HIGH_WATER_FRACTION \u00d7 PUBLISHER_MEMORY_MAX_BYTES`, until it drops below `PUBLISHER_MEMORY_LOW_WATER_FRACTION \u00d7`. While it refuses, it also gives memory back: when it activates and at most every 30 s after, it flushes DuckDB's allocator (on Linux, memory every instance freed goes back to the system; on macOS and Windows DuckDB uses the system allocator and the flush does nothing) and lowers then restores the `memory_limit` of up to eight DuckDB instances a pass with no statement in flight, whose configuration is not locked and that carry no DuckLake or MotherDuck catalog, resuming after the last one on the next pass; once the pressure has lasted 60 s, each pass also unloads the least recently used loaded package version that is not its package's `latest`, has gone unserved for 5 minutes, has no DuckDB statement in flight on its sandbox, no build of it registered, and serves no stored table from its own in-memory sandbox. An unloaded version loads again on its next request, once loads are admitted. Each release is logged and counted in `publisher_memory_releases_total{action}`. When set, it is also the memory ceiling `duckdb.memoryLimit` is derived from. Unset or `0` disables.",
       defaultText: "`0` (the governor is off)",
       aliases: { env: ["PUBLISHER_MAX_MEMORY_BYTES"] },
    }),

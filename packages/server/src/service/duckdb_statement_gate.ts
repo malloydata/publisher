@@ -401,6 +401,35 @@ export async function withStatementGate<T>(
 }
 
 /**
+ * Run `fn` holding the gates of every one of `connections`, but only when
+ * none is held now: a statement any of them starts meanwhile queues behind
+ * `fn`. Answers `{ ran: false }` without running `fn` when a gate is taken,
+ * or when the gate is not installed (nothing could hold those statements
+ * back). For work on the connections' native instance that no statement of
+ * theirs may overlap (a memory squeeze, duckdb_memory_release.ts). Only the
+ * gates of `connections` are held: a connection that joins the instance
+ * meanwhile is not among them, and its statements are not held back.
+ */
+export async function withStatementGatesIfFree<T>(
+   connections: readonly object[],
+   fn: () => Promise<T>,
+): Promise<{ ran: true; value: T } | { ran: false }> {
+   if (!active) return { ran: false };
+   const mutexes = connections.map(gateOf);
+   if (mutexes.some((mutex) => mutex.isLocked())) return { ran: false };
+   // Every gate taken in one synchronous step: async-mutex takes a free mutex
+   // at the acquire() call, so no statement can take one of them between
+   // two of ours and leave this waiting on it while holding the others.
+   const acquiring = mutexes.map((mutex) => mutex.acquire());
+   const releases = await Promise.all(acquiring);
+   try {
+      return { ran: true, value: await fn() };
+   } finally {
+      for (const release of releases.reverse()) release();
+   }
+}
+
+/**
  * Interrupt `connection`'s native statement because `signal` aborted. Called
  * only while the caller holds the connection's gate, so the statement is the
  * caller's. Never on an abandoned instance, whose handles are held for good.

@@ -48,6 +48,8 @@ import * as fs from "fs";
 import * as path from "path";
 import {
    DUCKDB_STORAGE_COMPATIBILITY_VERSION,
+   getDuckDBBulkDeallocationFlushThreshold,
+   getDuckDBMemoryLimit,
    getDuckDBThreads,
    withAsyncThreadsCap,
 } from "../config";
@@ -57,6 +59,7 @@ import {
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
 } from "../errors";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { fatalErrorType } from "./duckdb_fatal";
 import {
@@ -86,9 +89,54 @@ import {
    recordInstancePin,
    relativeReadEntries,
    removeInstanceSecretDirectory,
+   runAsInternalStatement,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
+import { recordRenderedDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
 import { sqlString } from "./quoting";
+
+let setupCapReadFailureLogged = false;
+
+const SETUP_MEMORY_LIMIT_SQL =
+   "SELECT current_setting('memory_limit') AS memory_limit";
+
+/**
+ * When a connection's setupSQL may have set the instance's `memory_limit`,
+ * record the limit in effect after it (duckdb_instance_caps.ts), so the
+ * memory sum counts the operator's cap rather than the one the instance
+ * opened with. Run in the setup, before any lock refuses a read of it.
+ * Best effort: a read that fails records nothing.
+ */
+async function recordSetupMemoryLimit(
+   connection: DuckDBConnectionInternals,
+): Promise<void> {
+   if (!/memory_limit|max_memory/i.test(connection.normalized.setupSQL ?? "")) {
+      return;
+   }
+   try {
+      const result = await runAsInternalStatement(SETUP_MEMORY_LIMIT_SQL, () =>
+         connection.runDuckDBQuery(SETUP_MEMORY_LIMIT_SQL),
+      );
+      const rows = (result as { rows?: { memory_limit?: unknown }[] }).rows;
+      const limit = rows?.[0]?.memory_limit;
+      if (typeof limit === "string") {
+         recordRenderedDuckDBInstanceMemoryLimit(
+            activeDBOf(connection)?.instance,
+            limit,
+         );
+      }
+   } catch (error) {
+      // The sum keeps the instance's own default. Said once a process: every
+      // setup that reads it fails the same way.
+      if (!setupCapReadFailureLogged) {
+         setupCapReadFailureLogged = true;
+         logger.warn(
+            "Could not read the memory_limit a connection's setupSQL set; the memory sum counts its instance at the default, and this is not logged again",
+            { connection: connection.name, errorCode: errorCodeOf(error) },
+         );
+      }
+   }
+}
 
 /** A connection's settings, as `@malloydata/db-duckdb` normalized them. */
 interface NormalizedDuckDBConfig {
@@ -485,7 +533,9 @@ export function installDuckDBInstanceSharing(): void {
       }
       return {
          ...withStorageCompatibility(
-            withThreadCap(buildInstanceOptions.call(this, opts)),
+            withInstanceMemoryBounds(
+               withThreadCap(buildInstanceOptions.call(this, opts)),
+            ),
          ),
          ...lockdown,
       };
@@ -588,6 +638,7 @@ export function installDuckDBInstanceSharing(): void {
                .filter((part) => part !== "")) {
                await this.runDuckDBQuery(statement);
             }
+            await recordSetupMemoryLimit(this);
          });
          this.connectionSetupRan = true;
          return;
@@ -605,6 +656,7 @@ export function installDuckDBInstanceSharing(): void {
          if (!reattachOnly && this.normalized.lockConfiguration === true) {
             markInstanceLocked(this);
          }
+         if (!reattachOnly) await recordSetupMemoryLimit(this);
       });
    };
 
@@ -1142,6 +1194,12 @@ export function openDuckDBInstances(): {
    }
 }
 
+/** The owner of the isolation scope `activeDB` was opened for, out of the cache or not (`unscoped` for none). */
+export function duckDBInstanceOwner(activeDB: DuckDBActiveInstance): string {
+   const scope = instanceScopes.get(activeDB);
+   return scope === undefined ? UNSCOPED : describeScope(scope).owner;
+}
+
 /**
  * Hold `activeDB` open for a reader's own native connection, as a joining
  * open is held ({@link pinInstance}): a connect or statement racing the last
@@ -1332,6 +1390,29 @@ export function withStorageCompatibility(
    if (options["storage_compatibility_version"] === undefined) {
       options["storage_compatibility_version"] =
          DUCKDB_STORAGE_COMPATIBILITY_VERSION;
+   }
+   return options;
+}
+
+/**
+ * `options` with the memory bounds every instance opens with, each only when
+ * the connection set none: `memory_limit` ({@link getDuckDBMemoryLimit}, unset
+ * under `off`) and the allocator's bulk-deallocation flush threshold. Set at
+ * open because an instance Malloy locks as it opens (a package sandbox, an
+ * environment connection with setupSQL) takes no `SET` afterwards, so the
+ * session funnel cannot reach it.
+ */
+// MALLOY-GAP(unfiled): DuckDBConnectionOptions passthrough for DuckDB instance options (allocator_bulk_deallocation_flush_threshold); set through the patched private buildInstanceOptions until then
+export function withInstanceMemoryBounds(
+   options: Record<string, string>,
+): Record<string, string> {
+   const memoryLimit = getDuckDBMemoryLimit();
+   if (options["memory_limit"] === undefined && memoryLimit !== undefined) {
+      options["memory_limit"] = memoryLimit;
+   }
+   if (options["allocator_bulk_deallocation_flush_threshold"] === undefined) {
+      options["allocator_bulk_deallocation_flush_threshold"] =
+         getDuckDBBulkDeallocationFlushThreshold();
    }
    return options;
 }

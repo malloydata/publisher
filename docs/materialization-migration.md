@@ -33,6 +33,8 @@ compared to live.
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
 
+<a id="upgrading-to-0250-persist-on-a-source-is-materialize"></a>
+
 ## Upgrading to 0.25.0: `#@ persist` on a source is `#(materialize)`
 
 From 0.25.0, a `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it
@@ -132,6 +134,8 @@ table, have the downstream read the stored source through its own model's import
 file: declare the refinement it reads in that model (`import { orders } from "a.malloy"`, then
 `source: s is orders extend { … }`). Adding a direct import beside a refinement another file
 defines does not rebind that refinement, so the downstream is still refused.
+A rollup records as its upstreams only the stored sources its build SQL reads, so a joined
+source none of its fields reads is not one (from 0.25.0, #2480).
 An extension that writes its own `#@` line inherits its base's keys, as before.
 
 ## What is deprecated, and when

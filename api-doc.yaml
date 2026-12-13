@@ -574,6 +574,28 @@ paths:
                     an update that omits the tag drops the stored one, since the
                     configuration that tag described has been replaced. See the
                     field on `Connection` for what it is and how it is compared.
+                sessionLimit:
+                  type: integer
+                  minimum: 1
+                  description: >
+                    The `sessionLimit` of `Connection`: the most sessions this
+                    server opens on the connection's database, lowering
+                    `sessions.perDatabase` there and never raising it.
+                buildStatementTimeoutMs:
+                  type: integer
+                  minimum: 0
+                  maximum: 2147483647
+                  description: >
+                    The `buildStatementTimeoutMs` of `Connection`: a build
+                    statement's timeout on this connection, replacing
+                    `sessions.buildStatementTimeoutMs`, higher or lower.
+                pooler:
+                  type: string
+                  enum: [none, transaction]
+                  description: >
+                    The `pooler` of `Connection`: `transaction` for a connection
+                    behind a transaction-mode pooler, which turns session reuse
+                    off.
                 proxy:
                   $ref: "#/components/schemas/ConnectionProxy"
                 postgresConnection:
@@ -1033,10 +1055,10 @@ paths:
         `<head>::"<type>"`. The head is the requested column's `code`, or its name when it
         has no code, written as it is when it is a name or a call
         (`^[A-Za-z_][\w.]*(\([^()]*\))?$`) and as `(<code>)` otherwise; never the output
-        name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR` and `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers). The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
+        name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`, `CHAR`, `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers); `CHAR` and `DECIMAL(p,s)` are MySQL's, whose `CAST` takes neither `text` nor `numeric`. The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
 
-        Cast families. Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`),
-        numeric (`NUMERIC`, `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers)
+        Cast families. Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`, `CHAR`),
+        numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers)
         or float (`float8` only). A finding may relay a cast only of a family its code
         admits, as the client's own describe would offer one: `extract-type-unmapped` a text
         or numeric cast, and `float8` only when the relayed column's `originType` is `real`
@@ -1051,7 +1073,7 @@ paths:
         Edits and notes. A `set_column_compare` edit is relayed only under
         `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time
         check of the annotation, which no describe produces, so it never crosses the proxy),
-        and a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`. Every
+        and a cast in the same fix must be a text cast: `text`, `STRING`, `VARCHAR` or `CHAR`. Every
         edit's `column` is an asked name and the root of the finding's `location.column`,
         and a fix holds at most one `set_query_column`. Every
         relayed fix's `note` is the client's own, and the remote's note is never shown: for
@@ -5434,6 +5456,97 @@ components:
       pattern: "^[a-zA-Z0-9_/.-]+$"
       description: Path pattern supporting slashes, dots, and dashes
 
+    DatabaseSessions:
+      type: object
+      description: >-
+        One database's sessions under the session broker
+        (`GET /api/v0/status` `databases`).
+      required:
+        [connections, open, inUse, waiting, cap, capEffective, breaker]
+      properties:
+        connections:
+          type: array
+          items:
+            type: object
+            required: [connection]
+            properties:
+              environment:
+                type: string
+                description: >-
+                  The environment that names the connection. Absent for a
+                  session no environment's connection owns: a connection
+                  test's, or a build's own DuckDB attach.
+              connection:
+                type: string
+          description: >-
+            Every environment and connection that reaches this physical
+            database now (host, port and database name; behind an SSH
+            tunnel, the far end), each configured connection listed from
+            when its environment loads, before its first statement. The cap is per database, shared by all of
+            them, so two environments' connections of one name to different
+            databases are two entries, and two connections to one database
+            are one entry listing both. The metrics' `connection` label is
+            the first connection that reached the database.
+        open:
+          type: integer
+          description: >-
+            Sessions open: in use, idle, being reset, and reserved by DuckDB
+            attaches.
+        inUse:
+          type: integer
+          description: >-
+            Sessions taken now, every lane together: lent to a statement,
+            logging in for one, or reserved by a DuckDB attach.
+        waiting:
+          type: integer
+          description: Statements waiting for a session now.
+        cap:
+          type: integer
+          description: >-
+            The database's session cap: `sessions.perDatabase`, or the lowest
+            `sessionLimit` among its connections.
+        capEffective:
+          type: integer
+          description: >-
+            The cap in force now: `cap`, or the server's `sessions.total` where
+            that is lower, or lower still while the refusal breaker is open.
+            The lanes are read at this cap.
+        breaker:
+          type: string
+          enum: [closed, open]
+          description: >-
+            `open` after the database refused a login for lack of connections,
+            until logins that succeed have raised the cap back to `cap`.
+        findings:
+          type: array
+          description: >-
+            `sessions-cap-too-small`, once per connection whose long-lived
+            DuckDB attach (an attached Postgres database) found no room on this
+            database: such an attach holds one query session, from those above
+            the query floor only, so direct queries keep their floor, and an
+            attach past that room is refused at load. The message names the
+            cap that would hold every attach. Each package of the refused
+            connection's environment carries it too, from the refusal itself
+            (never a forecast, and never another environment's connection of
+            the same name), until the cap has room for it or the connection is
+            removed. Absent when there is none.
+          items:
+            type: object
+            required: [code, connection, cap, message]
+            properties:
+              code:
+                type: string
+              environment:
+                type: string
+                description: >-
+                  The refused connection's environment. Absent for a
+                  connection no environment owns.
+              connection:
+                type: string
+              cap:
+                type: integer
+              message:
+                type: string
     ServerStatus:
       type: object
       description: Current server status and health information
@@ -5673,6 +5786,20 @@ components:
                 description:
                   The last attempt's error, as the database or its driver
                   reported it. Only present alongside transient = true.
+        databases:
+          type: array
+          readOnly: true
+          description: >-
+            The databases this server holds sessions on through its session
+            broker (Postgres today), one entry per database: host, port and
+            database name, the far end of an SSH tunnel, shared by every
+            connection in any environment that names it. Each entry reports its
+            sessions open, in use and waiting, its session cap and the cap in
+            force now, and whether the refusal breaker is open. Named by its
+            connections, never by host or credentials. Absent when the server
+            holds no such database.
+          items:
+            $ref: "#/components/schemas/DatabaseSessions"
         unrecoverable:
           type: array
           readOnly: true
@@ -5726,6 +5853,58 @@ components:
                   sandbox is down; a package is listed once per version. Absent
                   for a package held in the single unversioned slot, and for
                   the other kinds.
+        duckdbMemoryOvercommit:
+          type: object
+          readOnly: true
+          description: >-
+            Present only when the DuckDB instances this process holds could
+            together hold more memory than it has: the sum of each instance's
+            `memory_limit` (the open instances, a package sandbox built and
+            still opening, the native instances it holds outside its cache, the
+            dead ones not yet closed, and the metadata store) exceeds the
+            memory ceiling (`memory.maxBytes`, else the tightest cgroup limit
+            on the process, else the host's memory). Each instance
+            stays inside its own limit while the process is OOM-killed. Lower
+            `duckdb.memoryLimit`, raise `duckdb.memoryBudgetInstances` when the
+            limit is derived, or give the process more memory. Absent when the
+            caps fit.
+          required:
+            - memoryLimitSource
+            - instances
+            - committedBytes
+            - memoryCeilingBytes
+            - memoryCeilingSource
+          properties:
+            memoryLimit:
+              type: string
+              description: >-
+                The `memory_limit` every instance but a storage destination's
+                opens with, as DuckDB reads it (`256MiB`). Absent under `off`,
+                where each instance takes DuckDB's own default.
+            memoryLimitSource:
+              type: string
+              enum: [configured, derived, "off"]
+              description: >-
+                `configured`: the operator set `duckdb.memoryLimit`.
+                `derived`: unset, so half the memory ceiling divided by
+                `duckdb.memoryBudgetInstances`. `off`: DuckDB's per-instance
+                default, counted at 80% of the memory DuckDB detects (the
+                cgroup or host memory, independent of `memory.maxBytes`) each.
+            instances:
+              type: integer
+              description: The DuckDB instances counted.
+            committedBytes:
+              type: integer
+              format: int64
+              description: The sum of their memory limits, in bytes.
+            memoryCeilingBytes:
+              type: integer
+              format: int64
+              description: The memory the process may use, in bytes.
+            memoryCeilingSource:
+              type: string
+              enum: [memory.maxBytes, cgroup, host]
+              description: Where the memory ceiling came from.
         frozenConfig:
           type: boolean
           description:
@@ -6531,8 +6710,9 @@ components:
             catalog; its verdict is `serves` while a generation of it is
             bound that its readers accept, within its `freshness.max=`,
             else `awaiting_build`, and its queries are never answered
-            live). An extract refused at load has no verdict; its
-            `MaterializationItem` says why.
+            live), in a dry run's preview and, since 0.25.0, in a served
+            package's `serveVerdicts` too. An extract refused at load has no
+            verdict; its `MaterializationItem` says why.
         verdict:
           type: string
           description: >-
@@ -6928,12 +7108,16 @@ components:
           type: array
           readOnly: true
           description: >-
-            Server-computed, read-only: for each source the package
-            materializes (each `#@ persist` source and each synthesized
-            rollup), whether queries are answered from its table, and when
-            not, why and what to change. Recomputed on every read from the
-            build plan and the binding as they stand, so it moves with each
-            bind. Absent when the package materializes nothing.
+            Server-computed, read-only: for each table the package plans, of
+            every kind (each stored source, persisted view or query and
+            synthesized rollup, and, since 0.25.0, each `#(extract)` its load
+            did not refuse, `tier` `extract`), whether queries are answered
+            from its table, and when not, why and what to change. An
+            extract's row is `serves` or `awaiting_build`, never `live`; its
+            generation facts stay on the `/status` entry's `extracts`.
+            Recomputed on every read from the build plan and the binding as
+            they stand, so it moves with each bind. Absent when the package
+            materializes nothing.
 
 
             A `live` verdict is the package-level form of a live fallback
@@ -7769,6 +7953,13 @@ components:
             cannot apply as written, malformed for its field (`error`) or
             inert where it sits (`warn`); one per finding, `model` its file
             and `subject` the query or view it sits on.
+            `sessions-cap-too-small` (`warn`): a connection of the
+            environment, named by `subject`, attaches a Postgres database
+            through DuckDB for as long as it lives, and that database's session
+            cap has no room for it above the query floor once the
+            environment's other such attaches are counted; the attach is
+            refused at load, and the message names the cap that holds them
+            all.
             `render-tag-check-failed`: a model whose render-tag check did
             not finish (it could not be read, `error`, or the validator
             failed, `warn`), so its render-tag findings are unknown rather
@@ -10362,6 +10553,22 @@ components:
             'If true, returns a simple JSON array of row objects in the form
             {"columnName": value}. If false (default), returns the full Malloy
             result with type metadata for rendering.'
+        timeoutMs:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+          description: >-
+            Optional. This query's timeout in milliseconds, in place of the
+            server's `query.timeoutMs`, up to the server's `query.maxTimeoutMs`
+            (by default `query.timeoutMs`, so a longer timeout needs an
+            operator to raise it). A value over that cap, or not a whole
+            number of milliseconds of at least 1, is refused with a 400 that
+            names the cap (MCP answers `InvalidParams`). It bounds the request
+            on every connection. On a Postgres connection whose sessions are
+            reused (not `pooler: transaction`), the query's statements on the
+            database also get a `statement_timeout` 30 s less (under 60 s,
+            half; never under 1 s), so the database cancels them first.
+            Absent, `query.timeoutMs` applies.
         versionId:
           type: string
           description: >-
@@ -11377,6 +11584,46 @@ components:
             stale tag is dropped, and its next comparison agrees, where an
             inherited tag would differ from a config that writer itself just sent
             and make it re-push on every poll.
+        sessionLimit:
+          type: integer
+          minimum: 1
+          description: >
+            Optional. The most sessions this server opens on this connection's
+            database. It can only lower `sessions.perDatabase` there, never
+            raise it. The cap is per
+            database (host, port and database name; behind an SSH tunnel, the
+            database at the far end), shared by every connection, in any
+            environment, that names it: when several set one, the lowest wins.
+            Applies to Postgres connections; other types ignore it for now.
+        buildStatementTimeoutMs:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: >
+            Optional. The `statement_timeout`, in milliseconds, of a
+            materialization or extract build's statement on this connection's
+            database, replacing `sessions.buildStatementTimeoutMs` (60 min by
+            default) for this connection, higher or lower. A statement past it
+            is cancelled on the database and the build fails as a timed-out
+            build does. `statementTimeoutMilliseconds` still wins when it is
+            lower. `0` sets none. Applies to Postgres connections.
+        pooler:
+          type: string
+          enum: [none, transaction]
+          default: none
+          description: >
+            Optional. `transaction` declares that this connection reaches its
+            database through a transaction-mode pooler (PgBouncer in
+            transaction mode, a cloud proxy), which Publisher cannot detect.
+            Session reuse is then off: every statement gets a session of its
+            own, closed after it, and no per-session setting (a lane's
+            statement timeout, read-only, application name, and the
+            connection's own `setupSQL` and statement timeout) is applied,
+            since the pooler may run the next statement on another server
+            session; the log says so once. A catalog read still runs
+            read-only, in a transaction of its own.
+            `none`, the default, reuses sessions. Applies to Postgres
+            connections; other types ignore it for now.
         queryMetadata:
           $ref: "#/components/schemas/QueryMetadata"
           description: >-
@@ -12340,6 +12587,48 @@ components:
             (PUBLISHER_QUERY_MAX_RESPONSE_BYTES) or `unserializable` (the
             response could not be serialized at all, so no cap helps). An
             open set: read an unrecognized value as absent. Absent otherwise.
+        pool:
+          type: object
+          description: >-
+            With `reason: CONNECTION_POOL_EXHAUSTED` from the session broker:
+            why no session of the database came free. `connection` and `lane`
+            (`query`, `metadata` or `build`) are what the statement asked for;
+            `cap` is the database's session cap in force; `inUse` and `waiting`
+            the sessions lent and the statements waiting then; `waitedMs` how
+            long it waited; `cause` what it waited on: `queue_full`, `cap`,
+            `breaker` (the cap lowered after a refused login), `lane` (its
+            lane's ceiling, or other lanes' floors), `statements`,
+            `login_rate` or `total` (the server-wide cap). Absent otherwise.
+          required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+          properties:
+            connection:
+              type: string
+            lane:
+              type: string
+              enum: [query, metadata, build]
+            cap:
+              type: integer
+            inUse:
+              type: integer
+            waiting:
+              type: integer
+            waitedMs:
+              type: integer
+            cause:
+              type: string
+              enum:
+                [queue_full, cap, breaker, lane, statements, login_rate, total]
+              description: >-
+                Stable and machine-readable. `breaker`: the database refused a
+                login for lack of connections and this server tries none until
+                its cool-down ends (the `Retry-After`); another server of the
+                same fleet meets the same database, so answer it rather than
+                retrying elsewhere. `cap` and `queue_full`: this server's
+                sessions of the database are all in use, or too many
+                statements wait for one. `lane`: the statement's lane is at
+                its ceiling, or the other lanes' floors are held. `statements`:
+                the database's statement cap. `login_rate`: the login token
+                bucket. `total`: this server's sessions across every database.
         unbuiltReason:
           type: string
           description: >-
@@ -15382,8 +15671,44 @@ components:
             held a NULL merge key, which no merge can match to a stored row,
             so nothing was written and the table is left as it was;
             not `retryable`, and never rebuilt in full: filter NULL keys out
-            of the source, or merge on a key that is never null). An open
-            set; absent for a failure that has none.
+            of the source, or merge on a key that is never null).
+            `connection_pool_exhausted` (the session broker had no database
+            session for one of the build's statements; `pool` says why, its
+            `cause` one of `queue_full`, `cap`, `breaker`, `lane`,
+            `statements`, `login_rate` or `total`; `retryable`, with
+            `retryAfterSeconds` saying when, as the 503's `Retry-After` does).
+            An open set; absent for a failure that has none.
+        retryAfterSeconds:
+          type: integer
+          description: >-
+            With `code` `connection_pool_exhausted`: seconds to wait before
+            building the source again, the same value an HTTP 503 for the same
+            refusal sends as `Retry-After`. Absent otherwise.
+        pool:
+          type: object
+          description: >-
+            With `code` `connection_pool_exhausted`: the session broker's
+            account of the refusal, the same shape as a 503
+            `CONNECTION_POOL_EXHAUSTED` body's `pool`. Absent otherwise.
+          required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+          properties:
+            connection:
+              type: string
+            lane:
+              type: string
+              enum: [query, metadata, build]
+            cap:
+              type: integer
+            inUse:
+              type: integer
+            waiting:
+              type: integer
+            waitedMs:
+              type: integer
+            cause:
+              type: string
+              enum:
+                [queue_full, cap, breaker, lane, statements, login_rate, total]
         refused:
           type: boolean
           description: >-
