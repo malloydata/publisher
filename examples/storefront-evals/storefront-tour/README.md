@@ -229,13 +229,16 @@ the case matrix, and the report of aggregate tables.
 python3 $EVAL package --set $SET --label baseline-01
 ```
 
-On the bundled model the sixth paid improve run (2026-12-13, on the scoring
-this skill now uses) scored 13 of 15 right on every try of its baseline check.
-Summer sales and customer count were wrong on every try, each tagged "another
-definition", as the section above says they should be. Best customers
-followed the set's policy on every try. Orders per customer was right by
-another route: one try divided by the count on the `customers` source instead
-of using `orders_per_customer`. Top customer by spend was right in that run.
+On the bundled model the seventh paid improve run (2026-12-13, on the scoring
+this skill now uses) scored 13 of 15 right on every try of its baseline check,
+as the sixth did.
+Summer sales and customer count were wrong on every try, as the section above
+says they should be. The judge tagged one summer try "another definition" and
+the other "another population" for the same June to August answer; it is now
+told that a wrong window for a named period is another definition. Best
+customers followed the set's policy on every try. Orders per customer was
+right by another route on both tries: the answers divided the two counts
+instead of using `orders_per_customer`. Top customer by spend was right in that run.
 In the three paid runs before it, on the older scoring, it failed or came
 close, and it is not one of the designed gaps: the package's conventions guide
 warns that `total_sales` includes cancelled and returned lines, and the agent
@@ -256,24 +259,32 @@ $SET --budget-usd 20` unattended, makes one pass: the model reading, the
 baseline check, the judge check, the free search phase (description edits
 checked by search, no answer run), one diagnose of what is still wrong, one
 candidate that carries the fixes for every failing question, and one answer
-check over it and the search edits. The sixth paid run (2026-12-13) made one
-pass for about $15.43:
+check over it and the search edits. Before that answer check is paid for, an
+edit that added a field is sent the searches the base's answerers sent, free,
+and `R measure` stops when a new field is neither returned nor named in a
+description that comes back. The seventh paid run (2026-12-13) went from 13
+to 15 of 15 for $23.65, in two rounds, before that check existed:
 
-| Step | What it cost in the sixth paid run |
+| Step | What it cost in the seventh paid run |
 |---|---|
-| model reading, one agent call | $0.50 to $1.40 by its tokens; the script did not report it then, and does now |
-| baseline check (two runs) | $6.50: $3.19 for the run whose judge cost was recorded, about the same for the other |
-| judge check | $0.92; nothing when a run of this set with the same judge stored one |
+| model reading, one agent call | $0.48 |
+| baseline check (two runs) | $6.64 |
+| judge check | $0.90; nothing when a run of this set with the same judge stored one |
 | search phase, one description edit | $0 |
-| diagnose, one call, two questions | $0.66 |
-| the golden agent writing again the routes of the questions a field-changing edit aims at | not paid in that run: the step is newer. About $1, an estimate |
-| one candidate's answer check (two runs) | $5.58 |
-| its reruns, which `R decide` ran itself | $0.77 |
-| total | about $15.43, with $1.00 booked for the model reading |
+| diagnose, one call, two questions | $0.76 |
+| the golden agent writing again the routes of the two questions a field-changing edit aims at | $0.22 |
+| one candidate's answer check (two runs) | $6.08 |
+| its reruns, which `R decide` ran itself | $0.83 |
+| first pass | $15.91 |
+| second round: one diagnose, one answer check, five reruns | $7.74 |
+| total | $23.65 |
 
-A second round, when questions are still wrong, is one more diagnose, one
-more routes step when the edit changes fields, and one more answer check:
-about $8.
+The second round was needed because the first edit added `is_summer_season`
+and most answerers never searched for a season, so they never saw it. The
+free check now stops there and names the field, the question and the
+searches, so the fix (words in the field's description, or the package's
+search guide) is made before the answer check, not after it. `R show` prints
+what the run has spent so far, by step.
 
 Each `R measure` of an edit appends lines to this set's `routes.jsonl`, one
 per question and model version. Commit them with the edit they were written
