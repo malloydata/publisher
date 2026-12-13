@@ -121,12 +121,13 @@ source: focus_tries is candidate_run extend {
     candidate_id
     try_role is role
     try_side is pick m.side when (m.side ?? '') != '' else 'a'
+  // a.count(), never count(): count() counts the candidate_run rows, one per try, not its answers
   aggregate:
-    passed is count() { where: a.outcome_code = 'pass' }
-    out_of is count()
+    passed is a.count() { where: a.outcome_code = 'pass' }
+    out_of is a.count()
     tokens is pick a.sum((a.input_tokens ?? 0) + (a.output_tokens ?? 0)) { where: a.input_tokens is not null }
-      when count() { where: a.input_tokens is not null } > 0 else null
-    token_answers is count() { where: a.input_tokens is not null }
+      when a.count() { where: a.input_tokens is not null } > 0 else null
+    token_answers is a.count() { where: a.input_tokens is not null }
 }
 
 #(doc) The base on every question it answered, by try: what a confirm is compared with.
