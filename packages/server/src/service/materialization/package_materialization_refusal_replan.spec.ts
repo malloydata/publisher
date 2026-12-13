@@ -100,7 +100,7 @@ async function facade(plan: BuildPlan) {
       },
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(
+   await m.plan.load(
       okWorkerPlan(
          makePlanOutcome({
             plan,
@@ -226,7 +226,7 @@ describe("a run's plan that plans what the package's plan refused", () => {
       );
       // Derived, but not this package's plan: refused, and the plan stays.
       expect([derived, result]).toEqual([1, false]);
-      expect(m.isBuildPlanUnavailable()).toBe(false);
+      expect(m.plan.failed).toBe(false);
       expect(m.getBuildPlan({ mechanism: "stored" })).toBe(plan);
    });
 
@@ -237,7 +237,7 @@ describe("a run's plan that plans what the package's plan refused", () => {
          failedWorkerPlan(),
       );
       expect([derived, result]).toEqual([1, false]);
-      expect(m.isBuildPlanUnavailable()).toBe(false);
+      expect(m.plan.failed).toBe(false);
       expect(m.isBuildPlanStale()).toBe(false);
       expect(m.getBuildPlan({ mechanism: "stored" })).toBe(plan);
    });

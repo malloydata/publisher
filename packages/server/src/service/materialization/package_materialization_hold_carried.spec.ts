@@ -84,7 +84,7 @@ async function facade(
       buildPlanPackage: {} as never,
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(okWorkerPlan(makePlanOutcome({})));
+   await m.plan.load(okWorkerPlan(makePlanOutcome({})));
    return m;
 }
 
@@ -106,26 +106,26 @@ describe("a standalone run holds the tables it would carry to their contracts", 
       const m = await facade();
       const prior = { altered: built("altered"), intact: built("intact") };
       // Nothing bound: the bind never saw the alter.
-      expect([...m.incompatibleTables(prior)]).toEqual([]);
-      const found = await m.holdCarriedToContracts(prior);
+      expect([...m.binding.incompatibleTables(prior)]).toEqual([]);
+      const found = await m.binding.holdCarriedToContracts(prior);
       expect([...found.moved]).toEqual(["altered"]);
       expect([...found.unread]).toEqual([]);
-      expect([...m.incompatibleTables(prior)]).toEqual(["altered"]);
-      m.dispose();
+      expect([...m.binding.incompatibleTables(prior)]).toEqual(["altered"]);
+      m.binding.dispose();
    });
 
    it("never judges a table it cannot read, or one with no contract, moved", async () => {
       const m = await facade();
       const gone = built("no_such_table");
       const uncontracted = { ...built("altered"), contract: undefined };
-      const found = await m.holdCarriedToContracts({
+      const found = await m.binding.holdCarriedToContracts({
          no_such_table: gone,
          altered: uncontracted as ManifestEntry,
       });
       expect([...found.moved]).toEqual([]);
       // Unread: the caller decides (an advanced incremental table reseeds).
       expect([...found.unread]).toEqual(["no_such_table"]);
-      m.dispose();
+      m.binding.dispose();
    });
 });
 
@@ -153,7 +153,7 @@ describe("a standalone run reads only the tables it would carry", () => {
       m: PackageMaterialization,
       sourceNames?: string[],
       hold = (carried: Readonly<Record<string, ManifestEntry>>) =>
-         m.holdCarriedToContracts(carried),
+         m.binding.holdCarriedToContracts(carried),
    ) {
       const held: string[][] = [];
       const derived = await deriveHoldingCarried(
@@ -166,7 +166,7 @@ describe("a standalone run reads only the tables it would carry", () => {
                undefined,
                { incompatible },
             ),
-         () => m.incompatibleTables(prior),
+         () => m.binding.incompatibleTables(prior),
          (carried) => {
             held.push(Object.keys(carried).sort());
             return hold(carried);
@@ -192,7 +192,7 @@ describe("a standalone run reads only the tables it would carry", () => {
       expect(read).toContain("intact");
       expect(read).not.toContain("elsewhere");
       expect(read).not.toContain("unrecorded");
-      m.dispose();
+      m.binding.dispose();
    });
 
    it("never reports a moved table the run does not carry, run after run", async () => {
@@ -207,7 +207,7 @@ describe("a standalone run reads only the tables it would carry", () => {
       // carries them: nothing goes to the drift handler, so the package is
       // not read and planned again on every run.
       expect(reported).not.toHaveBeenCalled();
-      m.dispose();
+      m.binding.dispose();
    });
 
    it("carries a table its read did not reach within the budget, and starts within it", async () => {
@@ -219,14 +219,14 @@ describe("a standalone run reads only the tables it would carry", () => {
       const reported = spyOn(lifecycleOf(m), "reportIncompatible");
       const started = Date.now();
       const outcome = await run(m, undefined, (carried) =>
-         m.holdCarriedToContracts(carried, { budgetMs: 50 }),
+         m.binding.holdCarriedToContracts(carried, { budgetMs: 50 }),
       );
       expect(Date.now() - started).toBeLessThan(5_000);
       // Unread is never moved: carried as before the read existed.
       expect(outcome.carried).toEqual(["altered", "elsewhere", "intact"]);
       expect(outcome.built).toEqual(["unrecorded"]);
       expect(reported).not.toHaveBeenCalled();
-      m.dispose();
+      m.binding.dispose();
    });
 
    /** Incremental sources over the warehouse's tables, each a delta advances. */
@@ -315,9 +315,9 @@ describe("a standalone run reads only the tables it would carry", () => {
       }
       return deriveHoldingCarried(
          derive,
-         () => m.incompatibleTables(prior),
+         () => m.binding.incompatibleTables(prior),
          (kept) =>
-            m.holdCarriedToContracts(
+            m.binding.holdCarriedToContracts(
                kept,
                budgetMs !== undefined ? { budgetMs } : {},
             ),
@@ -333,7 +333,7 @@ describe("a standalone run reads only the tables it would carry", () => {
       );
       expect(reseed).toEqual({ altered: true, intact: false });
       expect(Object.keys(derived.advanced)).toEqual(["intact"]);
-      m.dispose();
+      m.binding.dispose();
    });
 
    it("holds the tables a forced run advances: it carries nothing, but a delta still writes in place", async () => {
@@ -351,7 +351,7 @@ describe("a standalone run reads only the tables it would carry", () => {
       expect(reseed).toEqual({ altered: true, intact: false });
       expect(Object.keys(derived.advanced)).toEqual(["intact"]);
       expect(derived.carried).toEqual({});
-      m.dispose();
+      m.binding.dispose();
    });
 
    it("reseeds an advanced table it could not read within the budget, and carries a carried one", async () => {
@@ -370,7 +370,7 @@ describe("a standalone run reads only the tables it would carry", () => {
       expect(derived.instructions[0].reseed).toBe(true);
       expect(derived.advanced).toEqual({});
       expect(Object.keys(derived.carried)).toEqual(["elsewhere"]);
-      m.dispose();
+      m.binding.dispose();
    });
 
    it("holds an advanced table whose entry an earlier run recorded, not the last one", async () => {
@@ -394,8 +394,8 @@ describe("a standalone run reads only the tables it would carry", () => {
                incompatible,
                incrementalPriors,
             }),
-         () => m.incompatibleTables({}),
-         (kept) => m.holdCarriedToContracts(kept),
+         () => m.binding.incompatibleTables({}),
+         (kept) => m.binding.holdCarriedToContracts(kept),
          "pkg",
       );
       const reseed = Object.fromEntries(
@@ -411,7 +411,7 @@ describe("a standalone run reads only the tables it would carry", () => {
       const read = statements.join("\n");
       expect(read).toContain("altered");
       expect(read).not.toContain("unrecorded");
-      m.dispose();
+      m.binding.dispose();
    });
 
    it("reseeds an advanced table from an earlier run's entry it could not read", async () => {
@@ -426,13 +426,13 @@ describe("a standalone run reads only the tables it would carry", () => {
                incompatible,
                incrementalPriors: { intact: built("intact") },
             }),
-         () => m.incompatibleTables({}),
-         (kept) => m.holdCarriedToContracts(kept, { budgetMs: 50 }),
+         () => m.binding.incompatibleTables({}),
+         (kept) => m.binding.holdCarriedToContracts(kept, { budgetMs: 50 }),
          "pkg",
       );
       expect(derived.instructions[0].reseed).toBe(true);
       expect(derived.advanced).toEqual({});
-      m.dispose();
+      m.binding.dispose();
    });
 
    it("stops reading at the run's cancel, judging nothing", async () => {
@@ -441,7 +441,7 @@ describe("a standalone run reads only the tables it would carry", () => {
          runSQL: () => new Promise(() => undefined),
       });
       const cancel = new AbortController();
-      const found = m.holdCarriedToContracts(
+      const found = m.binding.holdCarriedToContracts(
          { altered: built("altered") },
          { signal: cancel.signal },
       );
@@ -449,6 +449,6 @@ describe("a standalone run reads only the tables it would carry", () => {
       const held = await found;
       expect([...held.moved]).toEqual([]);
       expect([...held.unread]).toEqual(["altered"]);
-      m.dispose();
+      m.binding.dispose();
    });
 });

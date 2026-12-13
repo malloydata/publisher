@@ -179,7 +179,7 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * Hold the tables a standalone run may carry to their contracts as they
     * are now, handing each that moved since the bind to the drift handler,
     * so {@link incompatibleTables} names it (see
-    * PackageMaterialization.holdCarriedToContracts).
+    * BindingLifecycle.holdCarriedToContracts).
     */
    holdCarriedToContracts?(
       prior: Readonly<Record<string, ManifestEntry>>,

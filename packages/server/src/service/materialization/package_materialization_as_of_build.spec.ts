@@ -38,7 +38,7 @@ function facade(): PackageMaterialization {
 describe("asOfBuild on a database manifest entry", () => {
    it("is read from the serving plan, so a failed refresh keeps it", async () => {
       const m = facade();
-      await m.applyLoadBuildPlan(
+      await m.plan.load(
          okWorkerPlan(
             makePlanOutcome({
                asOfBuild: { "orders@m.malloy": { name: "orders", reads: [] } },
@@ -56,7 +56,7 @@ describe("asOfBuild on a database manifest entry", () => {
       };
       expect(m.snapshot().entries[ADDRESS]?.asOfBuild).toBe(true);
 
-      m.markBuildPlanStale(["duckdb"]);
+      m.plan.markStale(["duckdb"]);
       expect(await m.refreshBuildPlan(async () => failedWorkerPlan())).toBe(
          false,
       );

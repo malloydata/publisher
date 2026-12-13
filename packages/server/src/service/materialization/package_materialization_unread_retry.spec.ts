@@ -87,11 +87,9 @@ async function facade() {
       buildPlanPackage: {} as never,
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(
-      okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })),
-   );
+   await m.plan.load(okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })));
    const pending = () =>
-      (m.databaseTableUnreadWarnings()[0]?.message ?? "").includes(
+      (m.binding.databaseTableUnreadWarnings()[0]?.message ?? "").includes(
          "A retry is pending.",
       );
    return { m, state, pending };
@@ -197,7 +195,7 @@ describe("the unread-table retry", () => {
                { trigger: "retry", outcome: "success" },
             ),
          ).toBe(2);
-         recovering.m.dispose();
+         recovering.m.binding.dispose();
 
          // One that never reads: ten tries, then it gives up, once.
          const stuck = await facade();
@@ -297,7 +295,7 @@ describe("the unread-table retry", () => {
          databaseAsGiven: true,
          observed: unread(),
       });
-      m.dispose();
+      m.binding.dispose();
       expect(pending()).toBe(false);
       await advance(10 * 60_000);
       expect(state.reads).toBe(0);
@@ -312,7 +310,7 @@ describe("the unread-table retry", () => {
       second.state.hold = new Promise((r) => (release = r));
       await advance(1000);
       expect(second.state.reads).toBe(1);
-      second.m.dispose();
+      second.m.binding.dispose();
       release();
       await advance(10 * 60_000);
       expect(second.state.reads).toBe(1);

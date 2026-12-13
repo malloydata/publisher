@@ -123,7 +123,6 @@ import type { BoundTables, StoredEntriesOnly } from "./host";
 import {
    BindingLifecycle,
    type BindUpdate,
-   type CarriedHold,
    REREAD_REFUSALS,
    simulatedColumns,
    warehouseColumns,
@@ -169,14 +168,20 @@ export interface PackageMaterializationOwner {
 /** How long a `/status` digest is reused while what it reads stands. */
 const DIGEST_TTL_MS = 5_000;
 
-/** The facade as `Package.materialization()` hands it out: without the plan's state. */
-export type PackageMaterializationView = Omit<PackageMaterialization, "plan">;
+/**
+ * The facade as `Package.materialization()` hands it out: without the plan's
+ * state or the binding's, which only `Package` reaches.
+ */
+export type PackageMaterializationView = Omit<
+   PackageMaterialization,
+   "plan" | "binding"
+>;
 
 export class PackageMaterialization {
    /**
     * The plan, and everything compiled beside it. Read by the facade's
-    * collaborators; `Package`'s test hooks set its eligibility through it,
-    * and `Package.materialization()` leaves it out.
+    * collaborators and by `Package`, which loads, marks stale and reads it
+    * here; `Package.materialization()` leaves it out.
     */
    readonly plan: PlanLifecycle;
    /** The serve verdicts over the plan and the bindings here. */
@@ -246,8 +251,11 @@ export class PackageMaterialization {
       | { plan: BuildPlan | null; ids: ReadonlySet<string> }
       | undefined;
 
-   /** The binding over its life: bind, commit, lapse, retries, holds. */
-   private readonly binding: BindingLifecycle;
+   /**
+    * The binding over its life: bind, commit, lapse, retries, holds. Read by
+    * `Package`, which calls it here; `Package.materialization()` leaves it out.
+    */
+   readonly binding: BindingLifecycle;
    /** Each indexed dimension's reach (`recordIndexUpstreams`); unset before. */
    private indexEntries: IndexUpstreamsEntry[] | undefined;
    /** Each wire plan with its `indexes`, rendered once. */
@@ -306,23 +314,6 @@ export class PackageMaterialization {
       return this.withIndexUpstreams(
          this.plan.servedBuildPlan(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
       );
-   }
-
-   /** See PlanLifecycle.extractPlan. */
-   getExtractPlan(): readonly PlannedExtract[] {
-      return this.plan.extractPlan;
-   }
-
-   /** See PlanLifecycle.refreshExtractPlan. */
-   refreshExtractPlan(
-      plan: () => Promise<readonly PlannedExtract[]>,
-   ): Promise<void> {
-      return this.plan.refreshExtractPlan(plan);
-   }
-
-   /** Whether the build plan could not be derived, so `getBuildPlan` says nothing. */
-   isBuildPlanUnavailable(): boolean {
-      return this.plan.failed;
    }
 
    /**
@@ -424,18 +415,6 @@ export class PackageMaterialization {
          resolvedConnections: new Set(Object.keys(this.plan.connectionDigests)),
          rollupBases: this.plan.rollupBases,
       });
-   }
-
-   /** See {@link PlanLifecycle.load}. */
-   applyLoadBuildPlan(
-      workerPlan: LoadPackageOutcome["buildPlan"],
-   ): Promise<number | undefined> {
-      return this.plan.load(workerPlan);
-   }
-
-   /** See {@link PlanLifecycle.markStale}. */
-   markBuildPlanStale(changedConnections: Iterable<string> = []): void {
-      this.plan.markStale(changedConnections);
    }
 
    lastBuildPlanRefreshFailedTransiently(): boolean {
@@ -567,11 +546,6 @@ export class PackageMaterialization {
     */
    boundTables(): BoundTables {
       return this.binding;
-   }
-
-   /** See {@link BindingLifecycle.reportIncompatible}. */
-   reportIncompatible(handles: readonly string[]): void {
-      this.binding.reportIncompatible(handles);
    }
 
    /** See {@link BindingLifecycle.snapshot}. */
@@ -790,22 +764,9 @@ export class PackageMaterialization {
       return this.binding.boundManifestKey();
    }
 
-   /** See {@link BindingLifecycle.manifestRebindUnchanged}. */
-   manifestRebindUnchanged(key: string): boolean {
-      return this.binding.manifestRebindUnchanged(key);
-   }
-
    /** See {@link BindingLifecycle.hasUnreadDatabaseTables}. */
    hasUnreadDatabaseTables(): boolean {
       return this.binding.hasUnreadDatabaseTables();
-   }
-
-   /**
-    * The package is released: no timer, retry or capability read outlives
-    * it ({@link BindingLifecycle.dispose}).
-    */
-   dispose(): void {
-      this.binding.dispose();
    }
 
    /** See {@link BindingLifecycle.readDatabaseColumns}. */
@@ -816,34 +777,9 @@ export class PackageMaterialization {
       return this.binding.readDatabaseColumns(entries, trigger);
    }
 
-   /** See {@link BindingLifecycle.holdCarriedToContracts}. */
-   holdCarriedToContracts(
-      prior: Readonly<Record<string, ManifestEntry>>,
-      options: { budgetMs?: number; signal?: AbortSignal } = {},
-   ): Promise<CarriedHold> {
-      return this.binding.holdCarriedToContracts(prior, options);
-   }
-
-   /** See {@link BindingLifecycle.incompatibleTables}. */
-   incompatibleTables(
-      prior?: Readonly<Record<string, ManifestEntry>>,
-   ): ReadonlySet<string> {
-      return this.binding.incompatibleTables(prior);
-   }
-
    /** See {@link BindingLifecycle.forgetKeyUniqueness}. */
    forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void {
       this.binding.forgetKeyUniqueness(sourceEntityIds);
-   }
-
-   /** See {@link BindingLifecycle.pushServedCopyContextToModels}. */
-   pushServedCopyContextToModels(): void {
-      this.binding.pushServedCopyContextToModels();
-   }
-
-   /** See {@link BindingLifecycle.recordStringCapabilitiesAtLoad}. */
-   recordStringCapabilitiesAtLoad(): Promise<void> {
-      return this.binding.recordStringCapabilitiesAtLoad();
    }
 
    /**
@@ -1280,7 +1216,7 @@ export class PackageMaterialization {
       return [
          ...this.dataInliningWarnings(),
          ...this.nativeSchemaWarnings(),
-         ...this.databaseTableUnreadWarnings(),
+         ...this.binding.databaseTableUnreadWarnings(),
          ...this.servedCopyWarnings(),
          ...this.gateJoinFreshnessWarnings(),
          ...this.repeatedJoinOneKeyWarnings(),
@@ -1473,11 +1409,6 @@ export class PackageMaterialization {
 
    servedCopyWarnings(): ApiPackageWarning[] {
       return warnings.servedCopyWarnings(this.owner.models());
-   }
-
-   /** See {@link BindingLifecycle.databaseTableUnreadWarnings}. */
-   databaseTableUnreadWarnings(): ApiPackageWarning[] {
-      return this.binding.databaseTableUnreadWarnings();
    }
 
    private nativeSchemaWarnings(): ApiPackageWarning[] {
