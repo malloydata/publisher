@@ -4630,7 +4630,7 @@ def replay_decision(a, st: State, run: pathlib.Path, sc, base: str | None, aimed
     if c is not None and lists is None:
         error = f"its baseline replay {base} holds no query to compare with"
     if c is None:
-        result, reason = decide_rules.latency_keep(None, aimed=aimed)
+        result, reason = decide_rules.latency_keep(None, answered=sc.totals.get("answered"), aimed=aimed)
         return None, error, result, reason
     d = decide_box.decide(c, decide_box.replay_rule(band, floor), aimed, cid, at=now())
     return lists, error, d.result, box_store.decision_reason(d) or None
