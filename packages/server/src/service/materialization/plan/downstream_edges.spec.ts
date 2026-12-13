@@ -89,6 +89,11 @@ describe("a downstream's dependsOn edges", () => {
          .map((i) => i.sourceID)
          .filter((id) => c.tables[id])
          .map(nameOf);
+      // Each upstream is built (indexOf -1 would sort before anything).
+      for (const name of ["a", "plain", "s__by_cat__view", "q__query"]) {
+         expect(order).toContain(name);
+      }
+      expect(order).toContain("sv__by_c2__view");
       expect(order.indexOf("a")).toBeLessThan(order.indexOf("s__by_cat__view"));
       expect(order.indexOf("a")).toBeLessThan(order.indexOf("q__query"));
       expect(order.indexOf("plain")).toBeLessThan(

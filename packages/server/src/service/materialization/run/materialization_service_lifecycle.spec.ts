@@ -1379,6 +1379,7 @@ describe("runBuild (branch behavior)", () => {
    // builds each was reached over.
    async function contextFor(ledger?: unknown[]): Promise<{
       priorLateRows?: unknown;
+      priorMergeKeysNotUnique?: unknown;
       boundEntries?: unknown;
       boundParentReads?: unknown;
    }> {
@@ -1405,21 +1406,37 @@ describe("runBuild (branch behavior)", () => {
       return context;
    }
 
-   it("hands the run the bound tables' late rows, entries and parent reads", async () => {
+   it("hands the run the bound tables' late rows, repeated merge keys, entries and parent reads", async () => {
       const lateRows = new Map([["build-orders", { rows: 1 }]]);
-      const entries = new Map([["build-orders", { builtAt: "2026-11-01" }]]);
+      const notUnique = new Map([["build-orders", { mergeKeys: ["id"] }]]);
+      const entries = new Map([
+         [
+            "build-orders",
+            { builtAt: "2026-11-01", ledger: { advancedBy: "run-1" } },
+         ],
+      ]);
       const parentReads = new Map([
          ["build-orders", [{ sourceEntityId: "build-parent", builtAt: "p1" }]],
       ]);
       setPackage(ctx.environmentStore, {
          boundTables: () => ({
             boundLateRows: () => lateRows,
+            boundMergeKeysNotUnique: () => notUnique,
             boundIncrementalEntries: () => entries,
             boundParentReads: () => parentReads,
          }),
       });
       const standalone = await contextFor();
       expect(standalone.priorLateRows).toBe(lateRows);
+      // Each with the build it is of, from the same bound snapshot.
+      expect(standalone.priorMergeKeysNotUnique).toEqual(
+         new Map([
+            [
+               "build-orders",
+               { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" },
+            ],
+         ]),
+      );
       // The run merges each with what its own store holds (none here), so
       // they arrive as copies.
       expect(standalone.boundEntries).toEqual(entries);
@@ -1455,6 +1472,42 @@ describe("runInBackground (terminal recording)", () => {
          runningAbortControllers: Map<string, AbortController>;
       };
    }
+
+   it("counts a run in flight from hand-off until it settles, whatever it builds", async () => {
+      // An extract-only run never reports a table build: the count must not
+      // depend on one, or the memory governor reads the process as idle.
+      let finish!: () => void;
+      background().runInBackground(
+         "bg-held",
+         () => new Promise<void>((resolve) => (finish = resolve)),
+      );
+      expect(ctx.service.runsInFlight).toBe(1);
+      await flush();
+      expect(ctx.service.runsInFlight).toBe(1);
+      finish();
+      await flush();
+      expect(ctx.service.runsInFlight).toBe(0);
+   });
+
+   it("counts a create in flight from its registration, before its run is handed off", () => {
+      const lifecycle = (
+         ctx.service as unknown as {
+            lifecycle: {
+               beginCreate: (owner: {
+                  environmentName: string;
+                  packageName: string;
+               }) => { done: () => void };
+            };
+         }
+      ).lifecycle;
+      const create = lifecycle.beginCreate({
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      expect(ctx.service.runsInFlight).toBe(1);
+      create.done();
+      expect(ctx.service.runsInFlight).toBe(0);
+   });
 
    it("records FAILED with the error message when the run rejects", async () => {
       background().runInBackground("bg-1", async () => {

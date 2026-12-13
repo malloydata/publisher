@@ -385,10 +385,12 @@ describe("materialization read from a plan entry", () => {
                   origin: "materialize",
                   modelPath: "a/n.malloy",
                }),
-               // `s` is declared in a/m.malloy, not m.malloy.
+               // `s` is declared in a/m.malloy, not m.malloy. Both read as
+               // `materialize`; z's refresh tells it from w's.
                z: entry({
                   name: "s",
                   origin: "persist",
+                  refresh: "incremental",
                   modelPath: "m.malloy",
                }),
                w: entry({

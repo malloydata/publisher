@@ -10,9 +10,10 @@ import { useQuery } from "@tanstack/react-query";
  * answers. A server that cannot say (an older one, a failed request) counts as
  * watching nothing.
  *
- * It asks only while `enabled` (the Code view is open), and asks again each
- * time it is enabled: an answer kept from earlier is not used while the new
- * one is on its way, so a watch started or stopped since is never missed.
+ * It asks only while `enabled` (the Code view or the package page is open),
+ * and asks again each time it is enabled: an answer kept from earlier is not
+ * used while the new one is on its way, so a watch started or stopped since is
+ * never missed.
  */
 export function useWatchedEnvironment(
    environmentName: string | undefined,

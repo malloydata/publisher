@@ -35,6 +35,8 @@ import {
    isRaisedRefusal,
    PackageNotFoundError,
    PayloadTooLargeError,
+   QueryCancelledError,
+   QueryTimeoutError,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -45,6 +47,7 @@ import { logger } from "../logger";
 import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
 import { redactSecrets } from "../redaction";
 import { runWithQueryTimeout } from "../query_timeout";
+import { raceStatementAbort } from "../service/statement_cancel";
 import {
    type AccessIdentity,
    withAccessRecord,
@@ -136,6 +139,7 @@ import {
    parsePackageName,
    VersionRef,
 } from "../service/identity";
+import { withPackageSandboxUse } from "../service/package_sandbox_use";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
@@ -995,11 +999,16 @@ export class ConnectionController {
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<Connection> {
       try {
-         return await this.lookupMalloyConnection(
-            environmentName,
-            connectionName,
-            packageName,
-            versionId,
+         // A package sandbox this lookup opens is counted as the route's (package_sandbox_use.ts).
+         return await withPackageSandboxUse(
+            { trigger: "connection_route" },
+            () =>
+               this.lookupMalloyConnection(
+                  environmentName,
+                  connectionName,
+                  packageName,
+                  versionId,
+               ),
          );
       } catch (error) {
          if (error instanceof UnconfiguredConnectionError) {
@@ -1290,6 +1299,8 @@ export class ConnectionController {
       sqlStatement: string,
       packageName?: string,
       versionId: VersionRef = VersionRef.LATEST,
+      /** Aborted when the client goes away: the describe is cancelled where the driver allows. */
+      clientSignal?: AbortSignal,
    ): Promise<ApiSqlSource> {
       await refuseBuiltinEnvironment(
          this.environmentStore,
@@ -1321,17 +1332,33 @@ export class ConnectionController {
       );
       const home = snowflakeHome(environment, connectionName);
       try {
-         const schema = await (
-            malloyConnection as Connection & {
-               fetchSelectSchema: (params: {
-                  connection: string;
-                  selectStr: string;
-               }) => Promise<unknown>;
-            }
-         ).fetchSelectSchema({
-            connection: connectionName,
-            selectStr: sqlStatement,
-         });
+         // `fetchSelectSchema` takes no signal: the describe runs under it as
+         // its statement's, which DuckDB's statement gate interrupts, and is
+         // raced against it, so any other driver answers at the deadline or
+         // the disconnect while its describe runs on.
+         const schema = await runWithQueryTimeout(
+            (signal) =>
+               raceStatementAbort(signal, () =>
+                  (
+                     malloyConnection as Connection & {
+                        fetchSelectSchema: (params: {
+                           connection: string;
+                           selectStr: string;
+                        }) => Promise<unknown>;
+                     }
+                  ).fetchSelectSchema({
+                     connection: connectionName,
+                     selectStr: sqlStatement,
+                  }),
+               ),
+            getQueryTimeoutMs(),
+            clientSignal,
+            {
+               surface: "connection_sql",
+               dialect: malloyConnection.dialectName,
+               signalReachesDriver: false,
+            },
+         );
 
          // BigQueryConnection returns `error.message` as a string on failure instead of throwing.
          if (typeof schema === "string") {
@@ -1342,6 +1369,12 @@ export class ConnectionController {
             source: JSON.stringify(schema),
          };
       } catch (error) {
+         if (
+            error instanceof QueryTimeoutError ||
+            error instanceof QueryCancelledError
+         ) {
+            throw error;
+         }
          // Same classification as fetchTable, so an absent reference is not a
          // 502 and a thrown string keeps its message.
          throw classifyDriverFailure(error, home);
@@ -1803,6 +1836,8 @@ export class ConnectionController {
       metadata: { queryMetadata?: unknown; queryClass?: unknown } | undefined,
       versionId: VersionRef = VersionRef.LATEST,
       identity: AccessIdentity,
+      /** Aborted when the client goes away: cancels the statement where the driver allows, and the record says so. */
+      clientSignal?: AbortSignal,
    ): Promise<ApiQueryData> {
       return withAccessRecord(
          {
@@ -1813,7 +1848,7 @@ export class ConnectionController {
             decision: "ungated",
             ...identity,
          },
-         undefined,
+         clientSignal,
          () =>
             this.runConnectionQueryData(
                environmentName,
@@ -1823,6 +1858,7 @@ export class ConnectionController {
                packageName,
                metadata,
                versionId,
+               clientSignal,
             ),
       );
    }
@@ -1840,6 +1876,7 @@ export class ConnectionController {
        */
       metadata?: { queryMetadata?: unknown; queryClass?: unknown },
       versionId: VersionRef = VersionRef.LATEST,
+      clientSignal?: AbortSignal,
    ): Promise<ApiQueryData> {
       await refuseBuiltinEnvironment(
          this.environmentStore,
@@ -2012,15 +2049,74 @@ export class ConnectionController {
       // Streaming connections go through streamSqlWithBudget so the byte cap
       // fires mid-stream; byte counting on the buffered path would be theatre.
       //
-      // runWithQueryTimeout turns a hung query into a 504, and its signal is
-      // passed as abortSignal so the driver call is actually cancelled.
+      // runWithQueryTimeout turns a hung query into a 504, and a client that
+      // left into a 499; its signal is passed as abortSignal so the driver
+      // call is actually cancelled.
+      const cancelLabels = {
+         surface: "connection_sql",
+         dialect: malloyConnection.dialectName,
+         signalReachesDriver: true,
+      } as const;
+      const timeoutArgs = [
+         getQueryTimeoutMs(),
+         clientSignal,
+         cancelLabels,
+      ] as const;
       const statements = driverStatements(
          malloyConnection.dialectName,
          sqlStatement,
       );
       try {
          if (isStreamingConnection(malloyConnection)) {
-            const streamed = await runWithQueryTimeout(async (signal) => {
+            const streamed = await runWithQueryTimeout(
+               async (signal) => {
+                  const optionsWithSignal: RunSQLOptions = {
+                     ...runSQLOptions,
+                     abortSignal: signal,
+                  };
+                  try {
+                     return await metered(() =>
+                        runFirstAccepted(statements, (sql) =>
+                           streamSqlWithBudget(
+                              malloyConnection,
+                              sql,
+                              optionsWithSignal,
+                              { maxRows, maxBytes },
+                           ),
+                        ),
+                     );
+                  } catch (error) {
+                     // Already classified, with a message written for the caller.
+                     if (
+                        error instanceof PayloadTooLargeError ||
+                        isRaisedRefusal(error)
+                     )
+                        throw error;
+                     if (error instanceof UnreadableRowError) {
+                        throw new BadRequestError(
+                           `Raw SQL on connection '${connectionName}' ran, but Publisher cannot read the rows it returned. Anything it wrote has taken effect, so do not resend it unchanged. On Postgres these return rows here: a SELECT, VALUES or TABLE; a WITH whose main statement is a SELECT; and an INSERT, UPDATE or DELETE with RETURNING, also under a WITH. A WITH whose CTE writes and whose main statement reads does not: put the write at the top level with RETURNING. A RETURNING write to a table with rules may not either. For SHOW <name>, run SELECT current_setting('<name>'); EXPLAIN is not supported on this route.`,
+                        );
+                     }
+                     // If the timer fired, runWithQueryTimeout replaces this with
+                     // a QueryTimeoutError, so this matters only for real driver
+                     // failures.
+                     throw sqlRunFailure(
+                        error,
+                        connectionName,
+                        environmentForAdmission,
+                        home,
+                     );
+                  }
+               },
+               ...timeoutArgs,
+            );
+            const data = JSON.stringify(streamed, bigIntReplacer);
+            pending?.emit(responseBytes(data));
+            return { data, queryCorrelationId };
+         }
+
+         const result = await runWithQueryTimeout(
+            async (signal) => {
                const optionsWithSignal: RunSQLOptions = {
                   ...runSQLOptions,
                   abortSignal: signal,
@@ -2028,29 +2124,12 @@ export class ConnectionController {
                try {
                   return await metered(() =>
                      runFirstAccepted(statements, (sql) =>
-                        streamSqlWithBudget(
-                           malloyConnection,
-                           sql,
-                           optionsWithSignal,
-                           { maxRows, maxBytes },
-                        ),
+                        // Its rowLimit is the row cap's, set above.
+                        // eslint-disable-next-line no-restricted-syntax
+                        malloyConnection.runSQL(sql, optionsWithSignal),
                      ),
                   );
                } catch (error) {
-                  // Already classified, with a message written for the caller.
-                  if (
-                     error instanceof PayloadTooLargeError ||
-                     isRaisedRefusal(error)
-                  )
-                     throw error;
-                  if (error instanceof UnreadableRowError) {
-                     throw new BadRequestError(
-                        `Raw SQL on connection '${connectionName}' ran, but Publisher cannot read the rows it returned. Anything it wrote has taken effect, so do not resend it unchanged. On Postgres these return rows here: a SELECT, VALUES or TABLE; a WITH whose main statement is a SELECT; and an INSERT, UPDATE or DELETE with RETURNING, also under a WITH. A WITH whose CTE writes and whose main statement reads does not: put the write at the top level with RETURNING. A RETURNING write to a table with rules may not either. For SHOW <name>, run SELECT current_setting('<name>'); EXPLAIN is not supported on this route.`,
-                     );
-                  }
-                  // If the timer fired, runWithQueryTimeout replaces this with
-                  // a QueryTimeoutError, so this matters only for real driver
-                  // failures.
                   throw sqlRunFailure(
                      error,
                      connectionName,
@@ -2058,34 +2137,9 @@ export class ConnectionController {
                      home,
                   );
                }
-            }, getQueryTimeoutMs());
-            const data = JSON.stringify(streamed, bigIntReplacer);
-            pending?.emit(responseBytes(data));
-            return { data, queryCorrelationId };
-         }
-
-         const result = await runWithQueryTimeout(async (signal) => {
-            const optionsWithSignal: RunSQLOptions = {
-               ...runSQLOptions,
-               abortSignal: signal,
-            };
-            try {
-               return await metered(() =>
-                  runFirstAccepted(statements, (sql) =>
-                     // Its rowLimit is the row cap's, set above.
-                     // eslint-disable-next-line no-restricted-syntax
-                     malloyConnection.runSQL(sql, optionsWithSignal),
-                  ),
-               );
-            } catch (error) {
-               throw sqlRunFailure(
-                  error,
-                  connectionName,
-                  environmentForAdmission,
-                  home,
-               );
-            }
-         }, getQueryTimeoutMs());
+            },
+            ...timeoutArgs,
+         );
 
          if (maxRows > 0 && result.rows.length > maxRows) {
             // Counted on the buffered path too, so the metric covers every
@@ -2113,6 +2167,8 @@ export class ConnectionController {
       packageName: string | undefined,
       versionId: VersionRef = VersionRef.LATEST,
       identity: AccessIdentity,
+      /** Aborted when the client goes away: cancels the statement where the driver allows, and the record says so. */
+      clientSignal?: AbortSignal,
    ): Promise<ApiTemporaryTable> {
       return withAccessRecord(
          {
@@ -2123,7 +2179,7 @@ export class ConnectionController {
             decision: "ungated",
             ...identity,
          },
-         undefined,
+         clientSignal,
          () =>
             this.runConnectionTemporaryTable(
                environmentName,
@@ -2131,6 +2187,7 @@ export class ConnectionController {
                sqlStatement,
                packageName,
                versionId,
+               clientSignal,
             ),
       );
    }
@@ -2141,6 +2198,7 @@ export class ConnectionController {
       sqlStatement: string,
       packageName?: string,
       versionId: VersionRef = VersionRef.LATEST,
+      clientSignal?: AbortSignal,
    ): Promise<ApiTemporaryTable> {
       await refuseBuiltinEnvironment(
          this.environmentStore,
@@ -2188,44 +2246,44 @@ export class ConnectionController {
       );
       const home = snowflakeHome(environmentForAdmission, connectionName);
 
-      // `manifestTemporaryTable` takes no abortSignal, so the call is raced
-      // against the timeout signal: the response returns 504 at the deadline,
-      // but the DDL keeps running in the database (cancelling it needs abort
-      // support in `@malloydata/db-*`).
+      // `manifestTemporaryTable` takes no abortSignal. It runs under the
+      // signal as its statement's, which DuckDB's statement gate interrupts;
+      // on any other driver the call is raced against the signal, so the
+      // response answers at the deadline (504) or the disconnect (499) while
+      // the DDL keeps running in the database (cancelling it there needs
+      // abort support in `@malloydata/db-*`).
       //
-      // runWithQueryTimeout re-emits any rejection after the timer fired as a
-      // QueryTimeoutError, so the abort reason is re-thrown unwrapped.
-      return await runWithQueryTimeout(async (signal) => {
-         try {
-            const tableName = await Promise.race([
-               (malloyConnection as PersistSQLResults).manifestTemporaryTable(
-                  sqlStatement,
-               ),
-               new Promise<never>((_resolve, reject) => {
-                  if (signal.aborted) {
-                     reject(signal.reason);
-                     return;
-                  }
-                  signal.addEventListener(
-                     "abort",
-                     () => reject(signal.reason),
-                     { once: true },
-                  );
-               }),
-            ]);
-            return { table: JSON.stringify(tableName) };
-         } catch (error) {
-            // The timeout wrapper converts this; do not bury it in a
-            // ConnectionError.
-            if (signal.aborted) throw error;
-            throw sqlRunFailure(
-               error,
-               connectionName,
-               environmentForAdmission,
-               home,
-            );
-         }
-      }, getQueryTimeoutMs());
+      // runWithQueryTimeout answers any rejection after the abort as the
+      // abort, so the abort reason is re-thrown unwrapped.
+      return await runWithQueryTimeout(
+         async (signal) => {
+            try {
+               const tableName = await raceStatementAbort(signal, () =>
+                  (
+                     malloyConnection as PersistSQLResults
+                  ).manifestTemporaryTable(sqlStatement),
+               );
+               return { table: JSON.stringify(tableName) };
+            } catch (error) {
+               // The timeout wrapper converts this; do not bury it in a
+               // ConnectionError.
+               if (signal.aborted) throw error;
+               throw sqlRunFailure(
+                  error,
+                  connectionName,
+                  environmentForAdmission,
+                  home,
+               );
+            }
+         },
+         getQueryTimeoutMs(),
+         clientSignal,
+         {
+            surface: "connection_sql",
+            dialect: malloyConnection.dialectName,
+            signalReachesDriver: false,
+         },
+      );
    }
 
    public async testConnectionConfiguration(

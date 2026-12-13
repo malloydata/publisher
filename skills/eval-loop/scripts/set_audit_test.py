@@ -223,6 +223,50 @@ class OneGroup(unittest.TestCase):
         self.assertEqual(A.pattern_counts(cs)["rank"]["dev"], 1)
 
 
+class Needs(unittest.TestCase):
+    def cases(self, tmp):
+        rows = two_groups()
+        rows[0]["golden"] = {"kind": "scalar", "value": {"n": 1}}
+        rows[1]["golden"] = {"kind": "criteria", "rubric": "names the channels"}
+        rows[2]["golden"] = {"kind": "scalar", "value": {"n": 2}}
+        rows[2]["expectedEntities"] = {"required": ["measure:orders:order_count", "dimension:orders:region"]}
+        (tmp / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
+        return A.read_cases(tmp)
+
+    def test_a_value_key_with_no_needs_and_a_need_the_model_lacks_are_noted_not_gaps(self):
+        cs = self.cases(pathlib.Path(tempfile.mkdtemp()))
+        r = A.audit(cs)
+        self.assertTrue(r["ok"], r["gaps"])  # a note never stops a run
+        self.assertEqual((r["checks"]["needs"]["status"], r["checks"]["needs"]["detail"]),
+                         ("note", {"names_checked": False}))
+        self.assertEqual([(n["what"], n["fix"]) for n in r["notes"]], [
+            ("1 question(s) with a value answer key list no fields the answer needs (`expectedEntities`), "
+             "so their search is never scored: d0",
+             "list the fields each key's query reads, as kind:source:field, in `expectedEntities.required`")])
+        r = A.audit(cs, declared={"orders": {"source:orders", "measure:order_count", "measure:region"}})
+        self.assertEqual([n["what"] for n in r["notes"]][1:], [
+            "a need names something the model does not have: dimension:orders:region: orders.region is "
+            "declared measure, not dimension. `target_type` is a hard filter, so no dimension search can "
+            "return it (required by d2)"])
+        self.assertIn("~ needs (a note, it does not stop a run): a need names something the model does not "
+                      "have: dimension:orders:region", "\n".join(A.lines(r)))
+
+    def test_needs_of_the_wrong_shape_are_no_needs_not_a_crash(self):
+        """check_set.py reported the schema error, then crashed here before
+        printing its report."""
+        cs = self.cases(pathlib.Path(tempfile.mkdtemp()))
+        cs[0]["expectedEntities"] = "bad"
+        cs[2]["searchTargets"] = [{"expectedEntities": ["x"]}]
+        r = A.audit(cs)
+        self.assertIn("so their search is never scored: d0", r["notes"][0]["what"])
+
+    def test_needs_that_all_exist_are_ok(self):
+        cs = self.cases(pathlib.Path(tempfile.mkdtemp()))
+        cs[0]["expectedEntities"] = {"required": ["measure:orders:order_count"]}
+        r = A.audit(cs, declared={"orders": {"measure:order_count", "dimension:region"}})
+        self.assertEqual((r["checks"]["needs"]["status"], r["notes"]), ("ok", []))
+
+
 class Cli(unittest.TestCase):
     def test_exit_codes_and_no_key_read(self):
         d = pathlib.Path(tempfile.mkdtemp())

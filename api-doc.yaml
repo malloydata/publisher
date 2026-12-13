@@ -1917,7 +1917,10 @@ paths:
         it, in the shape a package's serving state carries. Since the dry run builds and binds
         nothing, no item is `bound` and none `serves`: each is `awaiting_build` (with `serves`
         `after_build`, or `live` and the reason it would answer live), `not_buildable`, or
-        `refused` with its reason. The tree's `publisher.json`
+        `refused` with its reason. Each `#(extract)` is an item (`kind` `extract`) and, unless
+        its load refused it, a serve verdict (`tier` `extract`), and a package whose only stored
+        sources are extracts answers its `buildPlan` (its extracts' entries) and
+        `materializationSummary` like any other. The tree's `publisher.json`
         must declare a valid version, as a versioned publish requires (400
         `PACKAGE_VERSION_MISSING` or `PACKAGE_VERSION_INVALID`), and the 200 names it as
         `versionId`. Version lifecycle checks (a version that already exists, `latest`) are not
@@ -2052,6 +2055,36 @@ paths:
           required: false
           schema:
             type: boolean
+        - name: strict
+          in: query
+          description: |
+            With `reload=true` on a published version that has no input
+            contract yet: the one-time capture load (docs/inputs.md, §2). The
+            version is loaded once more from its own folder, its inferred
+            contract captured and returned on the response as `contract` (both
+            forms), with `inferredContracts` and `inputs`, for a host to keep
+            and name as `contractLocation` from then on. The version being
+            served is left as it is. Refused with 400 for a version that has a
+            contract, for a package with no published versions, and without
+            `reload=true`. `true` and `false` only, as `reload`.
+          required: false
+          schema:
+            type: boolean
+        - name: contractLocation
+          in: query
+          description: |
+            With `reload=true` on a published version: where its host keeps the
+            version's input contract, holding the `contract` a publish
+            returned: under this server's package storage or a root of the
+            `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
+            absolute path), matched by whole path segments. Anything else, a
+            `.` or `..` segment, percent-encoding, or a symlink leading out, is
+            refused with 400. It is read now, so one that holds no contract is refused with 400, and
+            read in place of a capture at the version's next load
+            (docs/inputs.md, §2).
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: Package details and metadata
@@ -2461,7 +2494,7 @@ paths:
 
         An absent `manifestLocation` (an empty body, `{}`) clears the binding too, as null does:
         a PUT replaces the binding, and many generated clients drop a null field from the JSON
-        they send. `manifestLocation` is the body's only field, so any other field is refused
+        they send. `manifestLocation` is the body's only field besides `contractLocation`, so any other field is refused
         with 400 naming it, rather than read as a clear.
 
         A manifest that cannot be fetched or bound is refused with `reason` `MANIFEST_UNAVAILABLE`
@@ -5057,9 +5090,13 @@ components:
             after a fatal error: `reason: STORE_UNRECOVERABLE` and
             `Retry-After: 30`. `/health/liveness` fails, so the server
             restarts, and a retry after that succeeds.
-        Every 503 carries a `reason` (except `/health/readiness`, a
-        Kubernetes probe, which answers `{"status":"DOWN"}` and keeps that
-        shape):
+        Every 503 carries a `reason`. `/health/readiness`, a Kubernetes
+        probe, is not an API route and keeps its own shape: `{"status":"DOWN"}`
+        before the server is ready and while it drains,
+        `{"status":"DOWN","reason":"MEMORY_STUCK",...}` while the memory
+        governor is stuck on native memory it cannot release (the process
+        then exits for a restart after `memory.stuckExitAfterMs`), and a
+        `loadErrors` list under `?strict=true`. The API's reasons are:
         `ADMISSION_REFUSED` (with
         `Retry-After: 5`) for the back-pressure cases above and the
         initialization and draining states; `CONNECTION_POOL_EXHAUSTED` (with
@@ -5371,6 +5408,17 @@ components:
             undefined) therefore clears the binding. An empty string or a
             relative path is refused with 400, and so is any other field in
             the body and a body not sent as application/json.
+        contractLocation:
+          type: string
+          minLength: 1
+          description: >-
+            Where the version's host keeps its input contract
+            (docs/inputs.md, §2), holding the `contract` a publish returned:
+            under this server's package storage or a root of the
+            `contractLocationRoots` setting (anything else is refused with
+            400). It is read before anything is bound, so one that holds no contract is refused
+            with 400 and binds nothing; the version's next load reads it in
+            place of capturing its own.
 
     PackageLatestVersion:
       type: object
@@ -5479,6 +5527,32 @@ components:
             before it answers at all. A package or
             environment that fails to load is reported under loadErrors
             instead. Fix the cause and restart.
+        inputFindings:
+          type: array
+          description: >-
+            The binding check's findings (docs/inputs.md, §4) for each loaded
+            published version whose inputs do not match their contract: a
+            table or column gone, a type changed or widened, a declared number
+            over a column wider than it reads exactly. Reported only, in this
+            release: nothing is refused and nothing changes what is served.
+            Each finding is the caller's form: no operator `detail`, no
+            `location`, and no model or table names in `message` or `why`
+            (the operator's detail is in the server log). Absent when every
+            checked version's inputs match.
+          items:
+            type: object
+            required: [environment, package, findings]
+            properties:
+              environment:
+                type: string
+              package:
+                type: string
+              versionId:
+                type: string
+              findings:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LoadFinding"
         loadErrors:
           type: array
           readOnly: true
@@ -6016,8 +6090,8 @@ components:
       type: object
       description: >-
         One thing a package materializes (a `#(materialize)` or `#@ persist`
-        source, a persisted view or named query, or a `#(rollup)`), and
-        its fate: the one row the build plan's refusals, the last build's
+        source, a persisted view or named query, a `#(rollup)`, or an
+        `#(extract)`), and its fate: the one row the build plan's refusals, the last build's
         failures and the serve verdicts are joined into.
       required: [name, kind, sourceID, tier, mode, state, serves]
       properties:
@@ -6030,8 +6104,11 @@ components:
             rolls up.
         kind:
           type: string
-          enum: [persist, materialize, view, query, rollup]
-          description: The annotation that declared it.
+          enum: [persist, materialize, view, query, rollup, extract]
+          description: >-
+            The annotation that declared it. `extract`: an `#(extract)`
+            (since 0.25.0; `name` is its query, a view as `s.v`), whose
+            queries read its copy and are never answered live.
         source:
           type: string
           description: A view's source, or a rollup's base source.
@@ -6058,13 +6135,17 @@ components:
           description: The package-relative model that declares it.
         tier:
           type: string
-          enum: [database]
+          enum: [database, extract]
           description: >-
-            Where its table lives: the source's own connection (`database`).
+            Where its table lives: the source's own connection (`database`),
+            or, for an `extract` item, the managed DuckLake catalog its
+            generations are written to (`extract`).
         destination:
           type: string
           description: >-
-            The connection the table is built on. Absent when not known.
+            The connection the table is built on (for an `extract` item, its
+            storage destination, else the managed connection `into=` names).
+            Absent when not known.
         mode:
           $ref: "#/components/schemas/MaterializationMode"
         state:
@@ -6089,13 +6170,17 @@ components:
           description: >-
             How queries on it are answered right now. `serves`: from its
             bound table. `after_build`: nothing is bound yet; they are
-            answered live now and from its table once a build binds one.
+            answered live now and from its table once a build binds one (an
+            `extract` item's are never answered live: they fail 409
+            `EXTRACT_AWAITING_BUILD` until then).
             `live`: answered live, for `reason`, and a build alone does not
             change that (a failed item with nothing bound is `live`).
             `extract`: a `refused` item with no table of its own whose queries
             are answered from the copy of the extract it reads, never live
             (`reason` `extract_reader_stored`). `not_judged`: no serve verdict
-            was computed: any other refused item, or a draft a compile planned
+            was computed: any other refused item (a refused `extract` item,
+            `reason` `extract_finding`, whose queries fail 409
+            `EXTRACT_REFUSED`, included), or a draft a compile planned
             without binding. Releases before 0.23.0 said `not_judged` for an
             `extract` item.
         queries:
@@ -6190,14 +6275,14 @@ components:
                 type: string
               kind:
                 type: string
-                enum: [persist, materialize, view, query, rollup]
+                enum: [persist, materialize, view, query, rollup, extract]
               sourceID:
                 type: string
               modelPath:
                 type: string
               tier:
                 type: string
-                enum: [database]
+                enum: [database, extract]
               state:
                 type: string
                 enum: [bound, awaiting_build, not_buildable, refused, failed]
@@ -6208,6 +6293,204 @@ components:
                 type: string
                 description: As `MaterializationItem.reason`; absent for an item simply awaiting its build.
 
+    ContractForms:
+      type: object
+      description: >-
+        A version's input contract in both forms (docs/inputs.md, §2), as the
+        load that captured it returns it and a host keeps it.
+      required: [contractsMalloy, schema]
+      properties:
+        contractsMalloy:
+          type: string
+          description: >-
+            The generated `contracts.malloy`: one `type:` per handle, with a
+            comment where the type text loses a number kind or a native type.
+            For authors to read and copy; not part of the package.
+        schema:
+          type: object
+          additionalProperties: true
+          description: >-
+            The machine form Publisher compiles and checks against: a
+            `formatVersion` (1), `capturedAt`, and `inputs`, each with its
+            connection, handle, kind, origin, columns (Malloy type, number kind,
+            native type) and the serialized schema Malloy compiled against when
+            it was captured. Opaque to a host, which stores it as returned.
+    LoadFinding:
+      type: object
+      description: >-
+        One finding of a load (docs/inputs.md, §4), in the shared check
+        format with `scope`, `cause`, `phase`, `detectedAt` and `id` added.
+        `message` names sources as the model writes them; physical names are
+        only in the operator-only `detail`.
+      required: [id, scope, cause, code, severity, message, why, phase, detectedAt]
+      properties:
+        id:
+          type: string
+          description: >-
+            Stable across loads, restarts and replicas: the first 16 hex
+            characters of the SHA-256 of the JSON array `[environment,
+            package, versionId, scope, code, subject, location.file,
+            location.line, location.character, location.column, connection]`,
+            serialized with no whitespace and non-ASCII written as itself, an
+            absent value `null` in its position. For a contract finding the
+            subject is the source and the handle is not in it, so a rebind
+            to another broken table keeps the same `id`; `connection` is set
+            only for a finding about a connection.
+        scope:
+          type: string
+          enum: [package, model, source, extract, field]
+          description: What the finding is about. An open set.
+        cause:
+          type: string
+          enum: [model_text, origin, connection]
+          description: >-
+            `origin`: a table or column the version reads is gone or changed.
+            `connection`: a connection cannot be opened, or refuses to read
+            what the version reads. `model_text`: the package's own text.
+        code:
+          type: string
+          description: >-
+            Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
+            `load-type-field-widened`, `load-type-field-precision`,
+            `load-table-missing`, `load-table-unreadable`,
+            `load-connection-unavailable`, `load-contract-large` or
+            `load-input-columns-added`. An open set.
+        severity:
+          type: string
+          enum: [error, warn, info]
+          description: >-
+            `error` for a finding that would refuse what it breaks once
+            refusal ships; `warn` refuses nothing (`load-type-field-widened`,
+            `load-type-field-precision`, `load-contract-large`); `info`
+            refuses nothing and reports no fault
+            (`load-input-columns-added`: the table or query gained columns
+            since the version's contract was captured). In this release no finding
+            refuses anything.
+        message:
+          type: string
+          description: What is wrong, for a person, in model names only.
+        why:
+          type: string
+          description: >-
+            Why it matters and what fixes it; for a declared contract,
+            Malloy's message as written, never parsed for a field name.
+        location:
+          type: object
+          description: Where, in model names.
+          properties:
+            sourceName:
+              type: string
+        phase:
+          type: string
+          enum: [load, query]
+          description: Whether a load found it, or a query's check.
+        detectedAt:
+          type: string
+          format: date-time
+          description: When this server process found it. Not persisted.
+        detail:
+          type: object
+          additionalProperties: true
+          description: >-
+            Operator-only. On a finding about one input, `provider` (what
+            supplied it: `runtime-default` today), `virtualName` (its handle),
+            `contractOrigin` (`declared` or `inferred`), `connection`,
+            `table` and `tableColumns` (the contract columns concerned);
+            `compilerCode`, Malloy's code, for a declared contract. On
+            `load-input-columns-added`, `columnsAdded`: the table's or query's columns
+            its schema did not have when the contract was captured, in the names and order the
+            connection reports. On `load-contract-large`, `columns` and
+            `tables`.
+    InferredContract:
+      type: object
+      description: >-
+        One input's inferred contract (docs/inputs.md, §2): the columns of one
+        table or `.sql()` source the version depends on, captured when it was
+        published.
+      required: [connectionName, handle, kind, columns]
+      properties:
+        connectionName:
+          type: string
+        handle:
+          type: string
+          description: >-
+            The handle the read is bound by: the table path as the model
+            writes it, or `sql:<name>` for an `.sql()` source.
+        kind:
+          type: string
+          enum: [table, virtual, sql]
+          description: How the input is read.
+        columns:
+          type: array
+          description: The columns, in the names, case and order the connection reports.
+          items:
+            $ref: "#/components/schemas/InputContractColumn"
+        wholeRelation:
+          type: boolean
+          description: >-
+            The whole relation is the contract: an `.sql()` source's output, or
+            a table a raw SQL expression or a `%{}` embed reads.
+    InputContractColumn:
+      type: object
+      description: One column of an input contract.
+      required: [name, type]
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          description: The Malloy type (`number`, `string`, `timestamptz`, `record`, `sql native`, …).
+        numberKind:
+          type: string
+          enum: [integer, float, bigint]
+          description: For a `number`, its kind, which Malloy's `type:` text cannot say yet.
+        nativeType:
+          type: string
+          description: >-
+            The warehouse's own type (`DECIMAL(18,2)`, `BIGINT`), when its
+            catalog was read.
+    PackageInput:
+      type: object
+      description: >-
+        One input a version reads, as the publish answer lists it
+        (docs/inputs.md, §3).
+      required: [connectionName, handle, kind, provider, reason, contractOrigin]
+      properties:
+        connectionName:
+          type: string
+        handle:
+          type: string
+        kind:
+          type: string
+          enum: [table, virtual, sql]
+        relation:
+          type: string
+          description: The table path the handle resolved to; absent for an `.sql()` source.
+        provider:
+          type: string
+          enum: [runtime-default]
+          description: >-
+            What supplies the relation. An open set; today every handle
+            resolves by the runtime default.
+        reason:
+          type: string
+          enum: [runtime-default]
+          description: Why the handle is bound as it is. An open set.
+        contractOrigin:
+          type: string
+          enum: [declared, inferred]
+          description: >-
+            `declared` for a `virtual()::T` handle, whose author wrote the
+            type; `inferred` for one Publisher inferred at publish.
+        findings:
+          type: array
+          description: >-
+            What the binding check found when this load held the input to its
+            contract (docs/inputs.md, §4); absent when the load checked
+            nothing (a load that captured the contract). Reported only, in this
+            release: nothing is refused.
+          items:
+            $ref: "#/components/schemas/LoadFinding"
     ServeVerdict:
       type: object
       description: >-
@@ -6232,18 +6515,24 @@ components:
           description: >-
             The mechanism that declared the stored source: `materialize` for
             `#(materialize)` or `#@ persist` on a source (read as
-            `#(materialize)` since 0.24.0; earlier releases reported `persist`),
+            `#(materialize)` since 0.25.0; earlier releases reported `persist`),
             `persist` for a source whose `#@ persist` cannot be attributed to
             its own statement or a source it is built on,
             `view` for `#(materialize)` (or a bare `#@ persist`) on a view,
-            `query` for the same on a named `query:`, and `rollup` for a rollup the publisher
-            synthesized (`#(rollup)`). A string,
+            `query` for the same on a named `query:`, `rollup` for a rollup the publisher
+            synthesized (`#(rollup)`), and `extract` for an `#(extract)` (since
+            0.25.0). A string,
             not an enum, so a new kind of variant needs no client change.
         tier:
           type: string
           description: >-
             Where its table lives: `database` (the source's own connection's
-            database), always.
+            database), or `extract` (an `#(extract)`'s managed DuckLake
+            catalog; its verdict is `serves` while a generation of it is
+            bound that its readers accept, within its `freshness.max=`,
+            else `awaiting_build`, and its queries are never answered
+            live). An extract refused at load has no verdict; its
+            `MaterializationItem` says why.
         verdict:
           type: string
           description: >-
@@ -7276,6 +7565,61 @@ components:
           readOnly: true
           description: >-
             **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+        contractLocation:
+          type: string
+          writeOnly: true
+          description: >-
+            On a publish (`POST …/packages` with a `location`): where the
+            version's host keeps its input contract (docs/inputs.md, §2),
+            holding the `contract` an earlier publish of the version returned:
+            under this server's package storage or a root of the
+            `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
+            absolute path), matched by whole path segments. A location the
+            request names (a `manifestLocation` included) never widens where it
+            may be. The load
+            reads it in place of capturing its own, so every replica checks
+            against the same capture. Anything else is refused with 400.
+        contract:
+          readOnly: true
+          allOf:
+            - $ref: "#/components/schemas/ContractForms"
+          description: >-
+            Present only on the answer to a load that captured the version's
+            input contract (a publish or its dry run with no
+            `contractLocation`, and the capture load, `reload=true&strict=true`):
+            the contract in both forms, for a host to keep as a per-version
+            artifact and name as `contractLocation` on every later placement,
+            bind and reload. Publisher never writes it into the package.
+        inferredContracts:
+          type: array
+          readOnly: true
+          description: >-
+            Present only on the answer to a publish (`POST …/packages` with a
+            `location`), its dry run (`?dryRun=true`) and the capture load
+            (`GET …?reload=true&strict=true`): the contract
+            Publisher inferred for each table and `.sql()` source the version
+            reads (docs/inputs.md, §2), the columns it depends on with their
+            Malloy types, number kinds and native types. A column outside it
+            can change without effect. Never a finding. Present whenever the
+            version has a contract, captured by this load or read from the
+            store or its `contractLocation`; absent when it has none. A
+            `virtual()` handle's contract is the type
+            its author declared, so it is listed only in `inputs`.
+          items:
+            $ref: "#/components/schemas/InferredContract"
+        inputs:
+          type: array
+          readOnly: true
+          description: >-
+            Present only on the answer to a publish, its dry run and the capture
+            load: one row per
+            input the version reads, keyed by connection and handle (the table
+            path for a `table()`, the handle of a `virtual()`), with what it
+            resolved to and why, and its contract's origin (docs/inputs.md,
+            §3). Every handle resolves by the runtime default, the handle read
+            as a table path, until environment bindings exist.
+          items:
+            $ref: "#/components/schemas/PackageInput"
         serveVerdicts:
           type: array
           readOnly: true
@@ -7285,7 +7629,8 @@ components:
             `PackageServingState.serveVerdicts` reports it once published,
             plus each stored source's named views compiled against a serve
             shape declared from the plan's output columns, which needs no
-            built table. A served package reports its verdicts at
+            built table, and, since 0.25.0, each `#(extract)` its load did not
+            refuse (`tier` `extract`, `awaiting_build`). A served package reports its verdicts at
             `GET …/packages/{packageName}/status`.
           items:
             $ref: "#/components/schemas/ServeVerdict"
@@ -7605,8 +7950,12 @@ components:
             told apart from the one it inherits; `subject` the source),
             `materialize-not-built` (a `#(materialize)` source, or a
             `#@ persist` one, its synonym; `subject` the source), `persist-view-not-built` and
-            `persist-query-not-built` (a persisted view or named query;
-            `subject` the view or query), and `rollup-not-built`
+            `persist-query-not-built` (a persisted view or named query
+            declared with `#@ persist`; `subject` the view or query),
+            `materialize-view-not-built` and `materialize-query-not-built`
+            (a persisted view or named query declared with
+            `#(materialize)`; `subject` the view or query), and
+            `rollup-not-built`
             (a `#(rollup)` rollup; `subject`
             the base, or `<base>.<measure>` for one measure). The
             message says why, and `reason` is the refusal record's
@@ -7701,11 +8050,12 @@ components:
             message names where it reads the clock and how to answer as
             of each query instead (one per table, `subject` the source,
             the view as `<source> -> <view>`, or the query; `warn`).
-            `materialize-reads-current-time`: the same, for a
-            `#(materialize)` source whose query (outside its own
-            `where:`) reads the current time, or a view or named query
-            declared with `#(materialize)` (`subject` the source, the
-            view as `<source> -> <view>`, or the query; `warn`).
+            `materialize-reads-current-time`: the same, for a source
+            declared with `#(materialize)` or `#@ persist` whose query
+            (outside its own `where:`) reads the current time, or a view
+            or named query declared with `#(materialize)` (`subject` the
+            source, the view as `<source> -> <view>`, or the query;
+            `warn`).
             `incremental-shared-address`: sources that compile to
             the same SQL on one connection, so they share one table and
             one boundary, where at least one is incremental (one per
@@ -7793,6 +8143,16 @@ components:
             first model binding it, `subject` the source, the message
             naming the columns and which applies; `warn`; see
             docs/materialization.md).
+            `extract-refused`: an `#(extract)` refused at load, its build
+            plan entry carrying a `refusal` (a column whose type no DuckDB
+            type holds, an origin that cannot describe what its query reads
+            when the query cannot compile against it, an upstream the plan
+            refused); the message names its file and line, its
+            target, and the refusal's code and message, which names the
+            column and its type when one is the cause (one per extract,
+            `model` its file, `subject` its query, a view as `s.v`;
+            `reason` the refusal's code in snake_case, such as
+            `extract_type_unmapped`; `warn`; see docs/extracts.md).
             `entities-…` (`entities-parameterized-source`,
             `entities-multiple-required-filters`,
             `entities-required-filter-missing-dimension`,
@@ -7815,7 +8175,8 @@ components:
             `model-recompile-failed`; the `UnreadReason` on
             `database-table-unreadable`; the kept table's reason on
             `table-kept`; the serve verdict's reason on a
-            `materialization-*` verdict warning; the rule a cell breaks on
+            `materialization-*` verdict warning; the refusal's code, in
+            snake_case, on `extract-refused`; the rule a cell breaks on
             `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
             `required_filter`, `restricted_mode`, `compile_error`). Always snake_case. An open
             string; absent on a finding that has none.
@@ -9843,14 +10204,14 @@ components:
           enum: [materialize, extract]
           description: >-
             What the source is stored as. `materialize` for a plan entry
-            with `origin: materialize` (`#(materialize)`, and, since 0.24.0,
+            with `origin: materialize` (`#(materialize)`, and, since 0.25.0,
             `#@ persist` on a source, its synonym), and `extract` for a
             query-shaped source annotated `#(extract) into=` (its entry
             carries `extract`). `extract` also for two sources the plan
             refuses but never answers live: an extract refused
             `extract_finding`, whose readers fail closed, and a stored source
             refused `extract_reader_stored` (serve verdict `extract`), which
-            is answered from the extract's copy. Releases before 0.24.0 also
+            is answered from the extract's copy. Releases before 0.25.0 also
             sent `persist`, for a `#@ persist` source; it is removed. A later
             release may add a value.
         refresh:
@@ -12004,6 +12365,20 @@ components:
             EXTRACT_EXPIRED (each a 409), or EXTRACT_REFINEMENT_REFUSED (a 400): the extract that refused the query,
             and, by reason, its refusing finding's code or its generation,
             `dataAsOf` and `freshness.max`. Absent otherwise.
+        cause:
+          type: string
+          enum: [memory, spill_refused]
+          description: >-
+            With `reason: QUERY_RESOURCES_EXHAUSTED`: why the query did not
+            fit, a stable set. `memory`: DuckDB ran out of the memory
+            available to the query. The limit is per instance and shared by
+            the queries running on it, so a query that fits alone can get
+            this while others hold memory; it is also the value when a spill
+            outgrew the space DuckDB may spill to. `spill_refused`: the query
+            ran in a package's sandboxed DuckDB, which may not spill (it
+            cannot write the encrypted temp file a spill needs), and it
+            needed to spill to fit; the server's warning log for it says
+            `spillRefused: true`. Absent otherwise.
         reason:
           type: string
           description: |
@@ -12092,7 +12467,8 @@ components:
             the query, or raise the limit the message names:
             PUBLISHER_DUCKDB_MEMORY_LIMIT, or
             PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's
-            reads when it is set.
+            reads when it is set. The body's `cause` says which:
+            `memory` or `spill_refused`.
 
             DATABASE_BUSY, on a 503 with `Retry-After: 5`, means a package
             load's schema read found one connection's database itself out of
@@ -13443,6 +13819,7 @@ components:
               upstream_unread,
               upstream_table_unusable,
               container_not_found,
+              cross_connection_location,
               bound_invocation_unkeyable,
               address_unresolved,
               extract_finding,
@@ -13558,7 +13935,10 @@ components:
             never by recomputing the upstream from raw, in any build, when
             that table cannot be read where it is built: one over an upstream
             that declares a persisted table but is itself refused, or not
-            planned, so it has none, or whose table cannot be grouped from
+            planned, so it has none (a stored source under a dot-directory is
+            never planned), one that reads its stored upstream only through
+            another file's import (its own model must import the upstream's
+            file), or one whose upstream's table cannot be grouped from
             exactly. `message` names the upstream and
             why. Terminal until the model changes; the declaration is
             answered live).
@@ -13573,6 +13953,14 @@ components:
             fails refuses nothing, and a build checks again before it writes
             anything. Planned again once a reload, or a plan refresh, finds
             the container).
+            `cross_connection_location` (a BigQuery build whose
+            reads span two dataset locations, which no one query can read:
+            each distinct dataset its build reads is read once per connection
+            when the package is planned, and `message` names the locations
+            and advises declaring an `#(extract)` of each side into one
+            database. Publisher never moves a source on its own. A dataset
+            whose location cannot be read refuses nothing; other dialects are
+            not checked).
 
 
             A persisted view or named query: `materialization_off` (retained,
@@ -13598,7 +13986,10 @@ components:
             `time_zone` (the source sets its own time zone, which its stored
             columns cannot follow at read), and
             `generated_build_failed` (Publisher could not write or compile its
-            generated build, a Publisher bug worth reporting).
+            generated build, a Publisher bug worth reporting; or its file's
+            `export { … }` list leaves it out, so its build cannot import it,
+            which `message` says: a stored source must be exported by its
+            file).
 
 
             A `#(rollup)` rollup: `hidden_field`
@@ -13752,7 +14143,7 @@ components:
           description: >-
             Which authoring annotation produced this plan entry. `persist` — the
             meaning of an absent value, and a query-shaped source's extract
-            (below); since 0.24.0 `#@ persist` on a source is read as
+            (below); since 0.25.0 `#@ persist` on a source is read as
             `#(materialize)` and reported `materialize`. `materialize` —
             `#(materialize)` on the source, or `#@ persist`, its synonym.
             `view` and `query` — `#@ persist` on a view or a named `query:`,
@@ -13842,9 +14233,11 @@ components:
             True when this source's stored relation reads the current time
             (`now`, or a relative time filter string such as
             `f'last 7 days'`), so its table holds the rows as of its build
-            and its answers are as of that build (a `#@ persist` source, a
-            persisted view or a persisted named query; the package carries a
-            `persist-reads-current-time` warning for it). Unchanged SQL does
+            and its answers are as of that build (a stored source, under
+            `#(materialize)` or `#@ persist`, a persisted view or a persisted
+            named query; the package carries a `materialize-reads-current-time`
+            warning for a source, and a `persist-reads-current-time` warning
+            for a `#@ persist` view or named query). Unchanged SQL does
             not mean unchanged rows, so such a table must be rebuilt on every
             run: a host that reuses a ready table by `sourceEntityId` must
             not reuse this one, and a standalone run never carries it
@@ -15449,9 +15842,13 @@ components:
             beside `refresh: delta`. It is the finding the package warning
             `incremental-merge-key-not-unique` names, carried here so
             a host reads it from the run, on any replica, rather than from a
-            log. Absent when the key held, when the check could not run
-            (`incremental-check-failed`), and for a source with no
-            `merge_key=`.
+            log. On an entry the run carried without building the source, it
+            is the earlier build's finding, carried as it was, not a check
+            this run made. Every replica builds the warning from the bound
+            manifest's field, so a host that stores and serves manifests
+            keeps it as written. Absent when the key held, when the check
+            could not run (`incremental-check-failed`), and for a source with
+            no `merge_key=`.
           properties:
             mergeKeys:
               type: array
@@ -16011,9 +16408,20 @@ components:
               instead (`ExtractFindingCode`). With a generation bound at its
               current address in the manifest bound at (re)load, an extract
               carrying a finding from the origin's state stays `bound` and keeps serving that generation, with
-              `finding` set and a package warning naming it, and the next
-              build fails without changing what serves. Such an extract is
-              not a `refusedSources` entry.
+              `finding` set and a package warning naming it. Its next build
+              is not attempted when the finding is its load's column
+              prediction's (the build plan marks it refused), and fails when
+              its origin still cannot be reached or described. Under a host's
+              run, whose manifest keeps naming that generation, neither
+              changes what serves; a standalone run of every source that
+              does not build it (it skips it, or its build fails) writes no
+              entry for it, so once that manifest binds it is `refused` while
+              a load still finds the finding, while a standalone run of named
+              sources carries its entry forward unless the run attempts to
+              build it (a build of it that fails drops the entry too). Such an
+              extract is a
+              `refusedSources` entry only when its column prediction refused
+              it, since the build plan then never builds it.
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.

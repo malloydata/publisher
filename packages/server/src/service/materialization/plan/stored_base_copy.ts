@@ -15,8 +15,9 @@ import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import type { PersistSource } from "@malloydata/malloy";
 import { ownLevelNotes, type AnnotationsDef } from "../../annotations";
-import { SourceMap } from "../text/source_map";
-import { reachedSourceIDsOf } from "./downstream_upstreams";
+import { declaredNotes } from "../../governance/ir/declared_notes";
+import { SourceMap, reachableSourceIDs } from "../text/source_map";
+import { optedOutBeyond, reachedSourceIDsOf } from "./downstream_upstreams";
 import { overlayKey } from "../../overlay_key";
 import {
    type MaterializePlan,
@@ -50,6 +51,17 @@ export interface MaterializedBases {
    files: ReadonlyMap<string, string>;
    /** Each other model file's companion, by the file's absolute path. */
    others?: ReadonlyMap<string, OtherFileBases>;
+   /**
+    * What each source declared in another file reaches in that file's own
+    * compile, by sourceID (`crossFileReach`): how a stored base several
+    * files away is found.
+    */
+   crossFileReach?: ReadonlyMap<string, readonly string[]>;
+   /**
+    * The stored sources declared under a dot-directory that a reached file
+    * declares: none is planned, so none has a table a downstream could read.
+    */
+   unplannedStored?: ReadonlySet<string>;
 }
 
 /** Another model file's `#(materialize)` companion, as a downstream here reads it. */
@@ -180,11 +192,10 @@ export interface StoredBaseCopy {
  * with each base it declares re-rooted on its build source
  * ({@link storedSourcesCopyText}), at its URL beside the model. A base
  * another model file declares is re-rooted in a copy of that file (its text
- * as `read` gives it) beside it, and the model's copy
- * imports that copy where the model imports the file. A key whose copy
- * cannot be made (a base's file the model does not import directly, say)
- * is left out, so its downstreams build as planned without the stored
- * tables.
+ * as `read` gives it) beside it, and the model's copy imports that copy
+ * where the model imports the file. A key whose copy cannot be made (a
+ * base's file the model does not import itself, say) is left out, so its
+ * downstreams have no build over the stored tables, and are refused.
  */
 export async function storedBaseCopies(
    bases: ReadonlyMap<string, readonly StoredMaterializeBase[]>,
@@ -223,25 +234,26 @@ export async function storedBaseCopies(
          copies.set(file, url);
       }
       if (copies.size !== byFile.size) continue;
-      const rewrites = importRewrites(text, (written) => {
-         const to = copies.get(path.resolve(path.dirname(own), written));
-         return to === undefined
-            ? undefined
-            : relativeImport(own, fileURLToPath(to));
-      });
-      const rewritten = new Set(
-         (rewrites ?? []).map((e) => e.insert.slice(1, -1)),
-      );
-      // Every other file is imported by the model itself, or its copy is
+      // The copies an import of the model itself was pointed at, by URL:
+      // read from the callback, never back out of the generated literal.
+      const rewritten = new Set<string>();
+      // No other file's copy to point an import at: the model's imports
+      // stay as written, whatever they spell.
+      const rewrites =
+         copies.size === 0
+            ? []
+            : importRewrites(text, (written) => {
+                 const to = copies.get(
+                    path.resolve(path.dirname(own), written),
+                 );
+                 if (to === undefined) return undefined;
+                 rewritten.add(to);
+                 return relativeImport(own, fileURLToPath(to));
+              });
+      if (rewrites === undefined) continue;
+      // Every base's file is imported by the model itself; else its copy is
       // not reached.
-      if (
-         rewrites === undefined ||
-         [...copies.values()].some(
-            (u) => !rewritten.has(relativeImport(own, fileURLToPath(u))),
-         )
-      ) {
-         continue;
-      }
+      if ([...copies.values()].some((u) => !rewritten.has(u))) continue;
       const copy = storedSourcesCopyText(
          text,
          of.filter((b) => b.modelFile === own),
@@ -304,20 +316,96 @@ export function storedMaterializeUpstreams(
          return false;
       }
    };
-   const ids = [...reachedSourceIDsOf(root, modelDef, map)].filter((id) => {
+   const reached = reachedSourceIDsOf(root, modelDef, map);
+   // Beyond a source that opts out with its own `#@ -persist`, none is a
+   // stored base: it is read from the warehouse.
+   const blocked = optedOutBeyond(root, reached, map);
+   const ids = [...reached].filter((id) => {
+      if (blocked.has(id)) return false;
       if (planned.has(id)) return true;
-      if (companionPlanned(id)) return false;
       const def = map.node(id)?.def as
          | Parameters<typeof tableOwnerOf>[0]
          | undefined;
-      return def !== undefined && tableOwnerOf(def, contents) === "materialize";
+      if (def === undefined) return false;
+      // A file whose companion planned names its tables: a source it did
+      // not plan is reached only when its own statement declares one (the
+      // companion refused it), never for the notes an extension carries
+      // from its base.
+      if (companionPlanned(id)) {
+         return materializeNotes(def, declaredNotes(def, contents)).length > 0;
+      }
+      return tableOwnerOf(def, contents) === "materialize";
    });
+   // A stored source another file plans that the root reads through a
+   // further file's refinement or join (`m` imports `ord2` from `b`, whose
+   // `ord2` extends `orders` from `a`): the downstream's build re-roots only
+   // the files its own model imports, so it cannot read that table, and
+   // never recomputes it. One rule for `#(materialize)` and its `#@ persist`
+   // synonym, though Malloy shows this compile only the second.
+   // A root whose own extend chain reaches a stored base before it leaves
+   // the first other file it enters (its own table, or the nearest one it
+   // extends) is built over that table, so what the chain reaches beneath it
+   // is never read; the joins still are.
+   const own = (root as { sourceID?: unknown } | undefined)?.sourceID;
+   const ownTable = typeof own === "string" && ids.includes(own);
+   const chainStored =
+      typeof own === "string" &&
+      directChain(map.refinementChain(own), ownFile).some((id) =>
+         ids.includes(id),
+      );
+   // From the root, what it reaches includes what a named query's
+   // `structRef` names (`reached`, resolved through the model's contents).
+   const through = (from: unknown[]) =>
+      throughOtherFiles(
+         [
+            ...reachableSourceIDs(from, modelDef),
+            ...(from.length === 1 && from[0] === root ? reached : []),
+         ],
+         materialized?.crossFileReach,
+         blocked,
+         ownFile,
+      );
+   const beyond = [...through(chainStored ? joinsOf(root) : [root])].filter(
+      (id) => !blocked.has(id),
+   );
+   const unbuilt = beyond.filter((id) =>
+      materialized?.unplannedStored?.has(id),
+   );
+   if (unbuilt.length > 0) {
+      return {
+         unusable:
+            `it reads persisted upstream ${unbuilt
+               .map((id) => `'${parseSourceID(id)?.name ?? id}'`)
+               .join(", ")}, declared under a dot-directory, which is in no ` +
+            `model list, so it is not planned and has no table`,
+      };
+   }
+   const unseen = beyond.filter((id) => planned.has(id));
+   if (unseen.length > 0) {
+      return {
+         unusable:
+            `it reads persisted upstream ${unseen
+               .map((id) => `'${parseSourceID(id)?.name ?? id}'`)
+               .join(", ")} only through another file's import, so its ` +
+            `build cannot read that table; import the upstream's file and ` +
+            `declare the source it reads over it`,
+      };
+   }
+   if (chainStored) {
+      // Beneath the chain's stored source, read through another file's
+      // import (a `#@ persist` base this compile sees): never a base.
+      const beneath = through([root]);
+      const joined = reachableSourceIDs(joinsOf(root), modelDef);
+      ids.splice(
+         0,
+         ids.length,
+         ...ids.filter((id) => !beneath.has(id) || joined.has(id)),
+      );
+   }
    if (ids.length === 0) return undefined;
    // The root's own table when it has one (an extension table chains on
    // its parent's), else the sources it extends or joins that have one.
-   const own = (root as { sourceID?: unknown } | undefined)?.sourceID;
-   if (typeof own === "string" && ids.includes(own))
-      ids.splice(0, ids.length, own);
+   if (ownTable) ids.splice(0, ids.length, own);
    const nameOf = (id: string) => parseSourceID(id)?.name ?? id;
    const bases: StoredMaterializeBase[] = [];
    for (const id of ids.sort()) {
@@ -360,6 +448,75 @@ export function storedMaterializeUpstreams(
       };
    }
    return bases;
+}
+
+/** The joins a source declares or inherits, each a source of its own. */
+function joinsOf(source: unknown): unknown[] {
+   const fields = (source as { fields?: unknown } | undefined)?.fields;
+   return Array.isArray(fields)
+      ? fields.filter(
+           (f) => typeof (f as { join?: unknown } | null)?.join === "string",
+        )
+      : [];
+}
+
+/** The file a sourceID is declared in, by its overlay key. */
+function fileKeyOf(id: string): string | undefined {
+   const url = parseSourceID(id)?.url;
+   return url === undefined ? undefined : overlayKey(url);
+}
+
+/**
+ * `chain`, a refinement chain nearest first, up to the first source past the
+ * first file other than `ownFile` it enters: a hop that leaves that file is
+ * the file's own import, which a downstream of `ownFile` cannot re-root.
+ */
+function directChain(chain: readonly string[], ownFile: string): string[] {
+   const out: string[] = [];
+   let entered: string | undefined;
+   for (const id of chain) {
+      const file = fileKeyOf(id);
+      if (file !== ownFile) {
+         entered ??= file;
+         if (file !== entered) break;
+      }
+      out.push(id);
+   }
+   return out;
+}
+
+/**
+ * The sources `ids` reach through another file's own import, from file to
+ * file through `reach` (unbounded, cycle-safe), not past a source in
+ * `blocked`: each source a source of another file than `ownFile` reaches in
+ * a third file, and everything that one reaches.
+ */
+function throughOtherFiles(
+   ids: Iterable<string>,
+   reach: ReadonlyMap<string, readonly string[]> | undefined,
+   blocked: ReadonlySet<string>,
+   ownFile: string,
+): Set<string> {
+   const out = new Set<string>();
+   const queue: string[] = [];
+   const add = (id: string) => {
+      if (out.has(id)) return;
+      out.add(id);
+      queue.push(id);
+   };
+   for (const id of ids) {
+      const file = fileKeyOf(id);
+      if (file === ownFile || blocked.has(id)) continue;
+      for (const next of reach?.get(id) ?? []) {
+         if (fileKeyOf(next) !== file) add(next);
+      }
+   }
+   while (queue.length > 0) {
+      const id = queue.pop()!;
+      if (blocked.has(id)) continue;
+      for (const next of reach?.get(id) ?? []) add(next);
+   }
+   return out;
 }
 
 /** A definition's own query time zone, if it sets one. */

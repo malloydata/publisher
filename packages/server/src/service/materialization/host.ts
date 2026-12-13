@@ -25,7 +25,7 @@ import type {
    PlannedExtract,
 } from "./domain/extract_generation";
 
-import type { KeptTable, LateRows } from "./domain/types";
+import type { KeptTable, LateRows, MergeKeyNotUnique } from "./domain/types";
 import type {
    IncrementalCheckFinding,
    LedgerParent,
@@ -61,6 +61,13 @@ export interface BoundTables {
     */
    boundLateRows(): ReadonlyMap<string, LateRows>;
    /**
+    * The `mergeKeyNotUnique` the bound entries report, by content address:
+    * what the `incremental-merge-key-not-unique` warning names on every
+    * replica that binds the manifest, and what a delta or skip that does not
+    * check the key again carries.
+    */
+   boundMergeKeysNotUnique(): ReadonlyMap<string, MergeKeyNotUnique>;
+   /**
     * Which build of each parent's table each bound entry was reached over,
     * by the entry's address (incremental_upstream.ts, `boundParentReads`).
     */
@@ -95,6 +102,14 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * passthrough is built.
     */
    describeExtractOrigin?: OriginDescribe;
+   /**
+    * The first package-file pattern `planned` reads whose files are not,
+    * now, the ones the package's load hashed into its address; undefined
+    * when each still is. Absent: nothing is checked.
+    */
+   extractPackageFilesChanged?(
+      planned: PlannedExtract,
+   ): Promise<string | undefined>;
    /**
     * An extract over stored tables' query routed over the stored tables
     * `entries` name, never run: the SQL of the leg that answers, its

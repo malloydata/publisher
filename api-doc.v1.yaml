@@ -6719,9 +6719,20 @@ components:
               instead (`ExtractFindingCode`). With a generation bound at its
               current address in the manifest bound at (re)load, an extract
               carrying a finding from the origin's state stays `bound` and keeps serving that generation, with
-              `finding` set and a package warning naming it, and the next
-              build fails without changing what serves. Such an extract is
-              not a `refusedSources` entry.
+              `finding` set and a package warning naming it. Its next build
+              is not attempted when the finding is its load's column
+              prediction's (the build plan marks it refused), and fails when
+              its origin still cannot be reached or described. Under a host's
+              run, whose manifest keeps naming that generation, neither
+              changes what serves; a standalone run of every source that
+              does not build it (it skips it, or its build fails) writes no
+              entry for it, so once that manifest binds it is `refused` while
+              a load still finds the finding, while a standalone run of named
+              sources carries its entry forward unless the run attempts to
+              build it (a build of it that fails drops the entry too). Such an
+              extract is a
+              `refusedSources` entry only when its column prediction refused
+              it, since the build plan then never builds it.
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
@@ -7756,7 +7767,8 @@ components:
 
     ManifestEntry:
       description: "One source a run built, and the table it landed in. An external manifest, the file
-        `manifestLocation` names, is a JSON array of these with the read-only fields left out: each entry carries the
+        `manifestLocation` names, is a JSON array of these with the read-only fields left out (`lateRows` and
+        `mergeKeyNotUnique` are not read-only: a host passes them through exactly as Publisher wrote them): each entry carries the
         table's address (`tableName`, and `connectionName` or `destinationName`), `sourceEntityId` and `sourceName`,
         and may carry `modelPath`, `kind`, `columns`, `rowCount`, `callerTableId`, `dataAsOf` and
         `extract`, so the file validates against this schema. An extract's entry (one with `extract`) must carry
@@ -7824,8 +7836,15 @@ components:
               enum:
                 - reused
               description: "For a source that reads another persisted source: `reused`, every persisted upstream was read from its
-                materialized table, so the rows are consistent with those snapshots. A build never recomputes an upstream
-                from its definition; one that would is refused. Absent for a source that reads no persisted upstream."
+                materialized table, so the rows are consistent with those snapshots. A chained build (an extension with its
+                own table) never recomputes an upstream it reads through a named source; one that would is refused. A
+                query-shaped source over a `#(materialize)` source is not a chained build: it is built from the
+                warehouse, carries no `upstreamReuse`, and its rows can differ from that source's snapshot. Neither is an
+                extension whose walk to its nearest stored ancestor first passes a source that opts out with `#@ -persist`:
+                it is built from the warehouse. A query-shaped source that refines a
+                `#@ persist` or `#(materialize)` source inline in its own statement names no source over it, so it is
+                built from the warehouse and its rows can differ from that source's snapshot. Absent for a source that
+                reads no persisted upstream."
             dataAsOf:
               type: string
               format: date-time
@@ -7854,7 +7873,6 @@ components:
                 `incremental` stays in force). Present exactly when the source refreshes incrementally.'
             lateRows:
               type: object
-              readOnly: true
               required:
                 - count
                 - from
@@ -7868,7 +7886,9 @@ components:
                 source is rebuilt in full: a later delta or skip reports what earlier ones found, with its own findings
                 added to `count` and `to` moved up, so `count` is a lower bound. Absent when nothing was found since the
                 last full rebuild. Best-effort: not run for a pair table or a string watermark, and a check that fails or runs past 60 seconds leaves what was carried. While the manifest is
-                bound, the version warns with code `incremental-late-rows`. The same field as v0's."
+                bound, the version warns with code `incremental-late-rows`. Not read-only: an external manifest
+                carries it, and a host passes it through exactly as Publisher wrote it, never computing or editing it;
+                one the host leaves out drops the warning. The same field as v0's."
               properties:
                 count:
                   type: integer
@@ -7884,7 +7904,6 @@ components:
                     value itself, so no row at it is counted."
             mergeKeyNotUnique:
               type: object
-              readOnly: true
               required:
                 - mergeKeys
               description: "For a source refreshed incrementally with `merge_key=`: present when this run's newest check
@@ -7893,8 +7912,12 @@ components:
                 recorded (`incremental` is absent) and the next refresh rebuilds in full again; on Snowflake, a delta
                 that committed and left a key repeated reports it beside `refreshed: delta`. The finding the version's
                 warning `incremental-merge-key-not-unique` names, carried on the run so a host reads it on any
-                replica. Absent when the key held, when the check could not run, and for a source with no `merge_key=`.
-                The same field as v0's."
+                replica. On an entry the run carried without building the source, it is the earlier build's finding,
+                carried as it was, not a check this run made. Not read-only: every replica builds the warning from the
+                bound manifest's field, so an external manifest carries it, and a host passes it through exactly as
+                Publisher wrote it, never computing or editing it; one the host leaves out drops the warning. Absent
+                when the key held, when the check could not run, and for a source with no `merge_key=`. The same field
+                as v0's."
               properties:
                 mergeKeys:
                   type: array
@@ -8265,7 +8288,7 @@ components:
         - view
         - query
         - rollup
-      description: "What declared a stored source: `persist`, not produced for a source since 0.24.0, which reads `#@ persist`
+      description: "What declared a stored source: `persist`, not produced for a source since 0.25.0, which reads `#@ persist`
         on a source as `#(materialize)` (it remains for a query-shaped-source extract, below); `materialize`, a source
         carrying `#(materialize)` or `#@ persist`; `view` or `query`, a persisted view or named query; or `rollup`, a rollup the
         server synthesized from `#(rollup)` annotations. An extract's entry reports
@@ -8358,9 +8381,11 @@ components:
         kind:
           $ref: "#/components/schemas/StoredKind"
           description: "What declared the source: `materialize`, a `#(materialize)` or `#@ persist` on it (a source's
-            `#@ persist` is read as `#(materialize)` since 0.24.0); `view` or `query`, a persisted view or named query;
+            `#@ persist` is read as `#(materialize)` since 0.25.0); `view` or `query`, a persisted view or named query;
             `rollup`, a rollup the server synthesized from `#(rollup)` annotations on `rollup.baseSourceName`'s measures;
-            or `persist`, a query-shaped-source extract (see `StoredKind`); all build alike."
+            or `persist`, a query-shaped-source extract (see `StoredKind`). All but an extract build alike; an extract
+            builds into its destination under an extract generation (`ExtractPlan`), never under a stored source's
+            instructions."
         tableName:
           type: string
           description: The table name the annotation's `name=` declares, as written (it may carry a dialect container path such as
@@ -8382,8 +8407,9 @@ components:
           default: false
           description: "True when the source's stored relation reads the current time (`now`, or a relative time filter
             string such as `f'last 7 days'`), so its table holds the rows as of its build and its answers are as of that
-            build (a `#@ persist` source, a persisted view or a persisted named query; the version carries a
-            `persist-reads-current-time` warning for it). Unchanged SQL does not mean unchanged rows, so such a table is
+            build (a `#(materialize)` or `#@ persist` source, or a view or named query declared with `#(materialize)`,
+            whose version carries a `materialize-reads-current-time` warning for it; or a view or named query declared
+            with a bare `#@ persist`, which carries `persist-reads-current-time`). Unchanged SQL does not mean unchanged rows, so such a table is
             rebuilt on every run: a host that reuses a ready table by `sourceEntityId` must not reuse this one, and a
             run never carries it forward. As v0's field of the same name."
       description: One persisted source's build plan, the value of `BuildPlan.sources` under its `sourceEntityId`.
@@ -8579,8 +8605,8 @@ components:
         code:
           type: string
           description: "A stable kebab-case name of the check that made the problem (for example `field-not-found`,
-            `report-layout-unknown`, `persist-reads-current-time` on a stored source served as of its build (see
-            `BuildPlanEntry.asOfBuild`), or `render-tag` on every render-tag finding; every report finding has a
+            `report-layout-unknown`, `materialize-reads-current-time` or `persist-reads-current-time` on a stored relation served as of its
+            build, by the spelling that declared it (see `BuildPlanEntry.asOfBuild`), or `render-tag` on every render-tag finding; every report finding has a
             `report-…` code of its own). Absent when the check names none. The set is open: treat a code you do
             not know as a problem like any other."
         modelPath:
@@ -9258,7 +9284,8 @@ components:
             result that nests), `NO_STORED_COLUMNS` (nothing to store) and `GENERATED_BUILD_FAILED` (its build does
             not compile on its own). A `#(materialize)` source: `INHERITED_PERSIST` (whether its own statement or a source it is built on
             wrote its `#@ persist` cannot be told; a source that only inherits `#@ persist` is planned as an ordinary
-            extension, and `#(materialize)` on it gives it a table over its base's),
+            extension, and `#(materialize)` on it gives it a table over its base's, unless it inherits a given-reading
+            `where:` from its base, which is refused as `INHERITED_WHERE_WITH_GIVEN`),
             `INLINE_UNSUPPORTED` (an `inline=` join or pair-table layout the build cannot store), `NO_STORED_COLUMNS`,
             `TIME_ZONE` (the source sets its own time zone, which its stored columns cannot follow) and
             `GENERATED_BUILD_FAILED`. A rollup: `HIDDEN_FIELD` (a measure or grain dimension the published surface
@@ -11036,7 +11063,8 @@ components:
         manifestLocation:
           type: string
           description: "The location of an externally computed manifest bound to this version: a JSON array of `ManifestEntry`
-            with its read-only fields left out. Absent when none is bound, and the version serves from the warehouse.
+            with its read-only fields left out, `lateRows` and `mergeKeyNotUnique` passed through exactly as Publisher
+            wrote them. Absent when none is bound, and the version serves from the warehouse.
             Set with `PATCH`; `null` clears it, and a version a host has bound stays live after a clear, a reload or
             a restart."
         gitCommitSha:
@@ -11111,9 +11139,12 @@ components:
       type: object
       readOnly: true
       description: "A loaded version's materialized items (each `#(materialize)` or `#@ persist` source, `#@ persist` view
-        or named query, and `#(rollup)`) as counts by `state`, and the items queries are not answered from a table for
-        right now (any not `bound`, or bound and answered live), each with its reason code. The same shape and values as
-        v0's `PackageStatusEntry.materializationDigest`, without v0's `tier`, which is always `database` there. Absent when the version materializes nothing."
+        or named query, `#(rollup)`, and, since 0.25.0, `#(extract)`) as counts by `state`, and the items not `bound` (whatever serves them: a `failed` item whose earlier table or
+        generation still serves is listed) or bound and answered live, each with its reason code. The same shape and values as
+        v0's `PackageStatusEntry.materializationDigest`, except that a `reason` is spelled UPPER_SNAKE (v0's
+        `build_failed`, `extract_reader_stored` and `extract_finding` are `BUILD_FAILED` (name pending: Kyle),
+        `EXTRACT_READER_STORED` and `EXTRACT_FINDING` here), and without v0's `tier`, which `kind` already implies
+        (`extract` for an extract, `database` for every other item). Absent when the version materializes nothing."
       required:
         - mode
         - counts
@@ -11173,6 +11204,10 @@ components:
                   - view
                   - query
                   - rollup
+                  - extract
+                description: "What declared it: v0's `MaterializationItem.kind`. `extract`, an `#(extract)`, whose
+                  queries read its copy and are never answered live (until a generation of it is bound they fail
+                  409 `EXTRACT_AWAITING_BUILD`; a refused one, `reason` `EXTRACT_FINDING`, fails `EXTRACT_REFUSED`)."
               sourceID:
                 type: string
               modelPath:
@@ -11196,12 +11231,12 @@ components:
                 description: "How queries on it are answered right now: `serves`, from its table; `after_build`, live
                   until a build binds one; `live`, live for `reason`; `extract`, a refused item with no table of its
                   own whose queries are answered from the extract it reads, never live (`reason`
-                  `extract_reader_stored`); `not_judged`, no serve verdict was computed. v0's
+                  `EXTRACT_READER_STORED`); `not_judged`, no serve verdict was computed. v0's
                   `MaterializationItem.serves`."
               reason:
                 type: string
-                description: A refusal's reason, `build_failed`, or the serve verdict's reason; absent for an item simply
-                  awaiting its build.
+                description: "A refusal's reason, `BUILD_FAILED` (name pending: Kyle), or the serve verdict's reason; absent
+                  for an item simply awaiting its build."
 
     VersionStatus:
       type: object

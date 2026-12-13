@@ -15,6 +15,7 @@ import type { AnnotationsDef } from "../../annotations";
 import type { RefusedReason } from "../domain/types";
 import { reachableSourceIDs, type SourceMap } from "../text/source_map";
 import { tableOwnerOf } from "./declaration";
+import { routeDeletesKey } from "../../annotation_reader";
 import type { NotedSourceDef } from "../../governance/ir/declared_notes";
 
 /** A compiled model's sources by name, or none when it holds none. */
@@ -87,8 +88,10 @@ export function reachedUpstreams(
    map: SourceMap,
 ): ReachedUpstream[] {
    const ids = reachedSourceIDsOf(root, modelDef, map);
+   const blocked = optedOutBeyond(root, ids, map);
    const out: ReachedUpstream[] = [];
    for (const sourceID of [...ids].sort()) {
+      if (blocked.has(sourceID)) continue;
       const node = map.node(sourceID);
       const def = node?.def as
          | (NotedSourceDef & { type?: unknown; annotations?: AnnotationsDef })
@@ -103,4 +106,44 @@ export function reachedUpstreams(
       out.push({ sourceID, name: node?.name ?? sourceID });
    }
    return out;
+}
+
+/** Whether `id`'s own notes opt it out of a stored table (`#@ -persist`). */
+export function optsOutOwn(map: SourceMap, id: string): boolean {
+   const { blockNotes = [], notes = [] } = ((
+      map.node(id)?.def as { annotations?: unknown } | undefined
+   )?.annotations ?? {}) as {
+      blockNotes?: { text?: unknown }[];
+      notes?: { text?: unknown }[];
+   };
+   return routeDeletesKey(
+      [...blockNotes, ...notes].flatMap((n) =>
+         typeof n?.text === "string" ? [n.text] : [],
+      ),
+      "@",
+      "persist",
+   );
+}
+
+/**
+ * The sources beyond a source that opts out with its own `#@ -persist`, on
+ * its refinement chain: `root` itself or one of `reached`. Each is read from
+ * the warehouse by whatever is built on the opted-out source, so none is a
+ * stored upstream of `root`, as the materialize leg's chain walk stops there.
+ */
+export function optedOutBeyond(
+   root: unknown,
+   reached: Iterable<string>,
+   map: SourceMap,
+): Set<string> {
+   const rootID = (root as { sourceID?: unknown } | undefined)?.sourceID;
+   const blocked = new Set<string>();
+   for (const id of [
+      ...(typeof rootID === "string" ? [rootID] : []),
+      ...reached,
+   ]) {
+      if (!optsOutOwn(map, id)) continue;
+      for (const up of map.refinementChain(id).slice(1)) blocked.add(up);
+   }
+   return blocked;
 }

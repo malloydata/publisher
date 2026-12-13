@@ -566,6 +566,17 @@ describe("annotation-deleted-key-reset", () => {
       ).toEqual([]);
    });
 
+   it("never reads a reserved or retired route", () => {
+      for (const route of ["pipeline", "test", "contract", "dbt", "ingest"]) {
+         const text = `#(${route}) -dbt\n#(${route}) dbt="model.shop.orders"`;
+         expect([route, codes(text, route)]).toEqual([route, []]);
+      }
+      // A route that is read still is.
+      expect(
+         codes('#(materialize) -name\n#(materialize) name="u"', "materialize"),
+      ).toEqual([["annotation-deleted-key-reset", "unservable", 1]]);
+   });
+
    it("never reads Malloy's render tags", () => {
       for (const text of [
          "# bar_chart\n# -bar_chart\n# bar_chart",

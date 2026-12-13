@@ -91,10 +91,6 @@
           {
             "name": "discount_rate",
             "type": "DOUBLE"
-          },
-          {
-            "name": "share",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true

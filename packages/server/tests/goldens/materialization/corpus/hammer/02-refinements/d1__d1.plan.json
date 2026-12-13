@@ -64,14 +64,6 @@
           {
             "name": "total_amount",
             "type": "DOUBLE"
-          },
-          {
-            "name": "is_big",
-            "type": "BOOLEAN"
-          },
-          {
-            "name": "max_total",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true

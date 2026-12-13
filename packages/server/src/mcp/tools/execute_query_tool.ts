@@ -148,6 +148,7 @@ const MCP_QUERY_OPTIONS: QueryTransportOptions = {
    // PUBLISHER_MAX_CONCURRENT_QUERIES; the label separates MCP load on the
    // dashboard. Taken after the model resolves.
    querySlotLabel: "mcp:executeQuery",
+   surface: "mcp",
    noLayersLogMessage:
       "[MCP Tool executeQuery] No query-metadata layers for connection",
 };

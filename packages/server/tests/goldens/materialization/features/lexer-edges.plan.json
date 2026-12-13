@@ -51,10 +51,6 @@
           {
             "name": "größe",
             "type": "BIGINT"
-          },
-          {
-            "name": "summe",
-            "type": "BIGINT"
           }
         ],
         "zoneFreeRows": true

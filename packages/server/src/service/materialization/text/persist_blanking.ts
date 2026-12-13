@@ -24,8 +24,8 @@
 
 import { routeOfNote } from "../../annotation_reader";
 import { overlayKey } from "../../overlay_key";
+import { ParseUtil } from "@malloydata/malloy-tag";
 import { lexAll } from "../../malloy_lexer_core";
-import { identifier } from "../../malloy_text";
 import { offsetOf } from "./malloy_lexer";
 import { SourceMap } from "./source_map";
 
@@ -181,41 +181,40 @@ export function persistBlankedText(
 }
 
 /**
- * `text` with the names of `planned` that its top-level `export { … }`
- * lists leave out exported too, so a generated companion that imports the
- * file reaches every source it plans, as a `#@ persist` source's companion
- * did, which compiled in the file's own scope. Only those names are added,
- * in one `export` statement after the file's last line, so every position
- * before it is kept and an importer of the file binds no other name it did
- * not bind before. Unchanged when the file has no export list (it exports
- * everything) or its lists already name every one; undefined when it does
- * not lex.
+ * The names `text`'s top-level `export { … }` lists name, or `null` when it
+ * has none (it exports everything); undefined when it does not lex.
  */
-export function exportListsWith(
+export function exportListedNames(
    text: string,
-   planned: Iterable<string>,
-): string | undefined {
+): Set<string> | null | undefined {
    const tokens = lexAll(text);
    if (!tokens) return undefined;
-   const listed = new Set<string>();
-   let lists = 0;
+   let listed: Set<string> | null = null;
    for (let k = 0; k < tokens.length; k++) {
       const t = tokens[k];
       if (t.kind !== "word" || t.text !== "export" || t.depth !== 0) continue;
       if (tokens[k + 1]?.text !== "{") continue;
-      lists++;
+      listed ??= new Set<string>();
       let close = k + 2;
       for (; close < tokens.length && tokens[close].text !== "}"; close++) {
          const name = tokens[close];
          if (name.kind === "word") listed.add(name.text);
-         else if (name.text.startsWith("`")) listed.add(name.text.slice(1, -1));
+         else if (name.text.startsWith("`")) listed.add(quotedName(name.text));
       }
       if (close >= tokens.length) return undefined;
       k = close;
    }
-   if (lists === 0) return text;
-   const missing = [...new Set(planned)].filter((name) => !listed.has(name));
-   if (missing.length === 0) return text;
-   const names = missing.map(identifier);
-   return `${text}${text.endsWith("\n") ? "" : "\n"}export { ${names.join(", ")} }\n`;
+   return listed;
+}
+
+/**
+ * A backtick-quoted identifier's name, its escapes read as Malloy reads
+ * them (`` `\u006frders` `` is `orders`).
+ */
+function quotedName(quoted: string): string {
+   try {
+      return ParseUtil.parseString(quoted, "`");
+   } catch {
+      return quoted.slice(1, -1);
+   }
 }

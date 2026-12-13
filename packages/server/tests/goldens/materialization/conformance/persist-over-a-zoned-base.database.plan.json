@@ -131,10 +131,6 @@
           {
             "name": "order",
             "type": "DOUBLE"
-          },
-          {
-            "name": "total",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true

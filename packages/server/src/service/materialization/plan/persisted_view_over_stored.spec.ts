@@ -47,6 +47,12 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
          });
          const a = Object.values(c.tables).find((t) => t.source.name === "a")!;
+         const aAddress = computeSourceEntityId(a.source, c.connectionDigests);
+         const manifest = new Manifest();
+         manifest.update(aAddress, { tableName: "os_a_table" });
+         manifest.update(compilerBuildId(a.source), {
+            tableName: "os_a_table",
+         });
          for (const name of ["s__by_cat__view", "q__query"]) {
             const table = Object.values(c.tables).find(
                (t) => t.source.name === name,
@@ -55,6 +61,7 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
             const variant = (
                table as {
                   overStoredBase?: {
+                     source: Parameters<typeof buildSQLOf>[0];
                      baseBuildSource?: unknown;
                      upstreamSourceIDs: string[];
                   };
@@ -62,6 +69,14 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
             ).overStoredBase!;
             expect(variant.baseBuildSource).toBeDefined();
             expect(variant.upstreamSourceIDs).toEqual([a.source.sourceID]);
+            // The variant reads a's stored table; the planned source, built
+            // from its definition, never does.
+            expect(
+               buildSQLOf(variant.source, manifest.buildManifest),
+            ).toContain("os_a_table");
+            expect(
+               buildSQLOf(table.source, manifest.buildManifest, table.target),
+            ).not.toContain("os_a_table");
          }
       });
    }
@@ -265,13 +280,13 @@ source: raw is duckdb.sql("SELECT 1 AS k, 2 AS v")
 #(materialize) name="gk_a"
 source: a is raw -> { select: k, v }
 #(materialize) name="gk_b"
-source: b is raw -> { select: k, v } extend { primary_key: k }
+source: b is raw -> { select: k, w is v + 1 } extend { primary_key: k }
 #(materialize) name="gk_ab"
 source: a__b is raw -> { select: k, v }
 source: j is a extend {
   join_one: b with k
   #(materialize) name="gk_v1"
-  view: v1 is { group_by: k; aggregate: t is b.v.sum() }
+  view: v1 is { group_by: k; aggregate: t is b.w.sum() }
 }
 source: s is a__b extend {
   #(materialize) name="gk_v2"
@@ -279,11 +294,142 @@ source: s is a__b extend {
 }
 `,
       });
-      const v2 = Object.values(c.tables).find(
-         (t) => t.source.name === "s__v2__view",
+      const upstreams = (name: string) =>
+         (
+            Object.values(c.tables).find((t) => t.source.name === name) as
+               | { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               | undefined
+         )?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]);
+      // Both views keep their own stored inputs: a and b joined, a__b alone.
+      expect(upstreams("j__v1__view")).toEqual(["a", "b"]);
+      expect(upstreams("s__v2__view")).toEqual(["a__b"]);
+   });
+});
+
+describe("a downstream over a join of two stored sources of one build", () => {
+   // `a` and `b` are built by the same SQL, so they share the key Malloy
+   // reads a table by (and, at their default names, their address). The
+   // proof wrote both into one manifest under that key, the second
+   // overwrote the first, and it refused each downstream as
+   // `generated_build_failed`, "a Publisher bug worth reporting". At one
+   // address they are one table, which each downstream reads. Placed apart
+   // by `name=`, a build could read only one of the two tables in both
+   // places: each downstream is refused, naming them.
+   for (const [label, keys, apart] of [
+      ["at one address", { a: "", b: "" }, false],
+      ["placed apart by name=", { a: ` name="sb_a"`, b: ` name="sb_b"` }, true],
+   ] as const) {
+      it(`${apart ? "refuses" : "builds"} a view, a query and a rollup over both tables, ${label}`, async () => {
+         const { c } = await packages.plan({
+            "m.malloy": `${RAW}
+#(materialize)${keys.a}
+source: a is raw -> { select: cat, amt }
+#(materialize)${keys.b}
+source: b is raw -> { select: cat, amt }
+
+source: j is a extend {
+  join_one: b on b.cat = cat
+  #@ persist
+  view: by_cat is { group_by: cat; aggregate: t is amt.sum(), t2 is b.amt.sum() }
+}
+
+#@ persist
+query: q is j -> { group_by: cat; aggregate: t is amt.sum(), t2 is b.amt.sum() }
+
+source: r is a extend {
+  join_one: b on b.cat = cat
+  #(rollup) grain=["cat"]
+  measure: t2 is b.amt.sum()
+}
+
+#(materialize)
+source: jm is a extend { join_one: b on b.cat = cat }
+`,
+         });
+         const name = (id: string) =>
+            c.tables[id]?.source.name ?? id.split("@")[0];
+         const over = (pattern: RegExp) =>
+            (
+               Object.values(c.tables).find((t) =>
+                  pattern.test(t.source.name),
+               ) as
+                  | { overStoredBase?: { upstreamSourceIDs?: string[] } }
+                  | undefined
+            )?.overStoredBase;
+         for (const pattern of [
+            /^j__by_cat__view$/,
+            /^q__query$/,
+            /^r__rollup__/,
+         ]) {
+            expect([
+               String(pattern),
+               (over(pattern)?.upstreamSourceIDs ?? []).map(name).sort(),
+            ]).toEqual([String(pattern), apart ? [] : ["a", "b"]]);
+         }
+         // A #(materialize) source over the join at one address reads the
+         // one table. Placed apart, its build reads one table in both places
+         // too: a known gap, not pinned here (sameBuildStoredApart refuses
+         // only views, queries and rollups).
+         if (!apart) {
+            expect(
+               Object.values(c.tables).some((t) => t.source.name === "jm"),
+            ).toBe(true);
+         }
+         expect(
+            (c.annotationFindings ?? []).map((f) => ({
+               subject: (f.subject ?? "").replace(/__[0-9a-f]{8}$/, ""),
+               reason: f.refused?.reason,
+               names: /'a', 'b', built by the same SQL but stored as separate tables/.test(
+                  f.message,
+               ),
+            })),
+         ).toEqual(
+            apart
+               ? [
+                    {
+                       subject: "j -> by_cat",
+                       reason: "upstream_table_unusable",
+                       names: true,
+                    },
+                    {
+                       subject: "q",
+                       reason: "upstream_table_unusable",
+                       names: true,
+                    },
+                    {
+                       subject: "r__rollup__cat",
+                       reason: "upstream_table_unusable",
+                       names: true,
+                    },
+                 ]
+               : [],
+         );
+      });
+   }
+});
+
+describe("a persisted view over two stored sources that share one table", () => {
+   // `a` and `b` have one build SQL and no `name=`: one physical table.
+   it("is proven over that table once, never refused", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS k, 2 AS v")
+#(materialize)
+source: a is raw -> { select: k, v }
+#(materialize)
+source: b is raw -> { select: k, v } extend { primary_key: k }
+source: j is a extend {
+  join_one: b with k
+  #(materialize) name="sh_v1"
+  view: v1 is { group_by: k; aggregate: t is b.v.sum() }
+}
+`,
+      });
+      const v1 = Object.values(c.tables).find(
+         (t) => t.source.name === "j__v1__view",
       ) as { overStoredBase?: { upstreamSourceIDs?: string[] } } | undefined;
       expect(
-         v2?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
-      ).toEqual(["a__b"]);
+         v1?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
+      ).toEqual(["a", "b"]);
    });
 });

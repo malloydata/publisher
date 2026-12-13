@@ -181,6 +181,8 @@ export function kickFcjBuild(args: {
  * or after one failed: the next build reads the data bound then. Only
  * schedules work, on the queue every build runs on, so it holds neither
  * the bind nor a request, and the reads take query slots as any build's do.
+ * Nor during a failed rebuild's cool-down: the rebuild due after it reads
+ * the data bound by then.
  */
 export function refreshValuesAfterBind(
    args: Parameters<typeof kickFcjBuild>[0],
@@ -214,6 +216,16 @@ export function refreshValuesAfterBind(
    if (!reaches(fields)) return;
    if (state.rebuilding) {
       state.rebound = true;
+      return;
+   }
+   // A failed rebuild's cool-down still running: the rebuild that falls due
+   // after it reads the changed dimensions, since their read key carries
+   // the bound data, so building now would only ask a failing path early.
+   if (
+      state.rebuildFailures !== undefined &&
+      state.rebuildAt !== undefined &&
+      Date.now() < state.rebuildAt
+   ) {
       return;
    }
    rebuildBehind(args, state);

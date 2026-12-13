@@ -86,10 +86,6 @@
           {
             "name": "amount",
             "type": "DOUBLE"
-          },
-          {
-            "name": "total",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
@@ -208,10 +204,6 @@
           {
             "name": "order_date",
             "type": "DATE"
-          },
-          {
-            "name": "total",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true

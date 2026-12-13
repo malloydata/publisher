@@ -729,13 +729,16 @@ export async function tryCompilePersistedViewCompanion(args: {
 
 /**
  * The persisted views and queries that may be built over their upstreams'
- * stored tables, and what their second compile needs: a view or query whose
- * definition reaches one `#(materialize)` source (or its `#@ persist`
- * synonym) planned as a plain table in this model ({@link storedMaterializeUpstream}: its copy re-rooted
- * on its build source, `stored`, by the build sourceID), and no source
- * stored where the view cannot read it in place (a second `#(materialize)`,
- * another zone). Those over a `#(materialize)` upstream
- * whose table they cannot read are `unusable`, and refused at plan.
+ * stored tables, and what their second compile needs: each view or query
+ * whose definition reaches one or more `#(materialize)` sources (or their
+ * `#@ persist` synonym), in this model's file or another model file of the
+ * package, with the stored bases it reads ({@link storedMaterializeUpstreams},
+ * `stored`, by the build sourceID; each base's copy re-rooted on its build
+ * source). A stored base declared in another file is substituted only when
+ * this model imports that file itself: one reached only through another
+ * file's import is not, and its downstream is refused. Those over a stored
+ * upstream whose table they cannot read (another zone, a
+ * missing copy, a refused base) are `unusable`, and refused at plan.
  */
 function overStoredUpstreamNotes(
    modelDef: unknown,
@@ -886,7 +889,7 @@ async function overStoredInputs(
  */
 async function compileOverStoredGroup(
    args: Parameters<typeof compileOverStoredUpstreams>[0],
-   inputs: NonNullable<Awaited<ReturnType<typeof overStoredInputs>>>,
+   inputs: Exclude<Awaited<ReturnType<typeof overStoredInputs>>, undefined>,
    ids: readonly string[],
 ): Promise<Map<string, OverStoredBase> | undefined> {
    const { overStored, files, modelFile } = args;

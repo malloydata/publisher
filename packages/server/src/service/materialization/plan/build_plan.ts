@@ -36,7 +36,6 @@ import {
    sourceDefOf,
 } from "../../governance/ir/compiled_model";
 import type {
-   BuildTarget,
    Connection as MalloyConnection,
    DocumentLocation,
    Model as MalloyModel,
@@ -129,6 +128,8 @@ import {
    extensionRefusal,
    extensionFullRefreshFinding,
    extensionKeepsMovedRowsFinding,
+   planModelMaterialize,
+   incoherentIncrementalReason,
 } from "./materialize_plan";
 import { runContainedLeg, type LegOutcome } from "./leg_containment";
 import {
@@ -137,9 +138,12 @@ import {
    rollupCompanionURLOf,
 } from "../text/read_text";
 import {
+   crossFileReach,
+   DOT_DIRECTORY_UNPLANNED,
    otherFileBases,
    reportCompanionFailure,
    tryCompileMaterializeCompanion,
+   underDotDirectory,
    type CrossFileCompanions,
 } from "./materialize_compile";
 import {
@@ -165,6 +169,7 @@ import {
 import { tryCompilePersistedViewCompanion } from "./persisted_view_compile";
 import { overStoredProven } from "./over_stored_proof";
 import {
+   reachedSourceIDsOf,
    reachedUpstreams,
    UPSTREAM_TABLE_UNUSABLE_REASON,
 } from "./downstream_upstreams";
@@ -172,7 +177,10 @@ import { pairLeafCheckFailure } from "../domain/column_contract";
 import { SourceMap } from "../text/source_map";
 import { overlayKey } from "../../overlay_key";
 import { deletingWindowsOf } from "./rolling_window";
-import { storedMaterializeUpstreams } from "./stored_base_copy";
+import {
+   storedMaterializeUpstreams,
+   type OtherFileBases,
+} from "./stored_base_copy";
 import {
    tryCompileRollupCompanion,
    type MaterializedBases,
@@ -230,6 +238,9 @@ import {
 import {
    containerOfTableName,
    missingContainerReason,
+   readContainersOf,
+   readLocationsOf,
+   spanningLocationsReason,
    type TargetContainer,
    targetContainerKey,
    type TargetContainerReadings,
@@ -514,18 +525,6 @@ export interface BuildPlanParts {
    persistedViews: Record<string, PersistedViewName>;
    /** See {@link CompiledBuildPlan.persistedQueries}. */
    persistedQueries: Record<string, PersistedQueryName>;
-   /**
-    * Each `#@ persist` source the `#(materialize)` leg refused at plan, as
-    * Malloy's own walk of the author's model plans it: not a table, but a
-    * member of its address's name fold ({@link foldDistinctTableNames}), as
-    * it was when the persist leg planned it, so a sibling that shares its
-    * build keeps the address its table had. Never leaves the plan's
-    * derivation.
-    */
-   foldSiblings: Record<
-      string,
-      { source: PersistSource; target?: BuildTarget }
-   >;
    /** See {@link CompiledBuildPlan.omittedSources}. */
    omittedSources: Omission[];
    /** See {@link CompiledBuildPlan.accessReads}: every model's, merged. */
@@ -542,7 +541,6 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       modelGateLines: noModelGateLines(),
       persistedViews: {},
       persistedQueries: {},
-      foldSiblings: {},
       omittedSources: [],
       accessReads: [],
       servedThroughFreshness: {},
@@ -570,7 +568,6 @@ export function mergeBuildPlanParts(
    into.modelGateLines.nameProblems.push(...from.modelGateLines.nameProblems);
    Object.assign(into.persistedViews, from.persistedViews);
    Object.assign(into.persistedQueries, from.persistedQueries);
-   Object.assign(into.foldSiblings, from.foldSiblings);
    into.accessReads = [
       ...new Set([...into.accessReads, ...from.accessReads]),
    ].sort();
@@ -662,53 +659,6 @@ function gateDepsFor(
 }
 
 /**
- * Each refused source Malloy's own walk of the author's model plans (a
- * `#@ persist` source: the walk plans no other), as a fold sibling
- * ({@link BuildPlanParts.foldSiblings}). On the persist leg such a source
- * was a table, refused only after the name fold, so a source sharing its
- * build was folded with it; keeping it in the fold keeps that address.
- */
-async function addFoldSiblings(
-   parts: BuildPlanParts,
-   refused: readonly { sourceID?: string; sourceName?: string }[],
-   args: { runtime?: Runtime; malloyModel: MalloyModel; modelPath: string },
-): Promise<void> {
-   const ids = new Set(
-      refused.flatMap((r) => (r.sourceID === undefined ? [] : [r.sourceID])),
-   );
-   if (ids.size === 0 || !args.runtime) return;
-   let targets: Awaited<ReturnType<Runtime["getBuildTargets"]>>;
-   try {
-      targets = await args.runtime.getBuildTargets(args.malloyModel);
-   } catch (error) {
-      // Not fail-closed: the refused sources are refused either way, and a
-      // sibling that loses its fold only moves address (rebuilt once), never
-      // answers wrong. Said, so a moved address is never silent.
-      reportPlanDiagnostic(
-         "warn",
-         "fold_siblings_unplanned",
-         "The #@ persist sources of a model could not be planned, so refused ones are left out of the name fold; a source sharing a build with one may move address and rebuild once",
-         {
-            modelPath: args.modelPath,
-            sources: refused
-               .flatMap((r) => (r.sourceName ? [r.sourceName] : []))
-               .sort(),
-            code: errorCodeOf(error),
-         },
-      );
-      return;
-   }
-   for (const source of plannedSources(targets)) {
-      if (!ids.has(source.sourceID)) continue;
-      const target = plannedTargetOf(source);
-      parts.foldSiblings[source.sourceID] = {
-         source,
-         ...(target ? { target } : {}),
-      };
-   }
-}
-
-/**
  * Add the generated `#(materialize)` build sources of one author model to
  * `parts`, as the rollup companion's are added: whole builds (so a generated
  * source orders after a persisted source it reads), and only the generated
@@ -731,8 +681,6 @@ async function collectGeneratedMaterialize(
       keyCheckCompilers?: Map<string, KeyCheckCompiler>;
       crossFileCompanions?: CrossFileCompanions;
       boundTableContract?: BoundTableContract;
-      /** Only these of the file's sources (a dot-directory file's reached ones). */
-      only?: ReadonlySet<string>;
    },
 ): Promise<MaterializedBases | undefined> {
    const authorDef: ModelDef = modelDefOf(args.malloyModel);
@@ -772,11 +720,13 @@ async function collectGeneratedMaterialize(
       omitted,
       { failure, modelPath: args.modelPath },
    );
-   await addFoldSiblings(parts, refused, args);
    if (!generated) return undefined;
    for (const [key, compile] of generated.checkCompilers) {
       args.keyCheckCompilers?.set(key, compile);
    }
+   // The compiled sources an extension's full-refresh warning compares its
+   // watermark on, an imported parent's through the registry.
+   const authorMap = SourceMap.of(authorDef);
    for (const plan of generated.plans) {
       if (plan.pairFullRefresh) {
          addAnnotationFinding(
@@ -790,7 +740,12 @@ async function collectGeneratedMaterialize(
          args.modelPath,
       );
       if (inlineLive) addAnnotationFinding(parts, inlineLive);
-      const reseeds = extensionFullRefreshFinding(plan, args.modelPath);
+      const reseeds = extensionFullRefreshFinding(plan, args.modelPath, {
+         own: authorMap.node(plan.sourceID)?.def,
+         parent: plan.buildsOver
+            ? authorMap.node(plan.buildsOver.sourceID)?.def
+            : undefined,
+      });
       if (reseeds) addAnnotationFinding(parts, reseeds);
       const keeps = extensionKeepsMovedRowsFinding(plan, args.modelPath);
       if (keeps) addAnnotationFinding(parts, keeps);
@@ -1096,9 +1051,11 @@ function viewUnusableUpstream(
  * Why a rollup whose base reads a persisted upstream is refused when no
  * build over that upstream's table is planned for it (none was offered, or
  * its compile did not prove the planned table): it would be built from its
- * base's definition, recomputing the upstream from raw. Undefined for a
- * rollup over a base no persisted source is under, which builds from its
- * rows as planned.
+ * base's definition, recomputing the upstream from raw. That includes an
+ * upstream this model's compile cannot see, reached only through another
+ * file's import, as a persisted view is refused. Undefined for a rollup
+ * over a base no persisted source is under, which builds from its rows as
+ * planned.
  */
 function rollupOverDefinition(
    args: {
@@ -1113,8 +1070,6 @@ function rollupOverDefinition(
    const map = SourceMap.of(args.modelDef);
    const base = map.node(plan.baseSourceID)?.def;
    if (base === undefined) return undefined;
-   const upstreams = reachedUpstreams(base, args.modelDef, map);
-   if (upstreams.length === 0) return undefined;
    const materialize = storedMaterializeUpstreams(
       map,
       base,
@@ -1122,13 +1077,16 @@ function rollupOverDefinition(
       path.join(args.packagePath, args.modelPath),
       args.materialized,
    );
-   const why =
-      materialize && "unusable" in materialize
-         ? materialize.unusable
-         : `no build over its upstream ` +
-           `${upstreams.map((u) => `'${u.name}'`).join(", ")}'s table ` +
-           `compiled to the planned table`;
-   return `its base reads a persisted upstream, and ${why}`;
+   if (materialize && "unusable" in materialize) {
+      return `its base reads a persisted upstream, and ${materialize.unusable}`;
+   }
+   const upstreams = reachedUpstreams(base, args.modelDef, map);
+   if (upstreams.length === 0) return undefined;
+   return (
+      `its base reads a persisted upstream, and no build over its upstream ` +
+      `${upstreams.map((u) => `'${u.name}'`).join(", ")}'s table ` +
+      `compiled to the planned table`
+   );
 }
 
 /**
@@ -1762,10 +1720,12 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
-   args: CollectArgs,
+   args: Pick<CollectArgs, "modelPath" | "malloyModel">,
    href: string,
    authorDef: unknown,
    contents: Readonly<Record<string, unknown>>,
+   /** Only these sourceIDs (a dot-directory file's reached readers). */
+   only?: ReadonlySet<string>,
 ): void {
    for (const [name, object] of Object.entries(contents)) {
       const def = object as
@@ -1776,6 +1736,7 @@ function recordServedThroughFreshness(
       if (typeof sourceID !== "string" || def.type === "query") continue;
       const at = parseSourceID(sourceID);
       if (!at || at.name !== name || !sameFile(at.url, href)) continue;
+      if (only && !only.has(sourceID)) continue;
       let owner: string | undefined;
       try {
          if (tableOwnerOf(def as never, contents) !== "none") continue;
@@ -1990,76 +1951,132 @@ function foldSharedAddressFreshness(
 }
 
 /**
- * The files under a dot-directory of the package that declare a stored
- * source this model reaches (`#(materialize)` or its `#@ persist` synonym),
- * each with the reached sources not yet planned: `listPackageTree` lists no
- * such file, so no model's own compile plans them, and only what a model
- * reaches is planned.
+ * The findings of the stored sources (`#(materialize)` or its `#@ persist`
+ * synonym) the model reaches in a file under a dot-directory, read in that
+ * file's own compile. No model list holds such a file, so nothing plans
+ * them: each valid one warns `materialize-not-built` and is answered live,
+ * and an extension or downstream over it is refused. A reached source served
+ * through a stored table still votes its freshness into it. Its lines are still
+ * validated as a model's own are: a malformed one (both annotations on one
+ * source, an invalid key) fails the load, and its `#@` line findings
+ * (deprecated keys, a line that does not parse) are reported.
  */
-function dotDirectoryFiles(
-   args: Pick<CollectArgs, "malloyModel" | "packagePath">,
+async function dotDirectoryFindings(
    parts: BuildPlanParts,
-): { href: string; modelPath: string; sourceIDs: Set<string> }[] {
+   args: Pick<CollectArgs, "malloyModel" | "packagePath" | "getRuntime">,
+): Promise<void> {
    const authorDef = modelDefOf(args.malloyModel);
-   const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
-   const files = new Map<
-      string,
-      { modelPath: string; sourceIDs: Set<string> }
-   >();
+   const files = new Map<string, { modelPath: string; ids: Set<string> }>();
    for (const node of SourceMap.of(authorDef).nodes()) {
       const at = parseSourceID(node.sourceID);
       if (!at || !at.url.startsWith("file:")) continue;
-      if (parts.tables[node.sourceID] !== undefined) continue;
       let relative: string;
       try {
          relative = path.relative(args.packagePath, fileURLToPath(at.url));
       } catch {
          continue;
       }
-      // `..shared/` is a dot-directory inside the package; `../` is outside.
-      if (stepsOutside(relative)) continue;
-      const segments = relative.split(path.sep);
-      if (!segments.slice(0, -1).some((s) => s.startsWith("."))) continue;
-      const def = node.def as Parameters<typeof tableOwnerOf>[0];
-      if (tableOwnerOf(def, contents) !== "materialize") continue;
+      if (stepsOutside(relative) || !underDotDirectory(relative)) continue;
       const file = files.get(at.url) ?? {
-         modelPath: segments.join("/"),
-         sourceIDs: new Set<string>(),
+         modelPath: relative.split(path.sep).join("/"),
+         ids: new Set<string>(),
       };
-      file.sourceIDs.add(node.sourceID);
       files.set(at.url, file);
+      file.ids.add(node.sourceID);
    }
-   return [...files].map(([href, file]) => ({ href, ...file }));
-}
-
-/**
- * The `#@` line findings (a deprecated key, a line that does not parse) of
- * the sources a model reaches in a dot-directory file, and of the sources
- * their chains refine there, as a model's own file reports them
- * ({@link collectPersistLines}); the file's other declarations are left
- * out.
- */
-function dotDirectoryPersistLines(
-   parts: BuildPlanParts,
-   model: MalloyModel,
-   file: { href: string; modelPath: string; sourceIDs: ReadonlySet<string> },
-): void {
-   const def = modelDefOf(model);
-   const map = SourceMap.of(def);
-   const reached = new Set<string>();
-   for (const id of file.sourceIDs) {
-      for (const up of map.refinementChain(id)) {
-         const name = parseSourceID(up)?.name;
-         if (name !== undefined) reached.add(name);
+   for (const [href, file] of files) {
+      let model: MalloyModel;
+      try {
+         model = (
+            await GeneratedFiles.over(args.getRuntime).compile(new URL(href))
+         ).model;
+      } catch (error) {
+         // Said, so a missing warning, validation or freshness vote is never
+         // silent; nothing there is planned either way.
+         reportPlanDiagnostic(
+            "warn",
+            "companion_failed",
+            "A dot-directory file a model reaches did not compile on its own; its stored sources' warnings, line checks and freshness votes are skipped",
+            {
+               modelPath: file.modelPath,
+               code: errorCodeOf(error),
+            },
+         );
+         continue;
       }
-   }
-   for (const finding of persistLineFindings(
-      (def.contents ?? {}) as Record<string, unknown>,
-      (url) => sameFile(url, file.href),
-      file.modelPath,
-   )) {
-      if (finding.subject !== undefined && reached.has(finding.subject)) {
+      const def = modelDefOf(model);
+      const contents = (def.contents ?? {}) as Record<string, unknown>;
+      // By identity: the reached sources and those their chains refine there.
+      const map = SourceMap.of(def);
+      const reached = new Set<string>();
+      for (const id of file.ids) {
+         for (const up of map.refinementChain(id)) reached.add(up);
+      }
+      for (const finding of persistLineFindings(
+         contents,
+         (url) => sameFile(url, href),
+         file.modelPath,
+         reached,
+      )) {
          addAnnotationFinding(parts, finding);
+      }
+      // Its reached sources served through a stored source's table vote
+      // their freshness into it, as a model's own do.
+      recordServedThroughFreshness(
+         parts,
+         { modelPath: file.modelPath, malloyModel: model },
+         href,
+         def,
+         contents,
+         file.ids,
+      );
+      const declared = planModelMaterialize(
+         contents,
+         (url) => sameFile(url, href),
+         (def.givens ?? {}) as Record<string, unknown>,
+      );
+      const malformed = new Set<string>();
+      for (const r of declared.refused) {
+         if (r.sourceID === undefined || !reached.has(r.sourceID)) continue;
+         if (!("malformed" in r.outcome)) continue;
+         malformed.add(r.sourceID);
+         addAnnotationFinding(
+            parts,
+            materializeRefusalFinding(r, file.modelPath),
+         );
+      }
+      for (const id of file.ids) {
+         const at = parseSourceID(id);
+         const source = map.node(id)?.def as
+            | Parameters<typeof tableOwnerOf>[0]
+            | undefined;
+         if (!at || !source || malformed.has(id)) continue;
+         if (tableOwnerOf(source, contents) !== "materialize") continue;
+         // No build source to judge its incremental keys by later.
+         const incoherent = incoherentIncrementalReason(source, contents);
+         if (incoherent !== undefined) {
+            addAnnotationFinding(
+               parts,
+               materializeRefusalFinding(
+                  {
+                     sourceName: at.name,
+                     sourceID: id,
+                     outcome: { malformed: MATERIALIZE_INVALID_CODE },
+                     reason: incoherent,
+                  },
+                  file.modelPath,
+               ),
+            );
+            continue;
+         }
+         addAnnotationFinding(parts, {
+            route: "materialize",
+            outcome: "unservable",
+            code: MATERIALIZE_NOT_BUILT_CODE,
+            message: `#(materialize) on source "${at.name}" is not built, so the source is served live: ${DOT_DIRECTORY_UNPLANNED}; move its file out of the dot-directory to store it.`,
+            subject: at.name,
+            model: file.modelPath,
+         });
       }
    }
 }
@@ -2189,6 +2206,8 @@ async function collectGeneratedTables(
       kind: "materialize" | "persisted_view" | "rollup",
       file: string,
       run: () => Promise<T>,
+      /** The sources a failure omits, when known; else the whole file. */
+      sourceIDs?: () => readonly string[],
    ) =>
       runContainedLeg(
          parts,
@@ -2198,6 +2217,7 @@ async function collectGeneratedTables(
             caches: [crossFileCompanions, keyCheckCompilers].filter(
                (c): c is Map<string, never> => c !== undefined,
             ),
+            ...(sourceIDs ? { sourceIDs } : {}),
          },
          run,
       );
@@ -2232,32 +2252,7 @@ async function collectGeneratedTables(
          });
          return;
       }
-      // A file under a dot-directory is in no model list (`listPackageTree`):
-      // the sources it declares that this model reaches are planned in that
-      // file's own compile, as a model's are.
-      for (const file of dotDirectoryFiles(args, parts)) {
-         const dotMat = await leg("materialize", file.href, async () => {
-            const compiled = await GeneratedFiles.over(getRuntime).compile(
-               new URL(file.href),
-            );
-            await collectGeneratedMaterialize(parts, {
-               modelPath: file.modelPath,
-               packagePath,
-               getRuntime,
-               malloyModel: compiled.model,
-               materializer: compiled.materializer,
-               runtime: compiled.runtime,
-               keyCheckCompilers,
-               crossFileCompanions,
-               only: file.sourceIDs,
-               ...(args.boundTableContract
-                  ? { boundTableContract: args.boundTableContract }
-                  : {}),
-            });
-            dotDirectoryPersistLines(parts, compiled.model, file);
-         });
-         recordLegOutcome(parts, dotMat, file.modelPath);
-      }
+      await dotDirectoryFindings(parts, args);
       materialized = await withOtherFileBases(mat.value, args);
       // `#@ persist` on a view, under the same switch.
       const views = await leg("persisted_view", viewFile, () =>
@@ -2303,8 +2298,17 @@ async function withOtherFileBases(
    for (const entry of Object.values(modelDef.contents ?? {})) {
       const at = (entry as { location?: { url?: unknown } }).location?.url;
       if (typeof at !== "string" || overlayKey(at) !== own) continue;
-      for (const up of reachedUpstreams(entry, modelDef, map)) {
-         const url = parseSourceID(up.sourceID)?.url;
+      // Each stored upstream this model's compile can attribute, and each
+      // other file a reached source is declared in: this model's compile
+      // cannot attribute the notes of a source it reaches only through
+      // another file's import, so that file's own compile (one per package,
+      // shared) decides what it plans.
+      const ids = [
+         ...reachedUpstreams(entry, modelDef, map).map((u) => u.sourceID),
+         ...reachedSourceIDsOf(entry, modelDef, map),
+      ];
+      for (const id of ids) {
+         const url = parseSourceID(id)?.url;
          if (url === undefined || overlayKey(url) === own) continue;
          try {
             files.add(path.resolve(fileURLToPath(url)));
@@ -2314,15 +2318,60 @@ async function withOtherFileBases(
       }
    }
    if (files.size === 0) return materialized;
-   const others = await otherFileBases(args, files).catch(
-      () => new Map<string, never>(),
-   );
-   if (others.size === 0) return materialized;
+   // One cache for the companions and the reach read off them, so the
+   // reach never comes back empty for want of a shared map.
+   const companions: CrossFileCompanions =
+      args.crossFileCompanions ?? new Map();
+   const others = new Map<string, OtherFileBases>();
+   const reach = new Map<string, string[]>();
+   const unplannedStored = new Set<string>();
+   // Each file a reached source's own compile reaches in turn, until none is
+   // new: a stored base reached only through another file's refinement
+   // (`m` imports `b`, whose source extends `a`'s) is declared in a file
+   // this model's compile cannot attribute, so that file's own companion
+   // decides what it plans, and the downstream refuses to recompute it.
+   for (let frontier = [...files]; frontier.length > 0; ) {
+      for (const [file, bases] of await otherFileBases(
+         { ...args, crossFileCompanions: companions },
+         frontier,
+      ).catch(() => new Map<string, never>())) {
+         others.set(file, bases);
+      }
+      const next = new Set<string>();
+      for (const [id, ids] of await crossFileReach(
+         companions,
+         frontier,
+         unplannedStored,
+      )) {
+         reach.set(id, ids);
+         for (const reached of ids) {
+            const file = packageFileOf(reached, args.packagePath);
+            if (file !== undefined && !files.has(file)) next.add(file);
+         }
+      }
+      for (const file of next) files.add(file);
+      frontier = [...next];
+   }
+   if (others.size === 0 && unplannedStored.size === 0) return materialized;
    return {
       plans: materialized?.plans ?? [],
       files: materialized?.files ?? new Map(),
       others,
+      crossFileReach: reach,
+      ...(unplannedStored.size > 0 ? { unplannedStored } : {}),
    };
+}
+
+/** The local package file a sourceID is declared in, or undefined. */
+function packageFileOf(id: string, packagePath: string): string | undefined {
+   const url = parseSourceID(id)?.url;
+   if (url === undefined) return undefined;
+   try {
+      const file = path.resolve(fileURLToPath(url));
+      return stepsOutside(path.relative(packagePath, file)) ? undefined : file;
+   } catch {
+      return undefined;
+   }
 }
 
 /**
@@ -2688,7 +2737,9 @@ export function finishBuildPlan(
       upstreamSchemas?: UpstreamSchemaReadings;
       /**
        * Whether each database table's container exists
-       * ({@link missingContainers}); absent, none is checked.
+       * ({@link missingContainers}), and the location of each dataset a
+       * BigQuery build reads ({@link spanningLocations}); absent, none is
+       * checked.
        */
       targetContainers?: TargetContainerReadings;
       connections: Map<string, MalloyConnection>;
@@ -2745,21 +2796,11 @@ export function finishBuildPlan(
          ? { keyCheckCompilers: ctx.keyCheckCompilers }
          : {}),
    };
-   const { foldSiblings, ...planned } = plan;
-   // A refused `#@ persist` source stays in its address's name fold, as on
-   // the persist leg (foldSiblings), but is no table of the plan.
-   const tableFolds = Object.fromEntries(
-      Object.entries(
-         foldDistinctTableNames({
-            ...planned,
-            tables: { ...foldSiblings, ...planned.tables },
-         }),
-      ).filter(([sourceID]) => sourceID in planned.tables),
-   );
+   const tableFolds = foldDistinctTableNames(plan);
    const full = {
-      ...planned,
+      ...plan,
       tableFolds,
-      addresses: planAddresses({ ...planned, tableFolds }),
+      addresses: planAddresses({ ...plan, tableFolds }),
    };
    type Full = typeof full;
    return applyRefusals<Full>(full, [
@@ -2768,8 +2809,10 @@ export function finishBuildPlan(
       (p) => extractReaderStored(p, ctx.extractReaderStored ?? []),
       upstreamUnread,
       (p) => missingContainers(p, ctx.targetContainers),
+      (p) => spanningLocations(p, ctx.targetContainers),
       ...(ctx.keepIncrementalUnbuildable ? [] : [incrementalUnbuildable]),
       unusableUpstreams,
+      sameBuildStoredApart,
       // Every table and edge before any refusal dropped one, so a
       // downstream of a source refused above still names it.
       (p) => overMissingUpstreams(p, full),
@@ -2832,6 +2875,58 @@ function unusableUpstreams(
             sourceID,
             UPSTREAM_TABLE_UNUSABLE_REASON,
             why,
+         ),
+      );
+   }
+   return { findings, dropped };
+}
+
+/**
+ * Refuse, as `upstream_table_unusable`, each persisted view or query, or
+ * rollup, planned over the stored tables of two upstreams built by the same
+ * SQL but placed at two addresses (`name=` gives each its own table). Malloy
+ * reads a table by its build's key alone, which they share, so its build
+ * would read one of them in both places, the other's possibly of another
+ * age. Two at one address are one table, read once, and build.
+ */
+function sameBuildStoredApart(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, table] of Object.entries(compiled.tables)) {
+      if (table.kind !== "view" && table.kind !== "rollup") continue;
+      const upstreamIDs = table.overStoredBase?.upstreamSourceIDs ?? [];
+      const byKey = new Map<string, { address: string; name: string }[]>();
+      for (const id of upstreamIDs) {
+         const upstream = compiled.tables[id];
+         if (!upstream) continue;
+         try {
+            const key = compilerBuildId(upstream.source, upstream.target);
+            const placed = byKey.get(key) ?? [];
+            placed.push({
+               address: planAddressOf(compiled, id),
+               name: upstream.source.name,
+            });
+            byKey.set(key, placed);
+         } catch {
+            // Unaddressable: refused on its own path.
+         }
+      }
+      const apart = [...byKey.values()].find(
+         (placed) => new Set(placed.map((p) => p.address)).size > 1,
+      );
+      if (!apart) continue;
+      dropped.add(sourceID);
+      findings.push(
+         notBuiltFinding(
+            compiled,
+            sourceID,
+            UPSTREAM_TABLE_UNUSABLE_REASON,
+            `it reads ${apart.map((p) => `'${p.name}'`).join(", ")}, ` +
+               "built by the same SQL but stored as separate tables, and a " +
+               "build reads a table by its SQL alone, so it cannot read each " +
+               `one's own table; ${NEVER_RECOMPUTED}`,
          ),
       );
    }
@@ -3049,8 +3144,8 @@ export async function finishPackagePlan(
       readUpstreamSchemas?: UpstreamSchemaReader;
       /**
        * Read whether the containers the plan's database tables are placed in
-       * exist, each once. Absent, none is read and none is refused for it: a
-       * spec's.
+       * exist, and the datasets its BigQuery builds read, each once. Absent,
+       * none is read and none is refused for it: a spec's.
        */
       readTargetContainers?: TargetContainerPlanReader;
    },
@@ -3124,8 +3219,18 @@ function targetContainerOf(source: PersistSource): TargetContainer | undefined {
 }
 
 /**
- * Every container the plan's database tables are placed in, distinct, in a
- * stable order: what a plan reads once per connection and container.
+ * The datasets a BigQuery build of `source` reads on its connection, whose
+ * locations {@link spanningLocations} compares. None on any other dialect,
+ * or when its reads are unknown (an `.sql()` source).
+ */
+function readContainersOfSource(source: PersistSource): TargetContainer[] {
+   return readContainersOf(source, upstreamTablesOf(source) ?? []);
+}
+
+/**
+ * Every container the plan's database tables are placed in, and every
+ * dataset a BigQuery build reads, distinct, in a stable order: what a plan
+ * reads once per connection and container.
  */
 function planTargetContainers(
    tables: Readonly<Record<string, { source: PersistSource }>>,
@@ -3134,6 +3239,9 @@ function planTargetContainers(
    for (const { source } of Object.values(tables)) {
       const target = targetContainerOf(source);
       if (target) out.set(targetContainerKey(target), target);
+      for (const read of readContainersOfSource(source)) {
+         out.set(targetContainerKey(read), read);
+      }
    }
    return [...out.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -3648,6 +3756,45 @@ function missingContainers(
       );
    }
    return { findings, dropped, missingContainers: missing };
+}
+
+/**
+ * The compiled plan less every BigQuery build whose reads span two or more
+ * dataset locations, each refused alone as `cross_connection_location` under
+ * its mechanism's `*-not-built` warning naming the locations and advising an
+ * extract of each side into one database. No one BigQuery query reads across
+ * locations, so its build would fail at the warehouse. Publisher never moves
+ * a source on its own: the author declares the extract. A dataset whose
+ * location was not read (a failed read, not found, none named) refuses
+ * nothing: an unknown location is not a mismatch. Nor does a source that
+ * shares its table with another, whose collision is judged first.
+ */
+function spanningLocations(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+   readings: TargetContainerReadings | undefined,
+): Refusals {
+   if (!readings) return NO_REFUSALS;
+   const shared = sharedTables(compiled);
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
+      if (shared.has(sourceID)) continue;
+      const locations = readLocationsOf(
+         readContainersOfSource(source),
+         readings,
+      );
+      if (locations.length < 2) continue;
+      dropped.add(sourceID);
+      findings.push(
+         notBuiltFinding(
+            compiled,
+            sourceID,
+            "cross_connection_location",
+            spanningLocationsReason(locations),
+         ),
+      );
+   }
+   return { findings, dropped };
 }
 
 /**

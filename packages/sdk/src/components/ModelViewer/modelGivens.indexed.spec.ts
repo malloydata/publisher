@@ -3,7 +3,8 @@
 
 import { describe, expect, it } from "bun:test";
 import type * as Malloy from "@malloydata/malloy-interfaces";
-import { isFieldIndexed } from "./modelGivens";
+import { paramsToGivens } from "../given/paramCodec";
+import { givensKeyFor, givensRequest, isFieldIndexed } from "./modelGivens";
 
 const field = (...notes: string[]) =>
    ({
@@ -35,5 +36,30 @@ describe("isFieldIndexed", () => {
       ]) {
          expect([note, isFieldIndexed(field(note))]).toEqual([note, false]);
       }
+   });
+});
+
+describe("givensRequest, the model page's run", () => {
+   it("sends a list-typed given set from the address as a list", () => {
+      // The model page sent `"STATES":"US-NY"` here, and the server refused
+      // the run: a `string[]` given takes a list.
+      const types = new Map([
+         ["ROLE", "string"],
+         ["STATES", "string[]"],
+         ["GROUPS", "string[]"],
+      ]);
+      const values = paramsToGivens(
+         { ROLE: "coordinator", STATES: "US-NY", GROUPS: "feederwatch" },
+         types,
+      );
+      const request = givensRequest(values, types);
+      expect(request).toEqual({
+         GROUPS: ["feederwatch"],
+         ROLE: "coordinator",
+         STATES: ["US-NY"],
+      });
+      expect(givensKeyFor(request)).toBe(
+         '{"GROUPS":["feederwatch"],"ROLE":"coordinator","STATES":["US-NY"]}',
+      );
    });
 });

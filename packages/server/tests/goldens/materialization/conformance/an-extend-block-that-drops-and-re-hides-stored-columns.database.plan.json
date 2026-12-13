@@ -77,10 +77,6 @@
           {
             "name": "amount",
             "type": "DOUBLE"
-          },
-          {
-            "name": "total",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
@@ -136,14 +132,6 @@
           {
             "name": "region_raw",
             "type": "VARCHAR"
-          },
-          {
-            "name": "n",
-            "type": "BIGINT"
-          },
-          {
-            "name": "west_n",
-            "type": "BIGINT"
           }
         ],
         "zoneFreeRows": true

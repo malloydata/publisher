@@ -37,7 +37,7 @@ Unchanged:
 
 **[fix] A persisted view, named query or rollup over a source that joins two or more stored sources, or over a stored base in another file, is built over those tables.** This holds for both spellings. Under `#(materialize)` it was refused and answered live. Every upstream the query reads is read from its table; none is recomputed from the warehouse.
 
-**[fix] A query over a `#@ persist` source reads its table, whichever annotation the query carries** (`monthly is daily -> { … }`), in its file or another, as Malloy's own persistence read it: its upstream is never recomputed from the warehouse, at the address the table had. The one exception is a current-time upper bound in that source's `where:` (`where: ts < now - 1 day`), which its build leaves out and applies at read (such a source was refused before 0.24.0): the query would consume rows that bound excludes, so it is built from the warehouse instead.
+**[fix] A query over a `#@ persist` source reads its table, whichever annotation the query carries** (`monthly is daily -> { … }`), in its file or another, as Malloy's own persistence read it: its upstream is never recomputed from the warehouse, at the address the table had. The one exception is a current-time upper bound in that source's `where:` (`where: ts < now - 1 day`), which its build leaves out and applies at read (such a source was refused before 0.25.0): the query would consume rows that bound excludes, so it is built from the warehouse instead.
 
 **[fix] A `#(materialize)` source in a file under a dot-directory that a model imports is planned**, as a `#@ persist` one always was.
 
@@ -47,4 +47,4 @@ Unchanged:
 
 **[fix] A `#(materialize)` source its file does not export is built.** That is, an `export { … }` list that names others. Its generated build could not import it, so it answered live as `generated_build_failed`.
 
-See [docs/upgrading-to-0.24.md](docs/upgrading-to-0.24.md) for what changes by who has to act, and [docs/materialization-migration.md](docs/materialization-migration.md#upgrading-to-0240-persist-on-a-source-is-materialize).
+See [docs/upgrading-to-0.25.md](docs/upgrading-to-0.25.md) for what changes by who has to act, and [docs/materialization-migration.md](docs/materialization-migration.md#upgrading-to-0250-persist-on-a-source-is-materialize).

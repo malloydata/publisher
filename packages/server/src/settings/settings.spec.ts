@@ -40,6 +40,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    port: "PUBLISHER_PORT",
    host: "PUBLISHER_HOST",
    rateLimit: "PUBLISHER_RATE_LIMIT",
+   contractLargeColumns: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
+   contractLocationRoots: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
    frameAncestors: "PUBLISHER_FRAME_ANCESTORS",
    // Not in the design's tables: a setting added since takes its derived name
    // from the start, as the design asks of a new setting.
@@ -68,6 +70,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "mcp.trace": "PUBLISHER_MCP_TRACE",
    "admin.port": "PUBLISHER_ADMIN_PORT",
    "admin.host": "PUBLISHER_ADMIN_HOST",
+   "admin.allowedHosts": "PUBLISHER_ADMIN_ALLOWED_HOSTS",
    "admin.requestTimeoutMs": "PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS",
    "admin.loadSlots": "PUBLISHER_ADMIN_LOAD_SLOTS",
    "admin.memoryLimit": "PUBLISHER_ADMIN_MEMORY_LIMIT",
@@ -91,6 +94,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "memory.lowWaterFraction": "PUBLISHER_MEMORY_LOW_WATER_FRACTION",
    "memory.checkIntervalMs": "PUBLISHER_MEMORY_CHECK_INTERVAL_MS",
    "memory.backpressureEnabled": "PUBLISHER_MEMORY_BACKPRESSURE_ENABLED",
+   "memory.stuckReadinessAfterMs": "PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS",
+   "memory.stuckExitAfterMs": "PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS",
    "packageLoad.workers": "PUBLISHER_PACKAGE_LOAD_WORKERS",
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
@@ -105,6 +110,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
    "duckdb.threads": "PUBLISHER_DUCKDB_THREADS",
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
+   "store.onUnusable": "PUBLISHER_STORE_ON_UNUSABLE",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
    "duckdb.storageReadStats": "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
@@ -176,6 +182,7 @@ const DESIGN_FLAGS: Partial<Record<SettingKey, string>> = {
    "mcp.configFileEnabled": "--mcp-config-file-enabled",
    "mcp.includeHiddenFilesAndSources": "--mcp-include-hidden-files-and-sources",
    "admin.port": "--admin-port",
+   "admin.allowedHosts": "--admin-allowed-hosts",
    "admin.requestTimeoutMs": "--admin-request-timeout-ms",
    "admin.storage.keyId": "--admin-storage-key-id",
    "query.maxRows": "--query-max-rows",
@@ -937,7 +944,16 @@ describe("every setting, under each of its names", () => {
          const v = type.values[type.values.length - 1];
          return { good: v, value: v, bad: "no-such-value" };
       }
-      if (type instanceof ListType) return { good: "a,b", value: ["a", "b"] };
+      if (type instanceof ListType) {
+         // A list whose items take a pattern (`contractLocationRoots`) takes
+         // items it allows.
+         const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
+         return {
+            good: items.join(","),
+            value: items,
+            ...(type.item ? { bad: "a" } : {}),
+         };
+      }
       // Any text is a string, so a string with no pattern has no sad case as
       // a variable; one with a pattern takes a value the pattern allows, and
       // refuses one it does not.
@@ -1046,8 +1062,10 @@ describe("step 2: the derived names", () => {
          const v = type.values[type.values.length - 1];
          return { raw: v, json: v, value: v };
       }
-      if (type instanceof ListType)
-         return { raw: "a,b", json: ["a", "b"], value: ["a", "b"] };
+      if (type instanceof ListType) {
+         const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
+         return { raw: items.join(","), json: items, value: items };
+      }
       const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
       return { raw: text, json: text, value: text };
    }

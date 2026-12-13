@@ -85,9 +85,9 @@ there for the primitive, then follow the application you need.
 | [materialization.md](materialization.md)                   | Persist Malloy sources into tables — the publish-gate rules, on-demand + scheduled builds, the `malloy-pub` CLI, and standalone-vs-hosted behavior.                                                      |
 | [extracts.md](extracts.md)                                 | A query's rows copied into a managed database and read in place of the origin, never live; how readers bind and how tables are named.                                                                    |
 | [materialization-v2-plan.md](materialization-v2-plan.md)   | The implementation plan for materialization v2 — `#(materialize)`, `#(rollup)`, routed views, the path report, telemetry and consistency — by phase.                                               |
-| [upgrading-to-0.24.md](upgrading-to-0.24.md) | Upgrade to 0.24.0: what a model now builds, refuses or warns, which API values changed, and what operators do, by who has to act. |
 | [upgrading-to-0.23.md](upgrading-to-0.23.md) | Upgrade to 0.23.0: what fails the load or warns, which API values changed, and what operators do, by who has to act. |
 | [upgrading-to-0.24.md](upgrading-to-0.24.md) | Upgrade to 0.24.0: which requests now answer 400, which response fields changed, and which configurations fail at startup, by who has to act. |
+| [upgrading-to-0.25.md](upgrading-to-0.25.md) | Upgrade to 0.25.0: `#@ persist` on a source read as `#(materialize)`; what a model now builds, refuses or warns, which statuses, materialization values and response fields changed, which configurations fail at load, and what operators do, by who has to act. |
 | [materialization-migration.md](materialization-migration.md) | Moving from `#@ persist` and the retired `#@ preaggregate` to v2's `#(materialize)` and `#(rollup)`: each v1 form, its v2 form, and which work today (v2 is always on). |
 | [preaggregation.md](preaggregation.md)                     | Roll a measure up to a coarse grain with `#(rollup)` so covered queries read a small table — what can be pre-aggregated, what routes, and what it costs.                                                |
 | [query-metadata.md](query-metadata.md)                     | Tag the statements Publisher sends so the backend's own reporting can attribute them — layers, the contract, and correlating an API call with a backend query. Off unless `PUBLISHER_QUERY_METADATA_ENABLED=on`. |
@@ -120,6 +120,9 @@ Skeletons, nothing shipped: each records what is decided elsewhere and lists the
 | [freshness.md](freshness.md) | See the freshness and scheduling pass: the keys every stored-table annotation carries, what is decided, and what is open. |
 | [build-runner.md](build-runner.md) | See the proposed build runner: a Publisher started for exactly one build, which never serves queries. |
 | [materialization-architecture.md](materialization-architecture.md) | See the runtime contracts every built table shares (plan, instruction, run, manifest, status, serve verdict) and where today's code departs from them. |
+| [semantic-interop.md](semantic-interop.md) | See how other semantic layers (MetricFlow, Apache Ossie, Snowflake semantic views, Databricks metric views) import into Malloy, reconcile, and export back. |
+| [external-pipelines.md](external-pipelines.md) | See the contract every pipeline Publisher runs out of process shares (dlt ingest and dbt): one child process per run, its framing, secrets, identity and cancel. |
+| [dbt.md](dbt.md) | See how Publisher runs dbt-core as a pipeline origin beside dlt, or accepts an external dbt run: in place by default, generations opt-in. |
 
 ## Full public docs
 

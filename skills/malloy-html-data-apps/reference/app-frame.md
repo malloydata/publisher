@@ -34,6 +34,9 @@ for f in index.html app.js; do [ -e "public/$f" ] || cp "$T/$f" public/; done
 chmod -R u+w public
 ```
 
+Then, before anything else, give the app its own name: the config's `title` in `app.js` and the `<title>` in
+`index.html`. Both say "Your app’s name" until you do, so a half-built app never shows another app's name.
+
 An app built earlier carries its kit's version as `KIT_VERSION`, exported from `public/kit/kit.js`, and on the
 running page (`<meta name="data-app-kit">`). Copying a newer kit over it is meant to be safe within one major
 version; across one, compare the app's config with the new kit's worked `app.js` before copying. An app with no
@@ -116,7 +119,7 @@ source: sales is order_items extend {
 import { dataApp, subject, rank, share, trend, table, heat, watch, entityHead, pageHead, aboutPage, blocks, block, S, F, C } from './kit/kit.js'
 
 dataApp({
-  title: 'Sales performance', sub: 'Online store',          // the masthead; keep `sub` to a few words
+  title: 'Your app’s name', sub: 'Online store',            // the masthead, set first; keep `sub` to a few words
   model: 'sales.malloy', source: 'sales',                    // a materialized source (above)
   extend: '',                                                // measures the model lacks; a rollup cannot read these
   date: { field: 'order_date', label: 'Order date' },        // a day dimension, or null
@@ -240,7 +243,9 @@ nothing matches, and has an info mark that turns it over to "How it's made".
 | `blocks(...)` | Lays blocks out: span-12 ones take the row, span-6 ones pair | |
 
 `rank`, `share`, `trend`, `watch` and `heat` take `where`, a Malloy condition that narrows that block alone
-(`where: "area_type = 'State'"` ranks the states and leaves out the regions beside them).
+(`where: "area_type = 'State'"` ranks the states and leaves out the regions beside them). It filters
+rows: the block puts it in the query's `where:`, so it takes a condition on dimensions. A condition on a
+measure (`where: "checklist_count > 0"`) fails there and is not supported.
 
 `S.run(view, state, opts)` writes a query over the source with the state's period and filters: `view` is a view the
 model names or a block in braces. `S.breakdownQuery`, `S.kpiQuery` and `S.seriesQuery` are what the blocks use.
@@ -284,6 +289,14 @@ state)`, `of(results)` (a few words after the kicker), `span`, `reserve` (its he
 what it is compared with) and `period: false` when its queries ignore the period. Import `store` from the kit for `store.open(page, id)`,
 `store.toggleFilter(key, value)` and `store.setPeriod(...)`.
 
+**Every card that shows data is a block**, so its info mark shows each query's Malloy and, a click away, the SQL
+Publisher ran for it: with the givens and the source's access filter, read from the full result of the same query,
+run again when a reader first asks for it, never compiled on its own. If a stored table was built or dropped between
+the two runs, so the second was answered from somewhere else, the back says this SQL is not what produced the rows. Never draw a card from `query()` yourself: it would have no info mark, and no Malloy or SQL behind it.
+A block that runs more than one query names each on its back: return `{ label, q }` in place of the query text
+(`queries: (s) => [{ label: 'This period', q: … }, { label: 'The comparison period', q: … }]`). Without labels they
+read "Query 1 of 2" and so on. The entity page's head (`entityHead`) shows its own queries the same way, under it.
+
 ## Before you call it done
 
 Serve it and look at every page, at 1280 and 390 wide, light and dark (`?mode=dark`):
@@ -291,7 +304,8 @@ Serve it and look at every page, at 1280 and 390 wide, light and dark (`?mode=da
 - Open each page from its address alone, and an entity page for a real value and for a value that does not exist.
 - Click through every path in the plan: a row to its page, that page's row to the next, the breadcrumb back. Pick a
   filter, change the period, make another figure the subject: every block redraws and the address keeps it.
-- Open "How it's made" on a block of each kind: the definitions are filled and the query runs.
+- Open "How it's made" on a block of each kind: the definitions are filled and the query runs. Open its queries and
+  switch one to SQL: the SQL shows, and carries the model's own filters (a source's `where:`).
 - `?check=1` loads every block at once, without a scroll, and then puts a banner on the page saying whether any
   block failed or shows `undefined`, `NaN` or `null`. A block the viewer's access rules refuse is listed under the
   banner, not failed.

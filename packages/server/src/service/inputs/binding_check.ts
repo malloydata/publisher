@@ -1,0 +1,601 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The binding check (docs/inputs.md, §4): each input a version reads, held
+ * to its contract after the version compiles, in the package-load worker.
+ *
+ * - An **inferred** contract is compared with the bound table's live schema
+ *   column by column: Malloy type, number kind and native type, so
+ *   `DECIMAL(18,2)` becoming `DOUBLE` is seen though both are `number`.
+ * - A **declared** contract (`virtual('h')::T`) is checked by compiling one
+ *   check file, `source: chk_<n> is <conn>.table('<bound path>')::<T_n>`,
+ *   against the live schemas; each `T_n` is written by the served copy's type
+ *   generator (`typeDeclaration`).
+ *
+ * Only contract columns are compared; the check reads the catalog, not the
+ * data. An inferred contract's table or query that gained a column since capture is
+ * reported too, as `info`: the version keeps the columns it was published
+ * with. Each finding (Appendix A) names the source that reads the input.
+ *
+ * **Observe mode.** {@link INPUT_CHECK_MODE} is `observe`: findings are
+ * reported (on `/status` and on the load's answer) and nothing is refused,
+ * nothing changes what is served. The refusal provider flips it.
+ */
+
+import { createHash } from "crypto";
+import type { components } from "../../api";
+import type {
+   ContractColumn,
+   InputContract,
+   VersionContract,
+} from "./contract";
+// The leaf modules, not the barrel: the barrel imports this module's callers.
+import { spelledType } from "../materialization/domain/column_contract";
+import { losslessWidening } from "../materialization/domain/lossless_widening";
+import { redactSecrets } from "../../redaction";
+import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
+
+/**
+ * Whether a failed binding check refuses what it breaks (`enforce`) or is
+ * only reported (`observe`). `observe` in this release: the switch the
+ * refusal provider (inputs.md, I7) flips. Not a setting.
+ */
+export const INPUT_CHECK_MODE: "observe" | "enforce" = "observe";
+
+let modeForTests: "observe" | "enforce" | undefined;
+
+/** The mode a load runs the check in: {@link INPUT_CHECK_MODE}, unless a spec set another. */
+export function inputCheckMode(): "observe" | "enforce" {
+   return modeForTests ?? INPUT_CHECK_MODE;
+}
+
+/** For specs: run loads under `mode` (undefined restores {@link INPUT_CHECK_MODE}). */
+export function setInputCheckModeForTests(
+   mode: "observe" | "enforce" | undefined,
+): void {
+   modeForTests = mode;
+}
+
+export type LoadFinding = components["schemas"]["LoadFinding"];
+
+/** A finding as the worker drafts it; the main thread gives it its `id` and time. */
+export type FindingDraft = Omit<LoadFinding, "id" | "detectedAt" | "phase">;
+
+/** What the check read of one input's bound relation. */
+export interface LiveRelation {
+   /** The live schema; absent when it could not be read. */
+   schema?: unknown;
+   /** Why it could not be read. */
+   error?: string;
+   /** A column's native type, by lower-cased name, when the catalog was read. */
+   nativeTypes?: ReadonlyMap<string, string>;
+}
+
+function normalizeNative(t: string): string {
+   return t.replace(/\s+/g, "").toUpperCase();
+}
+
+/**
+ * A decimal's precision and scale, for the declared-number precision check;
+ * Snowflake spells its decimals `NUMBER(p,s)`. BigQuery's bare `NUMERIC`
+ * (38 digits) and `BIGNUMERIC` (76), and `BIGNUMERIC(p,s)`, are read too; a
+ * bare `DECIMAL` or `NUMERIC` elsewhere (Postgres's, unconstrained) reads as
+ * wide as well.
+ */
+function decimalOf(t: string): { p: number; s: number } | undefined {
+   if (t === "BIGNUMERIC" || t === "BIGDECIMAL") return { p: 76, s: 38 };
+   if (t === "NUMERIC" || t === "DECIMAL") return { p: 38, s: 9 };
+   const m =
+      /^(?:DECIMAL|NUMERIC|NUMBER|BIGNUMERIC|BIGDECIMAL)\((\d+)(?:,(\d+))?\)$/.exec(
+         t,
+      );
+   return m ? { p: Number(m[1]), s: Number(m[2] ?? 0) } : undefined;
+}
+
+/**
+ * How native type `to` relates to `from`: `same` (one spelling, case and
+ * spacing aside), `widened` (every value of `from` is one of `to`, by the one
+ * rule, {@link losslessWidening}), or `changed`.
+ */
+export function nativeChange(
+   from: string,
+   to: string,
+): "same" | "widened" | "changed" {
+   if (spelledType(from, undefined) === spelledType(to, undefined)) {
+      return "same";
+   }
+   return losslessWidening(from, to) ? "widened" : "changed";
+}
+
+/** The finding text for one code, in model names. */
+function wording(
+   code: string,
+   source: string,
+): { message: string; why: string } {
+   switch (code) {
+      case "load-type-field-missing":
+         return {
+            message: `Source ${source} reads a column its input no longer has.`,
+            why: "A column in the version's contract is absent from the table it is bound to. Restore the column, or republish the version to adopt the change.",
+         };
+      case "load-type-field-mismatch":
+         return {
+            message: `Source ${source} reads a column whose type changed in its input.`,
+            why: "A column in the version's contract has another type, a narrower native type or another number kind in the table it is bound to. Restore the type, or republish the version to adopt it.",
+         };
+      case "load-type-field-widened":
+         return {
+            message: `Source ${source} reads a column its input widened.`,
+            why: "A column in the version's inferred contract widened in the table it is bound to; every value it held is still one it holds. Nothing is refused; republish the version to adopt the wider type.",
+         };
+      case "load-type-field-precision":
+         return {
+            message: `Source ${source} declares a number over a column wider than a number reads exactly.`,
+            why: "A declared `number` reads a bigint, or a decimal beyond 2^53, through Malloy, which rounds values beyond 2^53. Declare an id or an exact amount as `string`.",
+         };
+      case "load-input-columns-added":
+         return {
+            message: `The input of source ${source} has columns it did not have when its contract was captured.`,
+            why: "The table or query the version's contract is bound to gained columns since the contract was captured. A version's contract is fixed once captured, so an added column is outside it, and nothing is refused: publish a new version to serve it.",
+         };
+      case "load-table-missing":
+         return {
+            message: `The input of source ${source} does not exist.`,
+            why: "The table the version's contract is bound to was not found. Restore it, or republish the version against the table that replaced it.",
+         };
+      case "load-connection-unavailable":
+         return {
+            message: `The input of source ${source} could not be read: its connection is unavailable.`,
+            why: "The connection the input is read through could not be opened. Nothing about the table is known until it can.",
+         };
+      default:
+         return {
+            message: `The input of source ${source} could not be read.`,
+            why: "The table the version's contract is bound to could not be read: a grant was revoked, or it is no longer visible to the connection.",
+         };
+   }
+}
+
+function fieldsOf(schema: unknown): { name?: unknown }[] {
+   const fields = (schema as { fields?: unknown } | undefined)?.fields;
+   return Array.isArray(fields) ? (fields as { name?: unknown }[]) : [];
+}
+
+/** The captured schema field named `name` of `input`. */
+function capturedField(input: InputContract, name: string): unknown {
+   return byColumnName(fieldsOf(input.schema), name, (f) =>
+      typeof f.name === "string" ? f.name : undefined,
+   );
+}
+
+/** The live schema field named `name`. */
+function liveField(live: LiveRelation, name: string): unknown {
+   return byColumnName(fieldsOf(live.schema), name, (f) =>
+      typeof f.name === "string" ? f.name : undefined,
+   );
+}
+
+/** A record's or array's nested fields, by name, type and kind, as text. */
+function nestedShape(field: unknown): string {
+   const shape = (f: unknown): unknown => {
+      const x = f as {
+         name?: unknown;
+         type?: unknown;
+         numberType?: unknown;
+         rawType?: unknown;
+         fields?: unknown;
+         elementTypeDef?: unknown;
+      };
+      return {
+         name: x?.name,
+         type: x?.type,
+         numberType: x?.numberType,
+         rawType: x?.rawType,
+         ...(x?.type === "array" ? { element: shape(x.elementTypeDef) } : {}),
+         // An array of records keeps its members on its own `fields`.
+         ...(Array.isArray(x?.fields)
+            ? { fields: (x.fields as unknown[]).map(shape) }
+            : {}),
+      };
+   };
+   return JSON.stringify(shape(field));
+}
+
+/** Which code a failed read of a bound relation is. */
+function unreadCode(error: string): string {
+   if (
+      /\b(does not exist|doesn't exist|not found|no files found|no such (table|file)|catalog error)\b/i.test(
+         error,
+      )
+   ) {
+      return "load-table-missing";
+   }
+   if (
+      /\b(ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|connection (refused|reset|closed)|could not connect|unreachable)\b/i.test(
+         error,
+      )
+   ) {
+      return "load-connection-unavailable";
+   }
+   return "load-table-unreadable";
+}
+
+/** A draft per `sources` reading the input, one per code. */
+function drafts(
+   input: InputContract,
+   sources: readonly string[],
+   code: string,
+   severity: LoadFinding["severity"],
+   extra: {
+      columns?: string[];
+      columnsAdded?: string[];
+      why?: string;
+      compilerCode?: string;
+   },
+): FindingDraft[] {
+   return sources.map((source) => {
+      const words = wording(code, source);
+      return {
+         scope: "source",
+         cause:
+            code.startsWith("load-type") ||
+            code === "load-table-missing" ||
+            code === "load-input-columns-added"
+               ? "origin"
+               : "connection",
+         code,
+         severity,
+         message: words.message,
+         why: extra.why ?? words.why,
+         location: { sourceName: source },
+         detail: {
+            provider: "runtime-default",
+            virtualName: input.handle,
+            contractOrigin: input.origin,
+            connection: input.connectionName,
+            ...(input.kind === "sql" ? {} : { table: input.handle }),
+            ...(extra.columns ? { tableColumns: extra.columns } : {}),
+            ...(extra.columnsAdded ? { columnsAdded: extra.columnsAdded } : {}),
+            ...(extra.compilerCode ? { compilerCode: extra.compilerCode } : {}),
+         },
+      } as FindingDraft;
+   });
+}
+
+/**
+ * The findings of an inferred contract's input against what the check read
+ * of its bound relation, one per source that reads it and code. A column the
+ * relation gained is reported to `addedSources` only (by default every
+ * source): a source that reads a table through a declared type,
+ * `conn.table('t')::T`, names its columns on purpose and is never told.
+ */
+export function checkInferred(
+   input: InputContract,
+   live: LiveRelation,
+   sources: readonly string[],
+   addedSources: readonly string[] = sources,
+): FindingDraft[] {
+   if (live.schema === undefined) {
+      const code = unreadCode(live.error ?? "");
+      return drafts(input, sources, code, "error", {
+         // The driver's text, with any credential or storage URL in it redacted.
+         why: `${wording(code, sources[0] ?? "").why} The read failed: ${redactSecrets(live.error ?? "no schema")}`,
+      });
+   }
+   const liveColumns: ContractColumn[] = [];
+   for (const f of fieldsOf(live.schema)) {
+      const column = contractColumnOf(
+         f as Parameters<typeof contractColumnOf>[0],
+         typeof f.name === "string"
+            ? nativeTypeOf(live.nativeTypes, f.name)
+            : undefined,
+      );
+      if (column) liveColumns.push(column);
+   }
+   const contractNames = new Set(input.columns.map((c) => c.name));
+   const liveNames = new Set(liveColumns.map((c) => c.name));
+   // Contract columns that have no exact live match, by folded name: a fold
+   // is taken only when one of them folds to that name.
+   const unmatchedFolds = new Map<string, number>();
+   for (const c of input.columns) {
+      if (liveNames.has(c.name)) continue;
+      const k = c.name.toLowerCase();
+      unmatchedFolds.set(k, (unmatchedFolds.get(k) ?? 0) + 1);
+   }
+   const missing: string[] = [];
+   const mismatched: string[] = [];
+   const widened: string[] = [];
+   for (const want of input.columns) {
+      // A live column another contract column names exactly is that
+      // column's, never a case-folded stand-in for this one.
+      const got =
+         liveColumns.find((c) => c.name === want.name) ??
+         ((unmatchedFolds.get(want.name.toLowerCase()) ?? 0) === 1
+            ? byColumnName(
+                 liveColumns.filter((c) => !contractNames.has(c.name)),
+                 want.name,
+                 (c) => c.name,
+              )
+            : undefined);
+      if (!got) {
+         missing.push(want.name);
+         continue;
+      }
+      if (got.type !== want.type) {
+         mismatched.push(want.name);
+         continue;
+      }
+      // A record's or an array's own fields, compared by name and type.
+      if (
+         (want.type === "record" || want.type === "array") &&
+         nestedShape(capturedField(input, want.name)) !==
+            nestedShape(liveField(live, want.name))
+      ) {
+         mismatched.push(want.name);
+         continue;
+      }
+      let change: "same" | "widened" | "changed" = "same";
+      if (want.numberKind !== got.numberKind) {
+         change =
+            want.numberKind === "integer" && got.numberKind === "bigint"
+               ? "widened"
+               : "changed";
+      }
+      if (change !== "changed" && want.nativeType && got.nativeType) {
+         const native = nativeChange(want.nativeType, got.nativeType);
+         if (native === "changed") change = "changed";
+         else if (native === "widened") change = "widened";
+      }
+      if (change === "changed") mismatched.push(want.name);
+      else if (change === "widened") widened.push(want.name);
+   }
+   const added = columnsAdded(input, liveColumns);
+   return [
+      ...(missing.length
+         ? drafts(input, sources, "load-type-field-missing", "error", {
+              columns: missing,
+           })
+         : []),
+      ...(mismatched.length
+         ? drafts(input, sources, "load-type-field-mismatch", "error", {
+              columns: mismatched,
+           })
+         : []),
+      ...(widened.length
+         ? drafts(input, sources, "load-type-field-widened", "warn", {
+              columns: widened,
+           })
+         : []),
+      ...(added.length && addedSources.length
+         ? drafts(input, addedSources, "load-input-columns-added", "info", {
+              columnsAdded: added,
+              why: `${wording("load-input-columns-added", "").why} Added: ${added.join(", ")}.`,
+           })
+         : []),
+   ];
+}
+
+/**
+ * The live columns the table had no column for when the contract was
+ * captured: compared with the whole captured schema, not the contract's
+ * columns, which hold only what the version depends on, so a column the
+ * table always had and the version never read is not one. Matched as the
+ * per-column check matches: a live column whose exact name was captured is
+ * that column; otherwise it is a captured column only when that column has
+ * no exact live match and its name, case aside, is the only one of its
+ * kind among them (a case-only rename). So beside a captured `id`, a live
+ * `Id` is added.
+ */
+function columnsAdded(
+   input: InputContract,
+   liveColumns: readonly ContractColumn[],
+): string[] {
+   if (input.schema === undefined) return [];
+   const captured = fieldsOf(input.schema)
+      .map((f) => f.name)
+      .filter((n): n is string => typeof n === "string");
+   const liveNames = new Set(liveColumns.map((c) => c.name));
+   const capturedNames = new Set(captured);
+   const fold = (names: Iterable<string>): Map<string, number> => {
+      const counts = new Map<string, number>();
+      for (const n of names) {
+         const k = n.toLowerCase();
+         counts.set(k, (counts.get(k) ?? 0) + 1);
+      }
+      return counts;
+   };
+   // Captured columns with no exact live match, and live columns with no
+   // exact captured match, by folded name: a pair is a rename only when
+   // each side has exactly one.
+   const unmatchedCaptured = fold(captured.filter((n) => !liveNames.has(n)));
+   const unmatchedLive = fold(
+      liveColumns.map((c) => c.name).filter((n) => !capturedNames.has(n)),
+   );
+   return liveColumns
+      .map((c) => c.name)
+      .filter((n) => {
+         if (capturedNames.has(n)) return false;
+         const k = n.toLowerCase();
+         return !(unmatchedCaptured.get(k) === 1 && unmatchedLive.get(k) === 1);
+      });
+}
+
+/**
+ * The precision warning for a declared contract's `number` columns over a
+ * live bigint, or a decimal beyond 2^53 (more than 15 significant digits).
+ */
+export function checkDeclaredPrecision(
+   input: InputContract,
+   live: LiveRelation,
+   sources: readonly string[],
+): FindingDraft[] {
+   if (live.schema === undefined) return [];
+   const wide: string[] = [];
+   const declared = new Set(
+      input.columns
+         .filter((c) => c.type === "number")
+         .map((c) => c.name.toLowerCase()),
+   );
+   for (const f of fieldsOf(live.schema) as {
+      name?: unknown;
+      numberType?: unknown;
+   }[]) {
+      if (typeof f.name !== "string" || !declared.has(f.name.toLowerCase()))
+         continue;
+      const native = nativeTypeOf(live.nativeTypes, f.name);
+      const decimal = native ? decimalOf(normalizeNative(native)) : undefined;
+      if (f.numberType === "bigint" || (decimal && decimal.p > 15))
+         wide.push(f.name);
+   }
+   return wide.length
+      ? drafts(input, sources, "load-type-field-precision", "warn", {
+           columns: wide,
+        })
+      : [];
+}
+
+/** What a declared contract's check-file problem is, as a finding code. */
+export function declaredProblemCode(malloyCode: string | undefined): string {
+   switch (malloyCode) {
+      case "user-type-field-missing":
+         return "load-type-field-missing";
+      case "user-type-type-mismatch":
+         return "load-type-field-mismatch";
+      default:
+         return "load-table-unreadable";
+   }
+}
+
+/** Drafts for a declared contract's check-file problems. */
+export function declaredDrafts(
+   input: InputContract,
+   problems: readonly { code?: string; message: string }[],
+   sources: readonly string[],
+): FindingDraft[] {
+   return problems.flatMap((p) => {
+      const code = /not found|does not exist|catalog error/i.test(p.message)
+         ? "load-table-missing"
+         : declaredProblemCode(p.code);
+      // Malloy's message, redacted (it may quote a driver's text); never
+      // parsed for a field name.
+      return drafts(input, sources, code, "error", {
+         why: redactSecrets(p.message),
+         ...(p.code ? { compilerCode: p.code } : {}),
+      });
+   });
+}
+
+/**
+ * `load-contract-large` for a contract above `threshold` columns (the
+ * `contractLargeColumns` setting).
+ */
+export function contractLarge(
+   contract: VersionContract,
+   threshold: number,
+): FindingDraft | undefined {
+   // Inferred contracts only: a declared one is the author's own size.
+   const inferred = contract.inputs.filter((i) => i.origin === "inferred");
+   const columns = inferred.reduce((n, i) => n + i.columns.length, 0);
+   if (columns <= threshold) return undefined;
+   return {
+      scope: "package",
+      cause: "model_text",
+      code: "load-contract-large",
+      severity: "warn",
+      message: `The version's inferred contract holds ${columns} columns of ${inferred.length} tables.`,
+      why: `Every column of an exported source is in the contract. Narrow what the package exports with accept: and except: to make it smaller. The warning fires above ${threshold} columns.`,
+      detail: { columns, tables: inferred.length },
+   } as FindingDraft;
+}
+
+/**
+ * A finding's `id` (inputs.md, §4): the first 16 hex characters of the
+ * SHA-256 of the eleven-element JSON array `[environment, package,
+ * versionId, scope, code, subject, location.file, location.line,
+ * location.character, location.column, connection]`, absent values `null`.
+ * For a contract finding the subject is the source, and the handle is not
+ * in it, so a rebind to another broken table keeps the same `id`.
+ */
+export function loadFindingId(identity: {
+   environment: string;
+   package: string;
+   versionId: string | undefined;
+   scope: string;
+   code: string;
+   subject: string;
+   location?: {
+      file?: string;
+      line?: number;
+      character?: number;
+      column?: string;
+   };
+   connection?: string;
+}): string {
+   const l = identity.location;
+   const array = [
+      identity.environment,
+      identity.package,
+      identity.versionId ?? null,
+      identity.scope,
+      identity.code,
+      identity.subject,
+      l?.file ?? null,
+      l?.line ?? null,
+      l?.character ?? null,
+      l?.column ?? null,
+      identity.connection ?? null,
+   ];
+   return createHash("sha256")
+      .update(JSON.stringify(array), "utf8")
+      .digest("hex")
+      .slice(0, 16);
+}
+
+/** `draft` as the finding a load reports, for one version of one package. */
+export function finishFinding(
+   draft: FindingDraft,
+   where: { environment: string; package: string; versionId?: string },
+   detectedAt: Date,
+): LoadFinding {
+   const subject = draft.location?.sourceName ?? where.package;
+   return {
+      id: loadFindingId({
+         ...where,
+         versionId: where.versionId,
+         scope: draft.scope,
+         code: draft.code,
+         subject,
+         ...(draft.cause === "connection" &&
+         typeof draft.detail?.connection === "string"
+            ? { connection: draft.detail.connection }
+            : {}),
+      }),
+      ...draft,
+      phase: "load",
+      detectedAt: detectedAt.toISOString(),
+   };
+}
+
+/**
+ * `finding` as `/status` reports it: no operator `detail` and no model
+ * names (a source a curated package hides included), as MCP `get_status`
+ * reports a package; the operator's detail stays in the logs.
+ */
+export function statusFinding(finding: LoadFinding): LoadFinding {
+   const words = wording(finding.code, "a source");
+   return {
+      id: finding.id,
+      scope: finding.scope,
+      cause: finding.cause,
+      code: finding.code,
+      severity: finding.severity,
+      message:
+         finding.code === "load-contract-large"
+            ? finding.message
+            : words.message,
+      why: finding.code === "load-contract-large" ? finding.why : words.why,
+      phase: finding.phase,
+      detectedAt: finding.detectedAt,
+   };
+}

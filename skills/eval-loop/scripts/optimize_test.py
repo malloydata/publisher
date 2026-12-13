@@ -374,7 +374,8 @@ class GitOptimizeTest(OptimizeBase):
         origin = st["origin"]["a"] + st["origin"]["b"]  # c1 was kept: the base is its check now
         os.environ["R_HOLDER"] = "conductor-1"
         self.R("repair", "--qid", "q3", "--question", "how many in the whole of 2024?",
-               "--reason", "The question named a period the data does not hold; reworded to the one it does.")
+               "--reason", "The question named a period the data does not hold; reworded to the one it does.",
+               "--needs-unchanged")
         # Each base run answered it alone (<run>-rq<k>a), on the model that run measured.
         served = {d.name: json.loads((d / "run.json").read_text())["modelSha"]
                   for d in (self.work / "runs").glob("*-rq*a")}
@@ -495,7 +496,8 @@ class PiecesTest(record_test.Base):
         wf = self.state()["workflow"]
         n = len(self.fake.calls)
         self.R("repair", "--qid", "q3", "--question", "how many in the whole of 2024?",
-               "--reason", "The question named a period the data does not hold; reworded to the one it does.")
+               "--reason", "The question named a period the data does not hold; reworded to the one it does.",
+               "--needs-unchanged")
         fresh = [c for c in self.fake.calls[n:] if c[:2] == ["EVAL", "run"]]
         self.assertEqual(sorted(c[c.index("--label") + 1] for c in fresh), [f"q-{wf}-1a-rq1a", f"q-{wf}-1b-rq1a"])
         self.assertTrue(all(c[c.index("--only") + 1] == "q3" and "--rejudge" not in c for c in fresh))
@@ -610,6 +612,14 @@ class PiecesTest(record_test.Base):
         text = optimize.prompt("conductor", {"task": "candidate", "show": {"working": {}}})
         self.assertIn("held-out/", text)
         self.assertIn("R show", text)
+
+    def test_the_repair_reply_names_the_needs(self):
+        """R decide passes the reply's `needs` on to R repair; an example
+        that left it out let a changed key keep its old needs."""
+        text = optimize.prompt("repair", {"qid": "q1", "why": "x", "set": "s"})
+        reply = text.split("Reply with one JSON object, last: ")[1].split(", or {")[0]
+        self.assertIn('"needs": ', reply)
+        self.assertIn("none", reply)
 
 
 if __name__ == "__main__":

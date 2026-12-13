@@ -20,6 +20,7 @@ import {
    PERSIST_NOT_BUILT_CODE,
    persistAnnotationFindings,
    persistUnparseableFinding,
+   routeDeletesKey,
    routeOfNote,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
@@ -43,6 +44,8 @@ export function persistLineFindings(
    contents: Readonly<Record<string, unknown>>,
    inFile: (url: string) => boolean,
    modelPath: string,
+   /** Only the sources these sourceIDs name (a dot-directory file's reached ones). */
+   only?: ReadonlySet<string>,
 ): PackageAnnotationFinding[] {
    const findings: PackageAnnotationFinding[] = [];
    const seen = new Set<string>();
@@ -58,6 +61,7 @@ export function persistLineFindings(
       if (!at || !inFile(at.url) || at.name !== name || seen.has(sourceID)) {
          continue;
       }
+      if (only && !only.has(sourceID)) continue;
       seen.add(sourceID);
       const owner = tableOwnerOf(def, contents);
       const own = declaredNotes(
@@ -144,8 +148,9 @@ function unparseableFindings(
  * The source whose `#(materialize)` table `sourceID` reads as its own, in
  * the compile of `modelDef`: itself when it owns one, or, for an extension
  * or rename that owns no table, the source it is a chain over that does.
- * Undefined when no such source is reached, or an invalid declaration
- * claims a source on the way.
+ * Undefined when no such source is reached, an invalid declaration claims a
+ * source on the way, or a source on the way opts out with its own
+ * `#@ -persist` (it, and every source built on it, reads no stored table).
  */
 export function materializeOwnerAlongChain(
    modelDef: unknown,
@@ -162,6 +167,7 @@ export function materializeOwnerAlongChain(
       const owner = tableOwnerOf(def, contents);
       if (owner === "materialize") return at;
       if (owner !== "none") return undefined;
+      if (optsOut(def)) return undefined;
    }
    return undefined;
 }
@@ -182,4 +188,19 @@ function effectiveTag(
    } catch {
       return undefined;
    }
+}
+
+/** Whether a source's own notes opt it out of a stored table (`#@ -persist`). */
+function optsOut(def: { annotations?: unknown }): boolean {
+   const { blockNotes = [], notes = [] } = (def.annotations ?? {}) as {
+      blockNotes?: { text?: unknown }[];
+      notes?: { text?: unknown }[];
+   };
+   return routeDeletesKey(
+      [...blockNotes, ...notes].flatMap((n) =>
+         typeof n?.text === "string" ? [n.text] : [],
+      ),
+      "@",
+      "persist",
+   );
 }

@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { reportRoutePath } from "@malloy-publisher/sdk";
 import { packagePath } from "./packageRoute";
 
 /**
@@ -40,6 +41,9 @@ export const withoutCodeView = (search: string): string => {
  * release, say) is not editable, and shows only what it publishes, as a
  * published version does. If the watch status cannot be read, it is taken as
  * not watched.
+ *
+ * The package page lists the hidden files under the same rule, so it names a
+ * file only where the Code view can open it.
  */
 export function codeViewRead(route: {
    listed: boolean;
@@ -67,4 +71,19 @@ export function codeViewHref(
 ): string {
    const path = modelPath.split("/").map(encodeURIComponent).join("/");
    return `${packagePath(environmentName, packageName, versionSegment)}/${path}${withCodeView("")}`;
+}
+
+/**
+ * The way back from a report's file to the report: its route on the version
+ * on screen, which is the file's path without `.malloy` (`reportRoutePath`).
+ * The Code view's `source` and given values stay behind: the report reads
+ * its givens from its own controls, and "View code" carried none over.
+ */
+export function reportPageHref(
+   environmentName: string,
+   packageName: string,
+   versionSegment: string | undefined,
+   reportPath: string,
+): string {
+   return `${packagePath(environmentName, packageName, versionSegment)}/${reportRoutePath(reportPath)}`;
 }

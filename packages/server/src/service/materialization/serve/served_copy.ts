@@ -481,6 +481,13 @@ export interface ServedColumn {
     * timestamps whose field live types as `timestamptz`).
     */
    declaredType?: string;
+   /**
+    * `type` is a native type Malloy reads as `sql native` (`JSON`, `ENUM`),
+    * declared as that type quoted (`"JSON"`), which a `type:` matches
+    * against the column's raw type. For the binding check's check file
+    * (docs/inputs.md, §4); a served copy leaves such a column out.
+    */
+   sqlNative?: true;
 }
 
 /** A timeframe in {@link TIMEFRAMES}, as Malloy text. */
@@ -1598,7 +1605,9 @@ export function typeDeclaration(
          // there is no type to write (`json` is not one a `type:` takes).
          const type = c.timestamptz
             ? "timestamptz"
-            : (c.declaredType ?? storedMalloyType(c.type));
+            : c.sqlNative
+              ? stringLiteral(c.type)
+              : (c.declaredType ?? storedMalloyType(c.type));
          if (type === undefined) return [];
          return [
             // A timeframe or cast column's notes go on its redefined field

@@ -3,6 +3,7 @@
 
 import {
    afterAll,
+   afterEach,
    beforeAll,
    beforeEach,
    describe,
@@ -912,6 +913,14 @@ describe("a package removed while its index builds", () => {
 describe("a bind that serves new data", () => {
    // Reads an earlier spec stored would be reused, not read.
    beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
+   // A spec that fails partway can leave a rebuild queued, which would read
+   // with the next spec's fetcher and store reads it then reuses. Drain the
+   // queue, including any rebuild a landing one queues behind itself.
+   afterEach(async () => {
+      while (harness.registry.embeddingSyncQueue.size > 0) {
+         await harness.registry.embeddingSyncQueue.idle();
+      }
+   });
    afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
    const ask = {
       search_targets: [
@@ -1046,6 +1055,54 @@ describe("a bind that serves new data", () => {
          ),
       ).toBe(true);
       expect(await landed()).toBe(true);
+   });
+   /**
+    * Put the ready index in the state a rebuild that failed leaves: the
+    * old index serving, due again after `waitMs`.
+    */
+   function failedRebuild(pkg: unknown, waitMs: number) {
+      const state = fcjStateOf(harness.registry, pkg as Package);
+      if (state?.status !== "ready") throw new Error("not ready");
+      harness.registry.engineStates.set(pkg as Package, {
+         ...state,
+         rebuildAt: Date.now() + waitMs,
+         rebuildFailures: 1,
+         rebuildError: "the provider failed",
+      });
+      return fcjStateOf(harness.registry, pkg as Package);
+   }
+
+   it("waits out a failed rebuild's cool-down, then reads the new data once it is due", async () => {
+      const { pkg, generation, reads, args, landed } = await bound();
+      await untilSemantic(harness.handlerFor(pkg), ask);
+      expect(reads).toEqual({ cities: 1, flights: 1 });
+      const waiting = failedRebuild(pkg, PROVIDER_FAILURE_COOLDOWN_MS);
+
+      // The bind lands inside the cool-down: nothing is built.
+      generation.now = "g2";
+      refreshValuesAfterBind(args, () => true);
+      expect(fcjStateOf(harness.registry, pkg as Package)).toBe(waiting);
+      expect(reads).toEqual({ cities: 1, flights: 1 });
+
+      // Once it is due, the rebuild reads the dimension whose data changed.
+      setSystemTime(new Date(Date.now() + PROVIDER_FAILURE_COOLDOWN_MS + 1));
+      try {
+         kickFcjBuild(args);
+      } finally {
+         setSystemTime();
+      }
+      expect(await landed()).toBe(true);
+      expect(reads).toEqual({ cities: 2, flights: 1 });
+   });
+
+   it("rebuilds on a bind after a failed rebuild's cool-down is over", async () => {
+      const { pkg, generation, reads, args, landed } = await bound();
+      await untilSemantic(harness.handlerFor(pkg), ask);
+      failedRebuild(pkg, -1);
+      generation.now = "g2";
+      refreshValuesAfterBind(args, () => true);
+      expect(await landed()).toBe(true);
+      expect(reads).toEqual({ cities: 2, flights: 1 });
    });
 });
 

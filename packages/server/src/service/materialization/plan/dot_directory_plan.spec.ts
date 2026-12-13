@@ -3,9 +3,10 @@
 
 /**
  * A file under a dot-directory of the package is in no model list
- * (`listPackageTree`), so the stored sources a model reaches in it are
- * planned from that model: only those it reaches, with the parents they
- * build over, never the whole file. Each case is planned both ways a package
+ * (`listPackageTree`), so a stored source declared there is not planned: a
+ * model that reaches one gets a `materialize-not-built` warning, the source
+ * is answered live, and nothing chains on its table (an extension or
+ * downstream over it is refused). Each case is planned both ways a package
  * is: per-model parts merged in model order (the load worker), and one set
  * of parts every model is collected into (a run's plan on the main thread).
  */
@@ -31,7 +32,6 @@ import {
 } from "./build_plan";
 import { newCrossFileCompanions } from "./materialize_compile";
 import type { BoundTableContract } from "../domain/plan_input";
-import type { ColumnContract } from "../domain/column_contract";
 import { installSettings } from "../../../test_helpers/settings_env";
 
 const dirs: string[] = [];
@@ -144,8 +144,6 @@ source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
 source: a is raw -> { group_by: a, b }
 #(materialize) name="dd_c"
 source: c is a extend { where: a > 0 }
-#@ persist name="dd_u"
-source: unrelated is raw -> { group_by: b }
 `;
 
 const importing = (dir: string, name: string) =>
@@ -154,97 +152,61 @@ import { ${name} } from "${dir}/base.malloy"
 source: s is ${name} extend { measure: n is count() }
 `;
 
+/** The refused sources' names and reasons, by name. */
+function refusedOf(parts: BuildPlanParts): string[][] {
+   const plan = derivePackagePlan(
+      finishBuildPlan(parts, {
+         connectionDigests: { duckdb: "digest" },
+         connections: new Map(),
+         versionScoped: false,
+         keepIncrementalUnbuildable: true,
+      }),
+      null,
+   ).plan;
+   return Object.values(plan?.refusedSources ?? {})
+      .map((r) => [r.name, r.reason])
+      .sort();
+}
+
+/** The `materialize-not-built` warnings, by subject and file. */
+function notBuilt(parts: BuildPlanParts): string[][] {
+   return parts.annotationFindings
+      .filter((f) => f.code === "materialize-not-built")
+      .map((f) => [f.subject ?? "", f.model ?? ""])
+      .sort();
+}
+
 describe("a stored source declared under a dot-directory", () => {
    for (const mode of MODES) {
-      it(`plans only the sources a model reaches (${mode})`, async () => {
-         const parts = await planPackage(
-            {
-               ".shared/base.malloy": SHARED,
-               "m.malloy": importing(".shared", "a"),
-            },
-            ["m.malloy"],
-            mode,
-         );
-         expect(outcome(parts).planned).toEqual(["a"]);
-      });
-
-      it(`plans the parent an extension it reaches builds over (${mode})`, async () => {
-         const parts = await planPackage(
-            {
-               ".shared/base.malloy": SHARED,
-               "m.malloy": importing(".shared", "c"),
-               "m2.malloy": importing(".shared", "a"),
-            },
-            ["m.malloy", "m2.malloy"],
-            mode,
-         );
-         expect(outcome(parts)).toEqual({
-            planned: ["a", "c"],
-            edges: ["c<-a"],
-         });
-      });
-
-      it(`plans one under a directory whose name starts with two dots (${mode})`, async () => {
-         const parts = await planPackage(
-            {
-               "..shared/base.malloy": SHARED,
-               "m.malloy": importing("..shared", "a"),
-            },
-            ["m.malloy"],
-            mode,
-         );
-         expect(outcome(parts).planned).toEqual(["a"]);
-      });
-   }
-});
-
-const CHAIN = `##! experimental { persistence }
-source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
-#(materialize) name="dd_m0"
-source: m0 is raw -> { group_by: a, b }
-source: mid is m0 extend { dimension: a2 is a + 1 }
-source: mid2 is mid extend { dimension: a3 is a2 + 1 }
-#(materialize) name="dd_me"
-source: me is mid extend { where: a > 0 }
-#(materialize) name="dd_me3"
-source: me3 is mid2 extend { where: a > 0 }
-`;
-
-// `m0` is stored; `mid` and `mid2` extend it with no table of their own;
-// `me` and `me3` are stored extensions one and two unplanned hops above it.
-// A model that reaches only the top of the chain still reaches `m0`.
-describe("a chain through unplanned extensions under a dot-directory", () => {
-   const CASES: [string, { planned: string[]; edges: string[] }][] = [
-      ["mid", { planned: ["m0"], edges: [] }],
-      ["mid2", { planned: ["m0"], edges: [] }],
-      ["me", { planned: ["m0", "me"], edges: ["me<-m0"] }],
-      ["me3", { planned: ["m0", "me3"], edges: ["me3<-m0"] }],
-   ];
-   for (const mode of MODES) {
-      for (const [name, expected] of CASES) {
-         it(`a model reaching ${name} plans m0 (${mode})`, async () => {
+      for (const dir of [".shared", "..shared"]) {
+         it(`is not planned, and warns, under ${dir}/ (${mode})`, async () => {
             const parts = await planPackage(
                {
-                  ".shared/base.malloy": CHAIN,
-                  "m.malloy": importing(".shared", name),
+                  [`${dir}/base.malloy`]: SHARED,
+                  "m.malloy": importing(dir, "c"),
                },
                ["m.malloy"],
                mode,
             );
-            expect(outcome(parts)).toEqual(expected);
+            expect(outcome(parts)).toEqual({ planned: [], edges: [] });
+            expect(notBuilt(parts)).toEqual([
+               ["a", `${dir}/base.malloy`],
+               ["c", `${dir}/base.malloy`],
+            ]);
+            const message = parts.annotationFindings.find(
+               (f) => f.subject === "a" && f.code === "materialize-not-built",
+            )?.message;
+            expect(message).toContain("under a dot-directory");
+            expect(message).toContain("served live");
          });
       }
-   }
-});
 
-describe("an extension over a stored parent under a directory whose name starts with two dots", () => {
-   for (const mode of MODES) {
-      it(`builds over the parent's table (${mode})`, async () => {
+      it(`refuses an extension over it: nothing chains on an unbuilt table (${mode})`, async () => {
          const parts = await planPackage(
             {
-               "..shared/base.malloy": SHARED,
+               ".shared/base.malloy": SHARED,
                "m.malloy": `##! experimental { persistence }
-import { a } from "..shared/base.malloy"
+import { a } from ".shared/base.malloy"
 #(materialize) name="dd_x"
 source: x is a extend { where: b > 0 }
 `,
@@ -252,81 +214,73 @@ source: x is a extend { where: b > 0 }
             ["m.malloy"],
             mode,
          );
-         expect(outcome(parts)).toEqual({
-            planned: ["a", "x"],
-            edges: ["x<-a"],
-         });
+         expect(outcome(parts)).toEqual({ planned: [], edges: [] });
+         expect(refusedOf(parts)).toEqual([["x", "upstream_table_unusable"]]);
       });
-   }
-});
 
-describe("an extension over a pair-table parent under a dot-directory", () => {
-   const PAIR = `##! experimental { persistence }
-source: items is duckdb.sql("SELECT 100 AS item_id, 1 AS order_id") extend {
-  primary_key: item_id
-}
-#(materialize) name="dd_orders" inline=["items"]
-source: orders is duckdb.sql("SELECT 1 AS id, 5 AS amount") extend {
-  primary_key: id
-  join_many: items on items.order_id = id
-}
-#(materialize) name="dd_ext"
-source: ext is orders extend { dimension: big is amount > 6 }
-`;
-   for (const mode of MODES) {
-      it(`is planned against the package's bound contract for that parent (${mode})`, async () => {
-         // The parent's bound contract records no leaf key check, so the
-         // extension waits for the parent's rebuild. Only `orders` has a
-         // contract: a lookup by any other ID finds none.
+      it(`refuses a persisted view over it (${mode})`, async () => {
          const parts = await planPackage(
             {
-               ".shared/base.malloy": PAIR,
-               "m.malloy": importing(".shared", "ext"),
+               ".shared/base.malloy": SHARED,
+               "m.malloy": `##! experimental { persistence }
+import { a } from ".shared/base.malloy"
+source: s is a extend {
+  #(materialize) name="dd_v"
+  view: v is { group_by: a; aggregate: n is count() }
+}
+`,
             },
             ["m.malloy"],
             mode,
-            (sourceID): ColumnContract | undefined =>
-               /^orders@file:.*\/\.shared\/base\.malloy$/.test(sourceID)
-                  ? { v: 1, dialect: "duckdb", columns: [] }
-                  : undefined,
          );
-         const ext = Object.values(parts.tables).find(
-            (t) => t.source.name === "ext",
-         ) as { unusableUnlessParentRebuilt?: true } | undefined;
-         expect(ext?.unusableUnlessParentRebuilt).toBe(true);
+         expect(outcome(parts)).toEqual({ planned: [], edges: [] });
+         expect(refusedOf(parts)).toEqual([
+            ["s__v__view", "upstream_table_unusable"],
+         ]);
+      });
+
+      it(`builds a query over it from the warehouse, never over its table (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": SHARED,
+               "m.malloy": `##! experimental { persistence }
+import { a } from ".shared/base.malloy"
+#(materialize) name="dd_q"
+source: q is a -> { aggregate: n is count() }
+`,
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(outcome(parts)).toEqual({ planned: ["q"], edges: [] });
       });
    }
 });
 
-describe("a scoped dot-directory companion is not shared as the whole file's", () => {
-   // m.malloy reaches only `a`, so its companion of .shared/base.malloy is
-   // kept to `a`; q.malloy's query over `unrelated` must still find
-   // `unrelated`'s table, in either model order.
-   const FILES = {
-      ".shared/base.malloy": SHARED,
-      "m.malloy": importing(".shared", "a"),
-      "q.malloy": `##! experimental { persistence }
-import { unrelated } from ".shared/base.malloy"
-#@ persist name="dd_q"
-source: q is unrelated -> { aggregate: n is count() }
+// Not planned is not unchecked: a dot-directory file's lines are validated
+// as a model's own are, so a malformed one fails the load.
+describe("the lines of a reached dot-directory source, validated though not planned", () => {
+   for (const mode of MODES) {
+      it(`refuses one carrying both #(materialize) and #@ persist, materialize-invalid (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="dm_both"
+#@ persist
+source: both is raw -> { select: a }
 `,
-   };
-   for (const mode of MODES) {
-      for (const models of [
-         ["m.malloy", "q.malloy"],
-         ["q.malloy", "m.malloy"],
-      ]) {
-         it(`the query over unrelated reads its table (${models.join(", ")}; ${mode})`, async () => {
-            const parts = await planPackage(FILES, models, mode);
-            expect(outcome(parts).edges).toContain("q<-unrelated");
-         });
-      }
-   }
-});
+               "m.malloy": importing(".shared", "both"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings.map((f) => [f.code, f.subject, f.outcome]),
+         ).toEqual([["materialize-invalid", "both", "malformed"]]);
+      });
 
-describe("a keyed #@ persist source under a dot-directory", () => {
-   for (const mode of MODES) {
-      it(`warns deprecated-persist-keys for the reached source only (${mode})`, async () => {
+      it(`warns deprecated-persist-keys for a keyed #@ persist line (${mode})`, async () => {
          const parts = await planPackage(
             {
                ".shared/base.malloy": SHARED,
@@ -340,6 +294,165 @@ describe("a keyed #@ persist source under a dot-directory", () => {
                .filter((f) => f.code === "deprecated-persist-keys")
                .map((f) => [f.subject, f.model]),
          ).toEqual([["a", ".shared/base.malloy"]]);
+      });
+
+      it(`reports a reached source's #@ line that does not parse (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
+#(materialize) name="dd_m0"
+source: m0 is raw -> { group_by: a, b }
+#@ refresh="incremental
+source: mid is m0 extend { dimension: a2 is a + 1 }
+`,
+               "m.malloy": importing(".shared", "mid"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings
+               .filter((f) => f.code === "persist-unparseable")
+               .map((f) => f.model),
+         ).toEqual([".shared/base.malloy"]);
+      });
+
+      it(`keeps a typed query_metadata value malformed (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".lib/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="tq_a" query_metadata.note=7
+source: a is raw -> { select: a }
+`,
+               "m.malloy": importing(".lib", "a"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings
+               .filter((f) => f.outcome === "malformed")
+               .map((f) => [f.subject, f.model]),
+         ).toEqual([["a", ".lib/base.malloy"]]);
+      });
+   }
+});
+
+describe("a dot-directory source with an incremental declaration missing its watermark", () => {
+   for (const mode of MODES) {
+      it(`is malformed, materialize-invalid, though not planned (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="di_a" refresh="incremental"
+source: a is raw -> { select: a }
+`,
+               "m.malloy": importing(".shared", "a"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings.map((f) => [f.code, f.subject, f.outcome]),
+         ).toEqual([["materialize-invalid", "a", "malformed"]]);
+      });
+   }
+});
+
+// `a` is stored in a model's own file; `e`, in a dot-directory file, is
+// served through `a`'s table and writes a tighter window.
+describe("a dot-directory reader served through a stored table", () => {
+   for (const mode of MODES) {
+      it(`votes its freshness into that table's (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               "a.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="df_a" freshness.window="24h"
+source: a is raw -> { select: a }
+`,
+               ".shared/b.malloy": `##! experimental { persistence }
+import { a } from "../a.malloy"
+#@ freshness.window="1h"
+source: e is a extend { dimension: a2 is a + 1 }
+`,
+               "m.malloy": `##! experimental { persistence }
+import { e } from ".shared/b.malloy"
+query: qe is e -> { aggregate: n is count() }
+`,
+            },
+            ["a.malloy", "m.malloy"],
+            mode,
+         );
+         const plan = derivePackagePlan(
+            finishBuildPlan(parts, {
+               connectionDigests: { duckdb: "digest" },
+               connections: new Map(),
+               versionScoped: false,
+               keepIncrementalUnbuildable: true,
+            }),
+            null,
+         ).plan;
+         expect(
+            Object.values(plan?.sources ?? {}).map((s) => [
+               s.name,
+               s.freshness,
+            ]),
+         ).toEqual([["a", { window: "1h" }]]);
+      });
+   }
+});
+
+// `orders` is stored under a dot-directory; `b.malloy` refines it, and `m`
+// reaches it only through `b`. It has no table, so nothing over it is built
+// as if it had one: the downstream is refused, never built by recomputing it.
+describe("a downstream over a dot-directory base reached through another file", () => {
+   const FILES = (m: string) => ({
+      ".shared/a.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt")
+#(materialize) name="dd_orders"
+source: orders is raw -> { select: cat, amt }
+`,
+      "b.malloy": `##! experimental { persistence }
+import { orders } from ".shared/a.malloy"
+source: ord2 is orders extend { dimension: c2 is cat }
+`,
+      "m.malloy": m,
+   });
+   for (const mode of MODES) {
+      it(`refuses a persisted view (${mode})`, async () => {
+         const parts = await planPackage(
+            FILES(`##! experimental { persistence }
+import { ord2 } from "b.malloy"
+source: ord3 is ord2 extend {
+  #(materialize) name="dd_v"
+  view: v is { group_by: cat; aggregate: t is amt.sum() }
+}
+`),
+            ["b.malloy", "m.malloy"],
+            mode,
+         );
+         expect(outcome(parts).planned).toEqual([]);
+         expect(refusedOf(parts)).toEqual([
+            ["ord3__v__view", "upstream_table_unusable"],
+         ]);
+      });
+
+      it(`refuses an extension table (${mode})`, async () => {
+         const parts = await planPackage(
+            FILES(`##! experimental { persistence }
+import { ord2 } from "b.malloy"
+#(materialize) name="dd_x"
+source: x is ord2 extend { where: amt > 0 }
+`),
+            ["b.malloy", "m.malloy"],
+            mode,
+         );
+         expect(outcome(parts).planned).toEqual([]);
+         expect(refusedOf(parts)).toEqual([["x", "upstream_table_unusable"]]);
       });
    }
 });

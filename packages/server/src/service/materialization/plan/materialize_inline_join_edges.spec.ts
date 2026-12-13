@@ -26,6 +26,12 @@ source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
 
 const packages = planPackages();
 
+/** The sources a build plans, by name. */
+const builtNames = (c: {
+   builds: { order: string[] }[];
+   tables: Record<string, { source: { name: string } }>;
+}) => c.builds.flatMap((b) => b.order.map((id) => c.tables[id]?.source.name));
+
 /** `name`'s edges, by name. */
 async function edgesOf(model: string, name: string) {
    const { c } = await packages.plan({ "m.malloy": model });
@@ -42,7 +48,7 @@ async function edgesOf(model: string, name: string) {
 
 describe("a #(materialize) source's edges to the stored tables its build reads", () => {
    it("names only the parent it extends when it inlines a #@ persist source, whose warehouse SQL it reads", async () => {
-      const { reads } = await edgesOf(
+      const { c, reads } = await edgesOf(
          `${RAW}${pb()}#(materialize) name="ma" inline=["pb"]
 source: ma is pa extend {
   join_one: pb on pb.id = id
@@ -51,11 +57,13 @@ source: ma is pa extend {
 `,
          "ma",
       );
+      // pb has its own table; ma inlines its warehouse SQL instead.
+      expect(builtNames(c)).toContain("pb");
       expect(reads).toEqual(["pa"]);
    });
 
    it("names none for a stored source it only references", async () => {
-      const { reads } = await edgesOf(
+      const { c, reads } = await edgesOf(
          `${RAW}${pb()}#(materialize) name="ma"
 source: ma is pa extend {
   join_one: pb on pb.id = id
@@ -64,6 +72,7 @@ source: ma is pa extend {
 `,
          "ma",
       );
+      expect(builtNames(c)).toContain("pb");
       expect(reads).toEqual(["pa"]);
    });
 

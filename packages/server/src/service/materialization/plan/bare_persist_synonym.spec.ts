@@ -13,8 +13,9 @@
  * the release's migration note:
  *
  *  - looser: a table-shaped source (a filtered pass-through, a table with
- *    added fields, an inline join) builds, where it failed the load as
- *    `persist-not-materializable`.
+ *    added fields, a source with a reference join) builds, where it failed
+ *    the load as `persist-not-materializable`. (`inline=` is a key only
+ *    `#(materialize)` reads; on `#@ persist` it fails the load.)
  *
  * A persisted view or a rollup over a source that joins two stored sources
  * still builds over both tables, and one over a stored source declared in
@@ -24,6 +25,7 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
+   Manifest,
    Runtime,
    type URLReader,
 } from "@malloydata/malloy";
@@ -47,6 +49,11 @@ import {
 } from "./build_plan";
 import { runLoadGateText } from "./build_plan_compile";
 import { materializeNotes, readNotes } from "./declaration";
+import {
+   buildSQLOf,
+   compilerBuildId,
+   computeSourceEntityId,
+} from "./addressing";
 
 const dirs: string[] = [];
 const connections: DuckDBConnection[] = [];
@@ -210,7 +217,7 @@ const SHAPES: [string, string][] = [
       `${T}{A}\nsource: s is t extend { where: a > 0 }\n`,
    ],
    [
-      "an inline join",
+      "a source with a reference join",
       `${T}{A}\nsource: s is t extend { join_one: j is t on j.a = a }\n`,
    ],
 ];
@@ -356,7 +363,8 @@ source: pb is raw2 -> { group_by: id, e }
          const { c } = await packages.plan({
             "m.malloy": `${TWO(spelling)}source: r is pb extend {
   join_one: pa on pa.id = id
-  #(rollup) grain=["e", "pa.c"]
+  dimension: pc is pa.c
+  #(rollup) grain=["e", "pc"]
   measure: n is count()
 }
 `,
@@ -367,6 +375,35 @@ source: pb is raw2 -> { group_by: id, e }
             edges: ["pa", "pb"],
             refused: [],
          });
+         // Its grain reads a field of each upstream, and its build reads
+         // both stored tables.
+         const tableOf = (n: string) =>
+            Object.values(c.tables).find((t) => t.source.name === n)!;
+         const manifest = new Manifest();
+         for (const [n, table] of [
+            ["pa", "rt2_pa_table"],
+            ["pb", "rt2_pb_table"],
+         ] as const) {
+            const t = tableOf(n);
+            manifest.update(
+               computeSourceEntityId(t.source, c.connectionDigests),
+               {
+                  tableName: table,
+               },
+            );
+            manifest.update(compilerBuildId(t.source), { tableName: table });
+         }
+         const rollup = Object.values(c.tables).find((t) =>
+            /^r__rollup__/.test(t.source.name),
+         ) as
+            | { overStoredBase?: { source: Parameters<typeof buildSQLOf>[0] } }
+            | undefined;
+         const sql = buildSQLOf(
+            rollup!.overStoredBase!.source,
+            manifest.buildManifest,
+         );
+         expect(sql).toContain("rt2_pa_table");
+         expect(sql).toContain("rt2_pb_table");
       });
 
       it(`builds a rollup over a source joining two ${spelling} sources over the one table it reads`, async () => {
@@ -434,7 +471,7 @@ source: s is a extend {
    }
 
    for (const spelling of ["#@ persist", "#(materialize)"]) {
-      it(`plans a ${spelling} source the file does not export`, async () => {
+      it(`refuses a ${spelling} source the file does not export`, async () => {
          const { c } = await packages.plan({
             "m.malloy": `##! experimental { persistence }
 source: t is duckdb.sql("SELECT 1 AS a, 2 AS b")
@@ -450,28 +487,15 @@ export { r }
             Object.values(plan?.sources ?? {})
                .map((s) => s.name)
                .sort(),
-         ).toEqual(["q", "r"]);
-         expect(Object.values(plan?.refusedSources ?? {})).toEqual([]);
+         ).toEqual(["r"]);
+         expect(
+            Object.values(plan?.refusedSources ?? {}).map((r) => [
+               r.name,
+               r.reason,
+            ]),
+         ).toEqual([["q", "generated_build_failed"]]);
       });
    }
-
-   it("plans a #@ persist source declared under a dot directory, as #(materialize)", async () => {
-      const { c } = await packages.plan({
-         ".lib/b.malloy": `##! experimental { persistence }
-source: t is duckdb.sql("SELECT 1 AS a")
-#@ persist
-source: s is t -> { group_by: a }
-`,
-         "m.malloy": `##! experimental { persistence }
-import { s } from ".lib/b.malloy"
-source: r is s extend { dimension: c is a + 1 }
-`,
-      });
-      const plan = derivePackagePlan(c, null).plan;
-      expect(
-         Object.values(plan?.sources ?? {}).map((s) => [s.name, s.origin]),
-      ).toEqual([["s", "materialize"]]);
-   });
 });
 
 /**
@@ -529,15 +553,14 @@ source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, TIMESTAMP '2026-01-01' AS ts")
 });
 
 /**
- * A refused `#@ persist` source stays in the name fold of the address it
- * shares, as it did when the persist leg planned it (a table refused only
- * after the fold), so its sibling keeps the address its table had. Here `q`
- * inherits `p`'s given-reading `where:` and is refused
- * (`inherited_where_with_given`); `p` and `q` compile to one build, and
- * their two `name=`s fold each into its own address. Main's address,
- * computed on origin/main (the persist leg) under the fixture's digest.
+ * A refused `#@ persist` source is no table, and no member of its build's
+ * name fold. Here `q` inherits `p`'s given-reading `where:` and is refused
+ * (`inherited_where_with_given`); `p` and `q` compile to one build. On main
+ * their two `name=`s folded each into its own address
+ * (`001e1b43…`), so `p` now moves to a lone `p`'s address and rebuilds once;
+ * every other shape keeps its address. Addresses under the fixture's digest.
  */
-describe("a #@ persist source keeps its address when a sibling on its build is refused", () => {
+describe("a #@ persist source whose sibling on its build is refused", () => {
    const packages = planPackages();
    const RAW = `##! experimental { persistence givens }
 source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, TIMESTAMP '2026-01-01' AS ts")
@@ -567,7 +590,7 @@ given: G :: number is 1
       };
    };
 
-   it("keyed, with a keyed extension: main's address", async () => {
+   it("keyed, with a keyed extension: moves to a lone p's address, rebuilt once", async () => {
       expect(
          await outcome(chain('#@ persist name="p1"', '#@ persist name="p2"')),
       ).toEqual({
@@ -575,7 +598,7 @@ given: G :: number is 1
             [
                "p",
                "materialize",
-               "001e1b43246dfef5e5b13cf87196356c3f809dae3d1976cfd0bc46892dce8f47",
+               "d28a06eaadbf978e156db863b9e9eb1e2b1194d998d66711381c86d372b47513",
             ],
          ],
          refused: [["q", "inherited_where_with_given"]],
@@ -973,6 +996,58 @@ source: n is fresh -> { aggregate: k is count() }
          });
          expect(dependsOf(c).n).toEqual([...reads]);
       });
+
+      it(`${label} (an extension, same file)`, async () => {
+         const { c } = await packages.plan({
+            "m.malloy": `${A}${optOut}source: fresh is a extend { dimension: c2 is cat }
+#(materialize) name="oo_x"
+source: x is fresh extend { where: amt > 0 }
+`,
+         });
+         expect(dependsOf(c).x).toEqual([...reads]);
+      });
+
+      it(`${label} (an extension, another file)`, async () => {
+         const { c } = await packages.plan({
+            "a.malloy": `${A}${optOut}source: fresh is a extend { dimension: c2 is cat }
+`,
+            "m.malloy": `##! experimental { persistence }
+import { fresh } from "a.malloy"
+#(materialize) name="oo_x"
+source: x is fresh extend { where: amt > 0 }
+`,
+         });
+         expect(dependsOf(c).x).toEqual([...reads]);
+      });
+
+      it(`${label} (past a refused #(materialize) source, another file)`, async () => {
+         const { c } = await packages.plan({
+            "a.malloy": `${A}${optOut}source: fresh is a extend { dimension: c2 is cat }
+#(materialize) name="oo_mid" inline=["j"]
+source: mid is fresh extend { join_one: j is raw on j.cat = cat or j.amt = amt }
+`,
+            "m.malloy": `##! experimental { persistence }
+import { mid } from "a.malloy"
+#(materialize) name="oo_x"
+source: x is mid extend { where: amt > 0 }
+`,
+         });
+         // mid is refused (an inlined join on an `or`), so x walks past it.
+         expect(dependsOf(c).x).toEqual([...reads]);
+      });
+
+      it(`${label} (a local reader of a base in another file)`, async () => {
+         const { c } = await packages.plan({
+            "a.malloy": A,
+            "m.malloy": `##! experimental { persistence }
+import { a } from "a.malloy"
+${optOut}source: fresh is a extend { dimension: c2 is cat }
+#(materialize) name="oo_n"
+source: n is fresh -> { aggregate: k is count() }
+`,
+         });
+         expect(dependsOf(c).n).toEqual([...reads]);
+      });
    }
 });
 
@@ -1043,5 +1118,105 @@ source: s is p extend { dimension: x is id + 1 }
          refresh: "incremental",
          watermark: "updated_at",
       });
+   });
+});
+
+/**
+ * A source served through a `#@ persist` base's table votes its own
+ * freshness into that table's, unless a source between them opts out with
+ * `#@ -persist`: then it reads no stored table, and casts no vote.
+ */
+describe("freshness served through a #@ persist base, past an opt-out", () => {
+   const packages = planPackages();
+   const model = (optOut: string) => `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#@ persist name="fo_p" freshness.window="24h"
+source: p is raw -> { select: a }
+${optOut}source: mid is p extend { dimension: a2 is a + 1 }
+#@ freshness.window="1h"
+source: leaf is mid extend { dimension: a3 is a + 2 }
+`;
+   for (const [label, optOut, window] of [
+      ["keeps the base's own window past the opt-out", "#@ -persist\n", "24h"],
+      ["takes the reader's tighter window without it", "", "1h"],
+   ] as const) {
+      it(label, async () => {
+         const { c } = await packages.plan({ "m.malloy": model(optOut) });
+         const p = Object.values(
+            derivePackagePlan(c, null).plan?.sources ?? {},
+         ).find((s) => s.name === "p");
+         expect(p?.freshness).toMatchObject({ window });
+      });
+   }
+});
+
+/**
+ * A persisted view, a persisted named query and a rollup over a source that
+ * opts out with `#@ -persist` read no stored base beyond it, as the
+ * materialize leg's walk stops there: each builds from the warehouse.
+ */
+describe("a persisted result over a source that opts out with #@ -persist", () => {
+   const packages = planPackages();
+   const model = (optOut: string) => `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt")
+#@ persist name="oq_a"
+source: a is raw -> { select: cat, amt }
+${optOut}source: fresh is a extend {
+  dimension: c2 is cat
+  #(materialize) name="oq_v"
+  view: v is { group_by: cat; aggregate: t is amt.sum() }
+  #(rollup) grain=["cat"]
+  measure: total is amt.sum()
+}
+#(materialize) name="oq_q"
+query: q is fresh -> { group_by: cat; aggregate: n is count() }
+`;
+   const stored = (c: Parameters<typeof derivePackagePlan>[0]) =>
+      Object.fromEntries(
+         Object.values(c.tables)
+            .filter((t) => t.kind === "view" || t.kind === "rollup")
+            .map((t) => [
+               t.kind === "rollup" ? "rollup" : t.source.name,
+               (
+                  t as { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               ).overStoredBase?.upstreamSourceIDs?.map(
+                  (id) => id.split("@")[0],
+               ) ?? null,
+            ]),
+      );
+   it("builds each from the warehouse with the opt-out", async () => {
+      const { c } = await packages.plan({ "m.malloy": model("#@ -persist\n") });
+      expect(stored(c)).toEqual({
+         fresh__v__view: null,
+         q__query: null,
+         rollup: null,
+      });
+      expect(
+         Object.values(derivePackagePlan(c, null).plan?.refusedSources ?? {}),
+      ).toEqual([]);
+   });
+   it("builds each over a's table without it", async () => {
+      const { c } = await packages.plan({ "m.malloy": model("") });
+      expect(stored(c)).toEqual({
+         fresh__v__view: ["a"],
+         q__query: ["a"],
+         rollup: ["a"],
+      });
+   });
+});
+
+describe("a #@ persist source's stored columns", () => {
+   const packages = planPackages();
+   it("leave out the dimensions its extend computes at read", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS id")
+#@ persist name="sc_s"
+source: s is raw -> { select: id } extend { dimension: doubled is id * 2 }
+`,
+      });
+      const plan = materializePlanNamed(c, "s");
+      expect(plan?.columns.map((col) => col.column)).toEqual(["id"]);
+      expect(plan?.storedColumns?.map((col) => col.name)).toEqual(["id"]);
    });
 });

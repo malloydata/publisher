@@ -14,15 +14,8 @@ export const ctx = {
 const env = encodeURIComponent(ctx.environment)
 const pkg = encodeURIComponent(ctx.package)
 export const pkgApi = `/api/v0/environments/${env}/packages/${pkg}`
-
-/** Console addresses for this package, on this server. */
-export const consoleUrl = {
-  package: () => new URL(`/${env}/${pkg}`, location.origin).href,
-  model: (model, source) => new URL(`/${env}/${pkg}/${encodePath(model)}${source ? `?source=${encodeURIComponent(source)}` : ''}`, location.origin).href,
-  report: (path) => new URL(`/${env}/${pkg}/${encodePath(path)}`, location.origin).href,
-  app: () => new URL(`/environments/${env}/packages/${pkg}/`, location.origin).href,
-}
-function encodePath(p) { return String(p).split('/').map(encodeURIComponent).join('/') }
+/** The Console's page for this package, on this server. */
+export const packagePageUrl = () => new URL(`/${env}/${pkg}`, location.origin).href
 
 export const $ = (id) => document.getElementById(id)
 
@@ -45,22 +38,6 @@ export async function getJson(url) {
     return res.ok ? await res.json() : null
   } catch {
     return null
-  }
-}
-
-/** POST JSON. Answers { ok, status, body }, where body is the parsed reply or null; a network
- *  failure answers ok false with status 0. */
-export async function postJson(url, payload) {
-  try {
-    const res = await fetch(url, {
-      method: 'POST', credentials: 'include', cache: 'no-store',
-      headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
-    })
-    let body = null
-    try { body = await res.json() } catch { /* not JSON */ }
-    return { ok: res.ok, status: res.status, body }
-  } catch {
-    return { ok: false, status: 0, body: null }
   }
 }
 

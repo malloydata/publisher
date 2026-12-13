@@ -15,9 +15,11 @@
  * reordered or dropped edge on a multi-upstream source went unseen.
  *
  * `#@ persist` on a source is `#(materialize)`'s synonym, so each `p*`
- * source here is a `#(materialize)` table. A stored source whose query reads
- * another (`pc`, `pq`, `pr`) builds from the warehouse, as `#(materialize)`
- * builds a query over a stored source: no edge. An extension (`ma` over
+ * source here is a `#(materialize)` table. A stored source whose query
+ * refines another inline in its own statement (`pc`, `pq`, `pr`) names no
+ * source over it, so it builds from the warehouse: no edge. (A query over a
+ * named query-shaped `#@ persist` source reads its table instead,
+ * bare_persist_synonym.spec.ts.) An extension (`ma` over
  * `pa`) builds over its parent's table, and an inlined join's stored source
  * (`pb` in `ma`) is inlined from its warehouse SQL, so it adds none. A
  * persisted view and a rollup on an extension that only inherits its base's

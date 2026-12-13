@@ -64,10 +64,6 @@
           {
             "name": "total",
             "type": "DOUBLE"
-          },
-          {
-            "name": "grand",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true

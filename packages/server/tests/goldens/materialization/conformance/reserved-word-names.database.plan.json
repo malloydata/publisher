@@ -127,10 +127,6 @@
           {
             "name": "amt",
             "type": "DOUBLE"
-          },
-          {
-            "name": "group",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
