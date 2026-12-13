@@ -1540,8 +1540,10 @@ export class Environment {
    /**
     * The tables of `destination`'s schema the packages named serve now, by
     * the snapshot each is read at (`ExtractEnvironment.servedExtractTables`).
-    * A package that does not resolve, or whose extracts cannot be read now,
-    * serves none: a read of its tables is refused, never admitted.
+    * Only a package already loaded here is asked: this never loads one, so
+    * two packages that list each other never wait on each other's load. A
+    * package not loaded, or whose extracts cannot be read now, serves none:
+    * a read of its tables is refused, never admitted.
     */
    private async servedExtractTables(
       packages: readonly string[],
@@ -1550,7 +1552,12 @@ export class Environment {
       const out = new Map<string, number | undefined>();
       for (const name of packages) {
          try {
-            const pkg = await this.getPackage(parsePackageName(name));
+            // As getPackage resolves a name: an unversioned package held
+            // here first, else the `latest` version, when it is loaded.
+            const pkg =
+               this.packages.get(name) ??
+               this.versionService?.peekLatestLoaded(name);
+            if (!pkg) continue;
             for (const [table, snapshot] of await pkg.servedExtractTables(
                destination,
             )) {

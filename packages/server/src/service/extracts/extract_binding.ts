@@ -2117,7 +2117,7 @@ export class ExtractBoundConnection implements Connection {
       if ("refused" in moved) return { error: moved.refused };
       const destination = await this.destinationConnection();
       try {
-         await this.admit(moved.sql, destination);
+         await this.admit(moved.sql, destination, { compile: true });
       } catch (error) {
          return {
             error: this.asWritten(
@@ -2194,6 +2194,14 @@ export class ExtractBoundConnection implements Connection {
    async admit(
       sql: string,
       destination: Connection,
+      options: {
+         /**
+          * A compile's schema read (a `.sql()` source's): the tables the
+          * packages listed in `reads` serve are not looked up, and are
+          * checked when each statement runs.
+          */
+         compile?: boolean;
+      } = {},
    ): Promise<{ sql: string; admission: Admission }> {
       const named = [...this.args.targets.values()].filter((t) =>
          sql.toLowerCase().includes(t.address),
@@ -2253,13 +2261,21 @@ export class ExtractBoundConnection implements Connection {
       // its binding reads it at, as that package's own readers are. Only a
       // statement naming some extract's generation can read one, so no
       // other statement asks the listed packages.
-      const declared = /__x[0-9a-f]{16}__g[1-9]/i.test(sql)
-         ? await this.declaredTables()
-         : new Map<string, number | undefined>();
+      const declared =
+         !options.compile && /__x[0-9a-f]{16}__g[1-9]/i.test(sql)
+            ? await this.declaredTables()
+            : new Map<string, number | undefined>();
       const lowered = sql.toLowerCase();
+      // A read that already names a version is left as written, and held
+      // to the bound snapshot by the check below: wrapping it would leave
+      // its own `AT (...)` after the wrapper, which does not parse.
       const declaredRenames = new Map(
          [...declared]
-            .filter(([table]) => lowered.includes(table))
+            .filter(
+               ([table]) =>
+                  lowered.includes(table) &&
+                  !new RegExp(`${table}"?\\s+at\\s*\\(`).test(lowered),
+            )
             .map(([table, snapshot]) => [
                table,
                { table, ...(snapshot !== undefined ? { snapshot } : {}) },
@@ -2280,7 +2296,9 @@ export class ExtractBoundConnection implements Connection {
             ),
          ),
       };
-      if (this.declaredPackages().length > 0) scope.declared = declared;
+      if (this.declaredPackages().length > 0 && !options.compile) {
+         scope.declared = declared;
+      }
       const read = await boundCatalogReads(renamed, scope);
       if ("refused" in read) {
          const name = this.args.name;

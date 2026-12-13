@@ -760,8 +760,26 @@ source: leak is credible.table('customers') extend {
          reads: ["someone-else"],
       }).lookup("credible")) as ExtractBoundConnection;
       const sql = `SELECT name FROM credible.extracts.${ownerAddress}__g1`;
-      // Listed: read at the owner's bound snapshot.
+      // Listed: read at the owner's bound snapshot, or at that snapshot
+      // named as written.
       expect((await reader.runSQL(sql)).rows).toEqual([{ name: "OWNER-1" }]);
+      expect(
+         (
+            await reader.runSQL(
+               `${sql} AT (VERSION => ${snapshots.get(`${ownerAddress}__g1`)})`,
+            )
+         ).rows,
+      ).toEqual([{ name: "OWNER-1" }]);
+      // A .sql() source compiles without asking the owner what it serves
+      // (a generation it does not serve included): each statement checks.
+      const compiled = await reader.fetchSchemaForSQLStruct(
+         {
+            connection: "credible",
+            selectStr: `SELECT name FROM extracts.${ownerAddress}__g2`,
+         },
+         {},
+      );
+      expect(compiled.error).toBeUndefined();
       // Compiled as a .table() too.
       const byTable = await reader.fetchSchemaForTables(
          { k: `credible.extracts.${ownerAddress}__g1` },
