@@ -1483,7 +1483,7 @@ DECISION_QUESTION_FROM_VALUES = """select q.candidate_id || '|' || q."round" || 
                  nullif(json_extract_string(u.q, '$.flip'), '') as flip,
                  nullif(json_extract_string(u.q, '$.flip_title'), '') as flip_title
           from ({decision}) k, (select unnest(json_extract(k.questions_json, '$[*]')) as q) u
-          where nullif(k.questions_json, '') is not null) q
+          where k.instrument = 'answer' and nullif(k.questions_json, '') is not null) q
     left join ({comparison_item}) i on i.comparison_id = q.comparison_id and i.qid = q.qid"""
 
 # For each candidate and question: the keep rule's evidence as its latest
@@ -1518,6 +1518,7 @@ CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_k
     from (select * from ({decision_question})
           qualify "round" = max("round") over (partition by candidate_id)) d
     left join ({decision}) k on k.candidate_id = d.candidate_id and k."round" = d."round"
+      and k.instrument = 'answer'
     left join ({case}) c on c.qid = d.qid and c.target = d.target
     left join (select cr.candidate_id, a.qid, arg_max(a."key", a.run_id) as failed_answer_key,
                       arg_max(a.judge_reason, a.run_id) as failed_judge_reason
@@ -2109,7 +2110,7 @@ SEARCH_COMPARISONS = """select c.comparison_id, c.target, c."at" as compared_at,
       k.title as candidate_title
     from ({comparison}) c
     left join (select * from ({decision}) where nullif(decision_id, '') is not null) d using (comparison_id)
-    left join (select candidate_id, title from ({candidate_stored})) k using (candidate_id)
+    left join (select candidate_id, title from ({candidate_stored})) k on k.candidate_id = d.candidate_id
     left join (select scorecard_id, working_found_share from ({search_scorecards})) bs
       on bs.scorecard_id = c.base_scorecard_id
     left join (select scorecard_id, working_found_share from ({search_scorecards})) cs
@@ -3139,7 +3140,9 @@ source: model_edits is {db}.sql(\"\"\"{model_edits}\"\"\") extend {{
   }}
 }}
 
-source: decisions is {db}.sql(\"\"\"{decision}\"\"\") extend {{
+// The answer rule's and the search check's decisions: a latency confirm's
+// are read through its Comparison (query_pairs).
+source: decisions is {db}.sql(\"\"\"{rule_decision}\"\"\") extend {{
   primary_key: `key`
   // One candidate's rounds, filtered by candidate_id.
   view: by_round is {{
@@ -3981,6 +3984,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("built_tables", BUILT_TABLES, "build timing")
     part("candidate_runs_all", CANDIDATE_RUNS_ALL, "candidate_run measurement")
     part("decision_question", DECISION_QUESTION_FROM_VALUES, "decision comparison_item")
+    part("rule_decision", "select * from ({decision}) where instrument in ('answer', 'search')", "decision")
     part("candidate_evidence", CANDIDATE_EVIDENCE, "decision_question decision candidate_run answer case",
          stable_tries=REGRESSION_ATTEMPTS)
     part("workflow_named", WORKFLOW_NAMED, "workflow steps", task_label=label("task", TASK_LABEL))

@@ -250,7 +250,10 @@ class Store:
             "removed": sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))}])
         return c.id
 
-    def write_comparison(self, c: values.Comparison) -> str:
+    def write_comparison(self, c: values.Comparison, bookkeeping: dict[str, Any] | None = None) -> str:
+        """A Comparison as its row and its items' rows. `bookkeeping`: the
+        workflow's names for it (a latency confirm's candidate_id, run
+        labels and base_kind, record.SCHEMA["comparison"])."""
         count = {w: sum(1 for i in c.items if i["moved"] == w)
                  for w in ("gained", "lost", "same", "undecided", "set_aside")}
         self.put("comparison", c.id, [{
@@ -261,7 +264,8 @@ class Store:
             "base_totals_json": j(c.base_totals), "candidate_totals_json": j(c.candidate_totals),
             "at": record.now(),
             "base_scorecard_ids_json": j(c.base_scorecard_ids) if c.base_scorecard_ids else "",
-            "candidate_scorecard_ids_json": j(c.candidate_scorecard_ids) if c.candidate_scorecard_ids else ""}])
+            "candidate_scorecard_ids_json": j(c.candidate_scorecard_ids) if c.candidate_scorecard_ids else "",
+            **(bookkeeping or {})}])
         self.put("comparison_item", c.id, [{"comparison_id": c.id, "target": self.target, "seq": n,
                                             **{k: j(v) if isinstance(v, list) else v for k, v in i.items()}}
                                            for n, i in enumerate(c.items, 1)])
@@ -451,6 +455,7 @@ class Store:
                   "candidate_status": i["candidate_status"] or None, "base_score": i["base_score"],
                   "candidate_score": i["candidate_score"], "moved": i["moved"],
                   **({"why": i["why"]} if i.get("why") else {}),
+                  **({"move": i["move"]} if i.get("move") else {}),
                   # A pooled comparison's fields (compare.POOLED_FIELDS); a pair has none.
                   **({k: json.loads(i[k]) if k == "tags" else (i[k] if i[k] != "" else None)
                       for k in POOLED_FIELDS} if i.get("base_tries") is not None else {})}

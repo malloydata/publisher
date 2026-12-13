@@ -302,6 +302,22 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
     return out
 
 
+def with_moves(c: values.Comparison, base: values.Scorecard, cand: values.Scorecard, band: float,
+               min_delta_ms: float) -> values.Comparison:
+    """A replay Comparison with each item's `move`: `faster`, `slower` or
+    `within` the noise, by the keep rule's band and floor
+    (decide_rules.speed) over the typical time each side's verdict holds.
+    An item either side did not time has no move. It is the word
+    replay_lists gives every query whose answer held; a query whose answer
+    did not hold is worded too, so the app can show how its time moved."""
+    ms = [{v["qid"]: v.get("median_ms") for v in sc.items} for sc in (base, cand)]
+
+    def move(q: str) -> dict[str, str]:
+        a, b = ms[0].get(q), ms[1].get(q)
+        return {} if a is None or b is None else {"move": speed(a, b, band, min_delta_ms)}
+    return dataclasses.replace(c, items=[{**i, **move(i["qid"])} for i in c.items])
+
+
 def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tuple[bool | None, str]:
     """decide_rules.latency_keep over a replay Comparison, read as its lists
     (replay_lists). What answered each query is the candidate Scorecard's

@@ -2983,6 +2983,21 @@ class LatencyTest(Base):
         self.assertIn("1 queries were slower with its tables than the baseline, beyond the band (w2 300 -> 900 ms)",
                       self.err)
 
+    def test_a_confirm_stores_its_comparison_with_each_querys_move_and_its_decision(self):
+        self.confirm({"w2": {"median_ms": 900.0}}, served={"w0": "materialized"})
+        (c,) = [r for r in self.rows("opt_comparison__") if r["instrument"] == "replay"]
+        conf = [r for r in self.rows("opt_measurement__") if r["role"] == "confirm"][-1]
+        base = [r for r in self.rows("opt_measurement__") if r["role"] == "baseline"][-1]
+        # The baseline was replayed in the improve run, the confirm in a later one.
+        self.assertEqual((c["candidate_id"], c["candidate_run_id"], c["base_run_id"], c["base_kind"]),
+                         (conf["candidate_id"], conf["run_id"], base["run_id"], "baseline"))
+        moves = {i["qid"]: i["move"] for i in self.rows("opt_comparison_item__")
+                 if i["comparison_id"] == c["comparison_id"]}
+        self.assertEqual(moves, {"w0": "within", "w1": "within", "w2": "slower"})
+        (d,) = [r for r in self.rows("opt_decision__") if r["instrument"] == "replay"]
+        self.assertEqual((d["candidate_id"], d["result"], d["reason"], d["comparison_id"], d["rule"]),
+                         (conf["candidate_id"], "dropped", "slower", c["comparison_id"], "replay_keep"))
+
     def test_a_confirm_replay_where_every_query_errored_leaves_it_undecided(self):
         ev = self.confirm({"w1": {"error": "HTTP 500"}, "w2": {"error": "HTTP 500"}}, status="aborted")
         self.assertNotIn("dropped", ev)
@@ -5201,6 +5216,32 @@ class DecisionTest(Base):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), ["q1|1|true|false|0.25|fixed", "q3|1|false|true|0.25|regressed"])
+
+
+    def test_a_latency_decision_is_never_read_as_a_quality_one(self):
+        # The latency confirm stores its decisions in the same table, marked
+        # `replay`: the flip check, the reopen's decided_at and the decision's
+        # questions read the answer rule's only.
+        import argparse
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        cid = self.state()["candidates"]["1"]["id"]
+        a = argparse.Namespace(out=self.out, set_dir=self.set, env_file=None)
+        record.write(self.out, "decision", "lat", [
+            {"workflow_run_id": "w", "target": TARGET, "candidate_id": cid, "round": 1, "at": "2030-01-01T00:00:00Z",
+             "result": "dropped", "instrument": "replay", "decision_id": "dc1", "comparison_id": "cp1"},
+            {"workflow_run_id": "w", "target": TARGET, "candidate_id": "w_c9", "round": 1,
+             "at": "2030-01-01T00:00:00Z", "result": "kept", "instrument": "replay", "decision_id": "dc2",
+             "comparison_id": "cp2", "questions_json": json.dumps([{"qid": "q1", "role": "target", "moved": "gained"}])}])
+        self.assertIsNone(record.decided_at(a, {"id": cid}))
+        self.assertEqual(record.decision_questions(a), [])
+        record.write(self.out, "decision", "ans", [
+            {"workflow_run_id": "w", "target": TARGET, "candidate_id": cid, "round": 1, "at": "2030-01-02T00:00:00Z",
+             "result": "dropped", "instrument": "answer"}])
+        self.assertEqual(record.decided_at(a, {"id": cid}).day, 2)
+        # q1 fails every try with this candidate: a quality edit that gained it would be undone.
+        r = {"questions": [{"qid": "q1", "candidateAttempts": 3, "candidateFails": 3, "candidateFailures": 3}]}
+        self.assertEqual(record.flip_questions(a, record.State.load(self.out), {"id": cid}, r), {})
 
 
 class JudgementTest(Base):

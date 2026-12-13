@@ -93,17 +93,19 @@ def replay_base(st: box_store.Store, run_dir: pathlib.Path, base: str | None) ->
 
 
 def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | None,
-                      sc: values.Scorecard) -> values.Comparison | None:
+                      sc: values.Scorecard, band: float, min_delta_ms: float) -> values.Comparison | None:
     """A replay's Scorecard `sc` beside its base replay's: the base's
-    Measurement (replay_base) scored against its own rows, then Compare.
-    None when the base is not here. Raises compare.CompareRefused."""
-    from boxes import compare
+    Measurement (replay_base) scored against its own rows, then Compare,
+    with each item's move by the band and floor (decide.with_moves). None
+    when the base is not here. Raises compare.CompareRefused."""
+    from boxes import compare, decide
     bm = replay_base(st, run_dir, base)
     if bm is None:
         return None
     bw = st.workload(bm.workload_id) if st.rows("workload", workload_id=bm.workload_id) else \
         pin_replay.workload_of_run(run_dir.parent / str(base))
-    return compare.compare(score_replay.score(bm, score_replay.goldens(bm, bw.id), bw), sc)
+    bsc = score_replay.score(bm, score_replay.goldens(bm, bw.id), bw)
+    return decide.with_moves(compare.compare(bsc, sc), bsc, sc, band, min_delta_ms)
 
 
 def replay_scorecard(run_dir: pathlib.Path, base: values.Measurement | None
@@ -123,18 +125,18 @@ def replay_scorecard(run_dir: pathlib.Path, base: values.Measurement | None
     return w, s, m, by, score_replay.score(m, replay_keys(base or m, w), w, by=by)
 
 
-def rows_lists(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float, min_delta_ms: float,
-               before: dict[str, Any] | None = None, after: dict[str, Any] | None = None,
-               expected: set[str] | None = None, touched: set[str] | None = None,
-               rewritten: set[str] | None = None) -> dict[str, Any]:
+def rows_comparison(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float, min_delta_ms: float,
+                    before: dict[str, Any] | None = None, after: dict[str, Any] | None = None,
+                    expected: set[str] | None = None, touched: set[str] | None = None,
+                    rewritten: set[str] | None = None) -> values.Comparison:
     """Two replays' rows (results.jsonl, the rows put back from rows/), query
-    by query, as the replay prints them: Measure each from its rows (with
-    each source's row count, `before` and `after`), Score the new one
-    against the old one's rows (score_replay.score, with the sources the
-    edit touched, the callers rewritten on purpose and, for a narrowed
-    replay, the queries it set out to run), Compare, and read the lists
-    back (decide.replay_lists). Old rows that hold no query give no lists
-    (`compared` 0 and blocked)."""
+    by query: Measure each from its rows (with each source's row count,
+    `before` and `after`), Score the new one against the old one's rows
+    (score_replay.score, with the sources the edit touched, the callers
+    rewritten on purpose and, for a narrowed replay, the queries it set out
+    to run), Compare, and each query's move by `band` and `min_delta_ms`
+    (decide.with_moves). Old rows that hold no query compare none
+    (`compared` 0)."""
     from boxes import compare, decide
 
     def items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -143,11 +145,23 @@ def rows_lists(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float
     base = measure_replay.measurement_of(w.items, old, before or {}, "", w.id, "", "")
     cand = measure_replay.measurement_of(items(new), new, after or {}, "", w.id, "", "")
     k = score_replay.goldens(base, w.id)
-    c = compare.compare(score_replay.score(base, k, w), score_replay.score(
-        cand, k, w, touched=touched, rewritten=rewritten, expected=expected))
+    bsc = score_replay.score(base, k, w)
+    csc = score_replay.score(cand, k, w, touched=touched, rewritten=rewritten, expected=expected)
+    c = decide.with_moves(compare.compare(bsc, csc), bsc, csc, band, min_delta_ms)
     if c.candidate_totals.get("compared") is None:  # the old replay held no query: none was compared
         c = dataclasses.replace(c, candidate_totals={**c.candidate_totals, "compared": 0})
-    return decide.replay_lists(c, band, min_delta_ms)
+    return c
+
+
+def rows_lists(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float, min_delta_ms: float,
+               before: dict[str, Any] | None = None, after: dict[str, Any] | None = None,
+               expected: set[str] | None = None, touched: set[str] | None = None,
+               rewritten: set[str] | None = None) -> dict[str, Any]:
+    """Two replays' rows as the replay prints them: rows_comparison read back
+    as lists (decide.replay_lists)."""
+    from boxes import decide
+    return decide.replay_lists(rows_comparison(old, new, band, min_delta_ms, before, after, expected, touched,
+                                               rewritten), band, min_delta_ms)
 
 
 def folder_comparison(run_dir: pathlib.Path) -> values.Comparison | None:

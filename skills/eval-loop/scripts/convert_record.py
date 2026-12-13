@@ -232,6 +232,9 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
             r["result"] = DECISION_RESULT[res]
         elif res == "kept":
             r.setdefault("reason", "")
+        # Before the latency confirm stored its decisions here, every row
+        # without an instrument was R decide's, the answer rule's.
+        r["instrument"] = r.get("instrument") or "answer"
         # Its questions are a Comparison and its reading of each (decision_values).
         made = ctx.get("decided", {}).get((r.get("candidate_id"), str(r.get("round"))))
         if made and not r.get("questions_json"):

@@ -390,6 +390,10 @@ SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 from boxes.score_rules import ANSWER_OUTCOMES, answer_outcome  # noqa: E402
 # The boxes' instruments (reference/boxes.md).
 BOX_INSTRUMENTS = ("search", "answer", "simulation", "replay")
+# The base a latency confirm was compared with: the untouched package
+# replayed beside it (`beside`), a replay of the same workflow run
+# (`same_run`, the run's baseline), or a baseline of another run.
+BASE_KINDS = ("beside", "same_run", "baseline")
 # What the keep rule decided (Decide's three results; the reason code beside
 # it in `reason`), and the part each question played: a target, a
 # regression, held for repair, set aside (its question or key changed), or
@@ -964,7 +968,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # a JSON list. Empty on a pair.
         ("base_scorecard_ids_json", "varchar", V), ("candidate_scorecard_ids_json", "varchar", V),
         # Items set aside: their question or key changed between the sides.
-        ("set_aside", "integer", V)]),
+        ("set_aside", "integer", V),
+        # A latency confirm's Comparison, in the workflow's names: the
+        # candidate, the run label of each side, and which base the confirm
+        # was compared with (BASE_KINDS).
+        ("candidate_id", "varchar", V), ("base_run_id", "varchar", V), ("candidate_run_id", "varchar", V),
+        ("base_kind", "varchar", (*BASE_KINDS, ""))]),
     "comparison_item": (("comparison_id", "qid"), [
         ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("seq", "integer", V), ("base_status", "varchar", V), ("candidate_status", "varchar", V),
@@ -984,7 +993,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # A pooled comparison: the tries that failed on each side. A try that
         # neither passed nor failed (a near match, judges not sure) is in
         # tries and in neither count.
-        ("base_fails", "integer", V), ("candidate_fails", "integer", V)]),
+        ("base_fails", "integer", V), ("candidate_fails", "integer", V),
+        # A replay comparison: how the query's typical time moved, by the
+        # keep rule's band and floor (boxes/decide.with_moves). Empty when
+        # either side did not time it.
+        ("move", "varchar", (*decide_rules.MOVES, ""))]),
     # Each need of a search check's Scorecard (boxes/score_search.py), keyed
     # by the Scorecard: two Scorecards of one Measurement keep their own.
     "search_need": (("scorecard_id", "qid", "need"), [
@@ -4420,6 +4433,12 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         return rc or 1
     base_name = pathlib.Path(base).name if base else None
     sc = record_measurement(a, st, run, seq, "latency", role, cand, cid, base=base_name)["scorecard"]
+    # The confirm's Comparison is stored whatever the run's status: the app
+    # shows each query before and with the candidate.
+    c_value, cmp_error = confirm_comparison(
+        a, st, run, sc, base_name, cid, bool(getattr(a, "baseline_package", None)
+                                              or getattr(a, "baseline_version", None))) \
+        if role == "confirm" else (None, None)
     if role == "baseline":
         st["baseline_replay"] = label
     if role == "confirm" and json.loads((run / "run.json").read_text()).get("status") in ("aborted", "incomplete"):
@@ -4450,7 +4469,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # aimed at, no answer changed, every answer was checked, and no
         # query is slower beyond the band.
         c_ = st.cands().get(str(cand)) or {}
-        cmp_, cmp_error, result, reason = replay_decision(a, st, run, sc, base_name, c_.get("targets") or [], cid)
+        cmp_, result, reason = replay_decision(a, st, run, sc, c_value, c_.get("targets") or [], cid)
         cmp_ = cmp_ or {}
         if reason == "none_from_storage":
             # The replay ran on the live tables only, so it measured the model
@@ -4624,28 +4643,48 @@ def replay_bounds(a, meta: dict) -> tuple[float, float]:
             float(floor) if floor is not None else decide_rules.min_delta_of(cfg))
 
 
-def replay_decision(a, st: State, run: pathlib.Path, sc, base: str | None, aimed: list[str],
-                    cid: str) -> tuple[dict | None, str | None, str, str | None]:
-    """The latency keep rule over one confirm replay, through Compare and
-    Decide: its Scorecard `sc` beside its base replay's, decided by
-    decide.replay_rule (decide_rules.latency_keep). Returns the Comparison as
-    the replay's lists (decide.replay_lists, None when there is none), why
-    there is none, the result and its reason code."""
-    from boxes import chain, compare as compare_box, decide as decide_box, store as box_store
+def confirm_comparison(a, st: State, run: pathlib.Path, sc, base: str | None, cid: str, beside: bool):
+    """A confirm replay's Scorecard `sc` beside its base replay's, through
+    Compare (chain.replay_comparison, each query's move by the run's band
+    and floor), stored with the candidate, both run labels and which base it
+    was compared with (BASE_KINDS): the package replayed beside it, a replay
+    of this workflow run, or a baseline of another. Returns the Comparison
+    (None when there is none) and why there is none or it holds nothing."""
+    from boxes import chain, compare as compare_box, decide as decide_box
     band, floor = replay_bounds(a, json.loads((run / "run.json").read_text()))
+    store = record_store(a, st)
     try:
-        c = chain.replay_comparison(box_store.Store(a.out, st["target"], workflow_run_id=st.wf), run, base, sc)
-        error = None if c else f"its baseline replay {base} is neither recorded here nor beside it"
+        c = chain.replay_comparison(store, run, base, sc, band, floor)
     except compare_box.CompareRefused as exc:
-        c, error = None, str(exc)
-    lists = decide_box.replay_lists(c, band, floor) if c else None
-    if c is not None and lists is None:
-        error = f"its baseline replay {base} holds no query to compare with"
+        return None, str(exc)
+    if c is None:
+        return None, f"its baseline replay {base} is neither recorded here nor beside it"
+    rows = store.rows("measurement", run_id=base)
+    kind = "beside" if beside else "same_run" if rows and rows[-1].get("workflow_run_id") == st.wf else "baseline"
+    store.write_comparison(c, {"candidate_id": cid, "base_run_id": base, "candidate_run_id": run.name,
+                               "base_kind": kind})
+    if decide_box.replay_lists(c, band, floor) is None:
+        return c, f"its baseline replay {base} holds no query to compare with"
+    return c, None
+
+
+def replay_decision(a, st: State, run: pathlib.Path, sc, c, aimed: list[str],
+                    cid: str) -> tuple[dict | None, str, str | None]:
+    """The latency keep rule over one confirm replay's Comparison `c`
+    (confirm_comparison), through Decide: decide.replay_rule
+    (decide_rules.latency_keep), stored as the candidate's decision
+    (instrument replay). With no Comparison, the rule reads nothing and
+    nothing is stored. Returns the Comparison as the replay's lists
+    (decide.replay_lists, None when there is none), the result and its
+    reason code."""
+    from boxes import decide as decide_box, store as box_store
+    band, floor = replay_bounds(a, json.loads((run / "run.json").read_text()))
     if c is None:
         result, reason = decide_rules.latency_keep(None, answered=sc.totals.get("answered"), aimed=aimed)
-        return None, error, result, reason
+        return None, result, reason
     d = decide_box.decide(c, decide_box.replay_rule(band, floor), aimed, cid, at=now())
-    return lists, error, d.result, box_store.decision_reason(d) or None
+    record_store(a, st).write_decision(d, c)
+    return decide_box.replay_lists(c, band, floor), d.result, box_store.decision_reason(d) or None
 
 
 def slower_message(cid: str, cmp_: dict) -> str:
@@ -5532,7 +5571,7 @@ def parse_at(t: str | None) -> datetime.datetime | None:
 
 def decided_at(a, c: dict) -> datetime.datetime | None:
     """When the keep rule last dropped candidate c, or left it undecided."""
-    times = [t for t in (parse_at(d.get("at")) for d in stored_rows(a, "decision")
+    times = [t for t in (parse_at(d.get("at")) for d in quality_decisions(a)
                          if d.get("candidate_id") == c["id"] and d.get("result") in ("dropped", "undecided")) if t]
     return max(times) if times else None
 
@@ -6366,7 +6405,7 @@ def flip_questions(a, st: State, c: dict, r: dict) -> dict[str, str]:
     words naming the earlier candidate}."""
     cid, target = c["id"], st.get("target")
     rejected = {e.get("candidate_id") for e in stored_rows(a, "candidate_event") if e.get("event") == "dropped"}
-    kept = {(d.get("candidate_id"), str(d.get("round"))) for d in stored_rows(a, "decision")
+    kept = {(d.get("candidate_id"), str(d.get("round"))) for d in quality_decisions(a)
             if d.get("result") == "kept" and d.get("candidate_id") != cid and d.get("candidate_id") not in rejected
             and (target is None or d.get("target") in (target, "", None))}
     fixed: dict[str, str] = {}
@@ -6430,6 +6469,7 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path, d:
     batch = f"{cid}_d{round_}{resumed_tag(st)}"
     write(a.out, "decision", batch, [{
         **base_row(st), "candidate_id": cid, "round": round_, "at": now(), "rule": DECISION_RULE,
+        "instrument": "answer",
         "result": d["result"], "reason": d.get("reason") or "", "statistic": sc.get("rise"),
         "failed_rules": ",".join(d.get("failed") or []),
         "base_failed": ev.get("baselineFailures"), "base_attempts": ev.get("baselineAttempts"),
@@ -6447,6 +6487,12 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path, d:
             for q in r.get("questions") or [] if q.get("qid")])}])
 
 
+def quality_decisions(a) -> list[dict]:
+    """The stored decisions of the answer keep rule (instrument `answer`):
+    the search check and the latency confirm store theirs in the same table."""
+    return [d for d in stored_rows(a, "decision") if d.get("instrument") == "answer"]
+
+
 def decision_questions(a) -> list[dict]:
     """Each question a stored decision read, in the old decision_question
     row's words: the decision's reading of it (role, moved, flip) and its
@@ -6460,7 +6506,7 @@ def decision_questions(a) -> list[dict]:
         except (TypeError, ValueError):
             return None
     out = []
-    for d in stored_rows(a, "decision"):
+    for d in quality_decisions(a):
         for q in json.loads(d.get("questions_json") or "[]"):
             i = items.get((d.get("comparison_id"), q["qid"])) or {}
             bt, bp, ct, cp = (num(i.get(k)) for k in ("base_tries", "base_passes", "candidate_tries",

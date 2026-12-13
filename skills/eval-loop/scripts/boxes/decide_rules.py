@@ -95,6 +95,10 @@ def min_delta_of(cfg: Any = None) -> float:
     return float(MIN_DELTA_MS if value is None else value)
 
 
+# How a query's typical time moved (speed).
+MOVES = ("faster", "slower", "within")
+
+
 def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
           min_delta_ms: float = MIN_DELTA_MS) -> str:
     """`faster`, `slower` or `within`: a query's typical time moved by more
