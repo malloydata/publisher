@@ -335,6 +335,18 @@ describe("a version's input contract, behind a host", () => {
       );
    });
 
+   it("never commits a placement whose contract location could not be recorded", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const hosted = path.join(envPath, "hosted-unrecorded.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract!));
+      // The store cannot record a location now.
+      await db.run("DROP TABLE version_contracts");
+      await expect(
+         publish(await newEnvironment(), source("1.4.0"), hosted),
+      ).rejects.toThrow();
+      expect(await repo.getVersion(ENV_ID, PKG, "1.4.0")).toBeNull();
+   });
+
    it("checks a repeat placement against the contract it names, not the copy served", async () => {
       const env = await newEnvironment();
       const first = await publish(env, source("1.0.0"));

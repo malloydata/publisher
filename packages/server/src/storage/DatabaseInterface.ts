@@ -164,12 +164,18 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     * without the other. `packageDescription`, when given (null clears it),
     * is written to the package's row in the same transaction, so a crash
     * cannot keep the old description beside the new version; it never creates
-    * a row.
+    * a row. `contractLocation`, when given, is recorded as where the
+    * version's host keeps its input contract, in the same transaction: a
+    * placement that names one never commits without it (docs/inputs.md, §2).
     */
    commitPublish(
       version: NewVersion,
       promote: PromoteRule,
-      options?: { createPackage?: boolean; packageDescription?: string | null },
+      options?: {
+         createPackage?: boolean;
+         packageDescription?: string | null;
+         contractLocation?: string;
+      },
    ): Promise<{ version: Version; promoted: boolean }>;
    /**
     * Whether a publish of `versionId` would clear run records: the settled

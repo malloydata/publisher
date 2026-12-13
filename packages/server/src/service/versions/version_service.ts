@@ -806,6 +806,11 @@ export class VersionService<P = unknown> {
                promoteOnPublish(versionId, options.promotion),
                {
                   createPackage: holdingPackageLock,
+                  // The location the placement names, with the row: a
+                  // placement never commits without it (docs/inputs.md, §2).
+                  ...(options.contractLocation !== undefined
+                     ? { contractLocation: options.contractLocation }
+                     : {}),
                   // The package's own description is one a request set. A
                   // package that was unversioned may carry one synced from
                   // its old tree's publisher.json: its first version clears
@@ -837,12 +842,15 @@ export class VersionService<P = unknown> {
             throw err;
          }
 
-         await host.keepCommittedContract?.(
-            packageName,
-            { versionId, contentHash: staged.contentHash },
-            loaded,
-            options.contractLocation,
-         );
+         // A location was recorded by the commit; a capture is kept now.
+         if (options.contractLocation === undefined) {
+            await host.keepCommittedContract?.(
+               packageName,
+               { versionId, contentHash: staged.contentHash },
+               loaded,
+               undefined,
+            );
+         }
          this.adopt(packageName, versionId, loaded);
          if (committed.promoted) this.latestSeen.set(packageName, versionId);
          if (held) {
