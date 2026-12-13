@@ -183,6 +183,44 @@ describe("the Databricks build session", () => {
       expect(log).not.toContain("SELECT a");
    });
 
+   it("cancels a statement whose handle arrives after the abort", async () => {
+      const abort = new AbortController();
+      const log: string[] = [];
+      const connect: DatabricksConnect = async () => ({
+         session: {
+            async executeStatement(sql: string) {
+               log.push(sql);
+               // The build is cancelled while the statement is submitted.
+               if (sql === "USE CATALOG main") abort.abort();
+               return {
+                  fetchAll: async () => {
+                     log.push(`fetch ${sql}`);
+                     return [];
+                  },
+                  fetchChunk: async () => [],
+                  hasMoreRows: async () => false,
+                  async cancel() {
+                     log.push(`cancel ${sql}`);
+                  },
+                  async close() {
+                     log.push(`close ${sql}`);
+                  },
+               };
+            },
+            close: async () => undefined,
+         },
+         close: async () => undefined,
+      });
+      await expect(
+         drain(streamDatabricksRows(config, "SELECT a", abort.signal, connect)),
+      ).rejects.toThrow("the build was cancelled");
+      expect(log.slice(-3)).toEqual([
+         "USE CATALOG main",
+         "cancel USE CATALOG main",
+         "close USE CATALOG main",
+      ]);
+   });
+
    it("closes everything when a statement fails", async () => {
       const d = driver([{ a: 1 }], { failAt: "USE SCHEMA sales" });
       await expect(

@@ -1787,8 +1787,18 @@ describe.skipIf(!url)("extract builds", () => {
                         )?.type,
                      });
                      const answer = streamed.length === 1 ? rows : delta;
+                     // Every row in years 1 to 9999: the read's range checks
+                     // (updated_at, info.t) pass.
                      return (async function* () {
-                        yield* answer;
+                        for (const row of answer) {
+                           yield {
+                              ...row,
+                              __publisher_range_0: 1,
+                              __publisher_witness_0: null,
+                              __publisher_range_1: 1,
+                              __publisher_witness_1: null,
+                           };
+                        }
                      })();
                   },
                   {
@@ -1810,6 +1820,12 @@ describe.skipIf(!url)("extract builds", () => {
          expect(g1.failure).toBeUndefined();
          expect(sent).toEqual([`DESCRIBE QUERY ${p.sql}\n`]);
          // The exact read, uncounted: the driver ends a read explicitly.
+         expect(streamed[0].sql).toContain(
+            "date_format(__o.`updated_at`, 'yyyy-MM-dd HH:mm:ss.SSSSSS') AS `updated_at`",
+         );
+         expect(streamed[0].sql).toContain(
+            "CASE WHEN coalesce((CAST(__o.`updated_at` AS DATE) < DATE'0001-01-01' OR CAST(__o.`updated_at` AS DATE) > DATE'9999-12-31'), false) THEN 0 ELSE 1 END AS `__publisher_range_0`",
+         );
          expect(streamed).toEqual([
             {
                sql: databricksExactSelect(

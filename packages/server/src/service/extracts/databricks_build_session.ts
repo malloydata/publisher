@@ -159,7 +159,7 @@ export async function* streamDatabricksRows(
       const tz = String(zone?.tz ?? "");
       if (!UTC.has(tz.toLowerCase())) {
          throw new StagedOriginRefusedError(
-            `the build's Databricks session is in the time zone ${tz || "(not reported)"}, not UTC, after the connection's setupSQL: its timestamps and day buckets would differ from live's`,
+            `the build's Databricks session is in the time zone ${tz || "(not reported)"}, not UTC: its timestamps and day buckets would differ from live's`,
          );
       }
       operation = await submit(sql);

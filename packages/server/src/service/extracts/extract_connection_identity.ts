@@ -51,7 +51,11 @@
  * connection with any `setupSQL` has no identity. Nor has a Databricks one:
  * a `USE SCHEMA` in it changes which table an unqualified name in a
  * `.sql()` read is, which the full-name check (`.table()` reads only) does
- * not see.
+ * not see, and a `SET TIME ZONE` or an ANSI-mode setting changes the values
+ * a query computes. The HTTP path is left out as compute, though a classic
+ * cluster's own Hive metastore (`hive_metastore`) is reached through it: a
+ * table there is named by the workspace host and its catalog, not the
+ * cluster.
  *
  * Refused, with the field to set, rather than guessed: a connection whose
  * identity would not tell one dataset from another (BigQuery with neither a
@@ -381,13 +385,15 @@ function locatingFields(
       }
       case "databricks": {
          const d = config.databricksConnection;
-         // A `USE SCHEMA` (or `USE CATALOG`) in setupSQL changes which table
-         // an unqualified name in a `.sql()` read is, with no change to the
-         // fields below: only a blank setupSQL leaves the identity readable.
+         // A statement in setupSQL can change what a query reads with no
+         // change to the fields below: a `USE SCHEMA` moves an unqualified
+         // name in a `.sql()` read to another table, and `SET TIME ZONE` or
+         // an ANSI-mode setting changes the values it computes. Only a blank
+         // setupSQL leaves the identity readable.
          const setupSQL = d?.setupSQL;
          if (typeof setupSQL === "string" && setupSQL.trim()) {
             return {
-               unread: `whose setupSQL is not read for an extract's identity yet: an extract cannot read a Databricks connection that has setupSQL, since a USE statement in it changes which table an unqualified name reads; set defaultCatalog and defaultSchema instead, or extract from a connection without setupSQL`,
+               unread: `whose setupSQL is not read for an extract's identity yet: an extract cannot read a Databricks connection that has setupSQL, since a statement in it can change what a query reads with no change to the extract's table name (a USE moves an unqualified name to another table; SET TIME ZONE or an ANSI-mode setting changes the values a query computes); set defaultCatalog and defaultSchema instead, or extract from a connection without setupSQL`,
             };
          }
          // As Databricks resolves them, so two spellings of one dataset
