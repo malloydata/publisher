@@ -58,7 +58,8 @@ const QUERY_BUILD_SUFFIX = "__query";
 /**
  * The author's names a persisted result's generated build source is named by:
  * `<source>__<view>__view` builds a view, `<query>__query` a named query.
- * Undefined for any other name. The one reader of those names.
+ * Undefined for any other name. The one reader of those names; a name may
+ * hold any character a backquoted identifier can, line terminators included.
  */
 export function resultOfBuildName(
    name: string,
@@ -66,9 +67,9 @@ export function resultOfBuildName(
    | { leg: "view"; sourceName: string; viewName: string }
    | { leg: "query"; queryName: string }
    | undefined {
-   const view = /^(.+)__(.+)__view$/.exec(name);
+   const view = /^(.+)__(.+)__view$/s.exec(name);
    if (view) return { leg: "view", sourceName: view[1], viewName: view[2] };
-   const query = /^(.+)__query$/.exec(name);
+   const query = /^(.+)__query$/s.exec(name);
    return query ? { leg: "query", queryName: query[1] } : undefined;
 }
 
