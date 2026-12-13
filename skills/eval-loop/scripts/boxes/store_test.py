@@ -39,6 +39,21 @@ class RoundTrip(unittest.TestCase):
             st.write_findings(sc.id, fs)
             self.assertEqual(st.findings(sc.id), fs)
 
+    def test_a_search_check_of_searched_items_reads_back_with_its_id(self):
+        """R's search check sends the searches a run sent, so each item says whose they are
+        (searches_from). It was not stored, so box.py diagnose refused the scorecard R show named."""
+        import dataclasses
+        from boxes import measure_search
+        with tempfile.TemporaryDirectory() as t:
+            w, _, _, _ = fixtures.chain(pathlib.Path(t))
+            w = dataclasses.replace(w, items=[{**it, "searchesFrom": "run"} for it in w.items])
+            m = measure_search.measure(w.items, fixtures.SUBJECT, w.id, fixtures.send)
+            self.assertTrue(any(i.get("searches_from") for i in m.items))
+            st = Store(pathlib.Path(t) / "record", "p")
+            st.write_workload(w)
+            st.write_measurement(m, fixtures.SUBJECT, w)
+            self.assertEqual(st.measurement(m.id).id, m.id)
+
     def test_two_scorecards_of_one_measurement_keep_their_own_needs(self):
         """Needs are keyed by the Scorecard, so a second Scorecard of a Measurement keeps the first's."""
         from boxes import score_search

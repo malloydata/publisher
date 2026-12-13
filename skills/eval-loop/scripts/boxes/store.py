@@ -405,8 +405,16 @@ class Store:
 
     def measurement(self, mid: str) -> values.Measurement:
         r = self.measurement_row(mid)
+        # Whose searches a search check sent (measure_search's searches_from) is not a column: it is
+        # read back from the Workload item it was copied from.
+        whose = {}
+        if r["instrument"] == "search" and r.get("workload_id"):
+            whose = {it["qid"]: it["searchesFrom"] for x in self.rows("workload_item", workload_id=r["workload_id"])
+                     for it in [json.loads(x["item_json"])] if it.get("searchesFrom")}
         items = [{"qid": x["qid"], "request": json.loads(x["request_json"]), "event": json.loads(x["event_json"]),
-                  "latency_s": x["latency_s"], "error": x["error"] or None}
+                  "latency_s": x["latency_s"], "error": x["error"] or None,
+                  **({"searches_from": whose[x["qid"]]} if x["qid"] in whose and x["request_json"] != "null"
+                     else {})}
                  for x in self.rows("measurement_item", run_id=r["run_id"])]
         return values.Measurement(instrument=r["instrument"], workload_id=r["workload_id"],
                                   subject_id=r["subject_id"], search_mode=r["retrieval_mode"],
