@@ -348,6 +348,22 @@ class ConductorScopeTest(unittest.TestCase):
         self.assertEqual(self.audit(), [])
         self.assertFalse(golden_audit.harness_command("cat /x/R begin"))
 
+    def test_the_r_wrapper_held_in_a_shell_variable_set_in_that_command_is_the_harness(self):
+        # The paid run: `R=.../scripts/R; $R begin` was refused, as if no R command had run.
+        for cmd in ("R=skills/eval-loop/scripts/R; $R begin --task improve-quality --target t",
+                    'export R="/w/skills/eval-loop/scripts/R" && "${R}" begin --task improve-quality'):
+            self.write(self.main, begin(cmd=cmd))
+            self.assertEqual(self.audit(), [])
+        # Its other commands are R too, and one that reads a held-out golden is still caught.
+        self.assertEqual(golden_audit.shell_parts("R=/s/R; $R measure"), ["R=/s/R", "/s/R measure"])
+        self.assertEqual(golden_audit.shell_parts(f"R=/s/R; $R show && cat {self.set}/held-out/cases.jsonl")[-1],
+                         f"cat {self.set}/held-out/cases.jsonl")
+        # A variable not set to the wrapper in the same command proves nothing.
+        for cmd in ("$R begin --task improve-quality", "X=cat; $X /tmp/agent-c.jsonl"):
+            self.write(self.main, begin(cmd=cmd))
+            with self.assertRaises(golden_audit.NotFound):
+                self.audit()
+
     def test_a_mark_in_a_non_harness_command_does_not_count(self):
         # `cat` of another agent's transcript shows its mark: that does not
         # make this agent the conductor.

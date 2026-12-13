@@ -191,7 +191,8 @@ def golden_reads(set_dir: pathlib.Path, *, since: Any, transcripts: list[str] | 
         raise AuditUnavailable(
             f"{exc}.", "run R begin --mark in the agent that conducts this run, with its output shown "
             "(no 2>/dev/null), so its own transcript holds a mark, then run the command again; never "
-            "from another agent") from exc
+            "from another agent. Call R by its path (skills/eval-loop/scripts/R begin --mark): a "
+            "variable such as $R counts only when the same command sets it") from exc
     except (OSError, ValueError) as exc:
         raise AuditUnavailable(f"{exc}.", "fix what it names and run the command again") from exc
 

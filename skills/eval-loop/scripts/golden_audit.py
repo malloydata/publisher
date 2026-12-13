@@ -144,10 +144,28 @@ def harness_command(part: str) -> bool:
 SEARCH_CMDS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
 
 
+# `R=/x/scripts/R` (or `export R=...`): a shell variable set to a harness
+# wrapper's path.
+_WRAPPER_VAR = re.compile(r"""(?:^|[\s;&|(])(?:export\s+)?([A-Za-z_]\w*)=(["']?)([^\s;&|'"]+)\2""")
+
+
+def wrapper_vars(cmd: str) -> str:
+    """`cmd` with each `$V` or `${V}` read as its value, where the same
+    command sets V to a harness wrapper's path. `R=/x/R; $R begin` runs R,
+    exactly as `/x/R begin` does. A variable set elsewhere, or to anything
+    else, is left as it is: nothing here proves what it runs."""
+    for name, _, value in _WRAPPER_VAR.findall(cmd):
+        if pathlib.PurePath(value).name in HARNESS_WRAPPERS:
+            cmd = re.sub(r'"?\$(?:\{%s\}|%s\b)"?' % (name, name), lambda _: value, cmd)
+    return cmd
+
+
 def shell_parts(cmd: str) -> list[str]:
     """A shell command split into the commands it runs: on `;`, `&&`, `||`,
     `|`, `&` and newlines outside quotes. `R status && cat held-out/x` is two
-    commands, and only the first is a harness command."""
+    commands, and only the first is a harness command. A variable the
+    command sets to a harness wrapper reads as its path (`wrapper_vars`)."""
+    cmd = wrapper_vars(cmd)
     parts, cur, quote, i = [], [], None, 0
     while i < len(cmd):
         ch = cmd[i]
