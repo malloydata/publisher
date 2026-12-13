@@ -1899,6 +1899,7 @@ def show_report(a, st: State) -> dict:
         rep["awaiting_signoff"] = awaiting_lines(a, st, rep["standing"]["awaiting_signoff"])
         rep["stale_routes"] = stale_route_lines(a, st, labels_now)
         rep["questions"] = question_lines(a, st, labels_now)
+        rep["failing_searches"] = failing_searches(a, st, labels_now)
         rep["unstable"] = [unstable_row(f) for f in unstable_findings(a, st, labels_now)]
     issues: dict[str, dict] = {}
     rep["diagnose"] = base_check(st)[0] if base else None
@@ -1944,6 +1945,7 @@ def show_report(a, st: State) -> dict:
             num, labels = candidate_runs(st, int(k), st.cands()[k])
             if labels:
                 c["tries_check"], c["tries"] = num, question_lines(a, st, labels)
+                c["failing_searches"] = failing_searches(a, st, labels)
     rep["flagged"] = flagged_edits(st)
     rep["search"] = search_show(a, st, splits)
     ph = loop_phase(a, st)
@@ -1989,6 +1991,10 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
                + (f"; and {held} held out" if held else ""))
     found = store.findings(acc["current_scorecard_id"])
     still = [f.id for f in open_search_findings(a, st, acc)]
+    facts = need_facts(a, store, acc["current_scorecard_id"])
+    # The next to aim an edit at is one a description can move; with none left, the first is named as
+    # what a structure edit could move, and the phase may end with --why.
+    movable = {f.id for f in found if f.id in still and diagnose_rules.description_moves(f.cause, *facts(f.need))}
     kept = [(s["candidate_id"], set(s["aims"])) for s in acc["steps"] if s["result"] == "kept"]
     out.append(f"search findings on {acc['current_scorecard_id']} ({len(found)}, {len(still)} still open; "
                f"{box_diagnose_words(a, acc['current_scorecard_id'])} prints the evidence):")
@@ -2001,8 +2007,10 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
         where = (f"search cannot fix this: {cannot}" if cannot else
                  (f"still open, {left} question{'s' if left != 1 else ''} left"
                   + (f" after {', '.join(by_edit)}, kept at search, aimed at it" if by_edit else "")
-                  + ("; the next to aim an edit at" if f.id == still[0] else "")
-                  + f": {diagnose_rules.SEARCH_EDIT_WORDS.get(f.cause, 'an edit search can test')}")
+                  + ("; the next to aim an edit at" if f.id == still[0] and f.id in movable else
+                     "; no description edit moves an open finding: this one first, by a structure edit, or "
+                     "end the search phase with --why" if f.id == still[0] else "")
+                  + f": {diagnose_rules.search_edit_words(f.cause, *facts(f.need))}")
                  if f.id in still else "not open: it names no working question")
         out.append(f"  {f.id}: {f.cause}: {f.need} ({f.code or 'no code'}, owner {f.owner}"
                    + (f", {f.failure_group}" if f.failure_group else "") + "): "
@@ -2085,6 +2093,10 @@ def cmd_show(a) -> int:
             out.append(f"each working question on check {sd['check']}: its reading, then each try (outcome and a "
                        f"wrong answer's tag, route check, search). {TRY_SEARCH_WORDS}:")
             out += [f"  {x}" for x in rep["questions"]]
+        if rep.get("failing_searches"):
+            out.append(f"the searches each answer that was not right sent, on check {sd['check']} (describe a field "
+                       f"in these words: eval-improve):")
+            out += [f"  {x}" for x in rep["failing_searches"]]
     if rep["diagnose"] and not rep["clusters"] and undiagnosed_check(a, st):
         out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model: none "
                    f"stored; its runs were not diagnosed through R ({diagnose_words(a, st, rep['diagnose'])})")
@@ -2116,6 +2128,9 @@ def cmd_show(a) -> int:
                        f"{c['status']}): its reading, then each try (outcome and a wrong answer's tag, route check, "
                        f"search):")
             out += [f"    {x}" for x in c["tries"]]
+            if c.get("failing_searches"):
+                out.append(f"  the searches each answer that was not right sent, with {c['id']}'s edit served:")
+                out += [f"    {x}" for x in c["failing_searches"]]
     out += [f"flagged for a person: {x}" for x in rep.get("flagged") or []]
     out += rep["search"]
     ph = rep["phase"]
@@ -4872,7 +4887,60 @@ def open_search_findings(a, st: State, acc: dict) -> list:
         work = {i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS}
         if not diagnose_rules.search_fixable(f.cause, f.items) and work:
             out.append(f)
-    return sorted(out, key=lambda f: diagnose_rules.search_edit_order(f.cause))
+    facts = need_facts(a, store, acc["current_scorecard_id"])
+    return sorted(out, key=lambda f: diagnose_rules.search_edit_order(f.cause, *facts(f.need)))
+
+
+# A field's declaration in a Malloy file: its name, then `is`. A comment is not read.
+MALLOY_COMMENT = re.compile(r"(//|--).*")
+
+
+def declared_in_model(repo: pathlib.Path | None, name: str) -> bool | None:
+    """Whether a file of the model declares a field of this name (`<name> is ...` in some .malloy file
+    under `repo`); None with no model files to read. It reads text, not the compiled model: a name
+    declared on any source, or given to a column of a view, counts as declared, so "no" is certain
+    and "yes" says only that some file declares the name."""
+    if repo is None:
+        return None
+    files = [f for f in sorted(pathlib.Path(repo).rglob("*.malloy")) if "node_modules" not in f.parts]
+    if not files:
+        return None
+    pattern = re.compile(rf"(?<![\w.`]){re.escape(name)}`?\s+is\b")
+    for f in files:
+        try:
+            if pattern.search(MALLOY_COMMENT.sub("", f.read_text())):
+                return True
+        except (OSError, UnicodeDecodeError):
+            continue
+    return False
+
+
+def need_facts(a, store, scorecard_id: str):
+    """need -> (described, declared) for a search finding's needed field, as diagnose_rules.search_edit_words
+    reads them. `described`: the field carries its own #(doc), from the fields Pin stored for the
+    Scorecard's Subject (None when it stored none, or the field is not among them). `declared`: for a
+    dimension with no #(doc), whether the model's files declare it (declared_in_model; None with no
+    model repository). A measure or a view is always declared. A need that names several fields is
+    described when one is."""
+    from boxes import diagnose_search
+    try:
+        fields = store.subject_fields(store.scorecard(scorecard_id).subject_id)
+    except (SystemExit, KeyError, ValueError, OSError):
+        fields = None
+    repo = model_repo(a)
+
+    def facts(need: str) -> tuple[bool | None, bool | None]:
+        found = [f for f in (diagnose_search.field_of(x.strip(), fields or [])
+                             for part in diagnose_search.members(need) for x in part.split(",") if ":" in x) if f]
+        if not found:
+            return None, None
+        if any(f["described"] for f in found):
+            return True, True
+        if any(f["kind"] != "dimension" for f in found):
+            return False, True
+        known = [declared_in_model(repo, str(f["name"]).rsplit(".", 1)[-1]) for f in found]
+        return False, (None if None in known else any(known))
+    return facts
 
 
 def closed_search_findings(a, st: State, acc: dict) -> list[str]:
@@ -5347,9 +5415,20 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
         splits = case_splits(a.set_dir)
         f = ph["open"][0]
         qids = sorted({i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS})
-        out.append(f"a search edit for an open search finding ({', '.join(x.id for x in ph['open'])}): R candidate "
-                   f"--targets {','.join(qids)} --title \"<what the edit does>\" --edit-kind {KIND_WORDS} "
-                   f"(aimed at {f.id}), edit, R measure --search")
+        from boxes import store as box_store
+        facts = need_facts(a, box_store.Store(a.out, st["target"], workflow_run_id=st.wf),
+                           ph["account"]["current_scorecard_id"]) if ph.get("account") else (lambda need: (None, None))
+        if diagnose_rules.description_moves(f.cause, *facts(f.need)):
+            out.append(f"a search edit for an open search finding ({', '.join(x.id for x in ph['open'])}): R "
+                       f"candidate --targets {','.join(qids)} --title \"<what the edit does>\" --edit-kind "
+                       f"{KIND_WORDS} (aimed at {f.id}), edit, R measure --search")
+        else:
+            # No description edit moves what is left (R show says of each what would): a structure edit, or
+            # the phase ends with a reason.
+            out.append(f"no description edit moves an open search finding ({', '.join(x.id for x in ph['open'])}; R "
+                       f"show says what would move each). A structure edit for one: R candidate --targets "
+                       f"{','.join(qids)} --title \"<what the edit does>\" --edit-kind structure (aimed at {f.id}), "
+                       f"edit, R measure --search")
         ended = ' --why "<why the search phase ends with search findings open>"'
     lead = "or, to end the search phase now, " if out else ""
     reopen = [f"{lead}{c['id']} can be decided again ({'; '.join(reopen_changes(a, st, c))}): R candidate --reopen "
@@ -7390,6 +7469,41 @@ def question_lines(a, st: State, labels: list[str]) -> list[str]:
     if plain:
         out.append(f"{len(plain)} more working question(s): steady right, by the expected route, search found, on "
                    f"every try: {', '.join(plain)}")
+    return out
+
+
+def failing_searches(a, st: State, labels: list[str]) -> list[str]:
+    """A line per working question not right on every try of these runs: the searches each try that
+    was not right sent, as the run stored them (its search_target rows, in the order sent). eval-improve
+    says a field is described in the words the failing answers searched with, and that those words are in
+    R show (paid run 8, item 9: they were only in the out folder). Tries that sent the same searches share
+    a line; a try that sent none says so. A held-out question is never named."""
+    splits = case_splits(a.set_dir)
+    dirs = [pathlib.Path(d) for d in ([st.get("rows_dir")] if st.get("rows_dir") else [])] + [pathlib.Path(a.out)]
+    tries: dict[str, list[tuple[str, str]]] = {}
+    for label in labels:
+        failing = {r["qid"] for r in run_answers(a, label, st.get("rows_dir"))
+                   if splits.get(r["qid"], "") in WORKING_SPLITS
+                   and (r.get("try_outcome") or "") not in score_rules.RIGHT_OUTCOMES
+                   and compare_rules.series_try(r.get("try_outcome"), r.get("outcome")) is not None}
+        if not failing:
+            continue
+        rows = next((got for d in dirs if d.is_dir() for got in [read_rows(d, "search_target", run_id=label)] if got), [])
+        sent: dict[str, list[str]] = {q: [] for q in failing}
+        for r in sorted(rows, key=lambda r: (int(r.get("attempt") or 0), int(r.get("seq") or 0),
+                                             int(r.get("target_index") or 0))):
+            text = f"{r.get('target_type') or '?'}" + (f" \"{r['search_text']}\"" if r.get("search_text") else
+                                                      ", listing")
+            if r.get("qid") in sent and text not in sent[r["qid"]]:
+                sent[r["qid"]].append(text)
+        for q in failing:
+            tries.setdefault(q, []).append((label, ", ".join(sent[q]) or "no search with a target"))
+    out = []
+    for q, got in sorted(tries.items()):
+        by: dict[str, list[str]] = {}
+        for label, said in got:
+            by.setdefault(said, []).append(label)
+        out.append(f"{q}: " + "; ".join(f"{said} ({', '.join(runs)})" for said, runs in by.items()))
     return out
 
 

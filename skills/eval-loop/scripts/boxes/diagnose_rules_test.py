@@ -98,6 +98,63 @@ class Codes(unittest.TestCase):
         self.assertIn("--edit-kind structure", dr.SEARCH_EDIT_WORDS["only under a sibling source"])
         self.assertTrue(set(dr.SEARCH_EDIT_WORDS) <= set(dr.SEARCH_TESTABLE_CAUSES))
 
+    def test_a_description_can_move_it_is_said_only_of_a_field_that_can_take_one(self):
+        """Paid run 8, item 6: `created_at` is a column the model reads and does not declare. R show said
+        "a description can move it" and named the finding as next after two kept edits."""
+        # A field with its own #(doc), or one whose fields were never stored: the cause's own words.
+        for described in (True, None):
+            self.assertEqual(dr.search_edit_words("not returned", described), dr.SEARCH_EDIT_WORDS["not returned"])
+        column = dr.search_edit_words("not returned", described=False, declared=False)
+        self.assertIn("a description does not move it as the model stands", column)
+        self.assertIn("a column the model reads and does not declare", column)
+        self.assertIn("a dimension declared for it", column)
+        self.assertIn("--edit-kind structure", column)
+        self.assertFalse(dr.description_moves("not returned", False, False))
+        self.assertFalse(dr.description_moves("first hit not needed", False, False))
+        # Declared with no #(doc) yet: it takes one.
+        self.assertIn("a description can move it: the model declares it", dr.search_edit_words(
+            "first hit not needed", described=False, declared=True))
+        self.assertTrue(dr.description_moves("first hit not needed", False, True))
+        # The model's files were not read: both cases are said, and nothing is claimed.
+        unknown = dr.search_edit_words("not returned", described=False, declared=None)
+        self.assertIn("the record does not say whether the model declares it", unknown)
+        self.assertNotIn("a description can move it", unknown)
+        self.assertIn("declare a dimension for it", unknown)
+        # A field only under a sibling source keeps its own words, whatever its facts.
+        self.assertEqual(dr.search_edit_words("only under a sibling source", False, False),
+                         dr.SEARCH_EDIT_WORDS["only under a sibling source"])
+        # The next to aim at: one a description can move, then one that may or may not take one, then the rest.
+        order = sorted([("not returned", False, False), ("first hit not needed", True, True),
+                        ("not returned", False, None), ("only under a sibling source", False, None),
+                        ("not returned", True, True)], key=lambda x: dr.search_edit_order(*x))
+        self.assertEqual(order, [("not returned", True, True), ("first hit not needed", True, True),
+                                 ("not returned", False, None), ("not returned", False, False),
+                                 ("only under a sibling source", False, None)])
+
+    def test_a_first_hit_that_is_the_field_the_words_name_is_no_finding_to_fix(self):
+        """Paid run 8, item 7: "order count" returned `order_count` ahead of `orders_per_customer`, which
+        is search working. R show said a description could move it."""
+        fits = {"target_type": "measure", "search_text": "order count",
+                "first_hits": ["measure:order_items:order_count", "measure:order_items:avg_order_value"]}
+        joined = {"target_type": "measure", "search_text": "Customer counts",
+                  "first_hits": ["measure:order_items:customers.customer_count"]}
+        low = {"target_type": "measure", "search_text": "orders per customer",
+               "first_hits": ["measure:customers:customer_count", "measure:order_items:orders_per_customer"]}
+        self.assertTrue(dr.first_hit_fits(fits))
+        self.assertTrue(dr.first_hit_fits(joined))
+        self.assertFalse(dr.first_hit_fits(low))
+        self.assertFalse(dr.first_hit_fits({"search_text": "total revenue", "first_hits": ["measure:s:total_margin"]}))
+        self.assertFalse(dr.first_hit_fits({"search_text": "order count", "first_hits": []}))
+        why = dr.search_fixable("first hit not needed", [{"qid": "q", "searches": [fits]},
+                                                         {"qid": "q", "searches": [joined]}])
+        self.assertIn("not a finding to fix", why)
+        self.assertIn("named another field word for word", why)
+        # One search that named the needed field and got another first is a rank finding still.
+        self.assertEqual(dr.search_fixable("first hit not needed", [{"qid": "q", "searches": [fits]},
+                                                                    {"qid": "q", "searches": [low]}]), "")
+        # The rule is about rank only: a field that never came back is not excused by it.
+        self.assertEqual(dr.search_fixable("not returned", [{"qid": "q", "searches": [fits]}]), "")
+
 
 class Groups(unittest.TestCase):
     D = [{"qid": "a", "owner": "model", "primary_code": "MISSING"},

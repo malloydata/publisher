@@ -98,21 +98,45 @@ def search_testable(cause: str | None) -> bool:
 # changes what the search check sees for that field. Paid run 4: customer_id
 # was "only named in a description", and no answerer sent a dimension search.
 # What would fix it is an answer-phase edit (a doc or guide that leads the
-# agent to ask for the field), checked by an answer run. Whether the field
-# could be given a description of its own (a raw column cannot, short of a
-# dimension declared over it) is not in the record, so the rule does not ask.
+# agent to ask for the field), checked by an answer run.
+#
+# A field ranked below another is no finding to fix when every search that
+# did so named the other field word for word and got it first
+# (first_hit_fits): "order count" returning `order_count` ahead of
+# `orders_per_customer` is search working. Putting the needed field first
+# there would mean misdescribing it (paid run 8, item 7).
 SEARCH_UNFIXABLE_WORDS = {
     "cause": "{cause} is a cause only an answer run tests; what would: an answer-phase edit",
     "unsearched": ("no answerer searched for it as its kind of field, so no search edit changes what search "
                    "returns for it; what would: an answer-phase edit (a doc or guide that leads the agent to "
                    "ask for it), checked by an answer run"),
+    "first_hit_fits": ("not a finding to fix: each search that ranked it low named another field word for word "
+                       "and got that field first, which is right. Putting this one first there would mean "
+                       "misdescribing it; what would bring it is a search for it, which an answer run tests"),
 }
+
+
+def _name_words(text: Any) -> list[str]:
+    """A search text or a field name as its words, in order: lowercased, split on anything that is no
+    letter or digit, a plural's final s dropped."""
+    return [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.split(r"[^a-z0-9]+", str(text or "").lower()) if w]
+
+
+def first_hit_fits(search: dict[str, Any]) -> bool:
+    """Is the first hit of one search the field its words name: the search's text and the hit's name are
+    the same words in the same order ("order count" and `order_count`). A joined field is named by its
+    last part."""
+    hits = search.get("first_hits") or []
+    words = _name_words(search.get("search_text"))
+    return bool(hits) and bool(words) and words == _name_words(str(hits[0]).rsplit(":", 1)[-1].rsplit(".", 1)[-1])
 
 
 # What moves an open search finding, by its cause, in the order the next finding to aim an edit at is
 # chosen: one a description can move comes first. A field search returns only under another source is
 # not moved by any description: it needs a dimension declared on the source people query, which is a
 # structure edit (paid run 7, item 9: the finding named as next was one a description could not move).
+# These are the words for a field that has a description of its own, or whose fields were never stored;
+# a field with none is said by SEARCH_EDIT_UNDESCRIBED (search_edit_words).
 SEARCH_EDIT_WORDS = {
     "not returned": "a description can move it: the words people search with in the field's #(doc), or "
                     "#(index) when a value names it",
@@ -124,20 +148,71 @@ SEARCH_EDIT_WORDS = {
 }
 
 
-def search_edit_order(cause: str | None) -> int:
-    """Where a search finding stands in the order to aim an edit at (SEARCH_EDIT_WORDS)."""
+# A field with no #(doc) of its own has no description to edit (paid run 8, item 6: "a description can
+# move it" was said of `created_at`, a column the model reads and does not declare). What moves it
+# depends on whether the model declares it, which the record's fields do not say: the caller reads the
+# model's files when it has them (`declared`), and with none the words give both cases.
+#   declared  the model declares it with no #(doc): it takes one
+#   column    a column the model does not declare: it takes none as it stands, so a dimension is
+#             declared for it, which is a structure edit
+#   unknown   the model's files are not at hand
+SEARCH_EDIT_UNDESCRIBED = {
+    "declared": "a description can move it: the model declares it with no #(doc) of its own yet. Add one, in "
+                "the words people search with",
+    "column": "a description does not move it as the model stands: it is a column the model reads and does "
+              "not declare, so it has no #(doc) and cannot take one. What would: a dimension declared for it, "
+              "with a #(doc) in the words people search with (--edit-kind structure)",
+    "unknown": "it has no #(doc) of its own, and the record does not say whether the model declares it. "
+               "If the model declares it, it takes a #(doc): add one, in the words people search with. A "
+               "column the model reads and does not declare takes none: declare a dimension for it, with a "
+               "#(doc) (--edit-kind structure). Read the model's file to tell which",
+}
+
+
+def undescribed(described: bool | None, declared: bool | None) -> str:
+    """A SEARCH_EDIT_UNDESCRIBED key for a field with no #(doc) of its own, else "". `described` is the
+    field's fact as Pin stored it (None: no fields stored, so nothing is said); `declared` is whether
+    the model's files declare it (None: they were not read)."""
+    if described is not False:
+        return ""
+    return "unknown" if declared is None else "declared" if declared else "column"
+
+
+def search_edit_words(cause: str | None, described: bool | None = None, declared: bool | None = None) -> str:
+    """What moves an open search finding: SEARCH_EDIT_WORDS by its cause, or, for a field search could
+    return here that has no #(doc) of its own, SEARCH_EDIT_UNDESCRIBED."""
+    key = undescribed(described, declared) if cause != "only under a sibling source" else ""
+    return SEARCH_EDIT_UNDESCRIBED[key] if key else SEARCH_EDIT_WORDS.get(cause or "", "an edit search can test")
+
+
+def description_moves(cause: str | None, described: bool | None = None, declared: bool | None = None) -> bool:
+    """Can a description edit move a finding with this cause, on a field with these facts: its cause is
+    one a description moves, and the field has a #(doc), is declared, or nothing says it is not."""
+    return cause in ("not returned", "first hit not needed") and undescribed(described, declared) != "column"
+
+
+def search_edit_order(cause: str | None, described: bool | None = None, declared: bool | None = None) -> int:
+    """Where a search finding stands in the order to aim an edit at: those a description can move
+    first, by cause (SEARCH_EDIT_WORDS); then one whose field may or may not be declared; then those a
+    description does not move."""
     order = list(SEARCH_EDIT_WORDS)
-    return order.index(cause) if cause in order else len(order)
+    at = order.index(cause) if cause in order else len(order)
+    if not description_moves(cause, described, declared):
+        return 2 * len(order) + 2 + at
+    return at + (len(order) + 1 if undescribed(described, declared) == "unknown" else 0)
 
 
 def search_fixable(cause: str | None, items: Iterable[dict[str, Any]]) -> str:
     """"" when a search edit can act on a search finding with this cause and
     these items (each with the `searches` Diagnose names); else why it cannot,
     and what would."""
+    items = list(items)
     if not search_testable(cause):
         return SEARCH_UNFIXABLE_WORDS["cause"].format(cause=cause or "no cause")
     if not any(it.get("searches") for it in items):
         return SEARCH_UNFIXABLE_WORDS["unsearched"]
+    if cause == "first hit not needed" and all(first_hit_fits(s) for it in items for s in it.get("searches") or []):
+        return SEARCH_UNFIXABLE_WORDS["first_hit_fits"]
     return ""
 
 

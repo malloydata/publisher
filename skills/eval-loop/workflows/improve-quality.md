@@ -104,7 +104,11 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       which is next: one a description can move comes before one it cannot. A joined
       field that search returns only under its own source (`customers`, not
       the source people query) is not moved by a description: declare a
-      dimension for it on the source people query. When no description edit
+      dimension for it on the source people query. A column the model reads
+      and does not declare has no `#(doc)` and takes none: `R show` names
+      it as one, and what moves it is a dimension declared for it. A field
+      ranked below the field a search named word for word is no finding to
+      fix, and `R show` says so. When no description edit
       can move a finding, end the phase with `--why` and say so
       (`eval-improve`, "Four ways a doc edit backfires"). A finding stays open, and may be tried again in new words
       with no `--why`, until the latest search check raises it for no

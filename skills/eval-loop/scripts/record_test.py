@@ -2434,6 +2434,67 @@ class SearchFirstTest(Base):
             self.assertIn("the searches answerers already sent return every field of a route written for it (free, "
                           "before its answer run): pass", self.err)
 
+    def test_r_show_says_a_description_can_move_a_finding_only_when_one_can(self):
+        """Paid run 8, items 6 and 7. A column the model reads and does not declare has no #(doc) and cannot
+        take one: R show said "a description can move it" and kept naming it as next. A first hit that is
+        the field the words name was listed as a finding to fix."""
+        from boxes import pin
+        import run_baseline
+        field = lambda name, kind="dimension", described=False: {  # noqa: E731
+            "model_path": "", "source": "s", "name": name, "kind": kind, "described": described, "indexed": False}
+        pin.fields = lambda server: ([field("region"), field("city"), field("total", "measure", True),
+                                      field("totals_per_city", "measure", True)], None)
+        repo = self.tmp / "model"
+        repo.mkdir()
+        # `city` is declared with no #(doc). `region` is a column of the table: only a comment names it.
+        (repo / "m.malloy").write_text("source: s is t extend {\n  // region is the sales region\n"
+                                       "  dimension: city is lower(town)\n  measure: total is amount.sum()\n}\n")
+        guard = mock.patch.object(record, "model_repo", lambda a: repo)
+        guard.start()
+        self.addCleanup(guard.stop)
+        # q4 needs a measure that came back second to the field its search named word for word.
+        PER = "measure:s:totals_per_city"
+        rows = [json.loads(x) for x in (self.set / "routes.jsonl").read_text().splitlines()]
+        for r in rows:
+            if r["qid"] == "q4":
+                r["routes"][0].update(needs=[PER], fields=["totals_per_city"])
+        (self.set / "routes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        searches = self.fake.searches
+        self.fake.searches = lambda q: [{"target_type": "measure", "search_text": "total"}] if q == "q4" \
+            else searches(q)
+        answer = run_baseline.mcp_call
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None: (
+            search_response([self.TOTAL, PER], args) if args["search_targets"][0]["search_text"] == "total"
+            else answer(url, tool, args, timeout))
+        self.baseline()
+        self.R("measure", "--search")
+        shown = self.R("show")[1]
+        (city,) = [x for x in shown.splitlines() if "not returned: dimension:s:city" in x]
+        (region,) = [x for x in shown.splitlines() if "not returned: dimension:s:region" in x]
+        (per,) = [x for x in shown.splitlines() if f"first hit not needed: {PER}" in x]
+        # The declared field takes a description, and is the one named as next.
+        self.assertIn("the next to aim an edit at: a description can move it: the model declares it with no "
+                      "#(doc) of its own yet", city)
+        # The column is named as one, with what would move it, and is not the next.
+        self.assertIn("still open, 3 questions left: a description does not move it as the model stands: it is a "
+                      "column the model reads and does not declare", region)
+        self.assertIn("a dimension declared for it", region)
+        self.assertNotIn("the next to aim an edit at", region)
+        self.assertNotIn("a description can move it", region)
+        # The first hit was the field the words name: said, not open, and never named as next.
+        self.assertIn("search cannot fix this: not a finding to fix: each search that ranked it low named another "
+                      "field word for word and got that field first, which is right", per)
+        self.assertNotIn("a description can move it", per)
+        self.assertEqual(len(json.loads(self.R("show", "--json")[1])["phase"]["open"]), 2)
+        # With only the column left, the next step is a structure edit or the end of the phase, said as such.
+        (repo / "m.malloy").write_text("source: s is t extend {\n  measure: total is amount.sum()\n}\n")
+        shown = self.R("show")[1]
+        self.assertNotIn("the next to aim an edit at", shown)
+        self.assertIn("no description edit moves an open finding: this one first, by a structure edit, or end the "
+                      "search phase with --why", shown)
+        self.assertIn("next: no description edit moves an open search finding", shown)
+        self.assertIn("--edit-kind structure (aimed at", shown)
+
     def test_the_search_check_sends_each_search_under_the_scope_the_answerer_sent(self):
         """Paid run 8, item 5. The answerers searched the whole package. The search check added the set's
         model file to the scope, where the report sources that extend the fact source do not compete, so it
@@ -7063,6 +7124,14 @@ class UnstableQuestionTest(ModelRepoBase):
         self.assertIn(f"  unstable, a failure to fix: q1: right on 1 of 2 tries; the answer is flaky: the tries "
                       f"gave different answers (finding {fid}, UNSTABLE-ANSWER, owner model)", shown)
         self.assertIn("  steady wrong: q3: right on 0 of 2 tries", shown)
+        # Paid run 8, item 9: eval-improve says the searches the failing answers sent are in R show. Each
+        # try that was not right, with the run it was in; a right try's searches are not listed.
+        wf = self.state()["workflow"]
+        self.assertIn("the searches each answer that was not right sent, on check 1 (describe a field in these "
+                      "words: eval-improve):", shown)
+        self.assertIn(f'  q1: measure "total q1" (q-{wf}-1b)', shown)
+        self.assertIn(f'  q3: measure "total q3" (q-{wf}-1a, q-{wf}-1b)', shown)
+        self.assertNotIn('measure "total q0"', shown)
         rep = json.loads(self.R("show", "--json")[1])
         self.assertEqual(rep["standing"]["questions"]["q1"], {"reading": "some_tries", "right": 1, "tries": 2})
         self.assertEqual([(u["qid"], u["finding"]) for u in rep["unstable"]], [("q1", fid)])

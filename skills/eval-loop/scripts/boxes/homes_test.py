@@ -55,6 +55,7 @@ HOMES = {
                        "finding_key", "FLIP_CLASSES", "FLIP_OWNER", "FLIP_DIMENSIONS", "flip_owner", "flip_class",
                        "table_miss", "TABLE_MISS_ORDER", "SEARCH_TESTABLE_CAUSES", "search_testable",
                        "SEARCH_UNFIXABLE_WORDS", "search_fixable", "SEARCH_EDIT_WORDS", "search_edit_order",
+                       "SEARCH_EDIT_UNDESCRIBED", "search_edit_words", "description_moves", "first_hit_fits",
                        "UNSTABLE_HALVES", "UNSTABLE_CODE", "UNSTABLE_OWNER", "UNSTABLE_COMPONENT", "UNSTABLE_CAUSE",
                        "UNSTABLE_FIX", "UNSTABLE_FROM_FLIP", "SAME_ANSWER_SHARE", "KEY_FIGURE_MIN", "lead_figure", "same_answer",
                        "unstable_half", "EVIDENCE", "FAILURE_GROUPS", "GROUP_ORDER", "CODES_OUTSIDE_GROUPS", "group_of",
