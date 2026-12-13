@@ -132,8 +132,10 @@ import {
 } from "../managed_catalog_scope";
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
 import {
+   entryGeneration,
    generationPrefix,
    generationTable,
+   namedGeneration,
    tableGeneration,
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
@@ -1233,7 +1235,9 @@ function generationOf(
       };
    }
    const entry = named[0];
-   const generation = entry.extract?.generation;
+   const read = namedGeneration(entry);
+   if ("problem" in read) return { problem: read.problem };
+   const generation = read.generation;
    if (entry.extract?.address !== target.address) {
       return {
          problem: `its entry's address ${String(entry.extract?.address)} is not this version's, ${target.address}`,
@@ -1582,10 +1586,7 @@ export class ExtractBoundConnection implements Connection {
                e.extract.target.toLowerCase() === target.declared.toLowerCase(),
          );
          const manifestGeneration =
-            named.length === 1 &&
-            typeof named[0].extract?.generation === "number"
-               ? named[0].extract.generation
-               : undefined;
+            named.length === 1 ? entryGeneration(named[0]) : undefined;
          const finding = (found: ExtractRefusal) => ({
             code: found.code as components["schemas"]["ExtractFindingCode"],
             severity: "error" as const,

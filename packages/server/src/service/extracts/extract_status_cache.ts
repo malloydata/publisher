@@ -12,6 +12,7 @@
 import { outsideQueryPin } from "./extract_pin";
 import type { components } from "../../api";
 import type { ManifestEntry } from "../materialization/domain/types";
+import { entryGeneration } from "../materialization/domain/extract_generation";
 
 type ExtractStatus = components["schemas"]["ExtractStatus"];
 
@@ -149,7 +150,14 @@ export class ExtractStatusCache {
       const cache = this.cache;
       const entries = this.source.boundEntries();
       const bound = JSON.stringify(
-         entries.map((e) => [e.physicalTableName, e.dataAsOf, e.extract]),
+         // Every field a generation is read from, its top-level `generation`
+         // included (namedGeneration).
+         entries.map((e) => [
+            e.physicalTableName,
+            e.dataAsOf,
+            e.generation,
+            e.extract,
+         ]),
       );
       if (
          !cache ||
@@ -171,7 +179,7 @@ export class ExtractStatusCache {
       }
       const named = new Map(
          entries.flatMap((e) =>
-            e.extract ? [[e.extract.address, e.extract.generation]] : [],
+            e.extract ? [[e.extract.address, entryGeneration(e)]] : [],
          ),
       );
       return cache.statuses.map((s) => {

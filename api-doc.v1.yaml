@@ -4630,6 +4630,17 @@ components:
           description: An extract's instruction only, the storage destination over the extract's target catalog that its
             generation is written into (see `ExtractInstruction`). On any other instruction it is refused (400
             `INVALID_REQUEST`, naming `destinationName`); a stored table builds only in its source's own connection.
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The generation this build writes, for a table built in
+            generations (today an extract's): the suffix of its table's name
+            for a full generation, the next number of the address's one
+            sequence for an incremental one. Required on an extract's
+            instruction, and refused (400) on any other. It is the only place
+            v1 names the generation: `ExtractInstruction` carries none.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -6376,7 +6387,7 @@ components:
         Each echoed entry is checked. A `400` (v0 `reason`
         `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
         `InvalidRequestDetails` naming the field) answers: `base.entry` whose
-        `extract.generation` is not `base.generation`, whose `extract.address`
+        `generation` is not `base.generation`, whose `extract.address`
         or `extract.target` is not this version's plan's, whose table name
         does not follow the name rule for that generation and its `base`, or
         whose destination is not the one over the target's catalog; and an
@@ -6386,16 +6397,7 @@ components:
         `failures` entry answers what only the catalog can tell: a
         `base.entry` snapshot that does not exist on that table, and a head
         that is not that snapshot.
-      required: [generation]
       properties:
-        generation:
-          type: integer
-          format: int64
-          minimum: 1
-          description: >-
-            The generation this build writes: the suffix of its table's name
-            for a full generation, the next number of the address's one
-            sequence for an incremental one.
         refresh:
           type: string
           enum: [full, incremental]
@@ -6521,7 +6523,7 @@ components:
         replica reports it), then drops it through the admin API's catalog
         route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
         which checks nothing.
-      required: [target, address, generation, snapshot]
+      required: [target, address, snapshot]
       properties:
         target:
           type: string
@@ -6530,14 +6532,6 @@ components:
           type: string
           pattern: "^[a-z0-9_]+__x[0-9a-f]{16}$"
           description: The content address this generation was built for, as `ExtractPlan.address`.
-        generation:
-          type: integer
-          format: int64
-          minimum: 1
-          description: >-
-            The generation, as the build instruction chose it. Publisher orders
-            nothing by it: a host may bind an older generation again (a
-            rollback to the last good table) by echoing its entry.
         snapshot:
           type: integer
           format: int64
@@ -7778,6 +7772,17 @@ components:
             - sourceEntityId
             - sourceName
           properties:
+            generation:
+              type: integer
+              format: int64
+              minimum: 1
+              description: >-
+                The generation of a table built in generations (today an
+                extract's), as the build instruction chose it: required on an
+                extract's entry, which `ExtractManifestFields` names no
+                generation in. Publisher orders nothing by it: a host may bind
+                an older generation again (a rollback to the last good table)
+                by echoing its entry.
             extract:
               $ref: "#/components/schemas/ExtractManifestFields"
               description: >-
