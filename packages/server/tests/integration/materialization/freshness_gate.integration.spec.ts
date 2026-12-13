@@ -43,10 +43,11 @@ const API = `/api/v0/environments/${PROJECT_NAME}/packages/${PACKAGE_NAME}`;
  * entry's declared `fallback`.
  *
  *  - fresh (or un-gated)      → routes to the materialized table
- *  - stale + fallback live    → serves live SQL (entry dropped)
- *  - stale + fallback stale_ok→ serves the stale table
+ *  - past its window and within its bound (twice the window) → still serves
+ *    the table, whatever its fallback (docs/inputs.md, §5)
+ *  - past its bound + fallback live → serves live SQL (entry dropped)
  *  - fallback fail (retired)  → the manifest is refused (422 MANIFEST_UNAVAILABLE)
- *  - a fresh entry that crosses its window → serves live on the NEXT query,
+ *  - a fresh entry that crosses its bound → serves live on the NEXT query,
  *    with no rebind (proves per-query re-evaluation, not bind-time filtering)
  *
  * The manifest is bound once physically (auto-run builds the table), then a
@@ -184,7 +185,7 @@ describe("Per-query freshness gate (E2E)", () => {
       dataAsOf: string;
       freshnessWindowSeconds: number;
       /** `fail` is retired; written only to prove it is refused. */
-      freshnessFallback: "live" | "stale_ok" | "fail";
+      freshnessFallback: "live" | "refuse" | "stale_ok" | "fail";
    }): Promise<string> {
       const file = path.join(
          tmpDir,
@@ -263,11 +264,11 @@ describe("Per-query freshness gate (E2E)", () => {
    );
 
    it(
-      "serves live for a stale entry with fallback live",
+      "serves live for an entry past its bound with fallback live",
       async () => {
          const manifestFile = await writeFreshnessManifest({
-            // 2h old against a 1h window ⇒ stale.
-            dataAsOf: new Date(Date.now() - 7200_000).toISOString(),
+            // 3h old against a 1h window: past its 2h default bound.
+            dataAsOf: new Date(Date.now() - 3 * 3600_000).toISOString(),
             freshnessWindowSeconds: 3600,
             freshnessFallback: "live",
          });
@@ -282,12 +283,13 @@ describe("Per-query freshness gate (E2E)", () => {
    );
 
    it(
-      "serves the stale table for a stale entry with fallback stale_ok",
+      "serves the stale table past its window and within its bound, under live",
       async () => {
          const manifestFile = await writeFreshnessManifest({
-            dataAsOf: new Date(Date.now() - 7200_000).toISOString(),
+            // 90 min old against a 1h window: stale, within its 2h bound.
+            dataAsOf: new Date(Date.now() - 5400_000).toISOString(),
             freshnessWindowSeconds: 3600,
-            freshnessFallback: "stale_ok",
+            freshnessFallback: "live",
          });
          await bind(manifestFile);
 
@@ -332,7 +334,7 @@ describe("Per-query freshness gate (E2E)", () => {
    );
 
    it(
-      "serves live once a fresh entry crosses its window, with no rebind",
+      "serves live once a fresh entry crosses its bound (twice its window), with no rebind",
       async () => {
          const windowSeconds = 10;
          const anchor = Date.now();
@@ -349,18 +351,18 @@ describe("Per-query freshness gate (E2E)", () => {
          expect(fresh).not.toContain("data/orders.csv");
          expect(fresh).toContain("order_summary");
 
-         // Once the window elapses a query re-evaluates freshness and serves
+         // Once the bound elapses a query re-evaluates freshness and serves
          // live — no rebind, no reload. Polled rather than slept: the flip is
-         // the condition, and it must not come before the window has passed.
+         // the condition, and it must not come before the bound has passed.
          await pollFor(
             executedSql,
             (sql) => sql.includes("data/orders.csv"),
-            "the served query never fell back to live after its window",
-            windowSeconds * 1000 + 30_000,
+            "the served query never fell back to live after its bound",
+            2 * windowSeconds * 1000 + 30_000,
             500,
          );
          expect(Date.now() - anchor).toBeGreaterThanOrEqual(
-            windowSeconds * 1000,
+            2 * windowSeconds * 1000,
          );
 
          await revertToLive();

@@ -135,6 +135,21 @@ export function registerSignalHandlers(
  */
 let shutdownInProgress: Promise<void> | undefined;
 
+/** What runs the moment a shutdown begins; see {@link onShutdownBegin}. */
+const shutdownBeginHooks = new Set<() => void>();
+
+/**
+ * Run `hook` the moment a shutdown begins, whatever began it (SIGTERM, the
+ * composition root's `shutdown()`, a stuck memory governor's exit), before
+ * the drain: for work that must not start once the process is going away,
+ * such as a scheduled materialization fire. A hook that throws is logged and
+ * the shutdown goes on. Returns its unregister.
+ */
+export function onShutdownBegin(hook: () => void): () => void {
+   shutdownBeginHooks.add(hook);
+   return () => void shutdownBeginHooks.delete(hook);
+}
+
 export function drainAndShutdown(
    server: Server | null,
    mcpServer: Server | null,
@@ -170,6 +185,15 @@ async function drainThenClose(
 ): Promise<void> {
    markNotReady();
    operationalState = "draining" as OperationalState;
+   for (const hook of shutdownBeginHooks) {
+      try {
+         hook();
+      } catch (error) {
+         logger.error("A shutdown-begin hook failed", {
+            code: errorCodeOf(error),
+         });
+      }
+   }
    logger.info(
       `Service entering draining state for ${shutdownDrainDurationSeconds} seconds before closing servers...`,
    );
@@ -364,12 +388,20 @@ export function exitStuckProcess(
    // backstop is unref'd), it still exits non-zero.
    setExitCode(code);
    // The graceful wait, the store's close bound, and the rest of shutdown.
+   // Clamped to the largest delay a timer takes: past it, Node fires at 1 ms.
    setTimer(
       () => exit(code),
-      (gracefulCloseTimeoutSeconds + STUCK_EXIT_BACKSTOP_MARGIN_SECONDS) * 1000,
+      Math.min(
+         (gracefulCloseTimeoutSeconds + STUCK_EXIT_BACKSTOP_MARGIN_SECONDS) *
+            1000,
+         MAX_TIMER_DELAY_MS,
+      ),
    );
    void shutdown();
 }
+
+/** The largest delay `setTimeout` honours (2^31 - 1 ms); a larger one fires at once. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 /** How long past the graceful-close wait a stuck exit waits for shutdown before exiting anyway. */
 const STUCK_EXIT_BACKSTOP_MARGIN_SECONDS = 60;

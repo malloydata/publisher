@@ -62,7 +62,7 @@ one line in its registry entry.
 | The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `refresh=`, `freshness.window=` and `freshness.fallback=`; a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
-| `freshness.fallback` other than `live` or `stale_ok` (`"fail"` is retired), or a `freshness.window` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
+| `freshness.fallback` other than `live` or `refuse` (`"fail"` is retired; the retired `stale_ok` is still read, as `refuse`, with the warning `freshness-stale-ok-retired`), or a `freshness.window` or `freshness.max` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
 | `#@ persist` with a Publisher key (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a view or named query | `persist-retired-key`, with the `#(materialize)` rewrite | fails the load |
 | The same keyed `#@ persist` on a source | `deprecated-persist-keys`, with the rewrite and a note that the source rebuilds once | warns; will fail the load in a future release |
 | A bare `#@ persist` | none | read, everywhere |
@@ -231,7 +231,7 @@ about, and for some findings by whether a generation is already bound, not by it
 - An author's or configuration's finding fails the load whether or not a generation is bound.
 - An origin-state finding (`extract-origin-unreachable`, `extract-type-unmapped`,
   `extract-origin-incompatible` and the others in that row) refuses that extract alone when nothing
-  is bound (409 `EXTRACT_REFUSED`), and the rest of the package serves. With a generation bound it
+  is bound (409 `SOURCE_REFUSED`, `detail.legacyReason` `EXTRACT_REFUSED`), and the rest of the package serves. With a generation bound it
   holds: it keeps serving that generation, warned. Whether its next build is attempted, and what a
   run then serves, is in [extracts.md](extracts.md#findings). A query that cannot compile against its
   origin, with no generation bound at its address, fails the load instead when a file reads its

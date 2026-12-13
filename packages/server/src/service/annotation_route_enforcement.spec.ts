@@ -433,6 +433,48 @@ ${RAW} extend {
    });
 });
 
+describe("a bare tag named for a route, in a view's or query's stage", () => {
+   it.each([
+      ["dbt", "dbt-retired"],
+      ["test", "test-invalid"],
+      ["doc", "doc-invalid"],
+      ["preaggregate", "rollup-invalid"],
+      ["materialize", "materialize-invalid"],
+   ])(
+      "fails # %s in a view's stage and a query's stage, as on a source",
+      async (word, code) => {
+         const out = await findings(`${RAW} extend {
+  view: v is {
+    # ${word} x
+    group_by: a
+  }
+}
+query: q is raw -> {
+  # ${word} x
+  group_by: b
+}
+`);
+         expect(out.map((f) => [f.code, f.severity])).toEqual([
+            [code, "error"],
+            [code, "error"],
+         ]);
+      },
+   );
+
+   it("leaves a renderer tag on a stage's output field alone", async () => {
+      expect(
+         await findings(`${RAW} extend {
+  view: v is {
+    # column { width=3 }
+    # bar_chart
+    group_by: a
+  }
+}
+`),
+      ).toEqual([]);
+   });
+});
+
 describe("#(dbt) and #(ingest) in another case", () => {
    it.each([
       ["#(DBT) x", "dbt", "dbt"],

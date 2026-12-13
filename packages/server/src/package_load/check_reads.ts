@@ -1,0 +1,174 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The binding check's read bounds (docs/inputs.md, §4): what a read the
+ * load's deadline cut short, or one that failed, leaves unknown. What was
+ * not read is never taken as unchanged, so it never heals a refused input
+ * (decided 2026-12-12).
+ */
+
+import { databaseBusyMarker } from "../errors";
+import {
+   affirmativeUnreadCode,
+   checkIncomplete,
+   declaredDrafts,
+   type FindingDraft,
+   type LiveRelation,
+} from "../service/inputs/binding_check";
+import type { InputContract } from "../service/inputs/contract";
+import { isFailedRead } from "../service/materialization/domain/types";
+import type { UpstreamSchemaReading } from "../service/materialization/domain/upstream_schemas";
+import { isTransientDatabaseMessage } from "../transient_database_errors";
+
+/** What {@link beforeDeadline} answers for a read not settled by its deadline. */
+export const LATE: unique symbol = Symbol("late");
+
+/**
+ * The value of the read `start` begins, or {@link LATE} when it has not
+ * settled by `deadline` (a `performance.now()` instant). Past the deadline
+ * `start` is never called, so no read whose answer cannot be used is
+ * started. A read still pending at the deadline is left to settle on its
+ * own; its late value is not read.
+ */
+export async function beforeDeadline<T>(
+   start: () => Promise<T>,
+   deadline: number,
+): Promise<T | typeof LATE> {
+   const left = deadline - performance.now();
+   if (left <= 0) return LATE;
+   const promise = start();
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   try {
+      return await Promise.race([
+         promise,
+         new Promise<typeof LATE>((resolve) => {
+            timer = setTimeout(() => resolve(LATE), left);
+         }),
+      ]);
+   } finally {
+      if (timer) clearTimeout(timer);
+      promise.catch(() => undefined);
+   }
+}
+
+/**
+ * Each table's native types, from the catalog's `readings` (by upstream
+ * table key), into its relation in `live`. A table whose catalog read
+ * failed (timed out, the catalog query or the connection failed) is marked
+ * incomplete (`native`): its types are unknown. A table the catalog holds no
+ * types for by its nature (`not_found`, `ambiguous`, `unparseable`) is
+ * compared on Malloy's types alone, as before.
+ */
+export function applyNativeReadings(
+   live: Map<string, LiveRelation>,
+   reads: readonly { key: string; readingKey: string }[],
+   readings: Readonly<Record<string, UpstreamSchemaReading | undefined>>,
+): void {
+   for (const { key, readingKey } of reads) {
+      const relation = live.get(key);
+      if (!relation) continue;
+      const reading = readings[readingKey];
+      if (reading && "columns" in reading && Array.isArray(reading.columns)) {
+         relation.nativeTypes = new Map(
+            reading.columns.map((c) => [c.name, c.nativeType]),
+         );
+         continue;
+      }
+      const failed =
+         reading === undefined ||
+         ("unread" in reading && isFailedRead(reading.unread));
+      if (failed && relation.schema !== undefined && !relation.nativeTypes) {
+         relation.incomplete = [...(relation.incomplete ?? []), "native"];
+      }
+   }
+}
+
+/**
+ * `relation` as the check reads it: a failed read is a refusal only when the
+ * database says the table is not there or the read is not permitted
+ * ({@link affirmativeUnreadCode}). Any other failure (unreachable, busy, out
+ * of sessions, its statement timeout, rate-limited, resuming, or an error
+ * this does not know) says nothing of the table, so it is incomplete like a
+ * read past the deadline, and keeps the verdict the input had.
+ */
+export function unreadForNow(relation: LiveRelation): LiveRelation {
+   if (relation.schema !== undefined) return relation;
+   if (
+      !turnedAwayForNow(relation.error) &&
+      affirmativeUnreadCode(relation.error) !== undefined
+   ) {
+      return relation;
+   }
+   return {
+      incomplete: ["structure"],
+      ...(relation.error !== undefined ? { error: relation.error } : {}),
+   };
+}
+
+/**
+ * Whether `message` is a read the database turned away for now (busy, out of
+ * sessions, its statement timeout, a dropped session), which says nothing
+ * of the table.
+ */
+function turnedAwayForNow(message: string | undefined): boolean {
+   return (
+      message !== undefined &&
+      (databaseBusyMarker(message) !== undefined ||
+         isTransientDatabaseMessage(message))
+   );
+}
+
+/**
+ * A declared input's problems from its check file as findings. A type
+ * check's own problem (a `user-type-*` code), or a read the database says
+ * found no table or was not permitted, refuses. The check file's compile
+ * reads the table again, so any other problem is a read that said nothing
+ * of the table: the input is incomplete, like the first read's (decided
+ * item 24), never a refusal of a table that may be fine.
+ */
+export function declaredFindings(
+   input: InputContract,
+   problems: readonly { code?: string; message: string }[],
+   sources: readonly string[],
+): FindingDraft[] {
+   const affirmative = problems.filter(
+      (p) =>
+         !turnedAwayForNow(p.message) &&
+         (p.code?.startsWith("user-type-") === true ||
+            affirmativeUnreadCode(p.message) !== undefined),
+   );
+   if (affirmative.length === 0) {
+      return problems.length > 0
+         ? checkIncomplete(input, ["structure"], sources, problems[0]?.message)
+         : [];
+   }
+   return declaredDrafts(input, affirmative, sources);
+}
+
+/**
+ * The error problems a declared check file's compile threw with, each with
+ * its 0-based line; undefined when it threw none of its own (a failure that
+ * is not a compile's), which says nothing of any table.
+ */
+export function thrownCheckProblems(
+   error: unknown,
+): { code?: string; message: string; line?: number }[] | undefined {
+   const problems = (error as { problems?: unknown } | null)?.problems;
+   if (!Array.isArray(problems)) return undefined;
+   const errors = (
+      problems as {
+         code?: string;
+         message: string;
+         at?: { range: { start: { line: number } } };
+         severity?: string;
+      }[]
+   )
+      .filter((p) => p.severity !== "warn")
+      .map((p) => ({
+         code: p.code,
+         message: p.message,
+         line: p.at?.range.start.line,
+      }));
+   return errors.length > 0 ? errors : undefined;
+}

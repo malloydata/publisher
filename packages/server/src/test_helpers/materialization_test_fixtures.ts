@@ -250,6 +250,14 @@ export function fakeSource(opts: {
             type: "string",
             isAtomicField: () => true,
          })),
+         // The compiled output a built entry's `schema` is derived from when
+         // the fake connection reads no columns back (a string column each,
+         // or one when the test declares none).
+         structDef: {
+            fields: (opts.columns?.length ? opts.columns : ["value"]).map(
+               (name) => ({ name, type: "string" }),
+            ),
+         },
       },
       annotations: {
          // No notes, so `parseRouteTag` drops nothing and calls `parseAsTag`.
