@@ -60,6 +60,11 @@ LABEL_LISTS = {
     "authorities": lambda: {a["name"]: a["words"] for a in _rules("golden_rules").AUTHORITIES.values()},
     "route_states": lambda: dict(_rules("golden_rules").ROUTE_STATES),
     "kinds_of_edit": lambda: {k["name"]: k["words"] for k in _rules("propose_rules").KINDS_OF_EDIT.values()},
+    # What a define edit with no attested source says, and each failure group a finding carries.
+    "unattested": lambda: {"gate": _rules("propose_rules").UNATTESTED_GATE,
+                           "words": _rules("propose_rules").UNATTESTED_WORDS},
+    "failure_groups": lambda: {k: _rules("diagnose_rules").FAILURE_GROUPS[k]["words"]
+                               for k in _rules("diagnose_rules").GROUP_ORDER},
 }
 
 
@@ -256,7 +261,8 @@ class PlainWords(unittest.TestCase):
         """Each list the answer page shows is read from rules.json by name in words.js."""
         text = (PUBLIC / "words.js").read_text()
         for key in ("try_outcomes", "wrong_tags", "route_checks", "answer_search", "rests_on", "series",
-                    "series_of", "series_failures", "awaiting_signoff", "authorities", "route_states"):
+                    "series_of", "series_failures", "awaiting_signoff", "authorities", "route_states",
+                    "overfit", "unattested", "failure_groups", "signers"):
             self.assertRegex(text, rf"\b{key}\b", f"words.js never reads rules.json framework.{key}")
 
 
