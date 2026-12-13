@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import re
 import sys
 from typing import Any, Iterable
 
@@ -36,21 +37,34 @@ from boxes import measure_rules  # noqa: E402
 MESSAGE = "Access record"
 
 
+# A terminal colour code, which the console log writes around its level.
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
 def access_records(lines: Iterable[str]) -> list[dict[str, Any]]:
-    """Every access record in a server log: a JSON line whose message is MESSAGE, its fields at the top
-    level or under `meta`. Any other line is skipped."""
+    """Every access record in a server log, in either form Publisher writes: the console line
+    (`info: Access record {...}`, the record's JSON after the message) or a JSON line whose message is
+    MESSAGE, its fields at the top level or under `meta`. Any other line is skipped."""
     out = []
     for line in lines:
-        line = line.strip()
-        if not line.startswith("{"):
+        line = ANSI.sub("", line).strip()
+        if line.startswith("{"):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict) and (r.get("message") or r.get("msg")) == MESSAGE:
+                out.append(r["meta"] if isinstance(r.get("meta"), dict) else r)
+            continue
+        at = line.find(MESSAGE + " {")
+        if at < 0:
             continue
         try:
-            r = json.loads(line)
+            r = json.loads(line[at + len(MESSAGE) + 1:])
         except ValueError:
             continue
-        if not isinstance(r, dict) or (r.get("message") or r.get("msg")) != MESSAGE:
-            continue
-        out.append(r["meta"] if isinstance(r.get("meta"), dict) else r)
+        if isinstance(r, dict):
+            out.append(r)
     return out
 
 

@@ -18,15 +18,16 @@ OK = dict(environment="examples", package="storefront", modelPath="storefront.ma
 
 class QueryLog(unittest.TestCase):
     def test_each_shape_once_with_its_counts_and_failures(self):
-        log = [line(**OK, timestamp="t1"), "not json", json.dumps({"message": "other"}),
+        console = "\x1b[32minfo\x1b[39m: Access record " + json.dumps({**OK, "timestamp": "t0"})
+        log = [console, line(**OK, timestamp="t1"), "not json", json.dumps({"message": "other"}),
                line(**{**OK, "outcome": "bad_request", "error": "no field"}, timestamp="t2"),
                line(**{**OK, "package": "other", "shape": {"key": "k2"}})]
         recs = ql.access_records(log)
-        self.assertEqual(len(recs), 3)
+        self.assertEqual(len(recs), 4)
         (got,) = ql.query_lines(recs, "storefront")
         self.assertEqual((got["source"], got["fields"], got["count"], got["failed"], got["error"]),
-                         ("order_items", ["category", "status", "total_sales"], 2, 1, "no field"))
-        self.assertEqual((got["first_at"], got["last_at"]), ("t1", "t2"))
+                         ("order_items", ["category", "status", "total_sales"], 3, 1, "no field"))
+        self.assertEqual((got["first_at"], got["last_at"]), ("t0", "t2"))
         # The same reader as an answer's query.
         self.assertEqual(got["fields"], measure_rules.query_record(OK)["fields"])
 

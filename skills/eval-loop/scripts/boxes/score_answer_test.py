@@ -895,6 +895,12 @@ class RouteAndSearch(unittest.TestCase):
         from boxes import score_answer as sa
         got, rows = sa.retrieval({"qid": "q"}, self.att(), None, None, "right")
         self.assertEqual((got["retrieval"], got["route_search"], rows), ("not_checkable", "no_routes", []))
+        # With no routes, a right answer whose fields came back is still found (SC3), and nothing is stale.
+        final = {"source": "order_items", "fields": ["delivered_customer_count"]}
+        got, _ = sa.retrieval({"qid": "q"}, self.att("measure:order_items:delivered_customer_count"), None, final,
+                              "right")
+        self.assertEqual((got["retrieval"], got["stale_routes"], got["route_search"]),
+                         ("complete", False, "no_routes"))
         gap = {**self.ROUTES, "missing": [{"term": "customer", "why": "x"}]}
         got, _ = sa.retrieval({"qid": "q"}, self.att(), gap, None, "right")
         self.assertEqual(got["retrieval"], "nothing_to_find")

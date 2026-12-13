@@ -8,8 +8,9 @@ What a script can say from the record alone is here:
                                           field its final query read, yet the golden's routes
                                           for this model version say search missed (SC3)
 
-A stale route is never a search miss: it says the golden agent should write
-the question's routes again (golden_routes.py ask). Each Finding stores its
+A stale route is never a search miss. Whether the routes are stale or the
+answer took another route the routes rightly leave out is the golden agent's
+call, so the Finding asks it (golden_routes.py ask); the script only flags. Each Finding stores its
 failure group (diagnose_rules.finding_group).
 """
 from __future__ import annotations
@@ -22,7 +23,8 @@ from boxes.diagnose_rules import finding_group
 INSTRUMENT = "answer"
 # Cause -> (eval-diagnose code, owner).
 CAUSES = {"stale routes": ("STALE-ROUTES", "dataset")}
-FIX = "ask the golden agent to write the routes again: golden_routes.py ask --set <set> --qid <qid>"
+FIX = ("ask the golden agent whether the routes are stale or the answer took another route: "
+       "golden_routes.py ask --set <set> --qid <qid>")
 
 
 def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",

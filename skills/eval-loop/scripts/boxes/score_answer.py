@@ -120,12 +120,15 @@ def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] 
     got, _, _, asked = score_retrieval.retrieved(events, key)
     rs = score_rules.route_search(routes, got)
     out = {**NOT_CHECKABLE, "route_search": rs["status"]}
-    if rs["status"] == "no_routes" or score_retrieval.unmeasured_calls(events, key) and rs["status"] == "miss":
-        return out, []
-    if try_out in score_rules.RIGHT_OUTCOMES and rs["status"] == "miss" and score_rules.found_by_answer(final, got):
-        out["stale_routes"] = True
+    # SC3: a right answer whose final query's fields all came back is found, routes or none. Routes that
+    # said it missed are stale; with no routes for this model version there is nothing to call stale.
+    if try_out in score_rules.RIGHT_OUTCOMES and rs["status"] in ("miss", "no_routes") \
+            and score_rules.found_by_answer(final, got):
+        out["stale_routes"] = rs["status"] == "miss"
         needs = [f"field:{final['source']}:{f}" for f in final["fields"]]
         rs = {**rs, "status": "found", "needs": needs, "missing": []}
+    if rs["status"] == "no_routes" or score_retrieval.unmeasured_calls(events, key) and rs["status"] == "miss":
+        return out, []
     needs, missing = rs["needs"], set(rs["missing"])
     out["entities_required"] = ",".join(sorted(needs)) or None
     out["entities_delivered"] = ",".join(sorted(n for n in needs if n not in missing)) or None
