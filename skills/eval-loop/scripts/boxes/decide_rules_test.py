@@ -2,8 +2,6 @@
 import json
 import pathlib
 import re
-import shutil
-import subprocess
 import unittest
 
 import boxes  # noqa: F401
@@ -158,19 +156,6 @@ class OneHome(unittest.TestCase):
             text = (public / name).read_text()
             self.assertIsNone(re.search(r"\d+ tries a side|\(\d+ for a single target\)|\d+ tries here", text),
                               f"{name} types the keep rule's tries: read rule('min_tries')")
-
-    @unittest.skipUnless(shutil.which("duckdb"), "duckdb is not installed")
-    def test_the_sql_speed_is_the_speed(self):
-        # The history model reads "within the noise" from move_sql: it must say what speed says.
-        cases = [(100, 125, 0.2, 10), (100, 119, 0.2, 10), (100, 79, 0.2, 10), (100, 81, 0.2, 10),
-                 (5, 14, 0.2, 10), (5, 16, 0.2, 10), (0, 50, 0.2, 10), (1000, 1250, 0.3, 10),
-                 (1000, 1301, 0.3, 10), (40, 20, 0.2, 25)]
-        rows = " union all ".join(f"select {i} as i, {dr.move_sql(str(b), str(a), str(band), str(f))} as m"
-                                  for i, (b, a, band, f) in enumerate(cases))
-        out = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select m from ({rows}) order by i"],
-                             capture_output=True, text=True, check=True).stdout.split()
-        self.assertEqual(out, [dr.speed(b, a, band, f) for b, a, band, f in cases])
-        self.assertEqual(out[:4], ["slower", "within", "faster", "within"])
 
     def test_the_app_shows_the_numbers_the_set_uses(self):
         class Cfg:

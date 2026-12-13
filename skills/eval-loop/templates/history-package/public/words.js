@@ -196,7 +196,7 @@ export const sameShown = (beforeMs, afterMs) => { const t = timesShown(beforeMs,
 export const secsChange = (beforeMs, afterMs) => { const t = timesShown(beforeMs, afterMs); return t && `${t[0]} → ${t[1]}` }
 /**
  * One query, before and with a candidate (history.malloy's query_pairs): "Slower, outside the noise: 0.68 s → 2.41 s".
- * Within the noise when the keep rule's band and floor say so (query_pairs' `move`, from decide_rules.move_sql). Null when
+ * Within the noise when the keep rule's band and floor say so (query_pairs' `move`, which the confirm stored). Null when
  * either side has no time.
  */
 export function pairWords(p) {

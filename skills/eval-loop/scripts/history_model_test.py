@@ -22,6 +22,7 @@ import record  # noqa: E402
 
 def run_sql(d: pathlib.Path, part: str, select: str, target: str = "t") -> str:
     """`select` (with {x} for the part) over the rows record.py wrote in `d`, as CSV with no header."""
+    write_confirms(d)
     parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
              for t in record.SCHEMA}
     if not shutil.which("duckdb"):
@@ -73,6 +74,31 @@ def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
                 {**x, **ANSWER_RUNS[(d, run)]} if x["run_id"] == run else x for x in kept])
         if not files:
             write(d, "measurement", [{k: m[k] for k in ("run_id", "workflow_run_id", "kind", "target")}])
+
+
+def write_confirms(d: pathlib.Path) -> None:
+    """Each confirm replay in the folder's rows that has no stored Comparison,
+    with its Comparison and the Decision its recorded outcome holds, as the
+    converter makes them for an old record (convert_record.old_confirms, the
+    one map from that shape). Written again on every call over its own files
+    (`fx_cf_`), so timings written later are compared too."""
+    import convert_record
+    for f in d.glob(f"{record.PREFIX}*__fx_cf_*.csv"):
+        f.unlink()
+
+    def rows(t: str) -> list[dict]:
+        return [r for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv")) for r in csv.DictReader(f.open())]
+    replays = {r["run_id"]: r for r in rows("measurement") if r.get("instrument") == "replay"}
+    events: dict[str, list[dict]] = {}
+    for r in rows("measurement_item"):
+        if r.get("run_id") in replays:
+            events.setdefault(r["run_id"], []).append(json.loads(r["event_json"]))
+    compared = {r.get("candidate_run_id") for r in rows("comparison")}
+    with contextlib.redirect_stdout(io.StringIO()):
+        for r, made in convert_record.old_confirms(rows("candidate_run"), replays, events, compared,
+                                                   rows("candidate_event")):
+            for t, got in made.items():
+                record.write(d, t, f"fx_cf_{r['run_id']}", got)
 
 
 def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
@@ -740,6 +766,7 @@ BOX_PARTS = {"workload", "workload_item", "subject", "subject_field", "measureme
 
 def every_part(d: pathlib.Path) -> dict[str, str]:
     """A hash of every row of every part, in one DuckDB call."""
+    write_confirms(d)
     parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
              for t in record.SCHEMA}
     src = history_model.sources(parts, "t")

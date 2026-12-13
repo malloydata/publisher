@@ -111,16 +111,6 @@ def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
     return "faster" if delta < 0 else "slower"
 
 
-def move_sql(before: str, after: str, band: str, min_delta_ms: str) -> str:
-    """`speed` as a SQL expression over four SQL expressions, for the history
-    model, which reads rows in SQL: 'faster', 'slower' or 'within', and NULL
-    when either time is missing. decide_rules_test holds it equal to `speed`."""
-    return (f"(case when ({before}) is null or ({after}) is null then null "
-            f"when abs(({after}) - ({before})) <= ({min_delta_ms}) or ({before}) = 0 "
-            f"or abs(({after}) / ({before}) - 1) <= ({band}) then 'within' "
-            f"when ({after}) < ({before}) then 'faster' else 'slower' end)")
-
-
 # ------------------------------------------------------------------ words
 # Why a candidate ended as it did: one code per reason, its words, and which
 # of the three results it is. The record stores the code (candidate_event

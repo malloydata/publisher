@@ -1822,39 +1822,23 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
     left join (select run_id, is_first, is_latest from ({latency_history})) lh on lh.run_id = t.run_id"""
 
 # A latency candidate's effect per query: each confirm replay against the
-# base replayed beside it (record.py names it after the confirm, with `b`),
-# else a replay in the confirm's own workflow run that no candidate measured
-# its tables on (the same server; the run's own baseline counts), else the candidate's own baseline (`base_kind` says
-# which: beside, same_run or baseline). One row per
-# query either side ran. `saved_ms` is the base's typical time less the
-# candidate's (negative: slower). `move`: faster, slower or within, by the
-# keep rule's band and floor (decide_rules.move_sql), the ones the
-# candidate's replay recorded, else the built-in.
+# base it was compared with, as the confirm stored its Comparison (record.py
+# confirm_comparison): `base_kind` says which base (record.BASE_KINDS:
+# beside, same_run or baseline). One row per query either side ran.
+# `saved_ms` is the base's typical time less the candidate's (negative:
+# slower). `move`: faster, slower or within, by the keep rule's band and
+# floor, as the confirm stored it on the query's comparison item.
 # `*_min_ms` and `*_max_ms` are the range of a side's timed runs: shown, and
 # decide nothing.
 # `compared`: both sides timed the query; a query that failed on either side
 # (no time, no rows) is not compared, and every total reads compared pairs
 # only. `same_rows`: both sides returned the same rows; null when not compared.
-QUERY_PAIRS = """with bl as (select candidate_id, max(run_id) as run_id from ({candidate_run})
-          where role = 'baseline' group by candidate_id),
-    sr as (select c.run_id as confirm_run_id, max(t.run_id) as run_id
-          from ({candidate_run}) c join ({timing}) t on t.workflow_run_id = c.workflow_run_id
-            and t.run_id <> c.run_id
-            and t.run_id not in (select run_id from ({candidate_run}) where role <> 'baseline')
-          where c.role = 'confirm' group by c.run_id),
-    p as (select c.candidate_id, c.target, c.run_id as candidate_run_id,
-            coalesce(b.run_id, sr.run_id, bl.run_id) as base_run_id,
-            case when b.run_id is not null then 'beside' when sr.run_id is not null then 'same_run'
-                 when bl.run_id is not null then 'baseline' end as base_kind
-          from ({candidate_run}) c
-          left join ({candidate_run}) b on b.candidate_id = c.candidate_id and b.role = 'beside_confirm'
-            and b.paired_with = c.run_id
-          left join sr on sr.confirm_run_id = c.run_id
-          left join bl on bl.candidate_id = c.candidate_id
-          where c.role = 'confirm'),
-    q as (select distinct p.*, t.query_id from p
-          join ({timing}) t on t.run_id = p.candidate_run_id or t.run_id = p.base_run_id)
-    select q.*, q.candidate_run_id || '|' || q.query_id as pair_key,
+QUERY_PAIRS = """with q as (select c.candidate_id, c.target, c.candidate_run_id, c.base_run_id, c.base_kind,
+            i.qid as query_id, nullif(i.move, '') as move
+          from ({comparison}) c join ({comparison_item}) i using (comparison_id)
+          -- a confirm's: a replay compared with box.py names no run
+          where c.instrument = 'replay' and nullif(c.candidate_run_id, '') is not null)
+    select q.* exclude (move), q.candidate_run_id || '|' || q.query_id as pair_key,
       coalesce(ct.source_name, bt.source_name) as source_name,
       coalesce(ct.query_text, bt.query_text) as query_text,
       coalesce(ct.times_run, bt.times_run) as times_run,
@@ -1867,14 +1851,13 @@ QUERY_PAIRS = """with bl as (select candidate_id, max(run_id) as run_id from ({c
       ct.error as candidate_error,
       bt.median_ms - ct.median_ms as saved_ms,
       (bt.median_ms - ct.median_ms) * coalesce(ct.times_run, bt.times_run, 1) as weighted_saved_ms,
-      {move} as move,
+      q.move,
       bt.median_ms is not null and ct.median_ms is not null as compared,
       case when bt.rows_sha is null or ct.rows_sha is null then null
         else bt.rows_sha = ct.rows_sha end as same_rows
     from q
     left join ({timing}) ct on ct.run_id = q.candidate_run_id and ct.query_id = q.query_id
-    left join ({timing}) bt on bt.run_id = q.base_run_id and bt.query_id = q.query_id
-    left join ({measurement}) cm on cm.run_id = q.candidate_run_id"""
+    left join ({timing}) bt on bt.run_id = q.base_run_id and bt.query_id = q.query_id"""
 
 # The simulator's forecast for a candidate's option, per query, beside what
 # its confirm replay measured (QUERY_PAIRS). `forecast_saves_ms` is what the
@@ -2693,7 +2676,7 @@ source: messages is {db}.sql(\"\"\"{message}\"\"\") extend {{
 }}
 
 // A latency candidate's effect per query: each confirm replay against the
-// base replayed beside it, else the candidate's own baseline. Filter by
+// base its stored Comparison names. Filter by
 // candidate_id (and candidate_run_id for one confirm).
 source: query_pairs is {db}.sql(\"\"\"{query_pairs}\"\"\") extend {{
   primary_key: pair_key
@@ -4001,10 +3984,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow",
          kept=", ".join(f"'{k}'" for k in KEPT))
     part("option_rows", OPTION_ROWS, "option_query option_chosen")
-    part("query_pairs", QUERY_PAIRS, "candidate_run timing measurement",
-         move=decide_rules.move_sql("bt.median_ms", "ct.median_ms",
-                                     f"coalesce(try_cast(cm.latency_band as double), {decide_rules.LATENCY_BAND})",
-                                     f"coalesce(try_cast(cm.min_delta_ms as double), {decide_rules.MIN_DELTA_MS})"))
+    part("query_pairs", QUERY_PAIRS, "comparison comparison_item timing")
     part("forecast_measured", FORECAST_MEASURED, "option_rows query_pairs")
     part("domain_results", DOMAIN_RESULTS, "domain_result workflow option")
     part("search_scorecards", SEARCH_SCORECARDS, "scorecard verdict workload_item subject",

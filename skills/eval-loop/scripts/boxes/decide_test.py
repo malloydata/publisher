@@ -1,4 +1,5 @@
 """Decide's three outcomes, with their reasons."""
+import dataclasses
 import unittest
 
 import boxes  # noqa: F401
@@ -74,3 +75,15 @@ class AimedScores(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Moves(unittest.TestCase):
+    def test_each_item_timed_on_both_sides_gets_the_rules_word_and_the_rest_none(self):
+        def card(ms, mid):
+            sc = scorecard([(q, "ready", None) for q in ms], measurement_id=mid)
+            return dataclasses.replace(sc, items=[{**i, "median_ms": ms[i["qid"]]} for i in sc.items])
+        base = card({"a": 100, "b": 100, "c": 100, "d": None, "e": 5}, "ms-1")
+        cand = card({"a": 125, "b": 119, "c": 79, "d": 50, "e": 14}, "ms-2")
+        c = decide.with_moves(compare.compare(base, cand), base, cand, 0.2, 10)
+        self.assertEqual({i["qid"]: i.get("move") for i in c.items},
+                         {"a": "slower", "b": "within", "c": "faster", "d": None, "e": "within"})

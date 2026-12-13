@@ -2026,6 +2026,7 @@ class QueryPairsTest(unittest.TestCase):
                 timed("l-1-2", "q1", 300, "a2"),
                 # The package was not loaded: no time, no rows.
                 {**t, "run_id": "l-1-2", "query_id": "q2", "error": "HTTP 500: Package is not loaded on any workers"}])
+        history_model_test.write_confirms(out)
         parts = {tb: [f"read_csv('{f}', all_varchar = true)" for f in sorted(out.glob(f"{record.PREFIX}{tb}__*.csv"))]
                  for tb in record.SCHEMA}
         body = history_model.sources(parts, TARGET)["query_pairs"]
@@ -2059,10 +2060,12 @@ class QueryPairsTest(unittest.TestCase):
             write_timings(out, "timing", [timed("l-1-2", "q1", 1400, 1000, 1500),
                                                    timed("l-1-2", "q2", 105, 105, 106),
                                                    timed("l-1-2", "q3", 1250, 1240, 1260)])
-        parts = {tb: [f"read_csv('{f}', all_varchar = true)" for f in sorted(out.glob(f"{record.PREFIX}{tb}__*.csv"))]
-                 for tb in record.SCHEMA}
 
         def moves() -> list[str]:
+            # The move is the one the confirm stored, by the band and floor it read.
+            history_model_test.write_confirms(out)
+            parts = {tb: [f"read_csv('{f}', all_varchar = true)"
+                          for f in sorted(out.glob(f"{record.PREFIX}{tb}__*.csv"))] for tb in record.SCHEMA}
             body = history_model.sources(parts, TARGET)["query_pairs"]
             r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select move from ({body}) x order by query_id"],
                                capture_output=True, text=True)
@@ -2073,8 +2076,6 @@ class QueryPairsTest(unittest.TestCase):
             history_model_test.write(out, "measurement", [{**t, "run_id": "l-1-2", "kind": "latency",
                                                            "status": "complete", "latency_band": 0.3,
                                                            "min_delta_ms": 10}])
-        parts["measurement"] = [f"read_csv('{f}', all_varchar = true)"
-                                for f in sorted(out.glob(f"{record.PREFIX}measurement__*.csv"))]
         self.assertEqual(moves(), ["slower", "within", "within"])
 
 
