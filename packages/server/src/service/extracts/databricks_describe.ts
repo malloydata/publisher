@@ -34,6 +34,7 @@
 import type { Connection } from "@malloydata/malloy";
 import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import { INTERNAL_READ_ROW_LIMIT } from "../bounded_sql";
+import { quoteIdentifier } from "../quoting";
 import type { DescribeDeadline } from "./describe_timeout";
 import {
    type CastFamily,
@@ -55,7 +56,7 @@ function typeText(t: DatabricksType): string {
       return `struct<${t.fields
          .map(
             (f) =>
-               `${/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name) ? f.name : `\`${f.name.replace(/`/g, "``")}\``}:${typeText(f.type)}`,
+               `${/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name) ? f.name : quoteIdentifier(f.name, "databricks")}:${typeText(f.type)}`,
          )
          .join(",")}>`;
    }

@@ -1794,6 +1794,8 @@ describe.skipIf(!url)("extract builds", () => {
             if (name !== "dbx") throw new Error(`no connection ${name}`);
             return dbx;
          },
+         describeOrigin: (connection, sql, options) =>
+            describeExtractColumns(connection, { sql, columns: [] }, options),
       };
       try {
          const g1 = await build(p, 1);
@@ -1971,6 +1973,12 @@ describe.skipIf(!url)("extract builds", () => {
                   if (name !== "dbx") throw new Error(`no connection ${name}`);
                   return dbx;
                },
+               describeOrigin: (connection, sql, options) =>
+                  describeExtractColumns(
+                     connection,
+                     { sql, columns: [] },
+                     options,
+                  ),
             };
             const g1 = built(await safe(() => build(p, 1)));
             const values = async (snapshot?: number) =>

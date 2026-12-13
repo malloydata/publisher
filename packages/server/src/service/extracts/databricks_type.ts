@@ -31,7 +31,7 @@ type Token =
    | { readonly kind: "word" | "name" | "string"; readonly text: string }
    | { readonly kind: "punct"; readonly text: string };
 
-function tokenize(text: string): Token[] | undefined {
+function typeWords(text: string): Token[] | undefined {
    const out: Token[] = [];
    let i = 0;
    while (i < text.length) {
@@ -76,7 +76,7 @@ function tokenize(text: string): Token[] | undefined {
 
 /** `text`, a type as `DESCRIBE QUERY` writes it, parsed; undefined when it does not parse. */
 export function parseDatabricksType(text: string): DatabricksType | undefined {
-   const tokens = tokenize(text);
+   const tokens = typeWords(text);
    if (!tokens) return undefined;
    let i = 0;
    const peek = (t: string) =>
