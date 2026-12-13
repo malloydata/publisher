@@ -480,10 +480,10 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
   assert.match(block, /\*\*decide_rules\.OUTCOME_WORDS/)
   const outcomes = read('../../../scripts/boxes/decide_rules.py').match(/^OUTCOME_WORDS = (\{.*\})$/m)?.[1]
   assert.equal(outcomes, '{"kept": "kept", "dropped": "tried, not kept", "undecided": "undecided"}')
-  // history_model.py's run timeline: "Quality change 1 tried, not kept".
-  const timeline = read('../../../scripts/history_model.py').match(/coalesce\(cn\.name, 'A change'\) \|\|[\s\S]*?else e\.event end\)/)?.[0]
-  assert.ok(timeline, 'history_model.py writes a candidate line into the run timeline')
-  for (const m of timeline.matchAll(/then '([^']*)'/g)) assert.doesNotMatch(m[1], banned, `timeline: ${m[1]}`)
+  // The run timeline (runs.malloy): "Quality change 1 tried, not kept".
+  const timeline = read('../runs.malloy').match(/label is concat\(cn\.name \?\? 'A change', ' ',[\s\S]*?else event\)/)?.[0]
+  assert.ok(timeline, 'runs.malloy writes a candidate line into the run timeline')
+  for (const m of timeline.matchAll(/pick '([^']*)'/g)) assert.doesNotMatch(m[1], banned, `timeline: ${m[1]}`)
   // The app's own words: a word shown, capitalised, as a status or the start of a sentence.
   for (const file of ['app.js', 'words.js', 'guide.js']) {
     const shown = [...read(file).replace(/\/\/.*$/gm, '').matchAll(/'([^'\n]*)'|`([^`]*)`/g)].map((m) => m[1] ?? m[2])
