@@ -30,6 +30,7 @@ import {
    INHERITED_FILTER_REASONS,
    type InheritedFilterReason,
 } from "./service/inherited_filter_reasons";
+import { assertTestSeam } from "./test_seam";
 
 /** The caller-supplied request field a rejected annotation arrived in. */
 export type AuthorizeGuardField =
@@ -220,5 +221,6 @@ export function recordLockDecision(
  * capture future emissions. Do NOT call from production code.
  */
 export function resetAuthorizeGuardTelemetryForTesting(): void {
+   assertTestSeam("resetAuthorizeGuardTelemetryForTesting");
    resetInstrumentsForTesting();
 }

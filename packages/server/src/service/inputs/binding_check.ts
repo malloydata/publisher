@@ -41,6 +41,7 @@ import {
    isPostgresSchemaUnread,
    isTableNotFound,
 } from "../../relation_errors";
+import { assertTestSeam } from "../../test_seam";
 
 /**
  * Whether a failed binding check refuses what it breaks (`enforce`) or is
@@ -70,6 +71,7 @@ export function inputCheckMode(): "observe" | "enforce" {
 export function setInputCheckModeForTests(
    mode: "observe" | "enforce" | undefined,
 ): void {
+   assertTestSeam("setInputCheckModeForTests");
    modeForTests = mode;
 }
 

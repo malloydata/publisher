@@ -13,6 +13,7 @@ import {
    type Histogram,
    type Meter,
 } from "@opentelemetry/api";
+import { assertTestSeam } from "./test_seam";
 
 /**
  * Single source of truth for the OpenTelemetry meter name. Every
@@ -149,6 +150,7 @@ export function lazyHistogram(
 
 /** Drop every lazily created instrument so the next use binds to the current provider. */
 export function resetInstrumentsForTesting(): void {
+   assertTestSeam("resetInstrumentsForTesting");
    for (const reset of instrumentResets) reset();
 }
 
