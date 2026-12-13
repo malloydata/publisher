@@ -30,6 +30,7 @@
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
+import { isDuckDBRelationMissing } from "../../../relation_errors";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { isFailedRead } from "../domain/types";
 import {
@@ -430,7 +431,7 @@ async function describeRelation(
    } catch (err) {
       // DuckDB's answer for a relation that does not exist ("Catalog Error:
       // Table with name t does not exist!"): what it holds, not a failure.
-      if (/\bdoes not exist\b/i.test(err instanceof Error ? err.message : "")) {
+      if (isDuckDBRelationMissing(err)) {
          return { reading: { unread: "not_found" } };
       }
       logger.warn("Upstream relation could not be described", {

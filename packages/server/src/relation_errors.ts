@@ -32,6 +32,17 @@ export function isTableNotFound(err: unknown): boolean {
 }
 
 /**
+ * Whether a DuckDB describe failed because the relation it names does not
+ * exist ("Catalog Error: Table with name t does not exist!"). Narrow on
+ * purpose: unlike {@link isTableNotFound} it never reads "not found", so an
+ * extension that failed to load or an HTTP "(Not Found)" from a remote file
+ * stays a failed read, retried, never a table that is gone.
+ */
+export function isDuckDBRelationMissing(err: unknown): boolean {
+   return /\bdoes not exist\b/i.test(errMessage(err));
+}
+
+/**
  * Whether `message` is db-postgres's schema read finding no columns
  * (`Unable to read schema.`, thrown when `information_schema` returns no
  * rows). Postgres lists there only the tables the connection may read, so a

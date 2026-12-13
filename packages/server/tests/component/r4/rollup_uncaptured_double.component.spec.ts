@@ -48,7 +48,7 @@ describe("a DuckLake rollup whose build captured no native types", () => {
    let live: Outcome;
 
    beforeAll(async () => {
-      restore = withSwitch("on", { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" });
+      restore = withSwitch({ PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" });
       await freshLoadPool();
       const loader = await loadFixture(
          { "m.malloy": MODEL },

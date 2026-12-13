@@ -2484,10 +2484,7 @@ function packageFileOf(id: string, packagePath: string): string | undefined {
    }
 }
 
-/**
- * Project the compiled plan into the trimmed wire BuildPlan; `sourceNames`,
- * when given, keeps only the sources of those names.
- */
+/** Project the compiled plan into the trimmed wire BuildPlan. */
 export function deriveBuildPlan(
    compiled: Pick<
       CompiledBuildPlan,

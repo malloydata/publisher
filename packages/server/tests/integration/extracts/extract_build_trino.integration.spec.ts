@@ -33,10 +33,8 @@ import {
 import type { PlannedExtract } from "../../../src/service/materialization/domain/extract_generation";
 import { checkExtractInstructions } from "../../../src/service/materialization/domain/extract_instructions";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
-import {
-   buildExtracts,
-   type ExtractBuildContext,
-} from "../../../src/service/materialization/run/extract_build";
+import { type ExtractBuildContext } from "../../../src/service/materialization/run/extract_build";
+import { buildExtracts } from "../../../src/test_helpers/extract_builds";
 import { escapeSQL } from "../../../src/service/duckdb_session_setup";
 import { pgConninfoPair } from "../../../src/service/postgres_conninfo";
 import { tempDir } from "../../harness/spawn_server";
@@ -170,7 +168,7 @@ describe.skipIf(!trinoUrl || !pgUrl)("extract builds from Trino", () => {
                      ? {
                           mode: "incremental" as const,
                           base: {
-                             generation: base.extract!.generation,
+                             generation: base.generation!,
                              entry: base,
                           },
                        }

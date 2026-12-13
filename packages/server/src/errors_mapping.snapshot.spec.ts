@@ -59,7 +59,7 @@ import {
    ExtractRefinementRefusedError,
    ExtractTargetRefusedError,
    ExtractTimezoneRefusedError,
-   ExtractUnavailableError,
+   extractUnavailable,
    SourceRefusedError,
    InputsRefusedError,
    InputsGenerationStaleError,
@@ -670,24 +670,48 @@ const CASES: Array<[string, () => unknown]> = [
       () => new IndexSourceUnbuiltError("orders", "refused"),
    ],
    [
-      "ExtractUnavailableError not built",
+      "SourceRefusedError extract not built",
       () =>
-         new ExtractUnavailableError(
+         extractUnavailable(
             "EXTRACT_AWAITING_BUILD",
             "credible.orders",
             {
                queryName: "orders_extract",
                modelPath: "sales.malloy",
             },
+            {
+               id: "",
+               scope: "source",
+               cause: "origin",
+               code: "load-table-unbuilt",
+               severity: "error",
+               message:
+                  "No stored table of source credible.orders is built yet.",
+               why: "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+               phase: "query",
+               detectedAt: new Date(0).toISOString(),
+            },
          ),
    ],
    [
-      "ExtractUnavailableError refused",
+      "SourceRefusedError extract refused",
       () =>
-         new ExtractUnavailableError(
+         extractUnavailable(
             "EXTRACT_REFUSED",
             "credible.orders",
             { queryName: "orders_extract", modelPath: "sales.malloy" },
+            {
+               id: "",
+               scope: "source",
+               cause: "origin",
+               code: "extract-type-unmapped",
+               severity: "error",
+               message:
+                  "The extract credible.orders was refused when the package loaded.",
+               why: "The finding's code says why; it answers once the package or its origin is fixed.",
+               phase: "query",
+               detectedAt: new Date(0).toISOString(),
+            },
             "extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly",
             { findingCode: "extract-type-unmapped" },
          ),

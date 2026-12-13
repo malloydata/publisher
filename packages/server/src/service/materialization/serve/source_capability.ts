@@ -107,6 +107,7 @@ import {
    unfinalizedPostgresSQL,
 } from "./collation/postgres";
 import { errorCodeOf } from "../../../error_code";
+import { assertTestSeam } from "../../../test_seam";
 
 /** How many joins deep a source's string fields are read; past it, unknown. */
 export const MAX_JOIN_DEPTH = 4;
@@ -248,6 +249,7 @@ let capabilityWaitMs = CAPABILITY_WAIT_MS;
 
 /** Set the bound {@link stringCapabilitiesOf} waits; returns a restore. */
 export function setCapabilityWaitMsForTests(ms: number): () => void {
+   assertTestSeam("setCapabilityWaitMsForTests");
    const before = capabilityWaitMs;
    capabilityWaitMs = ms;
    return () => {

@@ -9,26 +9,14 @@ import type {
 import type { MarkRule } from "../service/materialization/domain/watermark";
 import type { TransactionQueries } from "./duckdb/DuckDBConnection";
 
-// The materialization domain types moved to service/materialization/domain/types.ts;
-// re-exported here so the store and its repositories keep compiling unchanged.
+// The materialization domain types live in service/materialization/domain/types.ts;
+// the ones the store's callers import from here are re-exported.
 export type {
-   BuildInstruction,
-   BuildManifest,
-   BuildManifestEntry,
    BuildManifestResult,
-   BuildPlan,
-   FreshnessAwareManifestEntry,
-   FreshnessManifest,
    IncrementalStrategy,
-   LedgerEntry,
    ManifestEntry,
-   ManifestReference,
    MaterializationStatus,
-   Realization,
-   RefusedSource,
-   SourceFailure,
 } from "../service/materialization/domain/types";
-export { isLegacyFailedEntry } from "../service/materialization/domain/types";
 
 /**
  * A published version's input contract as `version_contracts` keeps it
@@ -642,13 +630,6 @@ export interface IncrementalLedgerEntry {
     */
    physicalTableName: string;
    connectionName: string;
-   /**
-    * The storage destination the table lives in, absent when it lives in
-    * `connectionName`'s own warehouse. Part of the table's identity: a
-    * destination and a connection are separate namespaces that may share a name,
-    * and a source keeps its physical name when it moves between them.
-    */
-   storageDestinationName?: string;
    /** Audit: which run last advanced this boundary, and when. */
    advancedByMaterializationId: string | null;
    advancedAt: Date;
@@ -656,16 +637,12 @@ export interface IncrementalLedgerEntry {
 }
 
 /**
- * Which physical table a boundary belongs to. Three fields rather than two
- * because where a table LIVES is not implied by the connection that computes it:
- * a `storage=` source is read from its warehouse and materialized into a
- * destination, so the pair (connection, table) does not identify it.
+ * Which physical table a boundary belongs to: a stored table lives only in
+ * the warehouse of the connection that computes it.
  */
 export interface LedgerTableIdentity {
    /** The connection whose SQL computes the table's rows. */
    connectionName: string;
-   /** The storage destination holding it, absent when database. */
-   storageDestinationName?: string;
    /** The table's logical (unquoted) name, as the manifest reports it. */
    physicalTableName: string;
 }

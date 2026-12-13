@@ -156,7 +156,6 @@ export async function carriedEntrySchemas(
          !entry ||
          entry.schema?.length ||
          entry.extract !== undefined ||
-         entry.error !== undefined ||
          !entry.physicalTableName
       ) {
          continue;

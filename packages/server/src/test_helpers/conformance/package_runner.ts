@@ -250,17 +250,8 @@ function settingsFor(env: Record<string, string> = {}) {
    };
 }
 
-/**
- * Install the fixture's settings with the switches as given. The router reads
- * them per query, so a loaded package can be queried every way; the v1
- * cutover's bindings are pushed at bind, so a fixture queried under
- * `cutover` is rebound first ({@link LoadedFixture.rebind}).
- */
-export function withSwitch(
-   _materialize: Switch,
-   /** Settings of the fixture's own, over the switch's. */
-   env: Record<string, string> = {},
-): () => void {
+/** Install the fixture's own settings; the returned function restores them. */
+export function withSwitch(env: Record<string, string> = {}): () => void {
    return installSettings(settingsFor(env)).restore;
 }
 
