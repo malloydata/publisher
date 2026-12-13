@@ -6,7 +6,7 @@
 // file can declare, one entry per input, and each input's origin matches
 // its kind.
 import { describe, expect, it } from "bun:test";
-import { ContractUnreadableError, decodeContract } from "./contract";
+import { ContractUnreadableError, decodeContract, TypeNames } from "./contract";
 
 const table = (handle: string, origin = "inferred") => ({
    connectionName: "lake",
@@ -81,5 +81,30 @@ describe("an input's origin", () => {
       expect(() => decodeContract(contract(table("a", "declared")))).toThrow(
          /origin/,
       );
+   });
+});
+
+describe("a contract's type names", () => {
+   it("are unique, and found without searching every used suffix again", () => {
+      let lookups = 0;
+      const taken = new (class extends Set<string> {
+         override has(value: string): boolean {
+            lookups++;
+            return super.has(value);
+         }
+      })();
+      const names = new TypeNames(taken);
+      const n = 2_000;
+      const given = Array.from({ length: n }, (_, i) =>
+         names.nameFor(i % 2 === 0 ? "a.b" : "a-b"),
+      );
+      expect(new Set(given).size).toBe(n);
+      expect(given.slice(0, 3)).toEqual([
+         "a_b_contract",
+         "a_b_contract_2",
+         "a_b_contract_3",
+      ]);
+      // One lookup a name: no rescan from the first suffix.
+      expect(lookups).toBeLessThanOrEqual(2 * n);
    });
 });

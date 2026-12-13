@@ -341,18 +341,35 @@ function lossComment(column: ContractColumn): string | undefined {
    return undefined;
 }
 
-/** A `type:` name for `handle`, unique among `taken`. */
-function typeNameFor(handle: string, taken: Set<string>): string {
-   const base =
-      handle
-         .replace(/^sql:/, "sql_")
-         .replace(/[^A-Za-z0-9_]+/g, "_")
-         .replace(/^_+|_+$/g, "")
-         .replace(/^(\d)/, "_$1") || "input";
-   let name = `${base}_contract`;
-   for (let n = 2; taken.has(name); n++) name = `${base}_contract_${n}`;
-   taken.add(name);
-   return name;
+/**
+ * `type:` names for a contract's handles, each unique among those given.
+ * Each base keeps the next suffix to try, so handles that share a base do
+ * not search from 2 again each time; a name already taken (by another
+ * base's suffix) is still skipped.
+ */
+export class TypeNames {
+   private readonly next = new Map<string, number>();
+
+   constructor(private readonly taken: Set<string> = new Set()) {}
+
+   /** A `type:` name for `handle`. */
+   nameFor(handle: string): string {
+      const base =
+         handle
+            .replace(/^sql:/, "sql_")
+            .replace(/[^A-Za-z0-9_]+/g, "_")
+            .replace(/^_+|_+$/g, "")
+            .replace(/^(\d)/, "_$1") || "input";
+      let n = this.next.get(base) ?? 1;
+      let name = n === 1 ? `${base}_contract` : `${base}_contract_${n}`;
+      while (this.taken.has(name)) {
+         n++;
+         name = `${base}_contract_${n}`;
+      }
+      this.next.set(base, n + 1);
+      this.taken.add(name);
+      return name;
+   }
 }
 
 /** How a contract's input reads, for its header comment. */
@@ -375,7 +392,7 @@ function inputLabel(input: InputContract): string {
  * listed as a comment.
  */
 export function contractsMalloyText(contract: VersionContract): string {
-   const taken = new Set<string>();
+   const names = new TypeNames();
    const blocks = contract.inputs.map((input) => {
       const byName = new Map(
          fieldsOf(input.schema).map((f) => [f.name, f] as const),
@@ -412,7 +429,7 @@ export function contractsMalloyText(contract: VersionContract): string {
       });
       return [
          `// ${inputLabel(input)}, ${input.origin}`,
-         `type: ${identifier(typeNameFor(input.handle, taken))} is {`,
+         `type: ${identifier(names.nameFor(input.handle))} is {`,
          ...body,
          `}`,
       ].join("\n");
