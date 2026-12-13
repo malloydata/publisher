@@ -506,6 +506,13 @@ def fill_verdict(r: dict) -> None:
             r.update({"judge_verdict": d.get("verdict"), "outcome": d.get("outcome"),
                       "try_outcome": d.get("try_outcome") or "", "wrong_tag": d.get("wrong_tag") or ""})
             r["detail_json"] = json.dumps(d, sort_keys=True, ensure_ascii=False)
+        if not r.get("try_outcome"):
+            # A verdict stored before a try had an outcome: read it from the judge's verdict, with no
+            # route (an old row never held what its query read).
+            tried = score_rules.try_outcome(d.get("verdict") or r.get("judge_verdict") or None,
+                                            counts=str(r.get("counts")).lower() != "false",
+                                            tag=r.get("wrong_tag") or d.get("wrong_tag"))
+            r["try_outcome"], r["wrong_tag"] = tried[0] or "", tried[1] or r.get("wrong_tag") or ""
         found = d.get("search") if isinstance(d.get("search"), dict) else None
         if found is not None and "group" not in found:
             found["group"] = score_rules.answer_search_group(found.get("retrieval"), d.get("outcome"))

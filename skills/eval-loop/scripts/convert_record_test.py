@@ -375,6 +375,12 @@ class NearMatch(unittest.TestCase):
         # One a person stated is kept as stated.
         o = cr.convert_row("answer_override", {"outcome": "pass", "try_outcome": "right_other_route"}, ctx)
         self.assertEqual(o["try_outcome"], "right_other_route")
+        # A verdict stored before a try had an outcome gets one from the judge's verdict.
+        for verdict, counts, want in (("match", "true", "right"), ("no_match", "true", "wrong"),
+                                      ("needs_human", "true", ""), ("match", "false", "")):
+            v = {"instrument": "answer", "judge_verdict": verdict, "counts": counts, "detail_json": "{}"}
+            cr.fill_verdict(v)
+            self.assertEqual(v["try_outcome"], want, (verdict, counts))
         c = cr.convert_row("candidate", {"candidate_id": "c1", "kind": "quality", "title": "t"}, ctx)
         self.assertFalse(c.get("edit_kind") or c.get("attested_source"))
         self.assertIn("edit_kind", record.columns("candidate"))
