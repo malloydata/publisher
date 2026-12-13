@@ -87,7 +87,10 @@ async function replaceList(
             `INSERT INTO ${table} (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
             [newId(), environmentId, item.name, item.type, config, now, now],
          );
-      } else if (row.type !== item.type || sameJson(row.config) !== config) {
+      } else if (
+         row.type !== item.type ||
+         canonical(stored(row.config)) !== canonical(item.config)
+      ) {
          await tx.run(
             `UPDATE ${table} SET type = ?, config = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
             [item.type, config, now, row.id],
@@ -96,8 +99,26 @@ async function replaceList(
    }
 }
 
-/** A stored JSON value spelled as JSON.stringify spells it. */
-function sameJson(stored: unknown): string {
-   const value = typeof stored === "string" ? JSON.parse(stored) : stored;
-   return JSON.stringify(value);
+/** A stored JSON column's value. */
+function stored(value: unknown): unknown {
+   return typeof value === "string" ? JSON.parse(value) : value;
+}
+
+/**
+ * A value's JSON with every object's keys sorted: equal for the same settings
+ * however a request ordered them, so a resend moves no revision. An array's
+ * order is kept, since it can mean something.
+ */
+function canonical(value: unknown): string {
+   const sorted = (v: unknown): unknown =>
+      Array.isArray(v)
+         ? v.map(sorted)
+         : v && typeof v === "object"
+           ? Object.fromEntries(
+                Object.keys(v as Record<string, unknown>)
+                   .sort()
+                   .map((k) => [k, sorted((v as Record<string, unknown>)[k])]),
+             )
+           : v;
+   return JSON.stringify(sorted(value));
 }

@@ -100,10 +100,14 @@ async function connectionNames(current: EnvironmentStore) {
 }
 
 /** Every repository method `run` calls on `store`'s real repository, in order. */
+// The arguments of each call repositoryCalls recorded, in order.
+let changes: unknown[][] = [];
+
 async function repositoryCalls(
    store: EnvironmentStore,
    run: () => Promise<unknown>,
 ): Promise<string[]> {
+   changes = [];
    const manager = store.storageManager;
    const real = manager.getRepository();
    const calls: string[] = [];
@@ -113,6 +117,7 @@ async function repositoryCalls(
          if (typeof value !== "function") return value;
          return (...args: unknown[]) => {
             calls.push(String(key));
+            changes.push(args);
             return (value as (...a: unknown[]) => unknown).apply(target, args);
          };
       },
@@ -138,6 +143,8 @@ describe("an environment PATCH writes what it carried, and nothing else", () => 
          first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never),
       );
       expect(calls).toEqual(["applyEnvironmentChange"]);
+      // The change carries the readme alone, not the lists the body left out.
+      expect(Object.keys(changes[0][1] as object)).toEqual(["description"]);
    });
 
    it("a connection list writes that list, in one change", async () => {
@@ -153,6 +160,62 @@ describe("an environment PATCH writes what it carried, and nothing else", () => 
          } as never),
       );
       expect(calls).toEqual(["applyEnvironmentChange"]);
+      expect(Object.keys(changes[0][1] as object)).toEqual(["connections"]);
+   });
+
+   it("a change that does not save leaves README.md and memory as they were", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+         readme: "before",
+      } as never);
+      const env = await first.getEnvironment(parseEnvironmentName(ENV));
+      const readmePath = path.join(env.metadata.location!, "README.md");
+      const before = fs.readFileSync(readmePath, "utf-8");
+      const repository = first.storageManager.getRepository();
+      const original = repository.applyEnvironmentChange;
+      repository.applyEnvironmentChange = () =>
+         Promise.reject(new Error("disk full"));
+      try {
+         await first
+            .updateEnvironment(ENV, {
+               name: ENV,
+               readme: "after",
+               connections: [pg("a"), pg("b")],
+            } as never)
+            .catch(() => undefined);
+      } finally {
+         repository.applyEnvironmentChange = original;
+      }
+      expect(fs.readFileSync(readmePath, "utf-8")).toBe(before);
+      expect(env.metadata.readme).not.toBe("after");
+      expect(await connectionNames(first)).toEqual(["a"]);
+   });
+
+   it("a README that cannot be written writes nothing to the store", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+      } as never);
+      const env = await first.getEnvironment(parseEnvironmentName(ENV));
+      const readmePath = path.join(env.metadata.location!, "README.md");
+      // A directory where the file goes: the write fails.
+      fs.rmSync(readmePath, { force: true });
+      fs.mkdirSync(readmePath);
+      const calls = await repositoryCalls(first, () =>
+         first
+            .updateEnvironment(ENV, {
+               name: ENV,
+               readme: "x",
+               connections: [pg("a"), pg("b")],
+            } as never)
+            .catch(() => undefined),
+      );
+      expect(calls).toEqual([]);
+      const second = await restart();
+      expect(await connectionNames(second)).toEqual(["a"]);
    });
 });
 
@@ -688,6 +751,16 @@ describe("connection and destination lists that fail to save", () => {
             { path: "request" },
          ),
       ).toBe(0);
+   });
+
+   it("a repeated create writes a row for a package that has none, as a first one whose package row failed leaves", async () => {
+      const current = await openStore();
+      await current.addEnvironment(environmentPayload());
+      const db = current.storageManager.getDuckDbConnection();
+      await db.run("DELETE FROM packages");
+      expect((await storedRows(current)).packages).toEqual([]);
+      await current.addEnvironment(environmentPayload());
+      expect((await storedRows(current)).packages).toEqual(["sales"]);
    });
 
    it("at boot, loads the environment and writes the package rows", async () => {

@@ -1855,9 +1855,12 @@ export class EnvironmentStore
 
    /**
     * Write the rows of an environment a request creates or the config
-    * declares (a boot, a load or reload a read triggered, a restore): its row,
-    * its connection and storage destination lists in one transaction, and a
-    * row for each registered package that has none. A list marked a fallback
+    * declares (a boot, a load or reload a read triggered, a restore): its row
+    * (bound first, in its own write, so it is bound before it is served),
+    * then its connection and storage destination lists together in one
+    * transaction, then a row for each registered package that has none. A
+    * create whose lists fail to save stays served with its row, as before,
+    * and a retry of the create writes them. A list marked a fallback
     * (the config standing in for a missing directory, or one a load could not
     * read) is written without deleting the rows it lacks. The packages are
     * loaded first, as before, so a load answers with them resident.
@@ -2064,10 +2067,19 @@ export class EnvironmentStore
          return;
       }
       // Its row, if it has none, under its lock: never written over, so a
-      // versioned package's row is untouched.
-      await environment.withPackageLock(packageName, () =>
-         repository.ensurePackage(environmentId, packageName),
-      );
+      // versioned package's row is untouched. The package change has applied
+      // already, so a row that does not save is logged, and the next
+      // environment write retries it, as before.
+      try {
+         await environment.withPackageLock(packageName, () =>
+            repository.ensurePackage(environmentId, packageName),
+         );
+      } catch (error) {
+         logger.warn(`Failed to write package "${packageName}"'s row`, {
+            environmentName,
+            error: (error as Error).message,
+         });
+      }
    }
 
    public async deletePackageFromDatabase(
@@ -2708,7 +2720,9 @@ export class EnvironmentStore
                },
             );
             this.environments.set(environmentName, updatedEnvironment);
-            await updatedEnvironment.loadRegisteredPackages();
+            // Loads its packages, and writes a row for any that has none (a
+            // first create whose package row did not save): never over one.
+            await this.writePackageRows(updatedEnvironment, environmentId);
             return updatedEnvironment;
          }
          const updatedEnvironment =
