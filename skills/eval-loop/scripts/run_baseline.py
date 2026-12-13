@@ -1063,8 +1063,15 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   source: str = "spawned",
                   queried: dict[str, int] | None = None,
                   by_tag: dict[str, tuple[int, int]] | None = None,
-                  split: dict | None = None) -> list[str]:
+                  split: dict | None = None,
+                  conducted: bool = False) -> list[str]:
     """The end-of-run report, in three layers.
+
+    `conducted`: the run is one step of a workflow R conducts (`--conducted`,
+    which R measure and R decide pass). Its conductor reads the run through R
+    show and must not open the run folder or run diagnose and package by hand,
+    so the report leaves those out, and it points a doubted golden at what R
+    says of it, which depends on the question's other tries.
 
     A run produces four different kinds of fact and they used to arrive in one
     flat stream, interleaved: the headline number, two alarms that are about
@@ -1204,7 +1211,14 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
             whose = ("the set declares" if declared_by == "set"
                      else "the judge says")
             lines += [f"    {status:15s} {qid}  ({whose})"]
-        lines += ["  Route via the golden side door in skill:eval-loop before "
+        # One piece of advice, in the place the conductor reads it. Inside a workflow what a doubt means
+        # depends on the question's other tries, which this run does not see: R check and R decide do.
+        lines += ["  This run is one step of a workflow: do nothing about these from this line. "
+                  "R check and R decide say",
+                  "  what each doubt means for the run, and R show names the repair agent when "
+                  "one is due (reference/keep-rule.md,",
+                  "  \"A golden the judge doubted\")."] if conducted else [
+                  "  Route via the golden side door in skill:eval-loop before "
                   "improving: the repair agent reads why."]
     if vetoed:
         lines += ["", f"! {len(vetoed)} answer(s) used a field the golden "
@@ -1316,6 +1330,9 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     # one place that knows the package's path and which server it goes on.
     # A copy here drifted: it skipped diagnose, built into /tmp and named the
     # model server, which the answerer can read, for a package holding the golden.
+    if conducted:
+        # The conductor of a workflow reads the run through R show, and runs diagnose as R show prints it.
+        return lines + ["=" * 64]
     lines += ["", "DEEP DIVE",
               "  A run directory is JSONL, which is a record, not a report.",
               "  Diagnose the failures, then build the report: a Malloy",
@@ -2242,6 +2259,12 @@ def main(argv: list[str] | None = None) -> int:
                          "much. Attempts already running finish, so the run "
                          "can pass it by up to --parallel cases. The run is "
                          "then aborted: it has no number and is not shared")
+    ap.add_argument("--conducted", action="store_true",
+                    help="this run is one step of a workflow R conducts (R measure and R "
+                         "decide pass it). The report leaves out the diagnose and package "
+                         "commands and the run folder's path, which that workflow's "
+                         "conductor does not use, and points a doubted golden at what R "
+                         "says of it")
     ap.add_argument("--recover", action="store_true",
                     help="answer each truncated, contaminated or failed case once more "
                          "(a truncated one at double --max-turns), keeping the "
@@ -3018,7 +3041,7 @@ def main(argv: list[str] | None = None) -> int:
             coverage_report=coverage_report, cascade=funnel,
             skill_uses=skill_uses, source=source, queried=queried,
             by_tag=tag_breakdown(cases, verdicts), split=split,
-            answerer_cost=cost, judge_cost=judge_cost):
+            answerer_cost=cost, judge_cost=judge_cost, conducted=a.conducted):
         print(line)
 
     # Recorded, not only printed. The next command is usually diagnose, and a

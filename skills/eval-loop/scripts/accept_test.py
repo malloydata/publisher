@@ -444,6 +444,25 @@ class Rules(unittest.TestCase):
         self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"]), ([], {"held": ["b", "c", "d", "e"]}))
         self.assertEqual(r["result"], "kept", r["rules"])
 
+    def test_a_doubt_matched_elsewhere_is_told_one_thing_no_repair(self):
+        """Paid run 8, item 11: the rerun's own report said to route the doubted golden to the repair agent,
+        the workflow said to start it, and this line said the case counts by its results. This line is the
+        one to follow, and it says so."""
+        run(self.runs / "a", {**self.GOOD, "held": "no_match"}, doubtedGoldens=[{"qid": "held"}])
+        for n in "bcde":
+            run(self.runs / n, self.GOOD)
+        self.more_bases(4)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            accept.main(["--set", str(self.set), *(w for n in ("base", "base2", "base3", "base4", "base5")
+                                                   for w in ("--baseline", n)),
+                         *(w for n in "abcde" for w in ("--run", n)), "--aa", "none", "--no-record", "--final"])
+        said = out.getvalue()
+        self.assertIn("held: doubted, but matched in run b, c, d, e. Not undecided: the golden was reachable, so "
+                      "the case counts by its results. No repair is started for it", said)
+        self.assertIn("If its tries disagree, R show lists it as unstable", said)
+        self.assertNotIn("held for repair", said)
+
     def test_a_doubt_the_baseline_also_raised_holds_only_that_question(self):
         # The judge doubted `held`'s key on a base run too, so no edit caused
         # it. `held` fails on every candidate run and is left out of every

@@ -67,9 +67,14 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    script stops it): when you do not know the cause, `R end --status stopped
    --reason check_invalid`, rebuild the app (step 6) and report the failed
    test.
-   Flips and doubted goldens do not stop you: start the repair agent for a
-   doubted golden (`../reference/repair-agent.md`; with an agent set, `R
-   decide` starts it) and carry on. Then `R judge-check`: about $1, and
+   Flips and doubted goldens do not stop you. What a doubt means is said by
+   `R check`, `R decide` and `R show`, never by a run's own report
+   (`../reference/keep-rule.md`, "A golden the judge doubted"). Doubted on
+   every try: start the repair agent when `R show` names it
+   (`../reference/repair-agent.md`; with an agent set, `R decide` starts
+   it) and carry on. Doubted on one try and matched on another: no repair;
+   the question counts by its results, and if its tries disagree `R show`
+   lists it as unstable with its finding. Then `R judge-check`: about $1, and
    free when an earlier run of this set with the same judge and goldens has
    one (`R show` names it). While `R
    candidate` refuses for mixed verdicts, start the repair agent for each
@@ -266,8 +271,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       - Reopen a decided candidate after the keep rule changed or a golden
         it read was repaired: `R candidate --reopen <candidate> --why
         "..."`, serve its edit, `R decide`.
-      - **held for repair**: start the repair agent if `R decide` did not;
-        carry on. Undecided with `doubted_golden`: repair, then reopen. A
+      - **held for repair** (a golden doubted on every try): start the
+        repair agent if `R decide` did not; carry on. A golden doubted on
+        one try and matched on another is not held (step 1). Undecided
+        with `doubted_golden`: repair, then reopen. A
         repaired question is set aside for the rest of the run and awaits
         sign-off (`../reference/repair-agent.md`, "Who signs a repair").
       - **refused because a held-out golden was read**: the run is void.

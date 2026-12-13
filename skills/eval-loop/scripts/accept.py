@@ -432,7 +432,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    not counted as targets (held): {', '.join(r['heldTargets'])}")
     for q, m in r["doubtedButMatched"].items():
         print(f"  {q}: doubted, but matched in run {', '.join(m)}. Not undecided: the golden was "
-              f"reachable, so the case counts by its results")
+              f"reachable, so the case counts by its results. No repair is started for it: follow this line, "
+              f"not the run's own line about a doubted golden. If its tries disagree, R show lists it as "
+              f"unstable, with a finding that says whether the model or the rubric is fixed")
     out = cfg.workdir() / "acceptances"
     out.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")

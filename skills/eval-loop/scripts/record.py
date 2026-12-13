@@ -1659,11 +1659,16 @@ def run_dir(a, label: str) -> pathlib.Path:
     return workdir(a) / "runs" / label
 
 
+# Every run R starts is one step of a workflow: its report leaves out the commands and the run folder's
+# path a conductor does not use here, and points a doubted golden at what R says (run_baseline.py).
+CONDUCTED = "--conducted"
+
+
 def eval_run(a, label: str) -> list[str]:
     """The start of every `EVAL run` R makes. The run folder is passed as
     --out: the eval run otherwise writes under eval.toml's workdir, and R
     reads it under --workdir when one is given."""
-    return ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--out", str(run_dir(a, label))]
+    return ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--out", str(run_dir(a, label)), CONDUCTED]
 
 
 def paid_for(run: pathlib.Path) -> tuple[int, int]:
@@ -1698,7 +1703,8 @@ def stopped_after_paying(a, run: pathlib.Path, asked: int) -> tuple[str, str] | 
     return (f"{run.name} stopped before it recorded how it ended, after {answers} answer(s) and {verdicts} "
             f"verdict(s) were paid for and saved in {run}. Measuring it again would pay for them again.",
             f"rebuild the run from what is saved: R exec -- EVAL run --set {shlex.quote(str(a.set_dir))} "
-            f"--label {run.name} --out {shlex.quote(str(run))} {how} --skip-golden-check --no-coverage. {cost}. "
+            f"--label {run.name} --out {shlex.quote(str(run))} {how} --skip-golden-check --no-coverage {CONDUCTED}. "
+            f"{cost}. "
             f"Then the same R measure command again: it records the rebuilt run and asks nothing again. If the "
             f"rebuild stops the same way, the fault is in the scripts: report it, and R check --abandon drops "
             f"the check")

@@ -77,10 +77,13 @@ blocks or weakens the result. The test group never decides.
 
 **A golden the judge doubted.**
 
-- A candidate run matched it: the golden was reachable, so the doubt is the
-  model's ambiguity, and the question counts by its results
-  (`doubtedButMatched`). A base run's match does not clear it, since an edit
-  can change what a golden means.
+- A candidate run matched it: the golden was reachable, so the question
+  counts by its results (`doubtedButMatched`) and no repair is started. When
+  its tries then disagree it is unstable, and its finding says whose fix it
+  is: the model when the answers differ, the rubric when the same answer was
+  not judged alike (the eval-diagnose skill, "A question unstable across
+  tries"). A base run's match does not clear it, since an edit can change
+  what a golden means.
 - Doubted on a base run too: the doubt came before the edit. The question is
   **held for repair** (`heldForRepair`), left out of every rule, and blocks
   only itself.

@@ -1201,6 +1201,24 @@ class RunSummary(unittest.TestCase):
         self.assertLess(self.index_of(lines, "COVERAGE & RETRIEVAL"),
                         self.index_of(lines, "DEEP DIVE"))
 
+    def test_a_run_r_conducts_ends_without_the_commands_its_conductor_does_not_run(self):
+        """Paid run 8, items 11 and 15. Each R measure ended with the diagnose and package commands and the
+        run folder's path, which the workflow tells the conductor not to run or open. A rerun inside R
+        decide said "Route via the golden side door" of a golden R decide then counted by its results."""
+        doubted = [("q7", "suspect", "judge")]
+        alone = "\n".join(self.lines(doubted=doubted))
+        self.assertIn("DEEP DIVE", alone)
+        self.assertIn("Route via the golden side door", alone)
+        text = "\n".join(self.lines(doubted=doubted, conducted=True))
+        for gone in ("DEEP DIVE", "eval.py diagnose", "eval.py package", "events.jsonl", "golden side door"):
+            self.assertNotIn(gone, text)
+        self.assertIn("! 1 golden(s) not believed", text)
+        self.assertIn("do nothing about these from this line", text)
+        self.assertIn("R check and R decide say", text)
+        # The score and the cost are still there.
+        self.assertIn("RESULTS", text)
+        self.assertIn("cost ", text)
+
     def test_what_search_found_comes_before_the_pass_rate(self):
         split = rb.split_counts([(1.0, "pass", 2, 2)] * 30 + [(1.0, "fail", 2, 2)] * 6
                                 + [(0.5, "pass", 1, 2)] * 6 + [(0.0, "fail", 0, 2)] * 7)
