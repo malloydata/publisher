@@ -3261,25 +3261,39 @@ def diagnose_plan(a, st: State, n: int) -> dict:
     """The one diagnose call of check `n` (improve-quality.md, step 2.1):
     every working question not right on every try of its runs, wrong or near,
     less those an edit kept at search and not yet answer-checked aimed at
-    (that edit may already explain them). {"argv": EVAL's words, "qids",
+    (that edit may already explain them). For the base's check its runs are
+    the base's (base_check): the check's two and every rerun of that model,
+    as R show counts where the model stands. {"argv": EVAL's words, "qids",
     "left": the questions left to the search edits, "usd": its estimate};
-    argv is None when nothing is left to diagnose."""
+    argv is None when nothing is left to diagnose. Its --run is the check's
+    run a; a --compare-run is each other run that adds a question wrong only
+    there, run b always (diagnose.py, --both-arms)."""
     ck = st["checks"][str(n)]
     a_runs, b_runs = list(ck.get("a") or []), list(ck.get("b") or [])
+    base_n, base_labels = base_check(st)
+    labels = list(dict.fromkeys(a_runs + b_runs + (base_labels if base_n == n else [])))
     splits = case_splits(a.set_dir)
     try:
-        va = side_verdicts(a, a_runs, st.get("rows_dir"))
-        vb = side_verdicts(a, b_runs, st.get("rows_dir"))
+        by_run = {lab: side_verdicts(a, [lab], st.get("rows_dir")) for lab in labels}
     except SystemExit:
-        va, vb = {}, {}
-    wrong = sorted({q for v in (va, vb) for q, x in v.items() if x in DIAGNOSE_VERDICTS
-                    and splits.get(q, "") in WORKING_SPLITS}, key=lambda q: (len(q), q))
+        by_run = {}
+    bad = {lab: {q for q, x in v.items() if x in DIAGNOSE_VERDICTS and splits.get(q, "") in WORKING_SPLITS}
+           for lab, v in by_run.items()}
+    wrong = sorted(set().union(*bad.values()) if bad else set(), key=lambda q: (len(q), q))
     due = set(confirm_due(st))
     aimed = {t for _, c in kept_quality(st) if c["id"] in due and c.get("selection") == "search"
              for t in c.get("targets") or []}
     qids = [q for q in wrong if q not in aimed]
     left = [q for q in wrong if q in aimed]
-    run_a, run_b = (run_dir(a, a_runs[0]) if a_runs else None), (run_dir(a, b_runs[0]) if b_runs else None)
+    first = a_runs[0] if a_runs else None
+    # run b, then each other run that holds a question no run before it did.
+    arms, covered = [], set(bad.get(first) or set())
+    for lab in [*b_runs[:1], *(x for x in labels if x != first and x not in b_runs[:1])]:
+        new = (bad.get(lab) or set()) & set(qids)
+        if lab in b_runs[:1] or new - covered:
+            arms.append(lab)
+            covered |= new
+    run_a = run_dir(a, first) if first else None
     per = None
     if run_a is not None and (run_a / "events.jsonl").is_file():
         from ledger import read_jsonl
@@ -3288,8 +3302,9 @@ def diagnose_plan(a, st: State, n: int) -> dict:
         costs = [x for x in costs if x > 0]
         per = sum(costs) / len(costs) if costs else None
     usd = measure_rules.diagnose_cost(len(qids), per)[0] if qids else 0.0
-    argv = None if not qids or run_a is None or run_b is None else [
-        "EVAL", "diagnose", "--set", str(a.set_dir), "--run", str(run_a), "--compare-run", str(run_b), "--both-arms",
+    argv = None if not qids or run_a is None or not b_runs else [
+        "EVAL", "diagnose", "--set", str(a.set_dir), "--run", str(run_a),
+        *(w for lab in arms for w in ("--compare-run", str(run_dir(a, lab)))), "--both-arms",
         "--verdicts", ",".join(DIAGNOSE_VERDICTS), "--only", ",".join(qids)]
     return {"argv": argv, "qids": qids, "left": left, "usd": usd}
 
@@ -4545,7 +4560,7 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
                           f"version and judge"]
         return out + [f"{said} Fix: {fix}; or go ahead with R candidate --why \"<the reason>\", which leaves those "
                       f"questions out of its targets"]
-    if not phase and not st.get("search_none") and not (st.get("search") or {}).get("base"):
+    if not phase and not st.cands() and not st.get("search_none") and not (st.get("search") or {}).get("base"):
         return out + ["the free search check of the base: R measure --search"]
     return out + phase_steps(a, st, ph)
 

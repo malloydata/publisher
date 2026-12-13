@@ -1067,6 +1067,41 @@ class BothArms(unittest.TestCase):
         self.assertEqual(failed, ["k", "m"])
         self.assertEqual(excluded, {})
 
+    def test_each_compare_run_adds_the_cases_that_failed_only_there(self):
+        # Paid run 5: a question wrong only on a rerun of the model was listed unstable and left out of the one
+        # diagnose command, which could name one other run. Each --compare-run is an arm; a case is diagnosed
+        # from the evidence of the arm it failed in.
+        import contextlib
+        import io
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root, True)
+        set_dir = root / "set"
+        set_dir.mkdir()
+        (set_dir / "set.json").write_text('{"name": "s"}')
+        (set_dir / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "question": "?", "split": "dev"}) + "\n" for q in ("q1", "q2", "q3")))
+        (set_dir / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\n')
+        runs = {}
+        for name, wrong in (("r1", ()), ("r2", ("q2",)), ("r3", ("q3",))):
+            d = root / name
+            d.mkdir()
+            (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for q in ("q1", "q2", "q3") for e in (
+                {"kind": "attempt", "qid": q, "answer_text": f"{name} {q}"},
+                {"kind": "score", "qid": q, "verdict": "no_match" if q in wrong else "match", "reason": "r"})))
+            runs[name] = d
+        seen = {}
+
+        def one(q, case, events, *a, **k):
+            seen[q] = {e.get("answer_text") for e in events if e.get("kind") == "attempt" and e.get("qid") == q}
+            return {"qid": q, "component": "get_context/model", "primary_code": "OTHER", "owner": "model"}
+        with mock.patch.object(diagnose, "diagnose_one", one), \
+                mock.patch.object(diagnose, "cluster", lambda *a, **k: []), \
+                contextlib.redirect_stdout(io.StringIO()):
+            diagnose.main(["--run", str(runs["r1"]), "--set", str(set_dir), "--no-role-skills", "--both-arms",
+                           "--compare-run", str(runs["r2"]), "--compare-run", str(runs["r3"]),
+                           "--only", "q2,q3"])
+        self.assertEqual(seen, {"q2": {"r2 q2"}, "q3": {"r3 q3"}})
+
     def test_only_narrows_the_other_arm(self):
         cases = {q: {"qid": q, "split": "dev"} for q in ("a", "b")}
         theirs = {"a": {"verdict": "no_match"}, "b": {"verdict": "no_match"}}

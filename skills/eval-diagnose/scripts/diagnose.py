@@ -863,8 +863,8 @@ def main(argv: list[str] | None = None) -> int:
                          "run never reaches improve, so it is holding them "
                          "back from nothing. Refused when the run already "
                          "carries a candidate edit.")
-    ap.add_argument("--compare-run", type=pathlib.Path, default=None,
-                    help="another arm of the SAME model. A case this run "
+    ap.add_argument("--compare-run", type=pathlib.Path, action="append", default=[],
+                    help="another arm of the SAME model; give it once per arm. A case this run "
                          "failed and that arm PASSED is a matched pair -- same "
                          "question, same model, one right answer and one wrong "
                          "one -- and the diff between the two queries usually "
@@ -1000,16 +1000,22 @@ def main(argv: list[str] | None = None) -> int:
     # why did the model not deliver what the answer needed. They are told
     # apart on the way in, so the prompt can say the answer was right, and on
     # the way out, so a reader never mistakes one for a wrong number.
-    before = (read_jsonl(a.compare_run / "events.jsonl")
-              if a.compare_run and (a.compare_run / "events.jsonl").is_file() else None)
+    # Each other arm's events. The first is the yardstick for effort; a case
+    # that failed only in an arm is diagnosed from that arm's (`arm_of`).
+    arms = [(r, read_jsonl(r / "events.jsonl")) for r in a.compare_run if (r / "events.jsonl").is_file()]
+    before = arms[0][1] if arms else None
     other_only: list[str] = []
+    arm_of: dict[str, tuple[pathlib.Path, list[dict[str, Any]]]] = {}
     if a.both_arms:
         if before is None:
             raise SystemExit("--both-arms needs --compare-run naming the other run of the same model")
         import flip_table
-        failed, passed, retrieval_only, other_only = both_arms(
-            failed, passed, retrieval_only, excluded, cases, flip_table.verdicts(a.compare_run),
-            want_verdicts, a.only)
+        for arm, arm_events in arms:
+            failed, passed, retrieval_only, more = both_arms(
+                failed, passed, retrieval_only, excluded, cases, flip_table.verdicts(arm), want_verdicts, a.only)
+            for q in more:
+                arm_of.setdefault(q, (arm, arm_events))
+            other_only += [q for q in more if q not in other_only]
     effort = {} if a.no_effort or a.limit is not None or a.only else effortful(events, passed, before)
     effort = {q: v for q, v in effort.items() if q not in retrieval_only
               and (cases.get(q) or {}).get("split") not in ("test", "holdout")}
@@ -1057,29 +1063,32 @@ def main(argv: list[str] | None = None) -> int:
     # never make from a single run: same question, same model, two outcomes.
     other_arm: dict[str, dict[str, Any]] = {}
     if a.compare_run:
-        try:
-            import flip_table
-            theirs = flip_table.verdicts(a.compare_run)
-        except Exception as exc:                                # noqa: BLE001
-            raise SystemExit(f"--compare-run: could not read "
-                             f"{a.compare_run}: {exc}")
-        label = (json.loads((a.compare_run / "run.json").read_text())
-                 .get("label") if (a.compare_run / "run.json").exists()
-                 else a.compare_run.name)
+        import flip_table
         mine = flip_table.verdicts(a.run)
         for q in other_only:
             v = mine.get(q) or {}
             other_arm[q] = {"arm": a.run.name, "verdict": v.get("verdict"),
                             "finalQuery": v.get("final_query"), "finalGivens": v.get("final_givens")}
-        for q in to_diagnose:
-            v = theirs.get(q)
-            if v and v.get("passed") and q not in other_only:
-                other_arm[q] = {"arm": label, "verdict": v["verdict"],
-                                "finalQuery": v.get("final_query"),
-                                "finalGivens": v.get("final_givens")}
-        print(f"  --compare-run {label}: {len(other_arm)} of "
-              f"{len(to_diagnose)} case(s) passed there, so they are "
-              f"diagnosed as matched pairs")
+        for arm in a.compare_run:
+            try:
+                theirs = flip_table.verdicts(arm)
+            except Exception as exc:                                # noqa: BLE001
+                raise SystemExit(f"--compare-run: could not read "
+                                 f"{arm}: {exc}")
+            label = (json.loads((arm / "run.json").read_text())
+                     .get("label") if (arm / "run.json").exists()
+                     else arm.name)
+            paired = 0
+            for q in to_diagnose:
+                v = theirs.get(q)
+                if v and v.get("passed") and q not in other_only and q not in other_arm:
+                    other_arm[q] = {"arm": label, "verdict": v["verdict"],
+                                    "finalQuery": v.get("final_query"),
+                                    "finalGivens": v.get("final_givens")}
+                    paired += 1
+            print(f"  --compare-run {label}: {paired} of "
+                  f"{len(to_diagnose)} case(s) passed there, so they are "
+                  f"diagnosed as matched pairs")
 
     issues: list[dict[str, Any]] = []
     # The cost cap: no agent starts once the agents have cost it (an agent
@@ -1103,7 +1112,7 @@ def main(argv: list[str] | None = None) -> int:
             if spent[0] >= cap:
                 not_started.append(q)
                 return None
-        obj = diagnose_one(q, cases[q], before if q in other_only else events, a, art,
+        obj = diagnose_one(q, cases[q], arm_of[q][1] if q in arm_of else events, a, art,
                            answered_correctly=q in retrieval_only, effort=effort.get(q),
                            passed_elsewhere=other_arm.get(q))
         with gate:

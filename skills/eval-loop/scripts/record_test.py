@@ -1302,6 +1302,24 @@ class RerunTest(Base):
         # Undecided is not a drop, and the loop goes on.
         self.R("candidate", "--targets", "q2", "--title", "t2")
 
+    def test_the_diagnose_command_names_a_question_wrong_only_on_a_rerun_of_the_model(self):
+        # Paid run 5: after a kept edit, summer was listed "unstable, a failure to fix" (wrong on a rerun of the
+        # kept model only), and the one diagnose command's --only named two other questions.
+        wf = self.open_candidate()
+        self.fake.accept_rc = 4
+        self.R("decide")
+        self.fake.verdicts[f"q-{wf}-c1r1c2"] = {**self.fake.default, "q4": "no_match"}
+        for _ in range(6):
+            self.R("measure", "--rerun")
+        self.fake.accept_rc = 0
+        self.R("decide")
+        shown = self.R("show")[1]
+        self.assertIn("unstable, a failure to fix: q4: right on 4 of 5 tries", shown)
+        runs = self.work / "runs"
+        self.assertIn(f"R exec -- EVAL diagnose --set {self.set} --run {runs / f'q-{wf}-2a'} --compare-run "
+                      f"{runs / f'q-{wf}-2b'} --compare-run {runs / f'q-{wf}-c1r1c2'} --both-arms --verdicts "
+                      f"no_match,near_match --only q4", shown)
+
     def test_kept_edits_stack_and_one_pr_carries_them(self):
         wf = self.open_candidate()
         self.fake.accept_rc = 4
