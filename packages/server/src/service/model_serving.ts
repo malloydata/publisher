@@ -949,12 +949,12 @@ export class ModelServing {
       answer: Answer = LIVE_ANSWER,
    ): Promise<void> {
       const { snapshot, asOf } = pinned;
-      // A rollup, persisted view or persisted query that would have answered
-      // but is past its bound (its leg's `*_stale` decline): the query it
-      // covered follows its fallback, not its base's.
-      const covered = expiredCoveringTable(answer, snapshot);
-      if (covered !== undefined) {
-         this.throwExpired(ctx, covered, asOf);
+      // A rollup, persisted view or persisted query that covers the query
+      // but has no table to read (not built, or past its bound): a live
+      // answer stands in for it, so its fallback decides, not its base's.
+      if (answer.leg === "live") {
+         const covered = refusingCoveringTable(answer, snapshot);
+         if (covered !== undefined) this.throwUnserved(ctx, covered, asOf);
       }
       const unserved = unservedRefusingTables(pinned);
       if (unserved.length === 0) return;
@@ -980,19 +980,38 @@ export class ModelServing {
       } catch {
          // What the query reaches is not known: fail closed, since a table
          // that refuses live has no stored answer here.
-         this.throwExpired(ctx, unserved[0].sourceName, asOf);
+         this.throwUnserved(ctx, unserved[0], asOf);
       }
       const hit = unserved.find((t) =>
          t.sourceIDs.some((id) => reached.has(id)),
       );
-      if (hit) this.throwExpired(ctx, hit.sourceName, asOf);
+      if (hit) this.throwUnserved(ctx, hit, asOf);
    }
 
-   /** 409 `SOURCE_REFUSED` with `load-table-expired` for `sourceName`. */
+   /**
+    * 409 `SOURCE_REFUSED` for a refusing table no stored table serves:
+    * `load-table-unbuilt` before its first build, `load-table-expired` past
+    * its bound.
+    */
+   private throwUnserved(
+      ctx: QueryContext,
+      table: { sourceName: string; unbuilt: boolean },
+      asOf: Date,
+   ): never {
+      this.throwExpired(
+         ctx,
+         table.sourceName,
+         asOf,
+         table.unbuilt ? "load-table-unbuilt" : "load-table-expired",
+      );
+   }
+
+   /** 409 `SOURCE_REFUSED` with `load-table-expired` (or `code`) for `sourceName`. */
    private throwExpired(
       ctx: QueryContext,
       sourceName: string,
       asOf: Date,
+      code: "load-table-expired" | "load-table-unbuilt" = "load-table-expired",
    ): never {
       recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
       throw new SourceRefusedError(
@@ -1004,6 +1023,8 @@ export class ModelServing {
                package: this.host.packageName,
             },
             asOf,
+            undefined,
+            code,
          ),
       );
    }
@@ -2276,7 +2297,9 @@ const EXTRACT_UNAVAILABLE_REASON: Record<
  * incompatibility), or each bound one past its bound. A binding or entry
  * whose own stamped fallback refuses counts as well as one the plan lists.
  */
-function unservedRefusingTables(pinned: Pinned): RefusingTable[] {
+function unservedRefusingTables(
+   pinned: Pinned,
+): (RefusingTable & { unbuilt: boolean })[] {
    const { snapshot, asOf } = pinned;
    const tables = new Map<string, RefusingTable>(snapshot.refusing ?? []);
    for (const b of snapshot.bindings) {
@@ -2287,10 +2310,11 @@ function unservedRefusingTables(pinned: Pinned): RefusingTable[] {
          tables.set(b.virtualHandle, {
             sourceName: b.sourceName,
             sourceIDs: b.sourceIDs ?? [],
+            built: true,
          });
       }
    }
-   const out: RefusingTable[] = [];
+   const out: (RefusingTable & { unbuilt: boolean })[] = [];
    for (const [address, table] of tables) {
       const bound = snapshot.bindings.filter(
          (b) => b.virtualHandle === address,
@@ -2299,23 +2323,38 @@ function unservedRefusingTables(pinned: Pinned): RefusingTable[] {
       const served =
          bound.some((b) => pinned.serves(b)) ||
          (entry !== undefined && freshnessOf(entry, asOf) !== "expired");
-      if (!served) out.push(table);
+      // Never built here (load-table-unbuilt); one withdrawn for drift or
+      // an incompatibility, or past its bound, was (load-table-expired).
+      if (!served) {
+         out.push({
+            ...table,
+            unbuilt: !table.built && bound.length === 0 && entry === undefined,
+         });
+      }
    }
    return out;
 }
 
-/** The decline codes a leg gives when its table is past its freshness bound. */
-const EXPIRED_DECLINES = new Set(["rollup_stale", "view_stale", "query_stale"]);
+/**
+ * The decline codes a rollup, view or query leg gives when it covers the
+ * query but has no table to read: none built, or past its freshness bound.
+ */
+const COVERING_DECLINES = new Set([
+   "rollup_stale",
+   "view_stale",
+   "query_stale",
+]);
 
 /**
- * The name of a stored table that would have answered `answer`'s query but
- * is past its bound with a fallback that refuses live, from the legs'
- * `*_stale` declines, or undefined.
+ * A rollup, persisted view or persisted query that covers `answer`'s query
+ * (its leg declined only for want of a table it may read: `*_not_built` or
+ * `*_stale`, naming the table) and whose fallback refuses live, with whether
+ * it was never built, or undefined.
  */
-function expiredCoveringTable(
+function refusingCoveringTable(
    answer: Answer,
    snapshot: Pinned["snapshot"],
-): string | undefined {
+): { sourceName: string; unbuilt: boolean } | undefined {
    for (const c of answer.considered) {
       const declines = [
          ...(c.code !== undefined
@@ -2328,16 +2367,27 @@ function expiredCoveringTable(
          })),
       ];
       for (const d of declines) {
-         if (!EXPIRED_DECLINES.has(d.code)) continue;
+         if (!COVERING_DECLINES.has(d.code)) continue;
          for (const id of d.tableIds ?? []) {
             const entry = snapshot.entries[id];
             const binding = snapshot.bindings.find(
                (b) => b.virtualHandle === id,
             );
+            const planned = snapshot.refusing?.get(id);
             const fallback =
                entry?.freshnessFallback ?? binding?.freshnessFallback;
-            if (refusesPastBound(fallback)) {
-               return binding?.sourceName ?? ("name" in d ? d.name : id);
+            if (planned || refusesPastBound(fallback)) {
+               return {
+                  sourceName:
+                     planned?.sourceName ??
+                     binding?.sourceName ??
+                     ("name" in d ? d.name : id),
+                  unbuilt:
+                     planned !== undefined &&
+                     !planned.built &&
+                     entry === undefined &&
+                     binding === undefined,
+               };
             }
          }
       }

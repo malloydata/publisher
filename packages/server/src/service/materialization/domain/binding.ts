@@ -206,6 +206,12 @@ export interface RefusingTable {
    readonly sourceName: string;
    /** The sourceIDs of the sources it stores. */
    readonly sourceIDs: readonly string[];
+   /**
+    * Whether a table of it was ever built here: the bound manifest names its
+    * address, though the bind may have left it out (drift, an
+    * incompatibility). False only before its first build.
+    */
+   readonly built: boolean;
 }
 
 /** How a package's tables came to be, as the summary names it. */

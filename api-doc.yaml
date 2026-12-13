@@ -5170,7 +5170,9 @@ components:
             its binding check, or its stored table or extract generation is
             past its freshness bound and it has no live answer
             (`load-table-expired`: an extract, a `freshness.fallback` of
-            `refuse`, or a refused upstream). `finding` says which, and why.
+            `refuse`, or a refused upstream), or its `refuse` table has
+            never been built (`load-table-unbuilt`). `finding` says which,
+            and why.
             Checked after the gates and before anything runs. It answers
             again, with no reload, once the check passes or a build lands;
             the rest of the version serves meanwhile. EXTRACT_EXPIRED is
@@ -6647,6 +6649,12 @@ components:
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
             `load-type-field-widened`, `load-type-field-precision`,
             `load-table-missing`, `load-table-unreadable`,
+            `load-table-expired` (a stored table or extract generation is
+            past its freshness bound, or was taken out for drift, and its
+            source has no live answer), `load-table-unbuilt` (a stored table
+            whose `freshness.fallback` is `refuse` has never been built here:
+            its source, and a rollup, persisted view or named query that
+            covers the query, is refused rather than answered live),
             `load-connection-unavailable`, `load-contract-large`,
             `load-contract-unreadable` (warn: the contract could not be read,
             so the version compiles live and is not checked),
@@ -9190,7 +9198,8 @@ components:
             satisfies its contract (none built, or past its freshness bound):
             `live`, the default, answers live on the warehouse provided its
             upstream input is bound; `refuse` answers 409 `SOURCE_REFUSED`
-            with `load-table-expired`. Within the bound the table serves
+            with `load-table-expired`, or `load-table-unbuilt` before its
+            first build. Within the bound the table serves
             either way, marked stale past its window. `stale_ok` is retired
             in 0.25.0: it is read as `refuse`, with the load warning
             `freshness-stale-ok-retired`. `fail` is retired: a package that

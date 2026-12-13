@@ -837,8 +837,11 @@ export class BindingLifecycle implements BoundTables {
    private refusingTables(): Map<string, RefusingTable> {
       const out = new Map<
          string,
-         { sourceName: string; sourceIDs: string[] }
+         { sourceName: string; sourceIDs: string[]; built: boolean }
       >();
+      // What the bound manifest names, before the bind left anything out:
+      // a table withdrawn for drift or an incompatibility was built.
+      const named = this.databaseEntries ?? {};
       for (const [sourceID, source] of Object.entries(
          this.plan.servingPlan()?.sources ?? {},
       )) {
@@ -851,6 +854,7 @@ export class BindingLifecycle implements BoundTables {
             out.set(source.sourceEntityId, {
                sourceName: source.name,
                sourceIDs: [sourceID],
+               built: Object.hasOwn(named, source.sourceEntityId),
             });
          }
       }

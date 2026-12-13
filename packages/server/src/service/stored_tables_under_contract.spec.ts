@@ -267,12 +267,14 @@ describe("a stored table past its freshness bound", () => {
    });
 });
 
-/** `orders`'s planned table refuses live (`Snapshot.refusing`). */
-const REFUSING = new Map([
-   ["addr_orders", { sourceName: "orders", sourceIDs: ["orders@m"] }],
-]);
+/** `orders`'s planned table refuses live (`Snapshot.refusing`); `built` once a manifest named it. */
+const refusingOrders = (built: boolean) =>
+   new Map([
+      ["addr_orders", { sourceName: "orders", sourceIDs: ["orders@m"], built }],
+   ]);
+const REFUSING = refusingOrders(true);
 
-const snapshotWith = (bindings: Binding[]) =>
+const snapshotWith = (bindings: Binding[], built = true) =>
    makeSnapshot(
       bindings,
       {},
@@ -280,7 +282,7 @@ const snapshotWith = (bindings: Binding[]) =>
       undefined,
       undefined,
       undefined,
-      REFUSING,
+      refusingOrders(built),
    );
 
 describe("a refusing stored table with no table serving", () => {
@@ -325,21 +327,22 @@ describe("a refusing stored table with no table serving", () => {
       );
    });
 
-   it("refuses once its table is withdrawn for drift or an incompatibility (no binding left)", async () => {
-      const pinned = pin(snapshotWith([]), NOW);
-      expect(await refusalOf(undefined, LIVE, pinned)).toBeInstanceOf(
-         SourceRefusedError,
-      );
-   });
-
-   it("refuses before its first build, as no stored table satisfies its contract", async () => {
-      // The plan lists it, nothing is bound: the same snapshot as above.
+   it("refuses once its table is withdrawn for drift or an incompatibility (built, no binding left), load-table-expired", async () => {
       const refused = await refusalOf(
          undefined,
          LIVE,
-         pin(snapshotWith([]), NOW),
+         pin(snapshotWith([], true), NOW),
       );
       expect(refused?.finding.code).toBe("load-table-expired");
+   });
+
+   it("refuses before its first build with load-table-unbuilt", async () => {
+      const refused = await refusalOf(
+         undefined,
+         LIVE,
+         pin(snapshotWith([], false), NOW),
+      );
+      expect(refused?.finding.code).toBe("load-table-unbuilt");
    });
 
    it("serves within its bound, and leaves a query that does not reach it alone", async () => {

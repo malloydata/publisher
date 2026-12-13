@@ -631,7 +631,7 @@ source: plain is ${ROWS}
       );
       expect(refused).toBeInstanceOf(SourceRefusedError);
       expect((refused as SourceRefusedError).finding.code).toBe(
-         "load-table-expired",
+         "load-table-unbuilt",
       );
       const answered = await run("run: plain -> { aggregate: n is count() }");
       expect(answered.compactResult).toBeDefined();

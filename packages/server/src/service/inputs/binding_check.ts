@@ -227,8 +227,13 @@ function wording(
          };
       case "load-table-expired":
          return {
-            message: `No stored table of ${source} serves: it is past its freshness bound, or not built.`,
-            why: "The source does not answer live (it is an extract, its freshness.fallback is refuse, or its upstream input is refused), and no stored table of it satisfies its contract: none is built yet, it was taken out for drift, or it is older than its freshness.max= (or twice its freshness window when it declares none). It answers again once a build lands and passes its check.",
+            message: `The stored table of ${source} is past its freshness bound.`,
+            why: "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+         };
+      case "load-table-unbuilt":
+         return {
+            message: `No stored table of ${source} is built yet.`,
+            why: "Its freshness.fallback is refuse, so it never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
          };
       case "load-connection-unavailable":
          return {
@@ -765,14 +770,16 @@ export function tableExpiredFinding(
    where: { environment: string; package: string; versionId?: string },
    at: Date,
    detail?: LoadFinding["detail"],
+   /** `load-table-unbuilt` for a `refuse` table before its first build. */
+   code: "load-table-expired" | "load-table-unbuilt" = "load-table-expired",
 ): LoadFinding {
-   const words = wording("load-table-expired", `source ${sourceName}`);
+   const words = wording(code, `source ${sourceName}`);
    return statusFinding(
       finishFinding(
          {
             scope: "source",
             cause: "origin",
-            code: "load-table-expired",
+            code,
             severity: "error",
             message: words.message,
             why: words.why,
