@@ -193,4 +193,67 @@ source: by_region is orders_raw -> { group_by: region } extend {
       },
       { timeout: 30000 },
    );
+
+   it(
+      "reads a join a query source's own where: reads, from its trailing extend",
+      async () => {
+         const p = await planned(`##! experimental.persistence
+source: orders_raw is duckdb.sql("""
+  select * from (values (1, 'east', 10.5), (2, 'west', 20.0)) as t(id, region, amount)
+""")
+source: regions_raw is duckdb.sql("""
+  select * from (values ('east', 'East coast'), ('west', 'West coast')) as t(code, label)
+""")
+
+#(materialize)
+source: regions is regions_raw extend { primary_key: code }
+
+#(materialize)
+source: east_only is orders_raw -> { group_by: region } extend {
+  join_one: regions with region
+  where: regions.label = 'East coast'
+}
+`);
+         expect(
+            p.plan("east_only").joinedStored?.map((j) => j.sourceName),
+         ).toEqual(["regions"]);
+         expect(p.dependsOn("east_only")).toEqual([p.plan("regions").sourceID]);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "keeps a parameterized side on its origin when any join of it passes arguments, and re-roots the others",
+      async () => {
+         const p = await planned(`##! experimental { persistence parameters }
+source: orders_raw is duckdb.sql("""
+  select * from (values (1, 'east', 10.5), (2, 'west', 20.0)) as t(id, region, amount)
+""")
+source: regions_raw is duckdb.sql("""
+  select * from (values ('east', 'East coast'), ('west', 'West coast')) as t(code, label)
+""")
+
+#(materialize)
+source: regions(p::string is 'east') is regions_raw extend {
+  primary_key: code
+  where: code = p
+}
+
+#(materialize)
+source: labels is regions_raw extend { primary_key: code }
+
+#(materialize)
+source: orders is orders_raw extend {
+  join_one: regions with region
+  join_one: west is regions(p is 'west') with region
+  join_one: labels with region
+  where: regions.label = 'East coast' or west.label = 'West coast' or labels.label = 'x'
+}
+`);
+         expect(
+            p.plan("orders").joinedStored?.map((j) => j.sourceName),
+         ).toEqual(["labels"]);
+      },
+      { timeout: 30000 },
+   );
 });
