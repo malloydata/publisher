@@ -275,6 +275,23 @@ describe("describeExtractColumns on DuckDB", () => {
       ]);
    });
 
+   it("reports a multi-column describe's findings in column order", async () => {
+      await duck.runSQL(`CREATE TABLE refused_t (
+         m MAP(VARCHAR, INTEGER), u UNION(i INTEGER, s VARCHAR), bl BLOB,
+         iv INTERVAL, arr3 INTEGER[3], bt BIT, bn BIGNUM, tz TIMETZ)`);
+      const d = await describeOn(
+         duck,
+         "source: r is duckdb.table('main.refused_t')\nquery: q is r -> { select: m, u, bl, iv, arr3, bt, bn, tz }",
+         "q",
+      );
+      expect(d.findings.map((f) => [f.code, f.location.column])).toEqual(
+         ["m", "u", "bl", "iv", "arr3", "bt", "bn", "tz"].map((c) => [
+            "extract-type-unmapped",
+            c,
+         ]),
+      );
+   });
+
    it("reads a computed text column as unknown where a COLLATE could reach it", async () => {
       const d = await describeOn(duck, MODEL(dir), "computed");
       expect(d.findings.map((f) => f.code)).toEqual([

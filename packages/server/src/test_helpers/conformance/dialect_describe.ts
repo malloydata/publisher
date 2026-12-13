@@ -15,7 +15,9 @@
  *   describe sends, and a driver error, a hang or a statement that is not one
  *   SELECT read as an unreachable origin.
  *
- * What only one dialect does stays a named `it` in that dialect's spec.
+ * Each fails on empty input (no rows, no session cases) rather than passing
+ * with nothing run. What only one dialect does stays a named `it` in that
+ * dialect's spec.
  */
 
 import type { Connection } from "@malloydata/malloy";
@@ -199,6 +201,9 @@ export function typeTable<N = string>(
    options: { echoesOrigin?: boolean } = {},
 ): void {
    describe(title, () => {
+      it("has at least one row", () => {
+         expect(rows.length).toBeGreaterThan(0);
+      });
       for (const row of rows.map(rowOf)) {
          const label = row.title ?? String(row.native);
          const verdict = row.refused
@@ -228,6 +233,9 @@ export function collationTable<N>(
       c === null || c === undefined ? "(none)" : String(c),
 ): void {
    describe(title, () => {
+      it("has at least one row", () => {
+         expect(rows.length).toBeGreaterThan(0);
+      });
       for (const [collation, comparison] of rows) {
          it(`${label(collation)} compares ${comparison.kind}`, async () => {
             expect(await compare(collation)).toEqual(comparison);
@@ -289,6 +297,11 @@ export function describeSessionConformance(
    const target = { queryName: "q" } as const;
    describe(`the ${dialect} describe's session`, () => {
       const { sends, driverError, deadlines = [], notOneSelect } = cases;
+      it("has at least one session case", () => {
+         expect(
+            [sends, driverError, ...deadlines, notOneSelect].filter(Boolean),
+         ).not.toHaveLength(0);
+      });
       if (sends) {
          it("sends the caller's SQL as exactly these statements", async () => {
             await describeExtractColumns(

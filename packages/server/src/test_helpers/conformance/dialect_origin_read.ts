@@ -97,6 +97,13 @@ export function originReadConformance(
    const { planned, described } = cases;
    const read = () => cases.read(planned, described);
    describe(`the ${dialect} exact read's conformance`, () => {
+      it("has at least one check, and at least one check row", () => {
+         expect(cases.checks.length).toBeGreaterThan(0);
+         expect(
+            (cases.clean?.length ?? 0) + (cases.flagged?.length ?? 0),
+         ).toBeGreaterThan(0);
+      });
+
       it("is the read production builds use for the origin type", () => {
          const production = originReadFor(
             dialect,
