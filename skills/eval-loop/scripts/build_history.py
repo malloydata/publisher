@@ -29,6 +29,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
+from boxes import golden_rules  # noqa: E402
 import ledger  # noqa: E402
 import rules  # noqa: E402
 import run_index  # noqa: E402
@@ -207,7 +208,7 @@ def question_rows(cfg: config.Config, cases: dict[str, dict[str, Any]]) -> list[
                     "split": r.get("split") or "dev", "golden_kind": g.get("kind"),
                     "golden_status": g.get("status"),
                     "golden_value": export_run.as_text(g.get("value")),
-                    "rubric": g.get("rubric") or g.get("criteria"), "must_state": g.get("mustState"),
+                    "rubric": golden_rules.rubric_text(g) or g.get("criteria"), "must_state": g.get("mustState"),
                     "derived_first": ver.get("primaryAxis"), "derived_second": ver.get("variesAxis"),
                     "verify_note": ver.get("note"), "canonical_query": g.get("canonicalQuery"),
                     "verify_query": ver.get("verifyQuery"), "source_note": note})

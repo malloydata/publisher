@@ -179,28 +179,37 @@ def compiled_surface(base: str, environment: str, package: str) -> str:
     return "\n".join(lines)
 
 
-def set_conventions(set_dir: pathlib.Path) -> list[str]:
-    """`set.json`'s `conventions`: what the questions' words mean to the business.
-
-    A list of strings. A bare string is taken as a list of one, and anything
-    else, or an unreadable file, is no conventions rather than a crash.
-    """
+def set_conventions(set_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """`set.json`'s `conventions`: what the questions' words mean to the
+    business, each an object with its `means`, who attested it (`source`) and
+    the questions whose goldens rest on it (`questions`, which
+    import_cases.py --stamp writes). A convention written as a string is the
+    old shape (convert_set.py turns it into an object) and is left out, as is
+    an unreadable file."""
     f = set_dir / "set.json"
     try:
         conv = (json.loads(f.read_text()) or {}).get("conventions")
     except (json.JSONDecodeError, OSError, AttributeError):
         return []
-    if isinstance(conv, str):
-        conv = [conv]
-    return [c for c in conv if isinstance(c, str) and c.strip()] \
+    return [c for c in conv if isinstance(c, dict) and str(c.get("means") or "").strip()] \
         if isinstance(conv, list) else []
 
 
-# A convention is a definition of one TERM, scoped to the questions that use
-# it. Unscoped, the judge applied every definition to every question: nine of
-# twelve cases came back as gaps. The sentence is prose, so the check is only
-# that one exists.
-CONVENTION_SCOPE = re.compile(r"(?i)\bapplies to\b")
+def conventions_for(qid: str | None, conventions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The conventions that govern one question: those listing it. When no
+    convention lists any question (nobody has linked them yet), every one is
+    shown, and the prompt tells the judge to apply only the ones the question
+    invokes."""
+    if not any(c.get("questions") for c in conventions):
+        return conventions
+    return [c for c in conventions if qid in (c.get("questions") or [])]
+
+
+def convention_line(c: dict[str, Any]) -> str:
+    src = c.get("source") if isinstance(c.get("source"), dict) else {}
+    who = src.get("by") or src.get("document")
+    said = f" (attested by {who}{', ' + str(src['when']) if src.get('when') else ''})" if who else ""
+    return f"- {c.get('term') or c.get('id')}: {str(c['means']).strip()}{said}"
 
 
 # --- the judgement -----------------------------------------------------------
@@ -429,9 +438,10 @@ def majority(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def judge_case(case: dict[str, Any], model: str, a: argparse.Namespace,
                allowed: tuple[str, ...]) -> dict[str, Any]:
     concepts = case.get("requiresConcepts") or []
+    mine = conventions_for(case.get("qid"), getattr(a, "conventions", None) or [])
     prompt = PROMPT.format(model=model,
                            surface=getattr(a, "surface", "") or "(unavailable)",
-                           conventions=getattr(a, "conventions", "") or "(none stated)",
+                           conventions="\n".join(convention_line(c) for c in mine) or "(none stated)",
                            question=case.get("question", ""),
                            concepts=", ".join(concepts) or "(none named)")
     if len(prompt) > MAX_PROMPT:
@@ -807,14 +817,11 @@ def main(argv: list[str] | None = None) -> int:
     # not know the business defines "summer" as a date window will substitute
     # its own reading and pass the question.
     conventions = set_conventions(a.set_dir)
-    a.conventions = "\n".join(f"- {c}" for c in conventions)
-    for i, c in enumerate(conventions, 1):
-        if not CONVENTION_SCOPE.search(c):
-            print(f"! set.json conventions[{i - 1}] states no scope. Without "
-                  f"an \"Applies to questions that ...\" sentence the judge "
-                  f"reads it as a rule for every question. Fix: end it with "
-                  f"\"Applies to questions that ask about <term>.\"",
-                  file=sys.stderr)
+    a.conventions = conventions
+    if conventions and not any(c.get("questions") for c in conventions):
+        print("! no convention in set.json lists the questions it governs, so the judge is shown every "
+              "one for every question. Fix: name each golden's definitions, then import_cases.py --stamp "
+              "writes the lists", file=sys.stderr)
 
     # What was measured, pinned by content. Coverage is sold as a per-version
     # trend, and a trend needs each point tied to the bytes behind it: a

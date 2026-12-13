@@ -56,6 +56,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
 from verify_goldens import (  # noqa: E402
     Figure, _walk_strings, accepting_clause, figure_matches, key_figures,
     quoted_figures)  # noqa: F401  (quoted_figures is part of this module's surface)
+from boxes import golden_rules  # noqa: E402  (verify_goldens put eval-loop's scripts on the path)
 
 MIN_QUERY = 60
 # Two figures joined like this in an accepting clause are a range it accepts.
@@ -67,7 +68,7 @@ def accepted_text(golden: dict[str, Any] | None) -> str:
     accepting clause and the mustState, each cut at its first rejecting
     marker so a trap figure is not read as an answer."""
     g = golden or {}
-    return "\n".join(accepting_clause(t) for t in (g.get("rubric"), g.get("mustState"))
+    return "\n".join(accepting_clause(t) for t in (golden_rules.rubric_text(g), g.get("mustState"))
                      if isinstance(t, str) and t)
 
 

@@ -75,7 +75,7 @@ import ledger  # noqa: E402
 import slices  # noqa: E402
 import cluster_failures  # noqa: E402
 import golden_rows  # noqa: E402
-from boxes import diagnose_rules  # noqa: E402
+from boxes import diagnose_rules, golden_rules  # noqa: E402
 import score_retrieval  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 
@@ -171,7 +171,7 @@ def evidence_for(qid: str, case: dict[str, Any],
         # alone it looked keyless.
         "golden": {"kind": golden.get("kind"),
                    "value": golden_rows.key_value_or_note(golden, set_dir, qid),
-                   "rubric": golden.get("rubric"),
+                   "rubric": golden_rules.rubric_text(golden),
                    "status": golden.get("status")},
         "coverage": case.get("coverage") or golden.get("coverage"),
         "expectedEntities": case.get("expectedEntities"),

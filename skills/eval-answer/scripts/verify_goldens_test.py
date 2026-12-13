@@ -765,7 +765,9 @@ class Promotion(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def case(self, **golden):
-        g = {"status": "provisional", "kind": "scalar", "value": 42}
+        # The data is the authority unless a test says otherwise: two raw
+        # derivations that agree verify it (golden_rules.verified_blocker).
+        g = {"status": "provisional", "kind": "scalar", "value": 42, "authority": "data"}
         g.update(golden)
         return {"qid": "q1", "question": "x", "golden": g}
 
@@ -1024,8 +1026,10 @@ class VerifiedOnArrival(Promotion):
 
 
 class Attestation(Promotion):
-    """The human path. A person vouches for a re-derived value that has no
-    second derivation, and the record says a person did, not a query."""
+    """The human path, for a golden whose authority is an attested value
+    (golden_rules.VERIFIED_BY_AUTHORITY). A person vouches, and the record
+    says a person did, not a query. For any other authority --attest
+    verifies nothing."""
 
     def attest(self, case, value_status="ok", text="jane, 2026-09-14, rows checked by hand"):
         self.write(case)
@@ -1037,7 +1041,7 @@ class Attestation(Promotion):
         return r, json.loads((self.tmp / "cases.jsonl").read_text())
 
     def test_attestation_promotes_and_records_who(self):
-        r, stored = self.attest(self.case())
+        r, stored = self.attest(self.case(authority="attested_value"))
         self.assertEqual(r["promoted"], ["q1"])
         self.assertEqual(r["attested"], ["q1"])
         g = stored["golden"]
@@ -1047,18 +1051,23 @@ class Attestation(Promotion):
         self.assertIn("attestation", g["verification"])
 
     def test_attestation_never_covers_a_drifted_value(self):
-        r, stored = self.attest(self.case(), value_status="diff")
+        r, stored = self.attest(self.case(authority="attested_value"), value_status="diff")
         self.assertEqual(r["promoted"], [])
         self.assertEqual(stored["golden"]["status"], "provisional")
 
     def test_a_real_second_derivation_is_not_marked_attested(self):
-        r, stored = self.attest(self.case(**self.SECOND))
+        r, stored = self.attest(self.case(authority="data", **self.SECOND))
         self.assertEqual(r["promoted"], ["q1"])
         self.assertEqual(r["attested"], [])
         self.assertEqual(stored["golden"]["verifiedBy"], "verify_goldens.py --promote")
 
+    def test_attesting_a_golden_the_data_settles_verifies_nothing(self):
+        r, stored = self.attest(self.case(authority="data"))
+        self.assertEqual(r["promoted"], [])
+        self.assertIn("no second derivation", r["promotionNotes"][0])
+
     def test_without_attest_the_note_names_the_flag(self):
-        r, _ = self.run_promote(self.case())
+        r, _ = self.run_promote(self.case(authority="attested_value"))
         self.assertIn("--attest", r["promotionNotes"][0])
 
 

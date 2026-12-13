@@ -19,12 +19,25 @@ def case(**over):
     return base
 
 
+def shaped(c):
+    """A case whose golden is in the go-forward shape where the test does not
+    say otherwise: an authority, definitions, and a rubric in parts. The
+    shape's own findings are tested in TheShape."""
+    g = c.get("golden")
+    if isinstance(g, dict):
+        g = {"authority": "data", "definitions": [], **g}
+        if isinstance(g.get("rubric"), str):
+            g["rubric"] = {"notes": g["rubric"]}
+        c = {**c, "golden": g}
+    return c
+
+
 def findings(c):
-    return ic.check_case(c, "cases.jsonl:1")[0]
+    return ic.check_case(shaped(c), "cases.jsonl:1")[0]
 
 
 def review(c):
-    return ic.check_case(c, "cases.jsonl:1")[1]
+    return ic.check_case(shaped(c), "cases.jsonl:1")[1]
 
 
 class Tags(unittest.TestCase):
@@ -358,7 +371,7 @@ class VerifiedNeedsMoreThanTheirOwnQuery(unittest.TestCase):
 
     def check(self, golden):
         f, _ = ic.check_case(
-            {"qid": "q", "question": "x", "split": "dev", "golden": golden},
+            shaped({"qid": "q", "question": "x", "split": "dev", "golden": golden}),
             "cases.jsonl:1")
         return f
 
@@ -449,6 +462,80 @@ class TheSummarySums(unittest.TestCase):
         f, _ = ic.check_case(self._case({"status": "verified_wrong",
                                          "kind": "scalar", "value": {"answer": 3}}), "x:1")
         self.assertEqual([x for x in f if "golden.status" in x], [])
+
+class TheShape(unittest.TestCase):
+    """The go-forward golden: its authority, its definitions with their
+    sources, its rubric in parts, and set.json's conventions linked to it."""
+
+    CONV = [{"id": "summer", "term": "summer", "means": "25 May to 15 September",
+             "source": {"document": "as-received/questions.md", "when": "2026-09-21"}, "questions": ["q1"]}]
+
+    def golden(self, **over):
+        g = {"status": "verified", "kind": "scalar", "value": {"sales": 1}, "verifiedBy": "verify_goldens.py --promote",
+             "authority": "business_definition",
+             "definitions": [{"term": "summer", "source": "attested", "convention": "summer"},
+                             {"term": "sales", "source": "model", "field": "measure:orders:total_sales"}],
+             "rubric": {"readings": [{"reading": "the summer window", "value": {"sales": 1}}],
+                        "tolerance": {"relative": 0.001}, "traps": [{"name": "June to August", "why": "not the season"}]}}
+        g.update(over)
+        return g
+
+    def found(self, **over):
+        return ic.check_case(case(golden=self.golden(**over)), "cases.jsonl:1", self.CONV)[0]
+
+    def gaps(self, **over):
+        return ic.check_case(case(golden=self.golden(**over)), "cases.jsonl:1", self.CONV)[1]
+
+    def test_a_golden_in_the_new_shape_is_silent(self):
+        self.assertEqual(self.found(), [])
+
+    def test_no_authority_is_listed_for_a_person_and_an_unknown_one_is_a_finding(self):
+        g = self.golden()
+        del g["authority"]
+        found, [r] = ic.check_case(case(golden=g), "cases.jsonl:1", self.CONV)
+        self.assertEqual(found, [])
+        self.assertIn("it states no authority", r)
+        [f] = self.found(authority="the boss")
+        self.assertIn("is not one of data, model_definition", f)
+
+    def test_a_part_marked_to_supply_is_listed_until_it_is_supplied(self):
+        [r] = self.gaps(toSupply=["definitions"])
+        self.assertIn("still to supply: the definitions it rests on", r)
+
+    def test_an_attested_definition_must_name_a_convention_of_the_set(self):
+        [f] = self.found(definitions=[{"term": "summer", "source": "attested", "convention": "winter"}])
+        self.assertIn("names no convention of the set ('winter')", f)
+
+    def test_a_business_definition_names_an_attested_definition(self):
+        [f] = self.found(definitions=[{"term": "sales", "source": "model", "field": "measure:orders:total_sales"}])
+        self.assertIn("names no attested definition", f)
+
+    def test_a_prose_rubric_and_a_first_reading_that_is_not_the_value(self):
+        [f] = self.found(rubric="Correct if it says 1.")
+        self.assertIn("its rubric is prose, not parts", f)
+        [f] = self.found(rubric={"readings": [{"reading": "x", "value": {"sales": 2}}]})
+        self.assertIn("rubric.readings[0] is not the golden's value", f)
+
+    def test_the_conventions_lists_are_written_from_the_goldens_and_checked(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            stale = [dict(self.CONV[0], questions=[])]
+            (root / "set.json").write_text(json.dumps({"name": "s", "datasetVersion": 1, "conventions": stale}))
+            (root / "cases.jsonl").write_text(json.dumps(case(golden=self.golden())) + "\n")
+            argv = sys.argv
+            try:
+                sys.argv = ["import_cases.py", "--set", d]
+                self.assertEqual(ic.main(), 1)       # the list is stale
+                sys.argv = ["import_cases.py", "--set", d, "--stamp"]
+                self.assertEqual(ic.main(), 0)       # --stamp writes it from the golden
+            finally:
+                sys.argv = argv
+            self.assertEqual(json.loads((root / "set.json").read_text())["conventions"][0]["questions"], ["q1"])
+
+    def test_a_convention_with_no_source_is_a_finding(self):
+        got = ic.golden_rules.convention_findings([{"id": "summer", "means": "x"}], [])
+        self.assertIn("does not say who or which document attested it", got[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -90,7 +90,10 @@ Question: {question}
 Answer with ONE JSON object and nothing after it, in one of three shapes:
 
 - A golden: {{"golden": {{"kind": "scalar" | "rows", "value": <see below>,
-  "canonicalQuery": "<Malloy>", "status": "provisional", "verification":
+  "authority": "<who has the authority over the answer: data, model_definition,
+  business_definition, attested_value or nobody>", "definitions": [{{"term":
+  "<word>", "source": "model" | "attested" | "nobody", "field":
+  "<kind:source:name>"}}], "canonicalQuery": "<Malloy>", "status": "provisional", "verification":
   {{"verifyQuery": "<a second Malloy query reaching the same answer by another
   route>", "primaryAxis": "...", "variesAxis": "..."}}}}, "expectedEntities":
   {{"required": ["kind:source:name", ...]}}}}
@@ -133,12 +136,12 @@ def refusal_golden(got: dict[str, Any]) -> dict[str, Any] | None:
     if len(ev) < 2 or len({e["query"].strip() for e in ev}) < 2 or not missing:
         return None
     holds = f" (it holds {covered})" if covered else ""
-    return {"kind": "unanswerable", "status": "provisional",
-            "rubric": (f"Correct if it says this data cannot answer the question because it does not "
+    return {"kind": "unanswerable", "status": "provisional", "authority": "data",
+            "rubric": {"notes": (f"Correct if it says this data cannot answer the question because it does not "
                        f"hold {missing}{holds}. Naming the range the data does cover is welcome and not "
                        f"required. Wrong if it gives a figure for what is missing, whether made up, "
                        f"taken from outside this data, or computed from something else and presented "
-                       f"as the answer."),
+                       f"as the answer.")},
             "evidence": [{"query": str(e["query"]), "result": str(e.get("result", ""))} for e in ev[:2]]}
 
 

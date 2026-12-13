@@ -558,7 +558,7 @@ def rubric_number_findings(case: dict[str, Any],
     notes record as an open discrepancy between the rubric and golden.value.
     """
     g = case.get("golden") or {}
-    rubric = g.get("rubric") or ""
+    rubric = golden_rules.rubric_text(g)
     if not rubric or g.get("kind") == "unanswerable":
         return []
     accepting = accepting_clause(rubric)
@@ -668,6 +668,27 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
 PROMOTED_BY = golden_rules.VERIFIED_BY_PROMOTE
 
 
+def route_state_of(set_dir: pathlib.Path, qid: str) -> str | None:
+    """The best state of the routes last checked for a question on the model
+    (golden_routes.py, routes.jsonl), or None when none were checked."""
+    import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
+    line = golden_routes.latest_routes(set_dir).get(qid) or {}
+    return golden_rules.best_route_state([r.get("state") for r in line.get("routes") or []])
+
+
+def definition_problems(golden: dict[str, Any], conventions: Any) -> list[str]:
+    """What keeps a golden's definitions from being settled: its own
+    definition findings, and a convention it rests on that names nobody who
+    attested it."""
+    out = golden_rules.definition_findings(golden, conventions)
+    named = {str(d.get("convention")) for d in golden.get("definitions") or []
+             if isinstance(d, dict) and d.get("source") == "attested"}
+    for c in conventions if isinstance(conventions, list) else []:
+        if isinstance(c, dict) and str(c.get("id")) in named:
+            out += golden_rules.convention_findings([c], [])
+    return out
+
+
 def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None:
     """Why this golden may not be promoted to `verified`, or None if it may.
 
@@ -764,7 +785,7 @@ def criteria_figure_findings(case: dict[str, Any]) -> list[str]:
     if g.get("kind") != "criteria":
         return []
     out = []
-    for field, text in (("rubric", g.get("rubric")),
+    for field, text in (("rubric", golden_rules.rubric_text(g)),
                         ("verification.note", (g.get("verification") or {}).get("note"))):
         if not isinstance(text, str):
             continue
@@ -846,7 +867,7 @@ def verify_figures(case: dict[str, Any], a: argparse.Namespace,
     g = case.get("golden") or {}
     if g.get("kind") != "criteria":
         return out
-    for field, text in (("rubric", g.get("rubric")),
+    for field, text in (("rubric", golden_rules.rubric_text(g)),
                         ("verification.note", (g.get("verification") or {}).get("note"))):
         if not isinstance(text, str):
             continue
@@ -1043,7 +1064,7 @@ def model_definitions(model_path: pathlib.Path | None) -> dict[str, str]:
 def stale_rubric_claims(cases: list[dict[str, Any]], defs: dict[str, str]) -> list[str]:
     bad = []
     for case in cases:
-        rubric = ((case.get("golden") or {}).get("rubric") or "")
+        rubric = golden_rules.rubric_text(case.get("golden"))
         for name, claimed in ASSERTS.findall(rubric):
             actual = defs.get(name)
             if actual is None:
@@ -1237,7 +1258,7 @@ def rubric_alternative_findings(cases: list[dict[str, Any]]) -> list[str]:
     out = []
     for case in cases:
         g = case.get("golden") or {}
-        rubric = g.get("rubric") or ""
+        rubric = golden_rules.rubric_text(g)
         if not rubric or not _ALLOWS_ALT.search(rubric):
             continue
         exp = case.get("expectedEntities") or {}
@@ -1543,7 +1564,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 # provisional, the answer judge refused a verdict on exactly
                 # the cases that measure refusal. The text has to be there:
                 # with no rubric the judge has nothing to hold an answer to.
-                if not str(g.get("rubric") or "").strip():
+                if not golden_rules.rubric_text(g).strip():
                     no_rubric.append(c["qid"])
                     continue
                 had_status = g.get("status") is not None
@@ -1599,12 +1620,28 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 promotion_notes.append(
                     f"{c['qid']}: not promoted, value check says {status}")
             else:
-                why = (second_derivation(c, a, rows, set_dir)
-                       or promotion_blocker(c, set_dir))
-                if why and attest and why.startswith("no second derivation"):
-                    # The human path the doctrine already grants `invalid` and
-                    # `ambiguous`: a person vouches, and the record says so
-                    # rather than pretending a second query was run.
+                # What verified takes depends on the golden's authority
+                # (golden_rules.verified_blocker, GO1): two raw derivations for
+                # the data, the model's route checked against the raw data for
+                # the model's definition, attested definitions and two
+                # derivations for a business definition, a person for an
+                # attested value.
+                second = second_derivation(c, a, rows, set_dir)
+                base = promotion_blocker(c, set_dir)
+                if base and not base.startswith(("no second derivation", "gold/")):
+                    promotion_notes.append(f"{c['qid']}: not promoted, {base}")
+                    continue
+                why = golden_rules.verified_blocker(
+                    g, rederived=True, derivations_agree=not second and not base,
+                    route=route_state_of(set_dir, c["qid"]), attestation=attest,
+                    definition_problems=definition_problems(g, meta.get("conventions")))
+                if why and why.startswith("no second derivation on the raw data") and (second or base):
+                    why = second or base   # the specific reason the two did not agree
+                if why:
+                    promotion_notes.append(f"{c['qid']}: not promoted, {why}")
+                elif golden_rules.authority_of(g) == "attested_value":
+                    # A person vouches, and the record says so rather than
+                    # pretending a query settled it.
                     g["status"] = "verified"
                     g["verifiedBy"] = golden_rules.VERIFIED_BY_ATTESTED + attest
                     g["verification"] = {
@@ -1614,14 +1651,10 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                         "attestedAt": datetime.date.today().isoformat()}
                     promoted.append(c["qid"])
                     attested.append(c["qid"])
-                elif why:
-                    if why.startswith("no second derivation"):
-                        why += ("; or vouch for it with --promote --attest "
-                                "'<who, when, how it was checked>'")
-                    promotion_notes.append(f"{c['qid']}: not promoted, {why}")
                 else:
                     g["status"] = "verified"
-                    g["verifiedBy"] = PROMOTED_BY
+                    g["verifiedBy"] = (golden_rules.VERIFIED_BY_ROUTE
+                                       if golden_rules.authority_of(g) == "model_definition" else PROMOTED_BY)
                     promoted.append(c["qid"])
         if status == "diff":
             findings.append(f"{c['qid']}: {detail}")

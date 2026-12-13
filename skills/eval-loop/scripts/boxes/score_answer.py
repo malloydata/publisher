@@ -57,7 +57,7 @@ import shutil
 import tempfile
 from typing import Any
 
-from boxes import measure_rules, pin_rules, score_rules, values
+from boxes import golden_rules, measure_rules, pin_rules, score_rules, values
 from boxes.measure_answer import as_givens, predicted_rows
 
 import agent_harness  # noqa: E402
@@ -875,7 +875,7 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
     g = case.get("golden") or {}
     if g.get("kind") not in ("scalar", "rows") or rows is None:
         return None
-    if (g.get("rubric") or "").strip() and g.get("scorer") != "code":
+    if golden_rules.rubric_text(g).strip() and g.get("scorer") != "code":
         return None
     try:
         key = golden_rows.key_value(g, set_dir, case["qid"])
@@ -1072,7 +1072,7 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
         rubric=rubric, question=case["question"], kind=g.get("kind"),
         conversation=conversation_for_judge(case),
         golden=golden_for_judge(g, a.set_dir, case["qid"]),
-        rubric_note=(g.get("rubric") or "none"),
+        rubric_note=(golden_rules.rubric_text(g) or "none"),
         must_not_use=(must_not_use_note(
             must_not_use_check(g.get("mustNotUse"), att.get("final_query")))
             or "(nothing beyond the rubric)"),

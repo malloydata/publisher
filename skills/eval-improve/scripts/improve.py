@@ -87,6 +87,7 @@ import golden_rows  # noqa: E402
 import attempts  # noqa: E402
 import golden_leak  # noqa: E402
 from boxes import propose_rules  # noqa: E402
+from boxes import golden_rules  # noqa: E402
 # Propose's rules, asked from their one home (boxes/propose_rules.py).
 from boxes.propose_rules import golden_keys, leak_said, sealed_leaks  # noqa: E402,F401
 
@@ -522,7 +523,7 @@ def cluster_members(issue: dict[str, Any], cases: dict[str, Any],
         g = (cases.get(q) or {}).get("golden") or {}
         out.append({"qid": q, "question": (cases.get(q) or {}).get("question"),
                     "golden": golden_rows.key_value_or_note(g, set_dir, q),
-                    "rubric": g.get("rubric")})
+                    "rubric": golden_rules.rubric_text(g)})
     return out
 
 

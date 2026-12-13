@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Turn an eval set of the old shape into the go-forward shape. Stdlib only.
+
+  python3 convert_set.py --set <set-dir>            # say what it would change
+  python3 convert_set.py --set <set-dir> --write    # change it
+
+The go-forward shape (eval-answer reference/ledger-schema.md, `golden`): each
+golden states who has the authority over its answer, the definitions it rests
+on with where each comes from, and a rubric in parts; set.json's
+`conventions` are objects with an id, a meaning and who or which document
+attested them, and when. This is the one reader of the old shape, with
+eval-loop's convert_record.py for a run's record.
+
+It changes only what it can change without a judgement:
+
+- a prose rubric becomes the rubric's `notes`, and the golden's own value its
+  first reading;
+- a convention written as a string becomes an object with an `id` and its
+  `means`; its source is left out;
+- the conventions' question lists are written from the goldens.
+
+Everything that needs a judgement it marks instead of guessing: a golden
+with no authority or no definitions gets `toSupply`, and so does a rubric whose
+readings, traps and tolerance nobody has stated; a convention with no source
+is listed. It never writes an authority, a definition, a reading's words or a
+route: the golden agent (eval-import reference/deriving-a-golden.md) or a
+person does, and import_cases.py reports each golden still marked. Questions
+and values are never touched.
+
+Exit codes: 0 nothing left to supply; 1 something is marked for a person or
+the golden agent; 2 usage, or the set cannot be read.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import sys
+from typing import Any
+
+sys.dont_write_bytecode = True
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "eval-loop" / "scripts"))
+sys.path.insert(0, str(HERE.parents[1] / "eval-answer" / "scripts"))
+
+import ledger  # noqa: E402
+from boxes import golden_rules  # noqa: E402
+
+FIRST_TERM = re.compile(r"[\"“']([^\"”']{1,40})[\"”']")
+
+
+def convention_id(text: str, taken: set[str]) -> str:
+    """An id for a string convention: its first quoted term, slugged, else
+    `convention-<n>`. Never one already taken."""
+    m = FIRST_TERM.search(text)
+    base = re.sub(r"[^a-z0-9]+", "-", (m.group(1) if m else "").lower()).strip("-") or "convention"
+    cid, n = base, 2
+    while cid in taken:
+        cid, n = f"{base}-{n}", n + 1
+    return cid
+
+
+def convert_conventions(conv: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """(the conventions as objects, what each still lacks)."""
+    out: list[dict[str, Any]] = []
+    marks: list[str] = []
+    taken: set[str] = set()
+    for c in conv if isinstance(conv, list) else ([conv] if isinstance(conv, str) else []):
+        if isinstance(c, str):
+            cid = convention_id(c, taken)
+            m = FIRST_TERM.search(c)
+            c = {"id": cid, "term": m.group(1) if m else cid, "means": c.strip()}
+        if not isinstance(c, dict):
+            continue
+        taken.add(str(c.get("id")))
+        src = c.get("source") if isinstance(c.get("source"), dict) else {}
+        if not (src.get("by") or src.get("document")) or not src.get("when"):
+            marks.append(f"convention {c.get('id')!r}: who or which document attested it, and when "
+                         f"(source.by or source.document, and source.when)")
+        out.append(c)
+    return out, marks
+
+
+def convert_golden(g: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """(the golden in the new shape, the parts marked to supply)."""
+    g = dict(g)
+    supply = list(g.get("toSupply") or [])
+    r = g.get("rubric")
+    if isinstance(r, str) or (r is None and "value" in g):
+        parts: dict[str, Any] = {}
+        if isinstance(r, str) and r.strip():
+            parts["notes"] = r.strip()
+        if "value" in g:
+            parts["readings"] = [{"reading": "the golden's value", "value": g["value"]}]
+        g["rubric"] = parts
+        if "rubric" not in supply:
+            supply.append("rubric")
+    if g.get("authority") is None and "authority" not in supply:
+        supply.append("authority")
+    if g.get("definitions") is None and "definitions" not in supply:
+        supply.append("definitions")
+    if supply:
+        g["toSupply"] = [k for k in golden_rules.TO_SUPPLY if k in supply]
+    else:
+        g.pop("toSupply", None)
+    return g, g.get("toSupply") or []
+
+
+def convert(set_dir: pathlib.Path, write: bool = False) -> dict[str, Any]:
+    meta_path = set_dir / "set.json"
+    if not (set_dir / "cases.jsonl").is_file() or not meta_path.is_file():
+        raise SystemExit(f"Refused: {set_dir} holds no cases.jsonl and set.json.")
+    meta = json.loads(meta_path.read_text())
+    cases = ledger.read_cases(set_dir)
+    marked: dict[str, list[str]] = {}
+    for c in cases:
+        if isinstance(c.get("golden"), dict):
+            c["golden"], supply = convert_golden(c["golden"])
+            if supply:
+                marked[c["qid"]] = supply
+    conventions, conv_marks = convert_conventions(meta.get("conventions"))
+    used = golden_rules.convention_questions(cases)
+    for c in conventions:
+        c["questions"] = used.get(str(c.get("id")), [])
+    if conventions or "conventions" in meta:
+        meta["conventions"] = conventions
+    if write:
+        lines = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cases)
+        (set_dir / "cases.jsonl").write_text(lines)
+        ledger.seal_set(set_dir)
+        meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
+    return {"marked": marked, "conventions": conv_marks,
+            "policy": None if meta.get("unclearPolicy") else golden_rules.DEFAULT_POLICY_NOTE}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
+    ap.add_argument("--write", action="store_true", help="change the set (default: only say what is left)")
+    a = ap.parse_args(argv)
+    res = convert(a.set_dir, a.write)
+    by_part: dict[str, list[str]] = {}
+    for qid, parts in res["marked"].items():
+        for p in parts:
+            by_part.setdefault(p, []).append(qid)
+    for p, qids in by_part.items():
+        print(f"to supply, {golden_rules.TO_SUPPLY[p]}: {len(qids)} golden(s): {', '.join(qids)}")
+    for m in res["conventions"]:
+        print(f"to supply, {m}")
+    if res["policy"]:
+        print(res["policy"])
+    print("routes: none are written here. Fix: golden_routes.py ask (or request, then check) on the served "
+          "model")
+    if not a.write:
+        print("(nothing written: pass --write)")
+    return 1 if res["marked"] or res["conventions"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

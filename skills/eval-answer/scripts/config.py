@@ -217,6 +217,12 @@ SCHEMA: dict[str, dict[str, Any]] = {
                 "rebuild": str},
     "optimization": {"package_dir": "path", "production_environment": str,
                      "exclude_environments": "names", "judge_sample": "count"},
+    # Who signs off a change to a golden's fixed part (eval-loop's
+    # boxes/golden_rules.signoff): `by` a person (the default) or
+    # `review_agent`, which only a person turns on and names in
+    # `turned_on_by`. Read through golden_rules.signoff, which falls back to a
+    # person, and says so, for anything it cannot use.
+    "signoff": {"by": str, "turned_on_by": str},
 }
 
 BUILTIN: dict[tuple[str, str], Any] = {

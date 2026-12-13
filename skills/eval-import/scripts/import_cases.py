@@ -241,8 +241,10 @@ def read_cases(path: pathlib.Path) -> tuple[list[dict[str, Any]], list[str]]:
     return cases, findings
 
 
-def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
-    """(findings, review items) for one case."""
+def check_case(case: dict[str, Any], where: str,
+               conventions: Any = None) -> tuple[list[str], list[str]]:
+    """(findings, review items) for one case. `conventions` are set.json's,
+    which a golden's attested definitions name."""
     findings: list[str] = []
     review: list[str] = []
     qid = case.get("qid") or "<no qid>"
@@ -332,6 +334,11 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
                 "from that query, not that the query is right. Fix: "
                 "`provisional`, then re-derive through the truth package and "
                 "promote (verify_goldens.py --promote)")
+
+    # The go-forward shape: who has the authority, the definitions and where
+    # each comes from, the rubric in parts (golden_rules.shape_findings).
+    findings += [f"{where} {qid}: {x}" for x in golden_rules.shape_findings(golden, conventions)]
+    review += [f"{qid}: {x}" for x in golden_rules.shape_gaps(golden)]
 
     value = golden.get("value")
     if kind == "scalar" and value is not None and not isinstance(value, dict):
@@ -505,6 +512,7 @@ def main() -> int:
     lines = len([ln for ln in cases_path.read_text().splitlines() if ln.strip()])
 
     set_json = a.set_dir / "set.json"
+    meta: dict[str, Any] = {}
     if not set_json.exists():
         findings.append("set.json: missing. It names the set and carries "
                         "`datasetVersion`, which every run records")
@@ -527,11 +535,26 @@ def main() -> int:
         print(f"stamped {stamped} question(s)"
               + (" (existing stamps left alone)" if stamped < len(cases) else ""))
 
+    # Every golden, the sealed ones too: the conventions' question lists are
+    # written from them (`--stamp`) and checked against them.
+    every = ledger.read_cases(a.set_dir) if a.cases == "cases.jsonl" else cases
+    conventions = meta.get("conventions")
+    if a.stamp and isinstance(conventions, list) and set_json.exists():
+        used = golden_rules.convention_questions(every)
+        listed = [dict(c, questions=used.get(str(c.get("id")), [])) if isinstance(c, dict) else c
+                  for c in conventions]
+        if listed != conventions:
+            meta["conventions"] = conventions = listed
+            set_json.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
+            print("wrote each convention's questions from the goldens that rest on it")
+    if conventions is not None:
+        findings += golden_rules.convention_findings(conventions, every)
+
     seen: dict[str, int] = {}
     review: list[str] = []
     for n, case in enumerate(cases, start=1):
         where = f"{a.cases}:{n}"
-        f, r = check_case(case, where)
+        f, r = check_case(case, where, conventions)
         findings += f
         review += r
         qid = case.get("qid")

@@ -47,6 +47,7 @@ import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 from score_retrieval import delivery, groups, score_case  # noqa: E402
 from boxes.score_rules import counts, outcome  # noqa: E402  (Score's rules, one home)
+from boxes import golden_rules  # noqa: E402
 
 
 def read_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
@@ -283,7 +284,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
             "golden_display": golden_display(g, file_rows),
             "golden_value": json.dumps(shown)[:40000]
             if shown is not None else "",
-            "rubric": (g.get("rubric") or "")[:2000],
+            "rubric": golden_rules.rubric_text(g)[:2000],
             "must_state": g.get("mustState"),
             "n_required": len(exp.get("required") or []),
             "required_entities": sorted(exp.get("required") or []),

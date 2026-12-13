@@ -47,8 +47,9 @@ class ToCase(unittest.TestCase):
         self.assertEqual(outcome, "refusal_key")
         g = case["golden"]
         self.assertEqual((g["kind"], g["status"]), ("unanswerable", "provisional"))
-        self.assertIn("does not hold the 2019 season (it holds seasons 1950 to 2017)", g["rubric"])
-        self.assertIn("Wrong if it gives a figure", g["rubric"])
+        self.assertIn("does not hold the 2019 season (it holds seasons 1950 to 2017)", g["rubric"]["notes"])
+        self.assertIn("Wrong if it gives a figure", g["rubric"]["notes"])
+        self.assertEqual(g["authority"], "data")
         self.assertEqual(len(g["evidence"]), 2)
 
     def test_a_gap_seen_once_is_only_counted(self):

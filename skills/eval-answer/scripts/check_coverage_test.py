@@ -515,8 +515,8 @@ class MainWiring(unittest.TestCase):
     """
 
     SURFACE = {"products": {"source:products", "dimension:retail_price"}}
-    CONVENTION = ('"Summer" means 25 May to 15 September. Applies to '
-                  'questions that ask about summer.')
+    CONVENTION = {"id": "summer", "term": "summer", "means": "25 May to 15 September",
+                  "source": {"document": "questions.md", "when": "2026-09-21"}, "questions": ["a"]}
 
     def run_main(self, replies, *, conventions=None, surface=SURFACE,
                  surface_raises=None, extra=()):
@@ -562,10 +562,12 @@ class MainWiring(unittest.TestCase):
         self.assertIn("products: dimension:retail_price", prompts["a"])
         self.assertEqual(out["compiledSurface"], "read")
 
-    def test_the_judge_is_shown_the_sets_conventions(self):
-        prompts, out, _ = self.run_main({"a": self.OK_REPLY},
+    def test_the_judge_is_shown_the_conventions_of_its_question_only(self):
+        prompts, out, _ = self.run_main({"a": self.OK_REPLY, "b": self.OK_REPLY},
                                         conventions=[self.CONVENTION])
-        self.assertIn(f"- {self.CONVENTION}", prompts["a"])
+        line = "- summer: 25 May to 15 September (attested by questions.md, 2026-09-21)"
+        self.assertIn(line, prompts["a"])
+        self.assertNotIn(line, prompts["b"])
         self.assertEqual(out["conventions"], [self.CONVENTION])
 
     def test_a_failed_surface_read_is_recorded_in_the_report(self):
@@ -576,13 +578,13 @@ class MainWiring(unittest.TestCase):
         self.assertIn("(unavailable)", prompts["a"])
         self.assertIn("no compiled field list", err)
 
-    def test_an_unscoped_convention_is_warned_about(self):
-        _, _, err = self.run_main({"a": self.OK_REPLY},
-                                  conventions=['"Net" excludes returns.'])
-        self.assertIn("conventions[0] states no scope", err)
-        _, _, err = self.run_main({"a": self.OK_REPLY},
-                                  conventions=[self.CONVENTION])
-        self.assertNotIn("states no scope", err)
+    def test_conventions_no_golden_links_are_shown_to_every_question_and_warned_about(self):
+        loose = dict(self.CONVENTION, questions=[])
+        prompts, _, err = self.run_main({"a": self.OK_REPLY, "b": self.OK_REPLY}, conventions=[loose])
+        self.assertIn("lists the questions it governs", err)
+        self.assertIn("- summer: 25 May", prompts["b"])
+        _, _, err = self.run_main({"a": self.OK_REPLY}, conventions=[self.CONVENTION])
+        self.assertNotIn("lists the questions it governs", err)
 
     def test_underspecified_is_a_decided_gap_not_an_undecided_case(self):
         """Out of FAIL_VERDICTS it would parse as undecided and silently leave
@@ -613,8 +615,10 @@ class SetConventions(unittest.TestCase):
         return cc.set_conventions(d)
 
     def test_shapes(self):
-        self.assertEqual(self.conv({"conventions": ["a", "", 3, "b"]}), ["a", "b"])
-        self.assertEqual(self.conv({"conventions": "one"}), ["one"])
+        # A string is the old shape (convert_set.py reads it), and is left out here.
+        good = {"id": "b", "means": "B"}
+        self.assertEqual(self.conv({"conventions": ["a", "", 3, good, {"id": "c"}]}), [good])
+        self.assertEqual(self.conv({"conventions": "one"}), [])
         self.assertEqual(self.conv({"conventions": {"not": "a list"}}), [])
         self.assertEqual(self.conv({}), [])
         self.assertEqual(self.conv("not json"), [])
