@@ -5983,9 +5983,8 @@ components:
                   reads was dropped), so that file serves the model it last
                   compiled (the `model-recompile-failed` warning); or, with
                   transient = true, the database refused what would bring it
-                  current (a version's rebind from the store, a manifest
-                  bind, or the read of an upstream table its stored tables
-                  were built from). Absent on ordinary load failures. This
+                  current (a version's rebind from the store, or a manifest
+                  bind). Absent on ordinary load failures. This
                   array is the only place staleness is reported, because the
                   package's entry under environments, and its own package
                   resource, both read SERVING; join on the package name here to
@@ -6009,9 +6008,7 @@ components:
                   serving (the next request for it tries again). With stale =
                   true, the package still serves: a version's rebind from the
                   store or a manifest bind failed that way for the whole
-                  window, so it serves what it served before; or its stored
-                  tables (`sources`) serve over an upstream table a transient
-                  error left unread, until a read succeeds. A first load, a
+                  window, so it serves what it served before. A first load, a
                   rebind and a bind are reported only once the window passes;
                   until then a first load is a load not yet done. A wrong host
                   or port reads as transient too, so a lasting entry whose
@@ -6024,15 +6021,6 @@ components:
                   How many attempts the transient error stopped. Present
                   alongside transient = true for a first load, a rebind or a
                   bind.
-              sources:
-                type: array
-                items:
-                  type: string
-                description:
-                  The sources serving their stored tables over an upstream
-                  table a transient error left unread, whether it changed
-                  unknown. Present alongside transient = true, until a read of
-                  that upstream succeeds.
               lastError:
                 type: string
                 description:

@@ -10,11 +10,10 @@
  *
  * - a refresh (`?reload=true`) that cannot read an upstream keeps the stored
  *   tables built from it, never answering their sources live (a query fails
- *   with the database's own error while it is full), says so
- *   (`upstream_unread`), and reads the upstream again in the background.
- *   A column change made meanwhile is read once the database answers, and
- *   the stored tables keep serving within their bound (docs/inputs.md, §5;
- *   since 0.25.0 a changed upstream no longer sends them live).
+ *   with the database's own error while it is full), and reports the failed
+ *   reload as stale. A column change made meanwhile leaves the stored tables
+ *   serving within their bound once the database answers (docs/inputs.md,
+ *   §5; since 0.25.0 a changed upstream no longer sends them live).
  * - a version rebound from the store while the database is full keeps
  *   serving, from the tables the store names (not live); a transient error
  *   that stops the rebind outright leaves the version serving its previous
@@ -140,7 +139,6 @@ describe.skipIf(!POSTGRES_URL)(
       let reloadError = "";
       let during = "";
       let stale = "";
-      let kept: string[] = [];
       let problems: ReturnType<typeof packageLoadProblems> = [];
 
       beforeAll(async () => {
@@ -174,7 +172,6 @@ describe.skipIf(!POSTGRES_URL)(
             (error: Error) => error.message,
          );
          stale = pg.env.getStaleCompileErrors().get("pkg")?.message ?? "";
-         kept = (await currentPackage()).keptUnreadSources();
          problems = packageLoadProblems("e1", pg.env);
       }, 300_000);
 
@@ -183,9 +180,6 @@ describe.skipIf(!POSTGRES_URL)(
          await pg?.close();
          setTransientRetryPolicyForTesting(undefined);
       });
-
-      const currentPackage = () =>
-         pg.env.getPackage(parsePackageName("pkg"), false);
 
       it("ran the database out of sessions, and the reload failed on it", () => {
          expect(hogs.refusal).toContain("too many clients");
@@ -198,47 +192,37 @@ describe.skipIf(!POSTGRES_URL)(
          expect(during).toContain(NO_FREE_SESSION);
       });
 
-      it("says the upstream is unread, not changed, and that deals keep serving", () => {
-         expect(kept).toEqual(["deals"]);
-         expect(stale).toContain(
-            "Upstream table public.deals could not be read (upstream_unread)",
-         );
-         expect(stale).toContain("deals keep serving their stored tables");
-         expect(stale).not.toContain("changed since the last build, so");
-         // One /status entry for the package: stale, and transient, naming
-         // the source kept serving and why its upstream was not read.
+      it("reports the failed reload as stale, with its error alone, and never as transient for the unread upstream", () => {
+         expect(stale).toContain(NO_FREE_SESSION);
+         expect(stale).not.toContain("could not be read");
+         // One /status entry for the package: stale, as a failed reload is;
+         // the package serves, so it is not reported transient.
          expect(problems).toEqual([
-            expect.objectContaining({
-               package: "pkg",
-               stale: true,
-               transient: true,
-               sources: ["deals"],
-               // Waiting for a session: the broker's deadline, or the
-               // read's own shorter one, whichever ends first.
-               lastError: expect.stringMatching(
-                  /has no free database session|catalog read timed out/,
-               ),
-            }),
+            expect.objectContaining({ package: "pkg", stale: true }),
          ]);
+         expect(problems[0]).not.toHaveProperty("transient");
+         expect(problems[0]).not.toHaveProperty("sources");
       });
 
-      it("reads the upstream again once the database answers, and keeps serving a table whose upstream changed", async () => {
-         // A column change made while the database was full, which only a
-         // read once it answers can see.
+      it("keeps serving a table whose upstream changed once the database answers", async () => {
+         // A column change made while the database was full.
          await hogs.run(
             "ALTER TABLE deals ALTER COLUMN amt TYPE numeric(12,2)",
          );
          await hogs.run("INSERT INTO deals VALUES ('d4', 40)");
          await hogs.release();
-         const pkg = await currentPackage();
-         await eventually(
-            "the background read finds deals' upstream",
-            () => pkg.keptUnreadSources().length === 0,
-         );
-         const live = await pg.ask("m.malloy", Q("deals_live"));
-         expect(live.rows).toEqual([{ n: "4", total_text: "100.00" }]);
+         // The session broker refuses until its cool-down after the
+         // refused login ends.
+         let live: Awaited<ReturnType<typeof pg.ask>> | undefined;
+         await eventually("the database answers a query again", async () => {
+            live = await pg
+               .ask("m.malloy", Q("deals_live"))
+               .catch(() => undefined);
+            return live !== undefined;
+         });
+         expect(live?.rows).toEqual([{ n: "4", total_text: "100.00" }]);
          // Within its bound the stored table answers, as built (docs/inputs.md,
-         // §5): the change is read, but no longer sends deals live.
+         // §5): the upstream changed, but that no longer sends deals live.
          const after = await pg.ask("m.malloy", Q("deals"));
          expect(after.kind).toBe("materialized");
          expect(after.rows).toEqual([{ n: "3", total_text: "60" }]);

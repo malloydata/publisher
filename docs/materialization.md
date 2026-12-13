@@ -791,24 +791,15 @@ the broken files on disk, so a rollup keeps answering from its table as the serv
 whether or not it had answered a query since the save.
 
 A reload or publish that refetches the schemas and then fails to compile (a column a source
-reads was dropped, say) keeps the previous model serving, reported `stale`. It still reads the
-upstream tables again, and names each source whose build reads a column that changed or is gone in
-the `model-recompile-failed` warning. Since 0.25.0 those sources keep serving their stored tables
-within their freshness bound ([inputs §5](inputs.md#5-serving-and-refusal)): a rebuild over the
-changed upstream fails, and the table keeps serving until the model compiles and a run rebuilds
-it, or the table passes its bound.
-
-An upstream table whose read fails on a transient database error (most often the database had no
-free session for it) keeps its sources serving their stored tables: the stale message says it could
-not be read (`upstream_unread`) and that they keep serving, and `/status` reports the package with
-`stale: true`, `transient: true`, those `sources` and the read's `lastError` until a read
-succeeds. Withdrawing them would send their queries to the database that just failed a read, and
-keep them there after it recovered. The read is retried in the background, with backoff, up to 10
-times, and also at the package's next manifest bind or rebind: a read that finds the table
-unchanged ends it, and one that finds a column changed stops serving the stored tables as above.
-Freshness windows still apply at serve time. The cost is that a column change made while the
-upstream could not be read is served across until a read sees it. A busy reload that keeps its
-models does the same.
+reads was dropped, say) keeps the previous model serving. A failed reload is reported `stale`, with
+the compile error as its message; a rebind that keeps a file whose recompile failed warns
+`model-recompile-failed`, naming the file, its sources and the error. Since 0.25.0 the stored
+tables of those sources keep serving within their freshness bound, whether their upstream changed,
+was dropped, or could not be read, for a transient reason or a permanent one
+([inputs §5](inputs.md#5-serving-and-refusal)). A rebuild over a broken upstream fails, and the
+table keeps serving until the model compiles and a run rebuilds it, or the table passes its bound.
+Upstream drift on a published version is reported by its
+[binding check](inputs.md#4-the-binding-check), as `inputFindings` on `/status` and refusals.
 
 A manifest bind reads the columns of every table it binds. When that read fails on a transient
 database error for a table at an address the package serves from a stored table now, the bind
@@ -824,14 +815,8 @@ stays `bound`, serving its tables as last read. A table at an address served liv
 yet, a new source, a table unread before), and a read that fails for any other reason, bind as
 before: that table answers live and is read again.
 
-An upstream that cannot be read for a permanent reason (a refused login, a revoked grant), or a
-rebind that kept a file whose recompile failed, no longer withdraws the stored tables built over it
-(before 0.25.0 they answered live, with the serve verdict `upstream_unread`): they keep serving
-within their freshness bound, and the `model-recompile-failed` warning says the upstream could not
-be read. The read is tried again at the package's next manifest bind or rebind.
-
-The same holds when the table did not move but its source did, and the address did not move with
-it (the type was read before the retype, with no reload since, or the source has no `reads`): a
+A bound table is also left out when the table did not move but its source did, and the address
+did not move with it (the type was read before the retype, with no reload since, or the source has no `reads`): a
 warehouse column retyped upstream after the build, so the source now declares a type the table's
 value does not read as (an integer column now declared `string`). The bind finds the table as
 built, but its source now declares another type than the contract records, so the table is
@@ -1287,7 +1272,7 @@ A model query sent with `queryClass: index` (a dimensional-index build's scan of
 value) on a source that declares a stored table of its own (`#(materialize)` on the source, or its
 own `#@ persist`; an extension that only inherits one does not count) is never run live. With a
 table of it bound, it is answered as any query is. With none (not built yet, refused by the plan,
-withdrawn by a failed reload), it answers 409 `INDEX_SOURCE_UNBUILT` with `unbuiltReason`
+left out by the bind), it answers 409 `INDEX_SOURCE_UNBUILT` with `unbuiltReason`
 `awaiting_build` or `refused`, after every surface and gate check has admitted the caller, and the index
 build retries once the table is built. A bound table the served copy declines for that query
 (another time zone, past its freshness window, a column left out) is still answered live, as is a

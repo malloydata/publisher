@@ -159,7 +159,7 @@ import {
    ownedDuckDBCallsInFlight,
    ownsUnopenedDuckDBConnection,
 } from "./duckdb_hard_close";
-import { Package, upstreamWithdrawalSentences } from "./package";
+import { Package } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
 import { declaredPackageScope, readPackageManifest } from "./package_manifest";
@@ -5800,31 +5800,15 @@ export class Environment {
                // only on success) rather than evicting the package. Recorded
                // here so every reload caller (watcher, MCP, REST) reports the
                // staleness to /status; cleared on the next successful load.
-               // An explicit refresh that found an upstream table changed
-               // stops serving the stored tables built from it: the kept
-               // model would answer from them as if nothing moved. One it
-               // could not read (most often the database had no session
-               // for the read) keeps serving, and is read again in the
-               // background: withdrawing it would send its queries to the
-               // database that just refused a read.
-               const withdrawn = refreshSchemas
-                  ? await existingPackage.withdrawChangedUpstreams({
-                       hold: true,
-                       keepUnread: true,
-                    })
-                  : undefined;
+               // Its stored tables keep serving within their bound
+               // (docs/inputs.md, §5).
                const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
                );
                this.transition(packageName, {
                   type: "reloadFailed",
                   stale: {
-                     message: [
-                        message,
-                        ...(withdrawn
-                           ? upstreamWithdrawalSentences(withdrawn)
-                           : []),
-                     ].join(" "),
+                     message,
                      failedAt: new Date().toISOString(),
                      ...extractFindingsOf(error),
                   },
@@ -6370,50 +6354,8 @@ export class Environment {
                stagingPath,
                oldPackage,
             });
-            // The package it would have replaced keeps serving: like a failed
-            // reload, it stops serving the stored tables built from an
-            // upstream table that changed (the publish refetched them).
-            if (
-               oldPackage !== undefined &&
-               this.packages.get(packageName) === oldPackage
-            ) {
-               // One it could not read keeps serving, read again in the
-               // background (see the failed reload above).
-               const withdrawn = await oldPackage.withdrawChangedUpstreams({
-                  hold: true,
-                  keepUnread: true,
-               });
-               if (withdrawn.sources.length > 0) {
-                  logger.warn(
-                     "A failed publish found upstream tables changed; their stored tables keep serving within their bound",
-                     {
-                        environmentName: this.environmentName,
-                        packageName,
-                        sources: withdrawn.sources,
-                     },
-                  );
-               }
-               if (withdrawn.unread.sources.length > 0) {
-                  logger.warn(
-                     "A failed publish could not read upstream tables; their stored tables keep serving within their bound",
-                     {
-                        environmentName: this.environmentName,
-                        packageName,
-                        sources: withdrawn.unread.sources,
-                     },
-                  );
-               }
-               if ((withdrawn.keptUnread?.sources.length ?? 0) > 0) {
-                  logger.warn(
-                     "A failed publish could not read upstream tables; their stored tables keep serving while they are read again",
-                     {
-                        environmentName: this.environmentName,
-                        packageName,
-                        sources: withdrawn.keptUnread!.sources,
-                     },
-                  );
-               }
-            }
+            // The package it would have replaced keeps serving, its stored
+            // tables within their bound (docs/inputs.md, §5).
             throw err;
          }
 
@@ -6996,11 +6938,6 @@ export class Environment {
                ifChanged: recompile === "if-changed",
                refuseTransientlyUnread: keepServed,
             }));
-         // No recompile, so read again here what a rebind reads again: the
-         // upstream of a stored table withdrawn while it was unread.
-         if (!(hasDatabase || hadDatabase))
-            await pkg.rereadWithdrawnUpstreams();
-
          if (hasStorage || hadStorage) {
             await pkg.materialization().bindCompiled({
                extracts: extractEntries,
@@ -8220,39 +8157,6 @@ export class Environment {
     * is not here: until its last attempt it is a load not yet done, not a
     * failure.
     */
-   /**
-    * Each serving copy (a package, or a loaded version) whose sources serve
-    * their stored tables over an upstream a transient error left unread
-    * (`Package.keptUnreadStatus`), until a read of it succeeds: what
-    * `/status` reports with `transient: true` and the `sources`.
-    */
-   public getKeptUnreadUpstreams(): {
-      packageName: string;
-      versionId?: string;
-      sources: string[];
-      lastError?: string;
-      since: string;
-   }[] {
-      const copies: Package[] = [
-         ...this.packages.values(),
-         ...(this.versionService?.cache.entries() ?? []).map(
-            ([, , version]) => version,
-         ),
-      ];
-      return copies.flatMap((pkg) => {
-         const status = pkg.keptUnreadStatus();
-         if (!status) return [];
-         const versionId = pkg.getVersionId();
-         return [
-            {
-               packageName: pkg.getPackageName(),
-               ...(versionId !== undefined ? { versionId } : {}),
-               ...status,
-            },
-         ];
-      });
-   }
-
    public getExhaustedTransientFailures(): ExhaustedTransientFailure[] {
       const out: ExhaustedTransientFailure[] = [];
       for (const [key, failure] of this.transientRetries.exhausted()) {
