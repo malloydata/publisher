@@ -1600,7 +1600,16 @@ class SearchFirstTest(Base):
         self.assertNotIn("confirm check", " ".join(waits))
         self.assertIn("R end", waits[0])
         # Its runs were not diagnosed: R show says so, and how, instead of printing no cluster line at all.
-        self.assertIn("failure clusters of the base check (check 3): none stored", self.R("show")[1])
+        shown = self.R("show")[1]
+        self.assertIn("failure clusters of check 3, the newest valid check of the base model: none stored", shown)
+        self.assertIn("next: the answer phase: diagnose check 3 (R exec -- EVAL diagnose", shown)
+        # Diagnosed once, it is good until an edit is kept: R show and R candidate stop asking.
+        (self.work / "runs" / f"q-{wf}-3a" / "clusters.jsonl").write_text("")
+        self.assertNotIn("diagnose check 3", self.R("show")[1])
+        self.R("candidate", "--targets", "q3", "--title", "another definition", "--target-ok", "q3",
+               "--why", "the diagnosis found nothing, and q3 still fails on every try")
+        self.assertNotIn("was not diagnosed", self.err)
+        self.R("reject", "--reason", "other")
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
 
     def test_a_candidate_search_cannot_test_waits_for_the_search_findings_or_a_reason(self):

@@ -79,9 +79,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         phase reads only the free findings `R measure --search` wrote.
         Once in the answer phase (phase 3 above), run the paid `R exec --
         EVAL diagnose --set <set> --run <base run a> --compare-run <base run
-        b> --both-arms` on the two runs of the base's check (`R check`
-        printed them). When the base is a candidate screened on `focus`,
-        diagnose the baseline check's runs instead.
+        b> --both-arms` on the newest valid check of the current base model,
+        which `R show` names; it stays good until an edit is kept.
       - Route by cause, by phase (above). A search the agent never asked,
         or a wrong answer built from every field it needed, waits for the
         answer phase.

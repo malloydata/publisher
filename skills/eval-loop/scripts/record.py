@@ -1651,8 +1651,8 @@ def show_report(a, st: State) -> dict:
         for q, outs in verdicts.items():
             rep["working"].setdefault(q, {})[f"check {n}"] = outs
     issues: dict[str, dict] = {}
-    bck = (st.get("checks") or {}).get(base) or {}
-    runs = set((bck.get("a") or []) + (bck.get("b") or []))
+    rep["diagnose"] = base_check(st)[0] if base else None
+    runs = set(base_check(st)[1]) if base else set()
     for r in stored_rows(a, "issue"):
         if r.get("workflow_run_id") != st.get("workflow") or (runs and r.get("run_id") not in runs):
             continue
@@ -1764,14 +1764,11 @@ def cmd_show(a) -> int:
         for q, by in sorted(rep["working"].items()):
             if any(o != "pass" for outs in by.values() for o in outs):
                 out.append(f"  {q}: " + "; ".join(f"{k} {' '.join(v)}" for k, v in by.items()))
-    base_ck = next((c for c in rep["checks"] if c["base"]), None)
-    if base_ck and not rep["clusters"]:
-        ck = st["checks"][str(base_ck["n"])]
-        out.append(f"failure clusters of the base check (check {base_ck['n']}): none stored; its runs were not "
-                   f"diagnosed through R (R exec -- EVAL diagnose --set <set> --run {(ck.get('a') or ['?'])[0]} "
-                   f"--compare-run {(ck.get('b') or ['?'])[0]} --both-arms)")
+    if rep["diagnose"] and not rep["clusters"]:
+        out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model: none "
+                   f"stored; its runs were not diagnosed through R ({diagnose_words(st, rep['diagnose'])})")
     if rep["clusters"]:
-        out.append("failure clusters of the base check (diagnose):")
+        out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model (diagnose):")
         for i in rep["clusters"]:
             out.append(f"  {i['issue']} {i['code']} owner {i['owner']}: {', '.join(i['working']) or 'no working question'}"
                        + (f" and {i['held_out']} held out" if i["held_out"] else ""))
@@ -3026,6 +3023,28 @@ def kept_quality(st: State) -> list[tuple[int, dict]]:
 SCREENS = ("focus", "search")
 
 
+def base_check(st: State) -> tuple[int, list[str]]:
+    """The newest valid check of the current base model, and its runs: what
+    the next quality candidate is compared with, and the runs to diagnose
+    (improve-quality.md, 2.1). A kept candidate screened on focus or at
+    search answered only some questions, so the base is then the check of
+    every question it stands on (concepts.md, "Selection")."""
+    kept = kept_quality(st)
+    if kept and kept[-1][1].get("selection") in SCREENS and st.get("origin"):
+        o = st["origin"]
+        return int(o["check"]), list(o["a"]) + list(o["b"])
+    n = int(st["baseline_check"])
+    ck = st["checks"][str(n)]
+    return n, list(st.get("base_labels") or ck["a"] + ck["b"])
+
+
+def diagnose_words(st: State, n: int) -> str:
+    """The command that diagnoses check `n`'s runs, whole."""
+    ck = st["checks"][str(n)]
+    return (f"R exec -- EVAL diagnose --set <set> --run {(ck.get('a') or ['?'])[0]} "
+            f"--compare-run {(ck.get('b') or ['?'])[0]} --both-arms")
+
+
 def confirm_due(st: State) -> list[str]:
     """The kept candidates a confirm check must still measure: every kept
     edit no confirm check decided yet, once any candidate of this run was
@@ -4030,7 +4049,11 @@ def loop_phase(a, st: State) -> dict:
     phase, why = loop_rules.search_phase(open_loop=bool(acc), next_step=(acc or {}).get("next", ""),
                                          next_why=(acc or {}).get("why", ""), open_findings=len(found),
                                          ended=ended, waiting=len(waiting))
-    return {"phase": phase, "why": why, "open": found, "waiting": waiting, "account": acc}
+    # The answer phase diagnoses the base's newest valid check once, until an edit is kept.
+    n, runs = base_check(st) if phase == "answer" and st.get("baseline_check") else (None, [])
+    undiagnosed = n if n and base_findings(a, runs) is None else None
+    return {"phase": phase, "why": why, "open": found, "waiting": waiting, "account": acc,
+            "diagnose": undiagnosed, "diagnose_words": diagnose_words(st, undiagnosed) if undiagnosed else ""}
 
 
 def phase_next(ph: dict) -> str:
@@ -4042,9 +4065,10 @@ def phase_next(ph: dict) -> str:
         return (f"the answer check of the edits kept at search ({', '.join(ph['waiting'])}): R measure, R measure, "
                 f"R check, R decide")
     if ph["phase"] == "answer":
-        return ("the answer phase: diagnose the base check's runs, then edits that need an answer run (a missing "
-                "definition, a convention, the agent's skills): R candidate, edit, R measure, R measure, R check, "
-                "R decide")
+        return ((f"the answer phase: diagnose check {ph['diagnose']} ({ph['diagnose_words']}), then edits"
+                 if ph.get("diagnose") else "the answer phase: edits")
+                + " that need an answer run (a missing definition, a convention, the agent's skills): R candidate, "
+                  "edit, R measure, R measure, R check, R decide")
     return ""
 
 
@@ -5524,7 +5548,7 @@ def cmd_candidate(a) -> int:
         # A search candidate may aim at a question of an open search finding (propose_rules.check_candidate).
         found = [] if skip or ph["phase"] != "search" else [
             {"cause": f.cause, "qids": [i["qid"] for i in f.items]} for f in ph["open"]]
-        targets, checked = candidate_checks(a, st, targets, st.get("base_labels") or ck0["a"] + ck0["b"], found,
+        targets, checked = candidate_checks(a, st, targets, base_check(st)[1], found,
                                             searching=not skip and ph["phase"] == "search")
         gates += checked
     if kind == "quality" and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
@@ -5554,11 +5578,7 @@ def cmd_candidate(a) -> int:
         # are the baseline's. One screened on `focus` answered only its focus
         # questions, so the next is compared with the baseline check of every
         # question instead (concepts.md, "Selection").
-        kept = kept_quality(st)
-        if kept and kept[-1][1].get("selection") in SCREENS and st.get("origin"):
-            base_runs = st["origin"]["a"] + st["origin"]["b"]
-        else:
-            base_runs = st.get("base_labels") or ck["a"] + ck["b"]
+        base_runs = base_check(st)[1]
     else:
         base_runs = [st["baseline_replay"]]
     write(a.out, "candidate_run", f"{cid}_b", [{**base_row(st), "candidate_id": cid, "run_id": r,
@@ -5926,9 +5946,10 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
     search check's free findings, so an undiagnosed base is not said."""
     findings = base_findings(a, base_runs)
     if findings is None and not searching:
-        print("# the base's runs were never diagnosed, so whether the model or a package skill owns what "
-              "the targets need is not checked. Diagnose them first (improve-quality.md, step 2.1).",
-              file=sys.stderr)
+        n = base_check(st)[0]
+        print(f"# check {n}, the newest valid check of the base model, was not diagnosed, so whether the model "
+              f"or a package skill owns what the targets need is not checked. Diagnose it once ({diagnose_words(st, n)}); "
+              f"it stays good until an edit is kept (improve-quality.md, step 2.1).", file=sys.stderr)
     repo = model_repo(a)
     diff = None
     if repo:
