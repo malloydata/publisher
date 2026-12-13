@@ -49,10 +49,10 @@ import {
    BadRequestError,
    DuckLakeCatalogUnavailableError,
    ExtractCatalogUnreadableError,
-   ExtractUnavailableError,
    errorDetailFields,
    errorReason,
    internalErrorToHttpError,
+   SourceRefusedError,
    UnconfiguredConnectionError,
 } from "../../errors";
 import {
@@ -513,7 +513,7 @@ describe("a package's extract-bound connection", () => {
       const error = await failureOf(
          bound.runSQL(`SELECT * FROM credible.extracts.${address}`),
       );
-      expect(error).toBeInstanceOf(ExtractUnavailableError);
+      expect(error).toBeInstanceOf(SourceRefusedError);
       expect(legacyReasonOf(error)).toBe("EXTRACT_AWAITING_BUILD");
       const http = internalErrorToHttpError(error as Error, { log: false });
       // Since 0.25.0 every extract refusal answers SOURCE_REFUSED, the old
@@ -2207,7 +2207,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const codes = new Set(schemas.ExtractFindingCode.enum ?? []);
       const bodyOf = async (failed: Promise<unknown>) => {
          const error = await failureOf(failed);
-         expect(error).toBeInstanceOf(ExtractUnavailableError);
+         expect(error).toBeInstanceOf(SourceRefusedError);
          return internalErrorToHttpError(error as Error, { log: false });
       };
       /** The fields only some reasons carry, by reason. */

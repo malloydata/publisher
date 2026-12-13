@@ -103,7 +103,7 @@ import {
    ExtractCatalogUnreadableError,
    ExtractDeclarationsRefusedError,
    ConnectionNotFoundError,
-   ExtractUnavailableError,
+   extractUnavailable,
    SourceRefusedError,
    type ExtractTargetForm,
    type ExtractUnavailableReason,
@@ -2750,14 +2750,12 @@ export class ExtractBoundConnection implements Connection {
       reason: ExtractUnavailableReason,
       target: BoundTarget,
       detail?: string,
-      facts?: ConstructorParameters<typeof ExtractUnavailableError>[4],
-   ): ExtractUnavailableError {
-      return new ExtractUnavailableError(
+      facts?: { findingCode?: string },
+   ): SourceRefusedError {
+      return extractUnavailable(
          reason,
          target.declared,
          extractTargetForm(target.declaration),
-         detail,
-         facts,
          extractUnavailableFinding(
             reason,
             target.declared,
@@ -2768,6 +2766,8 @@ export class ExtractBoundConnection implements Connection {
             },
             new Date(),
          ),
+         detail,
+         facts,
       );
    }
 

@@ -77,7 +77,6 @@ import {
    ExtractCatalogUnreadableError,
    ExtractRefinementRefusedError,
    ExtractTimezoneRefusedError,
-   ExtractUnavailableError,
    IndexSourceUnbuiltError,
    ModelCompilationError,
    ModelRefusedError,
@@ -2270,8 +2269,12 @@ function pinnedManifest(pinned: Pinned): BuildManifest | undefined {
 function extractRefusalReasonOf(
    error: unknown,
 ): ExtractRefusalReason | undefined {
-   if (error instanceof ExtractUnavailableError) {
-      return EXTRACT_UNAVAILABLE_REASON[error.reason];
+   // An extract with no table here answers `load-table-unbuilt`; one refused
+   // at load, its refusal's own code.
+   if (error instanceof SourceRefusedError && error.extract) {
+      return error.finding.code === "load-table-unbuilt"
+         ? "awaiting_build"
+         : "refused";
    }
    if (error instanceof ExtractRefinementRefusedError) return "refinement";
    if (error instanceof ExtractTimezoneRefusedError) return "timezone";
@@ -2280,14 +2283,6 @@ function extractRefusalReasonOf(
    }
    return undefined;
 }
-
-const EXTRACT_UNAVAILABLE_REASON: Record<
-   ExtractUnavailableError["reason"],
-   ExtractRefusalReason
-> = {
-   EXTRACT_AWAITING_BUILD: "awaiting_build",
-   EXTRACT_REFUSED: "refused",
-};
 
 /**
  * What a routed answer's run reads over `pinned`: the manifest it runs with
@@ -2632,7 +2627,6 @@ function isPublisherError(error: unknown): boolean {
       error instanceof ModelCompilationError ||
       error instanceof BadRequestError ||
       error instanceof AccessDeniedError ||
-      error instanceof ExtractUnavailableError ||
       error instanceof MalloyError
    );
 }

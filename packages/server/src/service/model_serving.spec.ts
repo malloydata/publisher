@@ -27,13 +27,16 @@ import {
 } from "./materialization/serve/leg";
 import {
    AccessDeniedError,
-   ExtractUnavailableError,
+   extractUnavailable,
    internalErrorToHttpError,
    InvalidQueryRequestError,
    SourceRefusedError,
 } from "../errors";
 import { classifyToolError } from "../mcp/handler_utils";
-import { tableExpiredFinding } from "./inputs/binding_check";
+import {
+   extractUnavailableFinding,
+   tableExpiredFinding,
+} from "./inputs/binding_check";
 import { resetMaterializationTelemetryForTesting } from "../materialization_metrics";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
@@ -564,10 +567,17 @@ describe("the query pipeline over a fake leg list", () => {
    ] as const) {
       it(`run: an extract whose reader is refused (${legacy}) answers 409 SOURCE_REFUSED through the query path, the old reason on detail.legacyReason`, async () => {
          // As ExtractBoundConnection's admit throws it from inside the run.
-         const refused = new ExtractUnavailableError(
+         const refused = extractUnavailable(
             legacy,
             "duckdb.orders",
             { modelPath: "m.malloy", queryName: "orders_extract" },
+            extractUnavailableFinding(
+               legacy,
+               "duckdb.orders",
+               code,
+               { environment: "e", package: "p" },
+               new Date(),
+            ),
             undefined,
             code ? { findingCode: code } : {},
          );
