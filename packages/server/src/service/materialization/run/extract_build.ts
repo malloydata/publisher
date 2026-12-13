@@ -102,6 +102,7 @@ import {
 } from "./extract_staged_build";
 import type { OriginDescribe } from "../host";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
+import type { OriginRowStream } from "../../extracts/staged_origin_read";
 import {
    buildGeneration,
    createTableAndDescribe,
@@ -152,6 +153,8 @@ export interface ExtractBuildContext {
    deps?: BuildSessionDeps;
    /** Test seam for the origins' exact reads. */
    originReads?: ExtractOriginReads;
+   /** Test seam for the staged reads' row streamers (`ORIGIN_STREAMS`). */
+   originStreams?: ReadonlyMap<string, OriginRowStream>;
    /**
     * The run's query-metadata layers: each origin read carries the origin
     * connection's default and enforced metadata, the package's declared
@@ -573,6 +576,9 @@ async function buildFromOrigin(
             ...(queryMetadata ? { queryMetadata } : {}),
             ...(context.originReads
                ? { originReads: context.originReads }
+               : {}),
+            ...(context.originStreams
+               ? { streams: context.originStreams }
                : {}),
          },
       );

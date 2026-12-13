@@ -128,6 +128,45 @@ describe("MaterializationService", () => {
          ]);
       });
 
+      // A plan that holds only omissions still declares tables (it lost
+      // them, it did not plan nothing), so a name it cannot show is refused.
+      it.each([
+         [
+            "an omitted source",
+            {
+               omittedSources: [
+                  { sourceID: "lost@m.malloy", reason: "projection_failed" },
+               ],
+            },
+         ],
+         [
+            "an omitted file",
+            {
+               omittedFiles: [
+                  { file: "m.malloy", reason: "rollup_companion_failed" },
+               ],
+            },
+         ],
+      ])(
+         "refuses an undeclared sourceName (400) when the plan holds only %s",
+         async (_label, omissions) => {
+            setPackage(ctx.environmentStore, {
+               getBuildPlan: () =>
+                  makeBuildPlan({
+                     graphs: [],
+                     sources: {},
+                     ...omissions,
+                  }),
+            });
+            await expect(
+               ctx.service.createMaterialization("my-env", "pkg", {
+                  sourceNames: ["ghost"],
+               }),
+            ).rejects.toThrow(BadRequestError);
+            expect(ctx.repository.createMaterialization.called).toBe(false);
+         },
+      );
+
       it("defaults to auto mode in metadata", async () => {
          ctx.repository.getActiveMaterialization.resolves(null);
          ctx.repository.createMaterialization.resolves(

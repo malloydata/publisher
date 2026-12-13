@@ -1283,7 +1283,6 @@ describe("PackageController.getPackageBuildPlan", () => {
    function controllerServing(
       pkg: {
          getBuildPlan: () => unknown;
-         getServedBuildPlan?: () => unknown;
          isBuildPlanUnavailable: () => boolean;
          whenBuildPlanCurrent?: () => Promise<void>;
       },
@@ -1296,8 +1295,6 @@ describe("PackageController.getPackageBuildPlan", () => {
          getEnvironment: sinon.stub().resolves({
             getPackage: sinon.stub().resolves({
                whenBuildPlanCurrent: () => Promise.resolve(),
-               // The package renders its served plan from the plan in force.
-               getServedBuildPlan: () => pkg.getBuildPlan(),
                ...pkg,
             }),
             replanIfContainersAppeared,
@@ -1409,9 +1406,9 @@ describe("PackageController.getPackageBuildPlan", () => {
       expect(answer.json.reason).toBe("BUILD_PLAN_REFRESHING");
    });
 
-   it("hands out the package's served plan, its indexes included", async () => {
-      // The empty plan of a package that declares no persist source is the
-      // package's to render (index_upstreams.spec.ts).
+   it("hands out the package's one plan, its indexes included", async () => {
+      // The empty plan of a package that plans no table is the package's
+      // to render (index_upstreams.spec.ts).
       const served = {
          graphs: [],
          sources: {},
@@ -1421,8 +1418,7 @@ describe("PackageController.getPackageBuildPlan", () => {
          indexes: [],
       };
       const controller = controllerServing({
-         getBuildPlan: () => null,
-         getServedBuildPlan: () => served,
+         getBuildPlan: () => served,
          isBuildPlanUnavailable: () => false,
       });
       expect(await controller.getPackageBuildPlan("env", "pkg")).toBe(
@@ -1528,8 +1524,7 @@ describe("PackageController.dryRunPackage", () => {
    const loadedPackage = {
       getPackageMetadata: () => ({ name: "pkg", warnings: [] }),
       ...facade(),
-      getBuildPlan: () => null,
-      getExtractPlan: () => [],
+      getBuildPlan: () => ({ graphs: [], sources: {} }),
       isBuildPlanUnavailable: () => false,
    };
    const body = { name: "pkg", location: "gs://bucket/pkg.zip" };
@@ -1575,7 +1570,10 @@ describe("PackageController.dryRunPackage", () => {
 
    // ms2data/service#7090: what a publish would build and serve.
    it("adds the build plan and the previewed serve verdicts when the package materializes", async () => {
-      const buildPlan = { graphs: [], sources: {} };
+      const buildPlan = {
+         graphs: [],
+         sources: { "orders@file:///pkg/m.malloy": { name: "orders" } },
+      };
       const verdict = {
          sourceName: "orders",
          sourceID: "orders@file:///pkg/m.malloy",
@@ -1605,7 +1603,6 @@ describe("PackageController.dryRunPackage", () => {
                   return summary;
                }),
                getBuildPlan: () => buildPlan,
-               getServedBuildPlan: () => buildPlan,
             },
             undefined,
          ),
@@ -1620,7 +1617,7 @@ describe("PackageController.dryRunPackage", () => {
       expect(judged).toEqual([verdict]);
    });
 
-   it("M-15: answers the served build plan of a package whose only stored sources are extracts", async () => {
+   it("M-15: answers the one build plan of a package whose only stored sources are extracts", async () => {
       const served = {
          graphs: [],
          sources: { "q@file:///pkg/m.malloy": { name: "q" } },
@@ -1629,9 +1626,7 @@ describe("PackageController.dryRunPackage", () => {
          options.describe(
             {
                ...loadedPackage,
-               getBuildPlan: () => null,
-               getExtractPlan: () => [{ sourceID: "q@file:///pkg/m.malloy" }],
-               getServedBuildPlan: () => served,
+               getBuildPlan: () => served,
             },
             undefined,
          ),
@@ -1640,15 +1635,34 @@ describe("PackageController.dryRunPackage", () => {
       expect((answer as { buildPlan?: unknown }).buildPlan).toBe(served);
    });
 
+   it("answers a plan that holds only a file omission, so the caller sees the failure", async () => {
+      const plan = {
+         graphs: [],
+         sources: {},
+         omittedFiles: [
+            { file: "file:///pkg/m.malloy", reason: "rollup_companion_failed" },
+         ],
+      };
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            { ...loadedPackage, getBuildPlan: () => plan },
+            undefined,
+         ),
+      );
+      const answer = await controller.dryRunPackage("env", body);
+      expect((answer as { buildPlan?: unknown }).buildPlan).toBe(plan);
+   });
+
    it("M-15: answers no plan when the persist plan could not be derived, though extracts are planned", async () => {
       const { controller } = controllerWith(async (options) =>
          options.describe(
             {
                ...loadedPackage,
-               getBuildPlan: () => null,
                isBuildPlanUnavailable: () => true,
-               getExtractPlan: () => [{ sourceID: "q@file:///pkg/m.malloy" }],
-               getServedBuildPlan: () => ({ graphs: [], sources: {} }),
+               getBuildPlan: () => ({
+                  graphs: [],
+                  sources: { "q@file:///pkg/m.malloy": { name: "q" } },
+               }),
             },
             undefined,
          ),
@@ -1663,7 +1677,7 @@ describe("PackageController.dryRunPackage", () => {
          options.describe(
             {
                ...loadedPackage,
-               getExtractPlan: () => {
+               getBuildPlan: () => {
                   throw refreshing;
                },
             },

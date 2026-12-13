@@ -6658,8 +6658,9 @@ components:
             catalog; its verdict is `serves` while a generation of it is
             bound that its readers accept, within its `freshness.max=`,
             else `awaiting_build`, and its queries are never answered
-            live). An extract refused at load has no verdict; its
-            `MaterializationItem` says why.
+            live), in a dry run's preview and, since 0.25.0, in a served
+            package's `serveVerdicts` too. An extract refused at load has no
+            verdict; its `MaterializationItem` says why.
         verdict:
           type: string
           description: >-
@@ -7055,12 +7056,16 @@ components:
           type: array
           readOnly: true
           description: >-
-            Server-computed, read-only: for each source the package
-            materializes (each `#@ persist` source and each synthesized
-            rollup), whether queries are answered from its table, and when
-            not, why and what to change. Recomputed on every read from the
-            build plan and the binding as they stand, so it moves with each
-            bind. Absent when the package materializes nothing.
+            Server-computed, read-only: for each table the package plans, of
+            every kind (each stored source, persisted view or query and
+            synthesized rollup, and, since 0.25.0, each `#(extract)` its load
+            did not refuse, `tier` `extract`), whether queries are answered
+            from its table, and when not, why and what to change. An
+            extract's row is `serves` or `awaiting_build`, never `live`; its
+            generation facts stay on the `/status` entry's `extracts`.
+            Recomputed on every read from the build plan and the binding as
+            they stand, so it moves with each bind. Absent when the package
+            materializes nothing.
 
 
             A `live` verdict is the package-level form of a live fallback

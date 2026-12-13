@@ -451,13 +451,35 @@ describe("the extracts contract", () => {
       });
 
       it(`${name}: /status lists this replica's extracts per version`, () => {
-         const holder =
-            name === "v0"
-               ? schemas.PackageStatusEntryFields
-               : schemas.VersionStatus;
-         const field = holder.properties?.extracts;
-         expect(field?.type).toBe("array");
-         expect(field?.items?.$ref).toBe(ref("ExtractStatus"));
+         if (name === "v0") {
+            const field = schemas.PackageStatusEntryFields.properties?.extracts;
+            expect(field?.type).toBe("array");
+            expect(field?.items?.$ref).toBe(ref("ExtractStatus"));
+         } else {
+            // v1: one verdict list for every kind, each extract's row
+            // carrying its ExtractStatus (materialization-architecture
+            // divergence 7); no list of extracts beside it.
+            expect(schemas.VersionStatus.properties?.extracts).toBeUndefined();
+            const field = schemas.VersionStatus.properties?.serveVerdicts;
+            expect(field?.type).toBe("array");
+            expect(field?.items?.$ref).toBe(ref("ServeVerdict"));
+            const verdict = schemas.ServeVerdict;
+            for (const key of [
+               "address",
+               "target",
+               "generation",
+               "manifestGeneration",
+               "physicalTableName",
+               "state",
+               "problem",
+               "kind",
+            ]) {
+               expect(verdict.properties?.[key]).toBeDefined();
+            }
+            expect(verdict.properties?.extract?.$ref).toBe(
+               ref("ExtractStatus"),
+            );
+         }
          const status = schemas.ExtractStatus;
          expect(keys(status)).toEqual(
             sorted([
@@ -743,7 +765,7 @@ describe("the extracts contract", () => {
       expect(docs).not.toContain("### What the implementations still owe");
       expect(docs).toContain("### Not in this release");
       expect(flat(docs)).toContain(
-         "Trino and Databricks have no describer, so each is refused as `extract-origin-unsupported`",
+         "Trino has no describer, so it is refused as `extract-origin-unsupported`",
       );
       expect(flat(docs)).not.toContain("is pending");
       expect(flat(docs)).toContain(
@@ -1101,7 +1123,7 @@ describe("the extracts contract", () => {
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
       for (const phrase of [
-         "An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, a `publisher` proxy",
+         "An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, Databricks, a `publisher` proxy",
          "DuckLake is an origin only for a chained extract",
          "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches, read once per package load (immutable within a version, so cached per version; an unversioned package's edited file is read again at its next reload, which watch mode runs on a save, and a build that reads a file edited since the load writes nothing and fails, asking for a reload, since its table's address names the file as the load read it); a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name",
          "the ETag a build reads is recorded on the build as provenance, never in the address",
@@ -1124,7 +1146,7 @@ describe("the extracts contract", () => {
          "must be a URL or an absolute path",
       );
       expect(row("| `extract-origin-unsupported`")).toContain(
-         "(Postgres, BigQuery, Snowflake, DuckDB, SQL Server, a `publisher` proxy and, for a chained extract, DuckLake are origins)",
+         "(Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, Databricks, a `publisher` proxy and, for a chained extract, DuckLake are origins)",
       );
    });
 
