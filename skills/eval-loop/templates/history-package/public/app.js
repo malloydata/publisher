@@ -50,7 +50,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, storyLines, examplesLine, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
-  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
+  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -135,6 +135,8 @@ const Q = {
   hostBuilds: (id) => one('host_builds', 'by_run', 'run_id', id),
   hostBuildUnits: (id) => one('host_build_units', 'by_build', 'run_id', id),
   queryPairs: (id) => one('query_pairs', 'by_query', 'query_id', id),
+  // Each query of a confirm replay's Comparison with the status it stored: which it left out of the time comparison.
+  comparedItems: (runId) => `run: comparison_items extend { join_one: cmp is comparisons on comparison_id = cmp.comparison_id } -> { where: target = ${S.lit(TARGET)}, cmp.instrument = 'replay', cmp.candidate_run_id = ${S.lit(runId)}; select: qid, candidate_status; order_by: qid; limit: 10000 }`,
   candidatePairs: (id) => one('query_pairs', 'by_query', 'candidate_id', id),
   allPairs: all('query_pairs', 'by_query'),
   forecastMeasured: (id) => one('forecast_measured', 'by_query', 'candidate_id', id),
@@ -877,8 +879,9 @@ function candidateLeadBlock(id) {
       const parts = resultParts(r)
       if (!isKept(c) && r.lost.length) parts.splice(1, 0, parts.splice(3, 1)[0])
       const slow = h('div')
-      put(body, parts, slow, builtPart(confirmBuilds(builds, c), arr(mine)[0], { folded: true }), editParts(c, mine, undone))
-      return slowPart(c, r, opts, slow)
+      const left = h('div')
+      put(body, parts, left, slow, builtPart(confirmBuilds(builds, c), arr(mine)[0], { folded: true }), editParts(c, mine, undone))
+      return Promise.all([leftOutPart(c, left), slowPart(c, r, opts, slow)])
     },
   })
 }
@@ -1061,6 +1064,15 @@ const resultParts = (r, { openLive = false, first = 10 } = {}) => [
   already.length ? h('details', { class: 'more' }, h('summary', { text: `Answered by an earlier change’s stored table, before and with it (${plural(already.length, 'query', 'queries')})` }), pairBars(already, r.max, storedWords, { first: Infinity })) : null])(r.stored.filter((p) => !p.already), r.stored.filter((p) => p.already)),
   r.lost.length ? part(`Answered live, from a stored table before (${plural(r.lost.length, 'query', 'queries')})`, pairBars(r.lost, r.max, lostWords, { first: Infinity })) : null,
   r.live.length ? h('details', { class: 'more', open: openLive }, h('summary', { text: `Still answered live (${plural(r.live.length, 'query', 'queries')}): unchanged` }), pairBars(r.live, r.max, unchangedWords, { first: Infinity })) : null]
+/** The queries a confirm left out of its time comparison, and why (words.js leftOutLines): neither faster, slower
+ * nor within, so the bars above do not count them. */
+function leftOutPart(c, into) {
+  if (!c.confirm_run_id) return null
+  return kitQuery(Q.comparedItems(c.confirm_run_id)).then((rows) => {
+    const left = leftOutLines(rows)
+    if (left.length) put(into, part(`Left out of the comparison (${plural(left.length, 'query', 'queries')})`, h('ul', { class: 'story' }, left.map((x) => h('li', {}, link('query', x.qid, x.qid), `: ${x.why}.`)))))
+  }, () => {})
+}
 /** What a set of tables left slow, one line a reason, from the simulator's reason (missed_because) for each live query. */
 function slowPart(c, r, opts, into) {
   const o = tablesOf(opts, c)

@@ -115,6 +115,24 @@ class LatencyKeep(unittest.TestCase):
         from boxes import decide
         self.assertEqual(decide.replay_rule()["version"], dr.LATENCY_RULE_VERSION)
 
+    def test_every_query_left_out_of_the_comparison_is_named_with_why(self):
+        # FeederWatch run 3: heavy-state-profile's rows differ from call to call, so it was neither untouched nor
+        # compared, and nothing said so.
+        cmp_ = {"unstable": ["heavy-state-profile"], "set_aside": ["a"], "rows_unverifiable": ["b"],
+                "query_changed": ["c"], "fixed": ["d"], "not_timed": ["e"]}
+        self.assertEqual(dr.left_out(cmp_), {"heavy-state-profile": "unstable", "a": "data_moved",
+                                             "b": "unverifiable", "c": "undecided", "d": "undecided",
+                                             "e": "not_timed"})
+        self.assertEqual(dr.left_out_words({"heavy-state-profile": "unstable"}),
+                         "1 query left out of the comparison: heavy-state-profile (its rows differ from call to "
+                         "call: the query is not deterministic)")
+        self.assertEqual(dr.left_out_words({"x": "unstable", "a": "data_moved", "y": "unstable"}),
+                         "3 queries left out of the comparison: x, y (its rows differ from call to call: the query "
+                         "is not deterministic); a (its source's data moved between the replays)")
+        self.assertIsNone(dr.left_out_words({}))
+        # The app reads the same words.
+        self.assertEqual(dr.app_rules()["left_out"], dr.LEFT_OUT_WORDS)
+
     def test_a_query_s_noise_is_the_largest_move_measured_with_nothing_changed(self):
         # FeederWatch run 2: state-season-top3 moved 968 ms between two base
         # replays, but its three timed calls in the confirm ranged 7487 to

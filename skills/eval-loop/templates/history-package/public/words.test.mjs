@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { setRules, rule, testWords, flipWords } from './words.js'
+import { setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 setRules(JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')))
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
@@ -1812,4 +1812,14 @@ test('the targets by source keep the newest simulation, one row a source', async
     { domain: 'sites', simulation_id: 'sim-l-w_x-1', simulated_at: 't' }, { domain: 'sites', simulation_id: 'sim-l-w_x-5', simulated_at: 't' }]
   assert.deepEqual(newestSimulation(rows).map((r) => [r.domain, r.simulation_id]), [['checklists', 'sim-l-w_x-5'], ['sites', 'sim-l-w_x-5']])
   assert.deepEqual(newestSimulation([]), [])
+})
+
+test('a query a confirm left out of the comparison is listed with why, from its stored status', () => {
+  // FeederWatch run 3: heavy-state-profile's rows differ from call to call, and the page said nothing of it.
+  const items = [{ qid: 'heavy-state-profile', candidate_status: 'unstable' }, { qid: 'a', candidate_status: 'same' },
+    { qid: 'b', candidate_status: 'data_moved' }, { qid: 'c', candidate_status: 'changed' }]
+  assert.deepEqual(leftOutLines(items), [
+    { qid: 'heavy-state-profile', why: 'its rows differ from call to call: the query is not deterministic' },
+    { qid: 'b', why: "its source's data moved between the replays" }])
+  assert.deepEqual(leftOutLines([]), [])
 })

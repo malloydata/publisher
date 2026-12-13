@@ -183,6 +183,46 @@ def control_words(moves: dict[str, float]) -> str | None:
             f"{top:,.0f} ms: the machine's noise")
 
 
+
+# Why a confirm left a query out of the time comparison: neither faster,
+# slower nor within. Keyed by the status its Comparison item stores
+# (score_replay.STATUS_OF), and `not_timed` for an answer that held with no
+# time on a side. The decision line and the app's change page say these.
+LEFT_OUT_WORDS = {
+    "unstable": "its rows differ from call to call: the query is not deterministic",
+    "data_moved": "its source's data moved between the replays",
+    "unverifiable": "its answer could not be checked",
+    "undecided": "its text changed, or it failed before the change, so its answer was not compared",
+    "not_timed": "it has no time on one side",
+}
+# The lists a replay comparison (decide.replay_lists) holds them in.
+LEFT_OUT_LISTS = {"unstable": "unstable", "set_aside": "data_moved", "rows_unverifiable": "unverifiable",
+                  "rows_capped_untouched": "unverifiable", "query_changed": "undecided", "fixed": "undecided",
+                  "not_timed": "not_timed"}
+
+
+def left_out(cmp_: dict[str, Any]) -> dict[str, str]:
+    """Each query a replay comparison left out of the time comparison, with
+    its LEFT_OUT_WORDS key."""
+    out: dict[str, str] = {}
+    for k, status in LEFT_OUT_LISTS.items():
+        for q in cmp_.get(k) or []:
+            out.setdefault(q, status)
+    return out
+
+
+def left_out_words(by: dict[str, str]) -> str | None:
+    """Every query left out, grouped by why, in one clause; None with none."""
+    if not by:
+        return None
+    groups: dict[str, list[str]] = {}
+    for q, status in sorted(by.items()):
+        groups.setdefault(status, []).append(q)
+    n = len(by)
+    return (f"{n} {'query' if n == 1 else 'queries'} left out of the comparison: "
+            + "; ".join(f"{', '.join(qs)} ({LEFT_OUT_WORDS[k]})" for k, qs in
+                        sorted(groups.items(), key=lambda g: list(LEFT_OUT_WORDS).index(g[0]))))
+
 # ------------------------------------------------------------------ words
 # Why a candidate ended as it did: one code per reason, its words, and which
 # of the three results it is. The record stores the code (candidate_event
@@ -547,6 +587,7 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
         "reasons": {k: {"result": r, "words": w} for k, (r, w) in REASONS.items()},
         "triggers": dict(TRIGGER_WORDS),
         "unstable_at_base": UNSTABLE_WORDS,
+        "left_out": dict(LEFT_OUT_WORDS),
         "keys": _key_rules(),
         "owners": _owner_words(),
         "gates": _gate_words(),

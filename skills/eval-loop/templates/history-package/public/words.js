@@ -25,6 +25,10 @@ export const resultWords = (result) => RULES?.outcomes?.[result] ?? result
 export const reasonWords = (code) => RULES?.reasons?.[code]?.words ?? null
 /** A question the base passed only sometimes, set aside by the keep rule's score (rules.json unstable_at_base). */
 export const unstableAtBaseWords = () => RULES?.unstable_at_base ?? null
+/** Each query a latency confirm left out of its time comparison, with why (rules.json left_out), from its stored
+ * Comparison item's `candidate_status`. A status rules.json does not name was compared. */
+export const leftOutLines = (items) => (Array.isArray(items) ? items : []).filter((i) => RULES?.left_out?.[i.candidate_status])
+  .map((i) => ({ qid: i.qid, why: RULES.left_out[i.candidate_status] }))
 /** Why a check is not a quality number, in words: its comma-joined test codes (rules.json check_tests). Null for none. */
 export const testWords = (codes) => (codes ? String(codes).split(',').filter(Boolean).map((c) => RULES?.check_tests?.[c] ?? c).join('; ') || null : null)
 /** A flip's class in words (rules.json flip_classes); the code itself when rules.json has none. Null for no class. */

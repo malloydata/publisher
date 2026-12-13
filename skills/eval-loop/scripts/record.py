@@ -5560,6 +5560,7 @@ def decision_line(cid: str, result: str, reason: str | None, cmp_: dict, c) -> s
         f", and {len(worst) - 6} more" if len(worst) > 6 else "")
     control = decide_rules.control_words({u["qid"]: u["after_ms"] - u["before_ms"]
                                           for u in cmp_.get("untouched") or []})
+    left = decide_rules.left_out_words(decide_rules.left_out(cmp_))
     unrecorded = [s["qid"] for s in worst if s["qid"] in (cmp_.get("sql_unrecorded") or [])]
     over = ", ".join(noise.get("runs") or [])
     said = (f"Noise: each query's largest move with nothing changed, over replays {over} and the timed calls "
@@ -5574,7 +5575,7 @@ def decision_line(cid: str, result: str, reason: str | None, cmp_: dict, c) -> s
             f"{len(cmp_.get('faster') or [])} faster, {len(worst)} slower, "
             f"{cmp_.get('within_band', 0)} within (band {cmp_.get('band', 0):.0%}, floor "
             f"{cmp_.get('min_delta_ms', 0):g} ms" + (f", {len(within)} only by their noise" if within else "")
-            + ")." + (f" Slower: {slower}. Each slower row's path in results.jsonl says what answered it."
+            + ")." + (f" {left}." if left else "") + (f" Slower: {slower}. Each slower row's path in results.jsonl says what answered it."
                       if worst else "")
             + (f" Within their noise: {', '.join(noise_said(noise, s) for s in within)}." if within else "")
             + (f" {control[0].upper()}{control[1:]}." if control else "")

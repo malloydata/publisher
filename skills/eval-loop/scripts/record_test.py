@@ -3275,6 +3275,12 @@ class LatencyTest(Base):
         self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "missing": ["m"]}), ("undecided", "answers_unchecked"))
         self.assertIn("Slower: dash-season 21 -> 3809 ms", record.decision_line(
             "w_c1", "dropped", "slower", {"slower": slow}, None))
+        # FeederWatch run 3: a query left out of the comparison is named in the decision line, with why.
+        line = record.decision_line("w_c1", "kept", "latency_rule_held",
+                                    {"faster": [{"qid": "a"}], "within_band": 1, "unstable": ["heavy-state-profile"]},
+                                    None)
+        self.assertIn("1 faster, 0 slower, 1 within (band 0%, floor 0 ms). 1 query left out of the comparison: "
+                      "heavy-state-profile (its rows differ from call to call: the query is not deterministic).", line)
         self.assertEqual(record.OUTCOMES, ("kept", "dropped", "undecided"))
 
     def test_a_timing_row_without_tags_carries_the_surfaces_that_ask_it(self):
