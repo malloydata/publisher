@@ -85,6 +85,10 @@
    "result": "dropped",
    "words": "search did not get better for the questions it was aimed at"
   },
+  "aimed_not_compared": {
+   "result": "undecided",
+   "words": "nothing it aimed at could be compared: each was set aside or held for repair and no other rule failed"
+  },
   "aimed_unmeasured": {
    "result": "undecided",
    "words": "an aimed-at question could not be measured: it had no verdict on any try with the edit so more runs were not asked and an agent reads why each was void"

@@ -318,10 +318,19 @@ class Rules(unittest.TestCase):
                        run(self.runs / "b", good, shas={"fix": "s2"}))
         self.assertEqual((r["targets"], r["targetsFixed"], r["setAsideTargets"], r["setAside"]),
                          ([], [], ["fix"], ["fix"]))
-        self.assertIn("set aside", r["rules"]["targets tried"]["detail"])
-        # With the target set aside nothing was gained, so the score did not rise.
-        self.assertFalse(r["rules"]["score rises"]["ok"])
-        self.assertNotEqual(r["result"], "kept")
+        # The owner's ruling Q5: Compare is right to set it aside, and an empty
+        # check does not pass. Nothing it aimed at could be compared and
+        # nothing else was lost: undecided.
+        self.assertIsNone(r["rules"]["targets tried"]["ok"])
+        self.assertIn("nothing it aimed at could be compared: fix is set aside",
+                      r["rules"]["targets tried"]["detail"])
+        self.assertIsNone(r["rules"]["score rises"]["ok"])
+        self.assertEqual((r["result"], r["reason"]), ("undecided", "aimed_not_compared"))
+        # A question it lost besides still drops it: that loss needs no comparison of its aim.
+        lost = {**good, "keep": "no_match"}
+        r = self.check(run(self.runs / "c", lost, shas={"fix": "s2"}), run(self.runs / "d", lost, shas={"fix": "s2"}),
+                       bases=self.more_bases(2))
+        self.assertEqual((r["result"], r["reason"]), ("dropped", "score_rises"))
 
     def test_a_doubt_no_candidate_run_matched_halts_it_when_the_holdout_hinges_on_it(self):
         # The holdout question `held` passed every base try and missed its
@@ -406,7 +415,9 @@ class Rules(unittest.TestCase):
                        bases=bases, final=True)
         self.assertEqual((r["targets"], r["heldTargets"], r["heldForRepair"]), ([], ["fix"], ["fix"]))
         self.assertIn("held for repair", r["rules"]["targets tried"]["detail"])
-        self.assertEqual(r["result"], "dropped")
+        # Its only target waits for a repaired golden and nothing else was lost:
+        # undecided until then (the owner's ruling Q5), no longer dropped.
+        self.assertEqual((r["result"], r["reason"]), ("undecided", "aimed_not_compared"))
 
 
 class OneRunIsNotTwo(unittest.TestCase):

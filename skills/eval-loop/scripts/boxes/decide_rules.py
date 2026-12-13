@@ -132,6 +132,8 @@ REASONS: dict[str, tuple[str, str]] = {
     # quality, undecided
     "more_runs": ("undecided", "more tries are needed before the keep rule can say"),
     "targets_tried": ("undecided", "its targets had too few tries"),
+    "aimed_not_compared": ("undecided", "nothing it aimed at could be compared: each was set aside or held for "
+                                        "repair and no other rule failed"),
     "aimed_unmeasured": ("undecided", "an aimed-at question could not be measured: it had no verdict on any try "
                                       "with the edit so more runs were not asked and an agent reads why each was void"),
     "regressions": ("undecided", "a question that passed every try before was not measured enough to tell"),

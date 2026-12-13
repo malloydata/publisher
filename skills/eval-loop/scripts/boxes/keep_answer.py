@@ -28,7 +28,9 @@ from boxes import decide_rules as dr
 # passed every base try and fails twice with the edit; one the base passed only
 # sometimes is set aside unless the edit passes it every try
 # (compare_rules.counted). 5: an aimed-at question with no verdict on any try
-# with the edit leaves it undecided with no more runs asked (aimed_unmeasured).
+# with the edit leaves it undecided with no more runs asked (aimed_unmeasured);
+# so does every aimed-at question set aside or held for repair, unless another
+# rule fails on its own (aimed_not_compared).
 KEEP_RULE_VERSION = 5
 
 # A case is critical when its `tags` hold this: a loss on it makes the
@@ -146,10 +148,17 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     # undecided and no rerun is asked; an agent reads why each try was void.
     voided = [q for q in targets if not tally(cand, q)[2] and (measured or {}).get(q, 0) >= need]
     code = None
-    if not targets:
-        ok, detail = True, ("every target is set aside, held for repair or not a dev case: its "
-                            "question or key changed, the judge doubts its golden, or it is on holdout or test"
-                            if set_aside_targets or not_dev or held_targets else "no targets")
+    if not targets and (set_aside_targets or not_dev or held_targets):
+        # It aimed at something and none of it can be compared: an empty
+        # check does not pass. Undecided, unless a rule fails on its own.
+        ok, code = None, "aimed_not_compared"
+        detail = "nothing it aimed at could be compared: " + "; ".join(
+            [f"{', '.join(set_aside_targets)} {'is' if len(set_aside_targets) == 1 else 'are'} set aside (the "
+             f"question or golden changed)"] * bool(set_aside_targets)
+            + [f"{', '.join(held_targets)} held for repair (the judge doubts the golden)"] * bool(held_targets)
+            + [f"{', '.join(not_dev)} not a working question"] * bool(not_dev))
+    elif not targets:
+        ok, detail = True, "no targets"
     elif voided:
         ok, code = None, "aimed_unmeasured"
         detail = ("an aimed-at question could not be measured: " + ", ".join(
