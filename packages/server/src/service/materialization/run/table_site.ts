@@ -18,8 +18,14 @@ import {
 } from "../domain/storage_table_path";
 import { onWritableConnection } from "./managed_build";
 import { withDestinationSession } from "./materialization_build_session";
-import { pathSegments } from "./table_mark_sql";
+import { TablePath } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
+
+/**
+ * A name this server wrote split on its dots as written, in no dialect's
+ * lenient reading ({@link TablePath.segments}).
+ */
+const pathSegments = (path: string): string[] => TablePath.segments(path, "");
 
 /** A table's site, in its dialect. */
 export interface TableSite {
