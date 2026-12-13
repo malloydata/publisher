@@ -141,9 +141,26 @@ export function attachDatabaseKeys(target: {
    userName?: string;
    connectionString?: string;
 }): string[] {
-   const uri = target.connectionString
-      ? multiHostUri(target.connectionString)
+   // The client's own resolution, its defaults included; it cannot read a
+   // URI with a host list, so only asked for when the string has none.
+   const resolved = () =>
+      postgresTarget({
+         host: target.host,
+         port: target.port,
+         database: target.databaseName,
+         user: target.userName,
+         connectionString: target.connectionString,
+      });
+   // The string as libpq reads it, a URI's host list and its query
+   // parameters included (the last of a keyword wins): the attach dials
+   // what libpq does.
+   const params = target.connectionString
+      ? pgConninfoParams(target.connectionString)
       : undefined;
+   const uri =
+      target.connectionString && !params
+         ? multiHostUri(target.connectionString)
+         : undefined;
    let hosts: string[];
    let ports: string[];
    let database: string;
@@ -151,27 +168,33 @@ export function attachDatabaseKeys(target: {
       ({ hosts, ports } = uri);
       database = uri.database ?? uri.user ?? target.userName ?? "";
    } else {
-      const resolved = postgresTarget({
-         host: target.host,
-         port: target.port,
-         database: target.databaseName,
-         user: target.userName,
-         connectionString: target.connectionString,
-      });
-      const params = target.connectionString
-         ? pgConninfoParams(target.connectionString)
-         : undefined;
       hosts = (
          params?.get("hostaddr") ??
          params?.get("host") ??
          target.host ??
          ""
       ).split(",");
-      if (hosts.filter((h) => h.trim() !== "").length <= 1) {
-         return [postgresDatabaseKey(resolved)];
-      }
       ports = (params?.get("port") ?? String(target.port ?? "")).split(",");
-      database = resolved.database;
+      if (hosts.filter((h) => h.trim() !== "").length <= 1) {
+         // One host: the client's resolution, with what libpq reads from
+         // the string over it.
+         const one = resolved();
+         return [
+            postgresDatabaseKey({
+               host: hosts.find((h) => h.trim() !== "")?.trim() ?? one.host,
+               port: Number(params?.get("port")) || one.port,
+               database:
+                  params?.get("dbname") ?? params?.get("user") ?? one.database,
+            }),
+         ];
+      }
+      database =
+         params?.get("dbname") ??
+         params?.get("user") ??
+         resolvedDatabase(resolved) ??
+         target.databaseName ??
+         target.userName ??
+         "";
    }
    // Positions kept, as libpq pairs them: the i-th host with the i-th port,
    // or the one port given; an empty entry means the default.
@@ -185,6 +208,17 @@ export function attachDatabaseKeys(target: {
    );
    // One reservation per database, however often a host is listed.
    return [...new Set(keys)];
+}
+
+/** The client's resolved database, or undefined where it cannot read the string. */
+function resolvedDatabase(
+   resolve: () => { database: string },
+): string | undefined {
+   try {
+      return resolve().database;
+   } catch {
+      return undefined;
+   }
 }
 
 /**
@@ -259,6 +293,21 @@ export function holdAttachReservation(
    }
    byName.get(name)?.release();
    byName.set(name, reservation);
+}
+
+/**
+ * Take every reservation `owner` holds off it, returning what gives them
+ * back: for a closed connection whose native calls are still running, whose
+ * attaches keep their sessions until those calls settle. The function does
+ * not reference `owner`.
+ */
+export function takeAttachReservations(owner: object): () => void {
+   const byName = held.get(owner);
+   held.delete(owner);
+   const reservations = byName ? [...byName.values()] : [];
+   return () => {
+      for (const reservation of reservations) reservation.release();
+   };
 }
 
 /** Give back `owner`'s attach `name`'s reservation, or every one it holds. */

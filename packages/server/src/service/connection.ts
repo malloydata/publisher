@@ -113,6 +113,7 @@ import {
    attachEnvironmentOf,
    noteAttachEnvironment,
    releaseAttachReservations,
+   takeAttachReservations,
 } from "./sessions/duckdb_attach";
 import { sessionBroker } from "./sessions/instance";
 import {
@@ -190,6 +191,7 @@ import {
    retireEvictedDuckDBConnection,
    type DuckDBActiveInstance,
    type DuckDBEviction,
+   whenDuckDBCallsDrain,
 } from "./duckdb_hard_close";
 import { DestinationSessionPool } from "./destination_session_pool";
 import {
@@ -2048,7 +2050,14 @@ export function buildEnvironmentMalloyConfig(
       let closePromise = closePromises.get(connection);
       if (!closePromise) {
          closePromise = connection.close().finally(() => {
-            releaseAttachReservations(connection);
+            // An attach keeps its sessions until the native calls still
+            // running on the closed connection settle (a long query's
+            // disconnect is deferred until then): released sooner, its
+            // database would admit more than its cap.
+            whenDuckDBCallsDrain(
+               connection,
+               takeAttachReservations(connection),
+            );
             // A removed or replaced connection's refused attaches leave
             // /status with it; a replacement that is refused again says so.
             sessionBroker().forgetRefusedAttaches(
