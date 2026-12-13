@@ -1704,6 +1704,13 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     return out
 
 
+# Ending the search phase while search findings are open: the confirm check's
+# first R measure asks for a reason (confirm_gate), so the command says --why.
+END_SEARCH_EARLY = ('end the search phase with the confirm check of the kept edits: R measure --why "<why the open '
+                    'search findings are not worth a search edit>", then R measure, R check, R decide. R measure asks '
+                    'for that reason because search findings are still open')
+
+
 def waiting_for(st: State, phase: str = "") -> list[str]:
     """What the keep rule needs next, in words."""
     p = st.get("pending")
@@ -1726,8 +1733,8 @@ def waiting_for(st: State, phase: str = "") -> list[str]:
     if confirm_due(st) and not st.get("confirm"):
         if phase == "search":
             # The search phase is open past the bar: more search edits first; R measure ends it.
-            return ["a search edit for an open search finding (R candidate, edit, R measure --search); or end the "
-                    "search phase with the confirm check of the kept edits (R measure, R measure, R check, R decide)"]
+            return [f"a search edit for an open search finding (R candidate, edit, R measure --search); or "
+                    f"{END_SEARCH_EARLY}"]
         return ["the confirm check of the kept edits (R measure, R measure, R check, R decide)"]
     return ["nothing: open a candidate, or R end"] if st.get("step") else ["nothing: the step is ended"]
 
@@ -4051,7 +4058,7 @@ def phase_gate(a, st: State, ph: dict) -> bool:
                 f"({', '.join(f'{f.id} ({f.cause}: {f.need})' for f in ph['open'][:5])}).")
         fix = "try them first: R candidate aimed at one, without --skip-search, edit, R measure --search"
         if ph["waiting"]:
-            fix += "; or end the search phase with the answer check of the kept edits (R measure, R measure, R check, R decide)"
+            fix += f"; or {END_SEARCH_EARLY}"
     elif ph["phase"] == "confirm":
         said = f"the edits kept at search ({', '.join(ph['waiting'])}) wait for their answer check ({ph['why']})."
         fix = "their answer check first: R measure, R measure, R check, R decide"

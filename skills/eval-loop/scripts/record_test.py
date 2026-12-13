@@ -1470,10 +1470,15 @@ class SearchFirstTest(Base):
         # The bar does not end the search phase: the city's finding is open, as c1, aimed at it, was dropped.
         self.assertIn("phase: search. Next: 1 search finding(s) search can test are open", self.err)
         self.assertEqual(self.phase()["phase"], "search")
-        self.assertIn("a search edit for an open search finding", json.loads(self.R("show", "--json")[1])["waiting_for"][0])
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"][0]
+        self.assertIn("a search edit for an open search finding", waits)
+        # Ending the phase early is offered as the command that works: R measure asks for a reason.
+        self.assertIn('R measure --why "<why the open search findings are not worth a search edit>"', waits)
+        self.assertIn("asks for that reason because search findings are still open", waits)
         # Nor does an edit search cannot test go first, unless the conductor says why.
-        self.assertIn("the search phase is open: 1 search finding(s)", self.refused(
-            "candidate", "--targets", "q3", "--title", "x", "--skip-search", "built wrong"))
+        said = self.refused("candidate", "--targets", "q3", "--title", "x", "--skip-search", "built wrong")
+        self.assertIn("the search phase is open: 1 search finding(s)", said)
+        self.assertIn('R measure --why "<why', said)
         # A second wording aimed at the city's finding: no --why, and kept for free.
         self.served = "good"
         self.R("candidate", "--targets", "q3", "--title", "city, again")
