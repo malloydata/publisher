@@ -337,6 +337,8 @@ class Base(unittest.TestCase):
                                   "--workdir", str(self.work), *argv[1:]])
         finally:
             self.err = err.getvalue()
+            # The marks R begin printed: R keeps only their digests.
+            self.marks = [*getattr(self, "marks", []), *re.findall(r"key audit mark (ka-[0-9a-f]{12})", self.err)]
         return rc, out.getvalue()
 
     def refused(self, *argv) -> str:
@@ -1120,7 +1122,7 @@ class GoldenAuditTest(Base):
             sealed.write_text(json.dumps({"qid": "h1", "split": "holdout",
                                           "golden": {"kind": "scalar", "value": {"n": 1}}}) + "\n")
         if mark:
-            m = self.state()["audit_marks"][-1]["mark"]
+            m = self.marks[-1]
             entries = (
                 {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_b", "name": "Bash",
                                                                "input": {"command": "R begin --task x"}}]}},
@@ -1187,13 +1189,18 @@ class GoldenAuditTest(Base):
         self.R("end") if self.state().get("step") else None
         self.assertNotIn("golden_read", [r["event"] for r in self.rows("opt_candidate_event__")])
 
-    def test_begin_prints_a_mark_and_keeps_it(self):
+    def test_begin_prints_a_mark_and_keeps_its_digest_and_time(self):
+        import golden_audit
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         [m] = self.state()["audit_marks"]
-        self.assertIn(f"key audit mark {m['mark']}", self.err.splitlines()[-1])
+        self.assertIn(f"key audit mark {self.marks[-1]}", self.err.splitlines()[-1])
+        # Never the mark itself: an agent that reads the state cannot print it into another transcript.
+        self.assertEqual(m["sha256"], golden_audit.mark_digest(self.marks[-1]))
+        self.assertNotIn(self.marks[-1], (self.out / "state.json").read_text())
+        self.assertTrue(golden_audit.parse_time(m["issued"]))
         self.R("begin", "--mark")
         self.assertEqual(len(self.state()["audit_marks"]), 2)
-        self.assertIn(self.state()["audit_marks"][-1]["mark"], self.err)
+        self.assertEqual(self.state()["audit_marks"][-1]["sha256"], golden_audit.mark_digest(self.marks[-1]))
 
     def test_no_transcript_holding_the_mark_decides_nothing(self):
         # A transcript that never got this run's mark is another agent's: the

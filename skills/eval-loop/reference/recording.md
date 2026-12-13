@@ -195,10 +195,14 @@ refuses, and `R end` refuses (exit 1) and ends the step as stopped with reason
 `golden_read`.
 
 - **Whose transcript.** Only the agent that ran `R begin`. Every `R begin`
-  prints a mark as its last line (`# key audit mark ka-<hex>`); the audit reads
-  the transcript where an `R` command got the newest mark back. That leaves
-  out the caller that started the conductor and the repair agent, which may
-  read goldens. Claude Code keeps the main agent at
+  prints a new mark as its last line (`# key audit mark ka-<hex>`) and keeps
+  only its digest and the time it printed it. The audit reads the transcript
+  where a shell command that had started by then got the newest mark back:
+  only a command running `R` can, however `R` was called (by its path,
+  through a variable, from a sourced file). A command started later (an
+  `echo`, a `cat` of a log) or a sub-agent's reply does not count, so the mark
+  cannot be copied into another transcript. That leaves out the caller that
+  started the conductor and the repair agent, which may read goldens. Claude Code keeps the main agent at
   `<config>/projects/<folder>/<$CLAUDE_CODE_SESSION_ID>.jsonl` and each
   sub-agent at `<session>/subagents/agent-<id>.jsonl`. The audit searches those,
   or `--transcript <file or folder>` (repeatable), or `$R_TRANSCRIPT` (paths

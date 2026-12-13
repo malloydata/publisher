@@ -364,6 +364,39 @@ class ConductorScopeTest(unittest.TestCase):
             with self.assertRaises(golden_audit.NotFound):
                 self.audit()
 
+    def timed(self, issued="2026-12-06T10:05:00.500000+00:00"):
+        """The mark as R keeps it: its digest and the time R printed it."""
+        return {"sha256": golden_audit.mark_digest(MARK), "issued": issued}
+
+    def test_r_called_any_way_is_the_harness_when_its_command_started_before_the_mark(self):
+        # Paid run 5: `source env.sh; $RR begin ...`, R held in a variable set in a sourced file, was refused:
+        # "no transcript ... holds ka-... in the output of an R command it ran". The command's text proves
+        # nothing; that it was running when R printed the mark does.
+        for cmd in ("source /s/env.sh; cd $S; time $RR begin --task improve-quality 2>&1 | tail -30",
+                    '"$RR" begin --mark', "./run-it.sh"):
+            self.write(self.main, begin(cmd=cmd))
+            self.assertEqual(golden_audit.conductor_files(golden_audit.transcript_files([str(self.main)]),
+                                                          [self.timed()]), [self.main])
+        # A mark R keeps (a digest and a time) is never the mark: the state gives nothing to print.
+        self.assertNotIn(MARK, json.dumps(self.timed()))
+
+    def test_a_mark_printed_after_r_printed_it_is_not_the_conductors(self):
+        # Printing the mark later forges nothing: an echo, a cat of a log, even R exec running echo, all
+        # start after the mark existed. A sub-agent's reply is an Agent result, never a shell command's.
+        for entries in (begin(cmd=f"echo {MARK}"), begin(cmd=f"R exec -- echo {MARK}"),
+                        begin(cmd=f"cat {self.subs}/agent-c.jsonl")):
+            later = [tool_use("b", "Bash", entries[0]["message"]["content"][0]["input"], ts="2026-12-06T10:09:00Z"),
+                     tool_result("b", f"# key audit mark {MARK}: ...", ts="2026-12-06T10:09:01Z")]
+            self.write(self.main, later)
+            with self.assertRaises(golden_audit.NotFound) as e:
+                golden_audit.conductor_files(golden_audit.transcript_files([str(self.main)]), [self.timed()])
+            self.assertIn("got the newest mark (printed 2026-12-06T10:05:00+00:00) back from a shell command it "
+                          "had started by then", str(e.exception))
+        self.write(self.main, [tool_use("a", "Agent", {"prompt": "conduct"}, ts="2026-12-06T10:00:00Z"),
+                               tool_result("a", f"done; mark {MARK}")])
+        with self.assertRaises(golden_audit.NotFound):
+            golden_audit.conductor_files(golden_audit.transcript_files([str(self.main)]), [self.timed()])
+
     def test_a_mark_in_a_non_harness_command_does_not_count(self):
         # `cat` of another agent's transcript shows its mark: that does not
         # make this agent the conductor.

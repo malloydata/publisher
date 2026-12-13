@@ -23,14 +23,21 @@ received it.
 **Whose transcript.** The conductor is often a sub-agent, so the session's
 own file is its caller's, which may have read keys legitimately (it wrote
 the set). And the repair agent reads keys by design. So the audit reads only
-the transcripts of the agent that ran `R begin`: each `R begin` prints a
-mark (`ka-<hex>`), and the conductor's transcript is the file where a
-harness command of its own got that mark back. `--mark` names the marks; the
-files searched are `--transcript`'s, else this Claude Code session's main
-file and its sub-agents. With no file holding the newest mark, it says it
-could not audit and exits 3: it never audits another agent's transcript
-instead. Without `--mark` it audits every `--transcript` given, whole. A
-sub-agent's own tool calls are not audited.
+the transcripts of the agent that ran `R begin`: each `R begin` prints a new
+random mark (`ka-<hex>`) and keeps only its digest and the time it was
+printed. The conductor's transcript is the file where a shell command
+started before that time got the mark back. Only a command that ran R
+holds it then, however R was spelled (by its path, through a variable, from
+a sourced file), so the command's text is not read. The mark cannot be
+forged by printing it: an `echo`, a `cat` of a log or a sub-agent's reply
+all start after the mark exists, and the stored digest does not give the
+mark away. A mark given with no time (`--mark` here, or a call with no
+timestamp) falls back to the command's text: a harness command of its own.
+`--mark` names the marks; the files searched are `--transcript`'s, else
+this Claude Code session's main file and its sub-agents. With no file
+holding the newest mark, it says it could not audit and exits 3: it never
+audits another agent's transcript instead. Without `--mark` it audits every
+`--transcript` given, whole. A sub-agent's own tool calls are not audited.
 
 One check, **inputs**: a tool call that names a place a held-out golden lives.
 Each is a strong hit:
@@ -71,6 +78,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -420,6 +428,9 @@ def session_transcript(session_id: str | None = None) -> pathlib.Path | None:
 
 
 MARK = re.compile(r"\bka-[0-9a-f]{12}\b")
+# How long after R printed a mark the shell command that got it back may have
+# started: the transcript and R stamp their times apart, on one clock.
+MARK_SLACK = datetime.timedelta(seconds=1)
 
 
 def new_mark() -> str:
@@ -427,18 +438,45 @@ def new_mark() -> str:
     return "ka-" + secrets.token_hex(6)
 
 
+def mark_digest(mark: str) -> str:
+    """What R keeps of a mark: its digest, which does not give the mark away."""
+    return hashlib.sha256(mark.encode()).hexdigest()
+
+
+def mark_record(mark: str, issued: datetime.datetime) -> dict:
+    """The mark as R keeps it: its digest and the time it was printed."""
+    return {"sha256": mark_digest(mark), "issued": issued.isoformat()}
+
+
+def as_marks(marks: Iterable[Any]) -> list[tuple[str, datetime.datetime | None]]:
+    """(digest, the time it was printed, or None) for each mark: a mark as R
+    keeps it (mark_record), or a mark itself (`ka-<hex>`, no time)."""
+    out = []
+    for m in marks:
+        if isinstance(m, dict) and m.get("sha256"):
+            out.append((str(m["sha256"]), parse_time(m.get("issued"))))
+        elif isinstance(m, dict) and m.get("mark"):
+            out.append((mark_digest(str(m["mark"])), None))
+        elif isinstance(m, str) and m:
+            out.append((mark_digest(m), None))
+    return out
+
+
 def result_text(block: dict) -> str:
     return " ".join(strings(block.get("content")))
 
 
-def marks_received(f: pathlib.Path, marks: Iterable[str]) -> set[str]:
-    """The marks this transcript got back from a harness command it ran
-    itself: a tool result whose call, in the same file, is a shell command
-    running `R` or record.py. A sub-agent's reply that quotes a mark comes
-    back to its caller as an Agent tool result, which is not a shell command,
-    so it does not make the caller the conductor."""
-    marks = set(marks)
-    shell: set[str] = set()
+def marks_received(f: pathlib.Path, marks: Iterable[Any]) -> set[str]:
+    """The digests of the marks this transcript got back from a shell
+    command of its own that ran R. A mark with a time: the command started
+    no later than R printed it (MARK_SLACK), whatever its text, since only
+    a command already running R can get a mark R has just made. A mark
+    without one, or a command with no timestamp: the command's text is a
+    harness command. A sub-agent's reply that quotes a mark comes back to
+    its caller as an Agent tool result, which is not a shell command, so it
+    does not make the caller the conductor."""
+    issued = dict(as_marks(marks))
+    shell: dict[str, tuple[datetime.datetime | None, bool]] = {}
     got: dict[str, set[str]] = {}
     with f.open(errors="replace") as h:
         for line in h:
@@ -454,36 +492,50 @@ def marks_received(f: pathlib.Path, marks: Iterable[str]) -> set[str]:
                 for b in tool_uses(e):
                     i = b.get("input") if isinstance(b.get("input"), dict) else {}
                     cmd = i.get("command")
-                    if isinstance(cmd, str) and any(map(harness_command, shell_parts(cmd))):
-                        shell.add(str(b.get("id")))
+                    if b.get("name") == "Bash" and isinstance(cmd, str):
+                        try:
+                            at = parse_time(e.get("timestamp"))
+                        except ValueError:
+                            at = None
+                        shell[str(b.get("id"))] = (at, any(map(harness_command, shell_parts(cmd))))
                 continue
             msg = e.get("message") or {}
             c = msg.get("content") if isinstance(msg, dict) else None
             for b in c if isinstance(c, list) else []:
                 if isinstance(b, dict) and b.get("type") == "tool_result":
-                    found = set(MARK.findall(result_text(b))) & marks
+                    found = {mark_digest(m) for m in MARK.findall(result_text(b))} & set(issued)
                     if found:
                         got.setdefault(str(b.get("tool_use_id")), set()).update(found)
-    return set().union(*(m for k, m in got.items() if k in shell)) if got else set()
+    out: set[str] = set()
+    for use, digests in got.items():
+        if use not in shell:
+            continue
+        at, harness = shell[use]
+        for d in digests:
+            if (at <= issued[d] + MARK_SLACK) if (at and issued[d]) else harness:
+                out.add(d)
+    return out
 
 
 class NotFound(Exception):
     """The conductor's transcript is not among the files searched."""
 
 
-def conductor_files(files: list[pathlib.Path], marks: list[str]) -> list[pathlib.Path]:
+def conductor_files(files: list[pathlib.Path], marks: list[Any]) -> list[pathlib.Path]:
     """The files to audit: every transcript that got one of `marks` back from
-    its own harness command. `marks` is oldest first; the newest must be
-    found, since it was printed to the agent conducting now. Raises NotFound
-    otherwise."""
+    its own command that ran R (marks_received). `marks` is oldest first; the
+    newest must be found, since it was printed to the agent conducting now.
+    Raises NotFound otherwise."""
     if not marks:
         raise NotFound("this run has no mark: run R begin (or R begin --resume <W>) in the conducting agent")
     got = {f: marks_received(f, marks) for f in files
            if f.suffix == ".jsonl" and "tool-results" not in f.parts}
-    if not any(marks[-1] in m for m in got.values()):
+    newest, at = as_marks(marks)[-1]
+    if not any(newest in m for m in got.values()):
+        how = (f" (printed {at.isoformat(timespec='seconds')}) back from a shell command it had started by then"
+               if at else " back from an R command of its own")
         raise NotFound(f"no transcript among the {len([f for f in files if f.suffix == '.jsonl'])} searched "
-                       f"holds {marks[-1]} in the output of an R command it ran, so the conductor's own "
-                       f"transcript is not known")
+                       f"got the newest mark{how}, so the conductor's own transcript is not known")
     return [f for f, m in got.items() if m]
 
 

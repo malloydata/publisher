@@ -2381,13 +2381,14 @@ def previous_retrieval(rows_dir: pathlib.Path, target: str) -> str | None:
 
 
 def issue_mark(st: State) -> None:
-    """Print a new key-audit mark and keep it. The audit finds the
-    conductor's own transcript as the one where an R command got this mark
-    back (golden_audit.conductor_files), so it is printed last, where a
-    truncated output still shows it."""
+    """Print a new key-audit mark and keep its digest and the time it was
+    printed, never the mark. The audit finds the conductor's own transcript
+    as the one where a shell command started by then got this mark back
+    (golden_audit.conductor_files), so it is printed last, where a truncated
+    output still shows it."""
     import golden_audit
     m = golden_audit.new_mark()
-    st["audit_marks"] = [*st.get("audit_marks", []), {"mark": m, "at": now()}]
+    st["audit_marks"] = [*st.get("audit_marks", []), {**golden_audit.mark_record(m, utcnow()), "at": now()}]
     st.save()
     print(f"# key audit mark {m}: the golden audit reads the transcript of the agent that sees this line",
           file=sys.stderr)
@@ -3027,7 +3028,7 @@ def golden_audit_gate(a, st: State) -> list[dict]:
     st["golden_audit_skipped"] = None
     import golden_audit
     since = golden_audit.parse_time(st.get("started_at") or run_started(st.wf))
-    marks = [m["mark"] for m in st.get("audit_marks") or [] if m.get("mark")]
+    marks = [m for m in st.get("audit_marks") or [] if m.get("sha256") or m.get("mark")]
     # Under `eval.py optimize` the conductor is called once per judgement,
     # and each call's transcript is its own file: those are audited whole.
     # Propose's check: who read a sealed golden (propose_rules.golden_reads).

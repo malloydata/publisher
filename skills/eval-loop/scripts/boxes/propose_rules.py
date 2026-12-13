@@ -174,7 +174,7 @@ class AuditUnavailable(Exception):
 
 
 def golden_reads(set_dir: pathlib.Path, *, since: Any, transcripts: list[str] | None = None,
-              agent_files: list[pathlib.Path] | None = None, marks: list[str] = (),
+              agent_files: list[pathlib.Path] | None = None, marks: list[Any] = (),
               on_files: Callable[[list[pathlib.Path]], None] | None = None) -> list[dict[str, Any]]:
     """Every read of a sealed golden by the candidate's author since `since`
     (golden_audit.audit's hits; a strong hit is a read). The author's
@@ -194,9 +194,8 @@ def golden_reads(set_dir: pathlib.Path, *, since: Any, transcripts: list[str] | 
     except golden_audit.NotFound as exc:
         raise AuditUnavailable(
             f"{exc}.", "run R begin --mark in the agent that conducts this run, with its output shown "
-            "(no 2>/dev/null), so its own transcript holds a mark, then run the command again; never "
-            "from another agent. Call R by its path (skills/eval-loop/scripts/R begin --mark): a "
-            "variable such as $R counts only when the same command sets it") from exc
+            "(no 2>/dev/null, no output sent to a file), so its own transcript holds a mark, then run the "
+            "command again; never from another agent") from exc
     except (OSError, ValueError) as exc:
         raise AuditUnavailable(f"{exc}.", "fix what it names and run the command again") from exc
 
