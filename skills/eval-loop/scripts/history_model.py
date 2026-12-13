@@ -379,7 +379,7 @@ IS_RELEASE = "event in (" + ", ".join(f"'{e}'" for e in RELEASE_EVENTS) + ")"
 # once: measured when a candidate or confirm run is linked (confirm wins: it
 # measured the published version), else the prediction. Quality in questions
 # passed over the whole set, for each of the two tries (`base_a` to `cand_a`,
-# `base_b` to `cand_b`, of `out_of` scored): a try that measured the set in
+# `base_b` to `cand_b`, of `out_of` asked): a try that measured the set in
 # parts is the sum of its parts. Latency in total milliseconds.
 # `undecided`: still open although its run is no longer running, so the run
 # stopped before the keep rule decided it; `stop_reason_label` says why, when
@@ -422,7 +422,7 @@ CANDIDATE_STATUS = """with ro as (
     t as (
       select cr.candidate_id, case when cr.role = 'confirm' and m.draft then 'kept_confirm' else cr.role end as role,
         coalesce(nullif(m.side, ''), 'a') as side,
-        sum(m.passed) as passed, sum(m.decided) as out_of, sum(m.total_ms) as total_ms,
+        sum(m.passed) as passed, sum(m.questions) as out_of, sum(m.total_ms) as total_ms,
         max(m.p50_ms) as p50_ms, max(m.p95_ms) as p95_ms,
         sum(coalesce(m.input_tokens, 0) + coalesce(m.output_tokens, 0)) as tokens,
         sum(m.answers_with_tokens) as token_answers
@@ -433,7 +433,7 @@ CANDIDATE_STATUS = """with ro as (
       group by all
       union all
       select cr.candidate_id, cr.role, coalesce(nullif(m.side, ''), 'a'),
-        count(*) filter (where a.outcome = 'pass'), count(*) filter (where {scored_a}), null, null, null,
+        count(*) filter (where a.outcome = 'pass'), count(*), null, null, null,
         sum(coalesce(a.input_tokens, 0) + coalesce(a.output_tokens, 0)) filter (where a.input_tokens is not null),
         count(a.input_tokens)
       from ({candidate_run}) cr
@@ -444,7 +444,7 @@ CANDIDATE_STATUS = """with ro as (
       group by all
       -- the base on every question it answered: what a confirm is compared with
       union all
-      select cr.candidate_id, 'baseline_every', coalesce(nullif(m.side, ''), 'a'), sum(m.passed), sum(m.decided), null,
+      select cr.candidate_id, 'baseline_every', coalesce(nullif(m.side, ''), 'a'), sum(m.passed), sum(m.questions), null,
         null, null, null, null
       from ({candidate_run}) cr
       join (select * from ({measurement_counted}) where rerun is null) m using (run_id)

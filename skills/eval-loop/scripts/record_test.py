@@ -2250,6 +2250,21 @@ class SelectionHistoryTest(SelectionBase):
                           "selection_reason_label": record.FALLBACK_LABEL["few_targets"], "selection_members": 40})
         self.assertEqual((got[f"q-{wf}-1a"]["selection_requested"], got[f"q-{wf}-1a"]["selection_reason"]), ("all", None))
 
+    def test_a_candidates_effect_is_right_of_every_question_asked(self):
+        # The baseline's run a has a near match (q2): its effect is still out of every question asked,
+        # not of the 9 decided ("10.5 of 14 right" on a set of 15 in the second paid run).
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        qids = [json.loads(x)["qid"] for x in (self.set / "cases.jsonl").read_text().splitlines() if x.strip()]
+        self.fake.verdicts = {}
+        self.fake.default = {**{q: "match" for q in qids}, "s00": "no_match", "s01": "near_match"}
+        self.baseline()
+        self.R("candidate", "--targets", "s00", "--title", "t")
+        self.fake.default = {q: "match" for q in qids}
+        self.R("measure"), self.R("measure"), self.R("check")
+        (c,) = self.sql("candidate_status", "base_a::int as base_a, out_of::int as out_of")
+        self.assertEqual((c["base_a"], c["out_of"]), (len(qids) - 2, len(qids)))
+
     def test_a_focus_candidates_effect_counts_the_same_questions_on_both_sides(self):
         wf = self.kept_on_focus()
         cid = f"{wf}_c1"
