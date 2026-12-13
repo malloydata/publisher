@@ -479,7 +479,8 @@ async function readDeclaredTypes(
    return new Map(
       rows.map((r) => [
          JSON.stringify([String(r.s), String(r.t), String(r.c)]),
-         String(r.type).toLowerCase(),
+         // As declared: an ENUM's or SET's labels keep their case.
+         String(r.type),
       ]),
    );
 }

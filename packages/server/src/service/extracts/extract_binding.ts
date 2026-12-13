@@ -849,6 +849,18 @@ function unqualifiedRead(
    };
 }
 
+/** A bare MySQL identifier: letters, digits, `_` and `$`, not all digits. */
+const MYSQL_BARE = /^[A-Za-z0-9_$]*[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/**
+ * `path`'s parts when each is a bare MySQL identifier, which may begin with a
+ * digit (`sales.2024orders`), unlike the strict reader's; else undefined.
+ */
+function mysqlBareParts(path: string): string[] | undefined {
+   const parts = path.split(".").map((p) => p.trim());
+   return parts.every((p) => MYSQL_BARE.test(p)) ? parts : undefined;
+}
+
 /**
  * {@link unqualifiedRead} on MySQL, which reads no file: a path names its
  * database when it is `<database>.<table>`, each part a bare identifier or
@@ -863,7 +875,8 @@ function mysqlUnqualified(
    const named =
       path === undefined
          ? undefined
-         : TablePath.parts(path, "mysql", { strict: true });
+         : (TablePath.parts(path, "mysql", { strict: true }) ??
+           mysqlBareParts(path));
    if (named !== undefined && named.length >= 2) return undefined;
    const shown = path ?? "<table>";
    return {

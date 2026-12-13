@@ -2675,7 +2675,15 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       expect(await errorFor("mysql", "sales.orders.csv")).not.toContain(
          "extract-file-outside-package",
       );
-      for (const named of ["sales.orders", "`my.db`.orders", " sales . `o` "]) {
+      // A bare MySQL name may begin with a digit, but not be all digits.
+      expect(await errorFor("mysql", "sales.123")).toContain(unqualified);
+      for (const named of [
+         "sales.orders",
+         "`my.db`.orders",
+         " sales . `o` ",
+         "sales.2024orders",
+         "`sales`.`2024orders`",
+      ]) {
          expect([named, await errorFor("mysql", named)]).not.toEqual([
             named,
             expect.stringContaining(unqualified),

@@ -548,6 +548,9 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
          );
          // Under a server zone east of UTC, the session the read pins still
          // compares in UTC.
+         const [[zone]] = (await admin.query(
+            "SELECT @@GLOBAL.time_zone AS z",
+         )) as unknown as [{ z: string }[]];
          await admin.query("SET GLOBAL time_zone = '+05:00'");
          try {
             const g2 = await build(p, 2, g1.entry);
@@ -562,7 +565,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
                { id: 3, ts: "2026-01-02 00:00:00.500001" },
             ]);
          } finally {
-            await admin.query("SET GLOBAL time_zone = 'SYSTEM'");
+            await admin.query("SET GLOBAL time_zone = ?", [zone.z]);
          }
       });
 
@@ -587,6 +590,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
             expect(entry).toBeUndefined();
             // Asked before the read (dialects/mysql.ts), so it holds for a
             // read that would return no rows too.
+            expect(failure?.retryable).toBe(false);
             expect(failure?.reason).toBe(
                "extract credible.esc generation 1: MySQL reads \\ in a string literal as itself on my (sql_mode NO_BACKSLASH_ESCAPES), where an extract's SQL escapes with it: clear NO_BACKSLASH_ESCAPES from the server's global sql_mode",
             );

@@ -5,6 +5,7 @@
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
+import { BadRequestError } from "../../errors";
 import { logger } from "../../logger";
 import { escapeSQL, installAndLoadExtension } from "../duckdb_session_setup";
 import { quoteIdentifier } from "../quoting";
@@ -190,7 +191,8 @@ async function refuseLiteralBackslashes(
       (probe.rows[0] as Record<string, unknown> | undefined)?.sql_mode ?? "",
    );
    if (/\bNO_BACKSLASH_ESCAPES\b/i.test(mode)) {
-      throw new Error(
+      // A property of the server's configuration: a retry fails the same.
+      throw new BadRequestError(
          `MySQL reads \\ in a string literal as itself on ${alias} (sql_mode NO_BACKSLASH_ESCAPES), where an extract's SQL escapes with it: clear NO_BACKSLASH_ESCAPES from the server's global sql_mode`,
       );
    }

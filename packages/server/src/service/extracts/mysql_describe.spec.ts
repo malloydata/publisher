@@ -269,6 +269,27 @@ describe("the findings a MySQL column takes", () => {
 });
 
 describe("the describe's session", () => {
+   it("names a projected column by its declared type, an ENUM's labels in their case", async () => {
+      const { s } = session(async () => [
+         field({
+            name: "st",
+            columnType: 254,
+            flags: 256 | 128,
+            characterSet: 255,
+            schema: "d",
+            orgTable: "t",
+            orgName: "st",
+         }),
+      ]);
+      const [col] = await describeOnSession(
+         s,
+         "SELECT st FROM d.t",
+         new Map(),
+         new DescribeDeadline(30_000),
+      );
+      expect(col.type).toMatchObject({ origin: "enum('NEW','Done')" });
+   });
+
    const session = (
       describeAs: (sql: string) => Promise<readonly MysqlField[]>,
    ) => {
@@ -276,6 +297,9 @@ describe("the describe's session", () => {
       const s: MysqlDescribeSession = {
          query: async (sql) => {
             statements.push(sql);
+            if (sql.includes("information_schema.COLUMNS")) {
+               return [{ s: "d", t: "t", c: "st", type: "enum('NEW','Done')" }];
+            }
             if (sql.includes("information_schema.COLLATIONS")) {
                return [
                   {
