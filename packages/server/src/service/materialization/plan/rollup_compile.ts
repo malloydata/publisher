@@ -63,8 +63,8 @@ import {
    rollupKeyCheckQuery,
    type JoinedKeyNeed,
    type ParentKeyNeed,
-   type RollupRefusal,
 } from "./rollup_plan";
+import type { RollupRefusal } from "./refusal";
 import {
    generateRollupBuildFile,
    packageRelativeSourceID,
@@ -74,7 +74,6 @@ import {
    rollupBuildCopyText,
 } from "../text/read_text";
 import { overlayKey } from "../../overlay_key";
-import { ROLLUP_NOT_BUILT_CODE } from "../../annotation_reader";
 import type { PersistSource } from "@malloydata/malloy";
 import type { AnnotationsDef } from "../../annotations";
 import { plannedSources } from "./addressing";
@@ -220,19 +219,20 @@ function rollupBuildCopies(
       for (const plan of of) {
          refused.push({
             plan,
-            outcome: "unservable",
-            code: ROLLUP_NOT_BUILT_CODE,
-            message: `${rollupLabel(plan)} is not built, so its measures are served live: ${made.reason}.`,
+            kind: "rollup",
+            reason: `${rollupLabel(plan)} is not built, so its measures are served live: ${made.reason}.`,
             sourceName: plan.baseSourceName,
-            refused: measureRefusalKey(
-               plan.baseSourceID,
-               plan.baseDeclaredName,
-               undefined,
-               // A given-reading `where:` the build copy could not leave
-               // out, as `#(materialize)` names it.
-               plan.readTimeTerms?.length ? "reads_given" : "hidden_field",
-               { grain: plan.grainDimensions },
-            ),
+            outcome: {
+               refused: measureRefusalKey(
+                  plan.baseSourceID,
+                  plan.baseDeclaredName,
+                  undefined,
+                  // A given-reading `where:` the build copy could not leave
+                  // out, as `#(materialize)` names it.
+                  plan.readTimeTerms?.length ? "reads_given" : "hidden_field",
+                  { grain: plan.grainDimensions },
+               ),
+            },
          });
       }
    }
@@ -285,17 +285,18 @@ function strictRollupRefusals(
       if (why === undefined || reason === undefined) continue;
       out.push({
          plan,
-         outcome: "unservable",
-         code: ROLLUP_NOT_BUILT_CODE,
-         message: `${rollupLabel(plan)} is not built, so its measures are served live: ${why}.`,
+         kind: "rollup",
+         reason: `${rollupLabel(plan)} is not built, so its measures are served live: ${why}.`,
          sourceName: plan.baseSourceName,
-         refused: measureRefusalKey(
-            plan.baseSourceID,
-            plan.baseDeclaredName,
-            undefined,
-            reason,
-            { grain: plan.grainDimensions },
-         ),
+         outcome: {
+            refused: measureRefusalKey(
+               plan.baseSourceID,
+               plan.baseDeclaredName,
+               undefined,
+               reason,
+               { grain: plan.grainDimensions },
+            ),
+         },
       });
    }
    return out;

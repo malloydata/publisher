@@ -38,6 +38,7 @@ import type {
    StoredUpstreamPlan,
 } from "../materialization/domain/extract_generation";
 import type { BuildPlan } from "../materialization/domain/types";
+import { queryNameOfBuildName } from "../materialization/domain/table_name";
 
 /** The code an extract is refused with when the build plan refused a stored table it reads. */
 export const EXTRACT_UPSTREAM_REFUSED = "extract-upstream-refused";
@@ -126,7 +127,7 @@ export function storedUpstreamsOf(
    const heldByStoredQuery = new Set<string>();
    for (const source of Object.values(buildPlan?.sources ?? {})) {
       if (source.origin !== "query") continue;
-      const q = queryOf(source.name);
+      const q = queryNameOfBuildName(source.name);
       if (readsName(source.modelPath, q) && storedQueryAtHead(q)) {
          heldByStoredQuery.add(q);
       }
@@ -371,7 +372,8 @@ function storedOfPlanned(
       return base ? { origin, base } : "unresolved";
    }
    if (origin === "view") return viewOf(sourceID, names);
-   if (origin === "query") return { origin, query: queryOf(source.name) };
+   if (origin === "query")
+      return { origin, query: queryNameOfBuildName(source.name) };
    return { origin: origin as "persist" | "materialize", source: source.name };
 }
 
@@ -402,7 +404,8 @@ function storedOfRefused(
       return bases.length === 1 ? { origin, base: bases[0] } : undefined;
    }
    if (origin === "view") return viewOf(sourceID, names);
-   if (origin === "query") return { origin, query: queryOf(refused.name) };
+   if (origin === "query")
+      return { origin, query: queryNameOfBuildName(refused.name) };
    return {
       origin: origin as "persist" | "materialize",
       source: refused.name,
@@ -415,15 +418,6 @@ function viewOf(sourceID: string, names: PlanNames): Stored | "unresolved" {
       ? { origin: "view", source: view.sourceName, view: view.viewName }
       : "unresolved";
 }
-
-/** A persisted query's name: its build source's, less the fixed `__query` suffix. */
-function queryOf(buildSourceName: string): string {
-   return buildSourceName.endsWith(QUERY_SUFFIX)
-      ? buildSourceName.slice(0, -QUERY_SUFFIX.length)
-      : buildSourceName;
-}
-
-const QUERY_SUFFIX = "__query";
 
 function labelOf(s: Stored): string {
    switch (s.origin) {

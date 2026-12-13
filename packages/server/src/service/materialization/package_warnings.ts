@@ -7,6 +7,7 @@
  * models): one wording per code, read by `Package` through the facade.
  */
 
+import { queryNameOfBuildName } from "./domain/table_name";
 import {
    findingSeverity,
    ROLLUP_NOT_BUILT_CODE,
@@ -647,7 +648,7 @@ function authoredSubject(
    const view = persistedViews[sourceID];
    if (view) return `${view.sourceName} -> ${view.viewName}`;
    return isPersistedQuerySourceID(sourceID)
-      ? name.replace(/__query$/, "")
+      ? queryNameOfBuildName(name)
       : name;
 }
 
@@ -689,7 +690,7 @@ export function asOfBuildWarnings(
       const view = persistedViews[sourceID];
       const query =
          view === undefined && isPersistedQuerySourceID(sourceID)
-            ? table.name.replace(/__query$/, "")
+            ? queryNameOfBuildName(table.name)
             : undefined;
       const subject = authoredSubject(sourceID, table.name, persistedViews);
       const what = view

@@ -21,12 +21,9 @@ import {
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
 import { Package } from "../../package";
-import { materializeRefusalFinding } from "./materialize_plan";
-import {
-   persistedQueryRefusalFinding,
-   persistedViewRefusalFinding,
-} from "./persisted_view";
-import { rollupRefusalFinding } from "./rollup_plan";
+import { materializeRefusal } from "./materialize_plan";
+import { queryRefusal, viewRefusal } from "./persisted_view";
+import { refusalFinding } from "./refusal";
 
 const ROWS = `duckdb.sql("select * from (values (1,'east','A',10.0),(2,'west','B',20.0)) as t(id, region, category, amount)")`;
 
@@ -230,19 +227,20 @@ describe("refusal findings, byte for byte", () => {
    });
 });
 
-describe("each mechanism's refusal projector", () => {
+describe("one refusal projector, for each mechanism", () => {
    const URL = "file:///pkg/m.malloy";
    const COMPANION = `${URL}.persist-view.malloy`;
 
    it("#(materialize): invalid, invalid unless relaxed, and not built", () => {
       expect(
-         materializeRefusalFinding(
-            {
-               sourceName: "s",
-               sourceID: `s@${URL}`,
-               reason: "bad key",
-               outcome: { malformed: "materialize-invalid" },
-            },
+         refusalFinding(
+            materializeRefusal(
+               { sourceName: "s", sourceID: `s@${URL}` },
+               "bad key",
+               {
+                  malformed: "materialize-invalid",
+               },
+            ),
             "m.malloy",
          ),
       ).toEqual({
@@ -254,19 +252,15 @@ describe("each mechanism's refusal projector", () => {
          model: "m.malloy",
       });
       expect(
-         materializeRefusalFinding(
-            {
-               sourceName: "s",
-               sourceID: `s@${URL}`,
-               reason: "collides",
-               outcome: {
+         refusalFinding(
+            materializeRefusal(
+               { sourceName: "s", sourceID: `s@${URL}` },
+               "collides",
+               {
                   malformed: "materialization-table-collision",
-                  whenRelaxed: {
-                     reason: "table_name_collision",
-                     tier: "database",
-                  },
+                  whenRelaxed: "table_name_collision",
                },
-            },
+            ),
             "m.malloy",
          ),
       ).toEqual({
@@ -283,16 +277,15 @@ describe("each mechanism's refusal projector", () => {
             reason: "table_name_collision",
          },
       });
-      // No sourceID: no refusal record.
       expect(
-         materializeRefusalFinding(
-            {
-               sourceName: "s",
-               reason: "no id",
-               outcome: {
-                  refused: { reason: "hidden_field", tier: "database" },
+         refusalFinding(
+            materializeRefusal(
+               { sourceName: "s", sourceID: `s@${URL}` },
+               "hidden",
+               {
+                  refused: "hidden_field",
                },
-            },
+            ),
             "m.malloy",
          ),
       ).toEqual({
@@ -300,21 +293,23 @@ describe("each mechanism's refusal projector", () => {
          outcome: "unservable",
          code: "materialize-not-built",
          message:
-            '#(materialize) on source "s" is not built, so the source is served live: no id.',
+            '#(materialize) on source "s" is not built, so the source is served live: hidden.',
          subject: "s",
          model: "m.malloy",
+         refused: {
+            sourceID: `s@${URL}`,
+            name: "s",
+            tier: "database",
+            reason: "hidden_field",
+         },
       });
    });
 
    it("a persisted view: invalid, and not built", () => {
       const view = { sourceID: `s@${URL}`, sourceName: "s", viewName: "v" };
       expect(
-         persistedViewRefusalFinding(
-            {
-               ...view,
-               reason: "unreadable",
-               outcome: { malformed: "persist-invalid" },
-            },
+         refusalFinding(
+            viewRefusal(view, "unreadable", { malformed: "persist-invalid" }),
             "m.malloy",
          ),
       ).toEqual({
@@ -327,12 +322,8 @@ describe("each mechanism's refusal projector", () => {
          model: "m.malloy",
       });
       expect(
-         persistedViewRefusalFinding(
-            {
-               ...view,
-               reason: "off",
-               outcome: { refused: "materialization_off" },
-            },
+         refusalFinding(
+            viewRefusal(view, "off", { refused: "materialization_off" }),
             "m.malloy",
          ),
       ).toEqual({
@@ -354,13 +345,12 @@ describe("each mechanism's refusal projector", () => {
 
    it("a persisted query: not built", () => {
       expect(
-         persistedQueryRefusalFinding(
-            {
-               queryName: "q",
-               reason: "multi",
-               refusal: "multi_line_annotation",
-               declaringURL: URL,
-            },
+         refusalFinding(
+            queryRefusal(
+               { queryName: "q", declaringURL: URL },
+               "multi",
+               "multi_line_annotation",
+            ),
             "m.malloy",
          ),
       ).toEqual({
@@ -382,11 +372,11 @@ describe("each mechanism's refusal projector", () => {
 
    it("a rollup: its own message, under the measure's path", () => {
       expect(
-         rollupRefusalFinding(
+         refusalFinding(
             {
-               outcome: "malformed",
-               code: "rollup-invalid",
-               message: "m1",
+               kind: "rollup",
+               outcome: { malformed: "rollup-invalid" },
+               reason: "m1",
                sourceName: "s",
                measure: "t",
             },

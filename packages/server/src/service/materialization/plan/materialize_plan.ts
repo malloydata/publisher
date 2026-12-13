@@ -17,7 +17,7 @@
 
 import { parseSourceID } from "../../source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
-import { refusalKey } from "./refusal_key";
+import { refusalKey, type MaterializeRefusal } from "./refusal";
 import { isQueryShaped } from "../domain/query_shaped";
 import { freshnessValueProblem } from "../domain/freshness";
 import { createHash } from "crypto";
@@ -60,7 +60,6 @@ import {
    routeGroup,
    writesPath,
    MATERIALIZE_INVALID_CODE,
-   MATERIALIZE_NOT_BUILT_CODE,
    type AnnotationFinding,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
@@ -200,28 +199,35 @@ const WATERMARK_LIST_REASON =
 /** The code of a `#(materialize)` line that does not parse. */
 const MATERIALIZE_UNPARSEABLE_CODE = "materialize-unparseable";
 
-/** A declaration the generator could not plan, and why. */
-export interface MaterializeRefusal {
-   sourceName: string;
-   sourceID?: string;
-   reason: string;
-   /**
-    * `malformed`: the declaration is invalid (it does not parse, has an
-    * unknown or retired key, a bad value or a contradictory combination), so
-    * the finding is `malformed` under this code and fails the publish and the
-    * load; `whenRelaxed` is the refusal record it carries.
-    * `refused`: a valid declaration Publisher cannot build, its reason and
-    * tier in `refusedSources`.
-    */
+/**
+ * A `#(materialize)` source's refusal: `malformed` under `outcome.malformed`
+ * (its record, when relaxed, `whenRelaxed`), or refused alone as
+ * `outcome.refused`, keyed by the source.
+ */
+export function materializeRefusal(
+   source: Pick<MaterializePlan, "sourceName" | "sourceID">,
+   why: string,
    outcome:
-      | { malformed: string; whenRelaxed?: TierRefusal }
-      | { refused: TierRefusal };
-}
-
-/** A refusal's reason, and the tier the table would have been built in. */
-interface TierRefusal {
-   reason: RefusedReason;
-   tier: "database";
+      | { malformed: string; whenRelaxed?: RefusedReason }
+      | { refused: RefusedReason },
+): MaterializeRefusal {
+   const key = (reason: RefusedReason) =>
+      refusalKey(source.sourceID, source.sourceName, reason, "database");
+   return {
+      kind: "materialize",
+      sourceName: source.sourceName,
+      sourceID: source.sourceID,
+      reason: why,
+      outcome:
+         "refused" in outcome
+            ? { refused: key(outcome.refused) }
+            : {
+                 malformed: outcome.malformed,
+                 ...(outcome.whenRelaxed
+                    ? { whenRelaxed: key(outcome.whenRelaxed) }
+                    : {}),
+              },
+   };
 }
 
 /** The Malloy atomic types a stored column can hold. */
@@ -1829,20 +1835,13 @@ export function planModelMaterialize(
       if (declaredHere && declaredIn && !declaredHere(declaredIn)) continue;
       const planned = planSource(name, def as PlannedDef, ctx);
       if (planned instanceof Declined) {
-         refused.push({
-            sourceName: name,
-            sourceID: def.sourceID,
-            reason: planned.reason,
-            outcome:
-               "malformed" in planned.outcome
-                  ? planned.outcome
-                  : {
-                       refused: {
-                          reason: planned.outcome.refused,
-                          tier: "database",
-                       },
-                    },
-         });
+         refused.push(
+            materializeRefusal(
+               { sourceName: name, sourceID: def.sourceID },
+               planned.reason,
+               planned.outcome,
+            ),
+         );
       } else if (planned) {
          if (readMaterializeDeclaration(def, contents)?.persistSynonym) {
             plans.push(asPersistSynonym(planned, def));
@@ -1857,7 +1856,7 @@ export function planModelMaterialize(
             "refused" in r.outcome
                ? UNBUILT_BY_REASON[r.outcome.refused.reason]
                : undefined;
-         return r.sourceID === undefined || why === undefined
+         return why === undefined
             ? []
             : [[r.sourceID, { name: r.sourceName, why }] as const];
       }),
@@ -1883,18 +1882,21 @@ export function planModelMaterialize(
 export function storedJoinCycleRefusals(
    plans: readonly MaterializePlan[],
 ): MaterializeRefusal[] {
-   return [...storedJoinCycles(plans)].map(([sourceID, cycle]) => ({
-      sourceName: plans.find((p) => p.sourceID === sourceID)
-         ?.sourceName as string,
-      sourceID,
-      reason:
+   return [...storedJoinCycles(plans)].map(([sourceID, cycle]) =>
+      materializeRefusal(
+         {
+            sourceName: plans.find((p) => p.sourceID === sourceID)
+               ?.sourceName as string,
+            sourceID,
+         },
          `its build reads stored sources that read its own table ` +
-         `(${cycle.map(quotedName).join(" reads ")}), so no order builds ` +
-         `any of them first; it is not built and is answered live. Break ` +
-         `the cycle: drop #(materialize) from one of them, or stop reading ` +
-         `one through a join`,
-      outcome: { refused: { reason: "stored_join_cycle", tier: "database" } },
-   }));
+            `(${cycle.map(quotedName).join(" reads ")}), so no order builds ` +
+            `any of them first; it is not built and is answered live. Break ` +
+            `the cycle: drop #(materialize) from one of them, or stop reading ` +
+            `one through a join`,
+         { refused: "stored_join_cycle" },
+      ),
+   );
 }
 
 /** What planning one source reads beyond the source itself. */
@@ -2921,17 +2923,13 @@ function chainExtensionTables(
       }
       const stray = givenReadTerms(plan).find((t) => t.inherited);
       if (!stray) continue;
-      refused.push({
-         sourceName: plan.sourceName,
-         sourceID: plan.sourceID,
-         reason: givenWhereNotOwnReason(`\`where: ${stray.code}\``),
-         outcome: {
-            refused: {
-               reason: "inherited_where_with_given",
-               tier: "database",
-            },
-         },
-      });
+      refused.push(
+         materializeRefusal(
+            plan,
+            givenWhereNotOwnReason(`\`where: ${stray.code}\``),
+            { refused: "inherited_where_with_given" },
+         ),
+      );
    }
    const ids = new Set(refused.map((r) => r.sourceID));
    return { plans: plans.filter((p) => !ids.has(p.sourceID)), refused };
@@ -3540,20 +3538,13 @@ export function extensionRefusal(
    parentName: string | undefined,
    why: string,
 ): MaterializeRefusal {
-   return {
-      sourceName: plan.sourceName,
-      sourceID: plan.sourceID,
-      reason:
-         `it extends ${parentName ? `'${parentName}'` : "a #(materialize) parent"}, ${why}; ` +
+   return materializeRefusal(
+      plan,
+      `it extends ${parentName ? `'${parentName}'` : "a #(materialize) parent"}, ${why}; ` +
          `an extension table is built over its parent's table or not at all, ` +
          `never by recomputing its parent from the warehouse`,
-      outcome: {
-         refused: {
-            reason: UPSTREAM_TABLE_UNUSABLE_REASON,
-            tier: "database",
-         },
-      },
-   };
+      { refused: UPSTREAM_TABLE_UNUSABLE_REASON },
+   );
 }
 
 /**
@@ -3777,40 +3768,6 @@ export function chainThroughFile(
       declares,
       ...(url !== undefined && url !== last?.declaration.url
          ? { next: { sourceID: base!.sourceID!, url } }
-         : {}),
-   };
-}
-
-/**
- * A refused declaration as a package warning: the source is not materialized
- * and serves live, which is the `unservable` tier, or `malformed` (it fails
- * the publish and the load) when the declaration is invalid. `answered`
- * says what answers a refused source in place of "served live".
- */
-export function materializeRefusalFinding(
-   refusal: MaterializeRefusal,
-   model: string,
-   answered = "so the source is served live",
-): PackageAnnotationFinding {
-   const { outcome, sourceName, sourceID } = refusal;
-   const key = "malformed" in outcome ? outcome.whenRelaxed : outcome.refused;
-   return {
-      route: MATERIALIZE_ROUTE,
-      ...("malformed" in outcome
-         ? {
-              outcome: "malformed" as const,
-              code: outcome.malformed,
-              message: `#(materialize) on source "${sourceName}" is invalid: ${refusal.reason}.`,
-           }
-         : {
-              outcome: "unservable" as const,
-              code: MATERIALIZE_NOT_BUILT_CODE,
-              message: `#(materialize) on source "${sourceName}" is not built, ${answered}: ${refusal.reason}.`,
-           }),
-      subject: sourceName,
-      model,
-      ...(key && sourceID
-         ? { refused: refusalKey(sourceID, sourceName, key.reason, key.tier) }
          : {}),
    };
 }

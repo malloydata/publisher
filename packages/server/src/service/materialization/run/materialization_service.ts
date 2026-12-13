@@ -17,6 +17,7 @@
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
 import { plansAnyTable } from "../domain/one_plan";
+import { resultOfBuildName } from "../domain/table_name";
 import {
    BadRequestError,
    BuildInstructionsInvalidError,
@@ -2984,9 +2985,11 @@ function declaredSourceNames(
  * it; undefined for any other name.
  */
 function authorNameOfBuildSource(name: string): string | undefined {
-   const view = /^(.+)__(.+)__view$/.exec(name);
-   if (view) return `${view[1]} -> ${view[2]}`;
-   return /^(.+)__query$/.exec(name)?.[1];
+   const result = resultOfBuildName(name);
+   if (result?.leg === "view") {
+      return `${result.sourceName} -> ${result.viewName}`;
+   }
+   return result?.queryName;
 }
 
 /**

@@ -8,7 +8,7 @@
  */
 
 import type { AnnotationFields } from "../domain/types";
-import { refusalKey } from "./refusal_key";
+import { refusalKey } from "./refusal";
 import { errorCodeOf } from "../../../error_code";
 import { components } from "../../../api";
 import { MaterializationEligibilityError } from "../../../errors";
@@ -35,23 +35,19 @@ import {
 } from "./materialization_eligibility";
 import {
    MATERIALIZATION_TABLE_COLLISION_CODE,
-   MATERIALIZE_INVALID_CODE,
-   PERSIST_INVALID_CODE,
-   PERSIST_QUERY_INVALID_CODE,
-   PERSIST_VIEW_INVALID_CODE,
-   MATERIALIZE_VIEW_INVALID_CODE,
-   MATERIALIZE_QUERY_INVALID_CODE,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
 import { MATERIALIZE_ROUTE } from "./build_file_generator";
 import type { SourceBuild } from "../domain/compiled_build_plan";
 import type { DatabaseSourceEligibility } from "../domain/package_plan";
-import { materializeRefusalFinding } from "./materialize_plan";
+import { materializeRefusal } from "./materialize_plan";
+import { refusalCodesOf, refusalFinding } from "./refusal";
 import {
    isPersistedResultSourceID,
    type TablePlan,
 } from "../domain/table_plans";
 import { deriveAnnotationFields } from "./persist_source_fields";
+import { resultOfBuildName } from "../domain/table_name";
 import { rollupGateEnforcedAtRead } from "./rollup_plan";
 
 type WireRefusedSource = components["schemas"]["RefusedSource"];
@@ -253,13 +249,13 @@ function sharedTableGroups(
  * `<query>__query`) as that view or query, every other source by its name.
  */
 export function authorNameOf(sourceID: string, name: string): string {
-   if (isPersistedResultSourceID(sourceID)) {
-      const view = /^(.+)__(.+)__view$/.exec(name);
-      if (view) return `view ${view[2]} of ${view[1]}`;
-      const query = /^(.+)__query$/.exec(name);
-      if (query) return `query ${query[1]}`;
+   const result = isPersistedResultSourceID(sourceID)
+      ? resultOfBuildName(name)
+      : undefined;
+   if (result?.leg === "view") {
+      return `view ${result.viewName} of ${result.sourceName}`;
    }
-   return name;
+   return result ? `query ${result.queryName}` : name;
 }
 
 /** The text a collision's message names a member by: `#@ persist source "x"`. */
@@ -353,16 +349,19 @@ export function collidingMaterialize(
          refused.set(
             member.sourceID,
             plan
-               ? materializeRefusalFinding(
-                    {
-                       sourceName: compiled.tables[member.sourceID].source.name,
-                       sourceID: member.sourceID,
-                       reason,
-                       outcome: {
-                          malformed: MATERIALIZATION_TABLE_COLLISION_CODE,
-                          whenRelaxed: { reason: "table_name_collision", tier },
+               ? refusalFinding(
+                    materializeRefusal(
+                       {
+                          sourceName:
+                             compiled.tables[member.sourceID].source.name,
+                          sourceID: member.sourceID,
                        },
-                    },
+                       reason,
+                       {
+                          malformed: MATERIALIZATION_TABLE_COLLISION_CODE,
+                          whenRelaxed: "table_name_collision",
+                       },
+                    ),
                     model,
                  )
                : {
@@ -423,34 +422,27 @@ export function rewrittenNames(
          table.kind === "view" && table.spelling === "materialize";
       const spelled = materializeSpelled ? "#(materialize)" : "#@ persist";
       const query = /^query (.+)$/.exec(author);
-      const [who, subject, code] = table.materialize
-         ? [
-              `#(materialize) on source "${sourceName}"`,
-              sourceName,
-              MATERIALIZE_INVALID_CODE,
-           ]
+      const [who, subject] = table.materialize
+         ? [`#(materialize) on source "${sourceName}"`, sourceName]
          : view
            ? [
                 `${spelled} on view "${view[1]}" of source "${view[2]}"`,
                 `${view[2]} -> ${view[1]}`,
-                materializeSpelled
-                   ? MATERIALIZE_VIEW_INVALID_CODE
-                   : PERSIST_VIEW_INVALID_CODE,
              ]
            : query
-             ? [
-                  `${spelled} on query "${query[1]}"`,
-                  query[1],
-                  materializeSpelled
-                     ? MATERIALIZE_QUERY_INVALID_CODE
-                     : PERSIST_QUERY_INVALID_CODE,
-               ]
-             : [
-                  // malloy-text: names quoted in a finding's message, not generated Malloy
-                  `#@ persist on source "${sourceName}"`,
-                  sourceName,
-                  PERSIST_INVALID_CODE,
-               ];
+             ? [`${spelled} on query "${query[1]}"`, query[1]]
+             : // malloy-text: names quoted in a finding's message, not generated Malloy
+               [`#@ persist on source "${sourceName}"`, sourceName];
+      const { invalid: code } = refusalCodesOf(
+         table.materialize
+            ? "materialize"
+            : view
+              ? "view"
+              : query
+                ? "query"
+                : "persist",
+         materializeSpelled ? "materialize" : undefined,
+      );
       // One finding per mistake: a `name=` an earlier check already found
       // invalid (an unquoted identifier path, say) is not reported again.
       const model = table.modelPath ?? "";

@@ -56,6 +56,30 @@ const VIEW_BUILD_SUFFIX = "__view";
 const QUERY_BUILD_SUFFIX = "__query";
 
 /**
+ * The author's names a persisted result's generated build source is named by:
+ * `<source>__<view>__view` builds a view, `<query>__query` a named query.
+ * Undefined for any other name. The one reader of those names.
+ */
+export function resultOfBuildName(
+   name: string,
+):
+   | { leg: "view"; sourceName: string; viewName: string }
+   | { leg: "query"; queryName: string }
+   | undefined {
+   const view = /^(.+)__(.+)__view$/.exec(name);
+   if (view) return { leg: "view", sourceName: view[1], viewName: view[2] };
+   const query = /^(.+)__query$/.exec(name);
+   return query ? { leg: "query", queryName: query[1] } : undefined;
+}
+
+/** A persisted named query's name, read off its build source's `name`. */
+export function queryNameOfBuildName(name: string): string {
+   return name.endsWith(QUERY_BUILD_SUFFIX)
+      ? name.slice(0, -QUERY_BUILD_SUFFIX.length)
+      : name;
+}
+
+/**
  * The leaf budget of a table built with `dialect` (its `leafBudget`
  * capability, matched whatever its case).
  */

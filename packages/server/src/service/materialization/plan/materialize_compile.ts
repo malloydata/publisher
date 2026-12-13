@@ -67,8 +67,9 @@ import {
    planModelMaterialize,
    materializedUnbuiltReason,
    incoherentIncrementalReason,
-   type MaterializeRefusal,
+   materializeRefusal,
 } from "./materialize_plan";
+import type { MaterializeRefusal } from "./refusal";
 import { MATERIALIZE_INVALID_CODE } from "../../annotation_reader";
 import { tableOwnerOf } from "./declaration";
 import { type MaterializePlan } from "../domain/table_plans";
@@ -381,25 +382,22 @@ async function exportedOnly(
          args.contents,
       );
       if (incoherent !== undefined) {
-         refused.push({
-            sourceName: plan.sourceName,
-            sourceID: plan.sourceID,
-            outcome: { malformed: MATERIALIZE_INVALID_CODE },
-            reason: incoherent,
-         });
+         refused.push(
+            materializeRefusal(plan, incoherent, {
+               malformed: MATERIALIZE_INVALID_CODE,
+            }),
+         );
          continue;
       }
-      refused.push({
-         sourceName: plan.sourceName,
-         sourceID: plan.sourceID,
-         outcome: {
-            refused: { reason: "generated_build_failed", tier: "database" },
-         },
-         reason:
+      refused.push(
+         materializeRefusal(
+            plan,
             `its file's \`export { … }\` list leaves it out, so its build ` +
-            `cannot import it: a stored source must be exported by its file; ` +
-            `add '${plan.sourceName}' to the list`,
-      });
+               `cannot import it: a stored source must be exported by its file; ` +
+               `add '${plan.sourceName}' to the list`,
+            { refused: "generated_build_failed" },
+         ),
+      );
    }
    return { plans: kept, refused };
 }
@@ -612,32 +610,29 @@ async function withoutLeakedBuilds(
             continue;
          }
       }
-      refused.push({
-         sourceName: plan.sourceName,
-         sourceID: plan.sourceID,
-         outcome: {
-            refused: {
-               reason:
+      refused.push(
+         materializeRefusal(
+            plan,
+            givenReadTerms(plan).length > 0 ||
+               leftOutWindowTerms(plan.readTimeTerms).length > 0
+               ? "a `where:` reading a given or keeping rows older than a " +
+                    "moving cut-off cannot yet be left out of the " +
+                    "build of a source that reads a #@ persist source " +
+                    `(${names.join(", ")}): its build would declare that source ` +
+                    "a second time"
+               : "the source stores only hidden fields, which its build " +
+                    "cannot read while it reads a #@ persist source " +
+                    `(${names.join(", ")})`,
+            {
+               refused:
                   givenReadTerms(plan).length > 0
                      ? "reads_given"
                      : leftOutWindowTerms(plan.readTimeTerms).length > 0
                        ? "current_time"
                        : "no_stored_columns",
-               tier: "database",
             },
-         },
-         reason:
-            givenReadTerms(plan).length > 0 ||
-            leftOutWindowTerms(plan.readTimeTerms).length > 0
-               ? "a `where:` reading a given or keeping rows older than a " +
-                 "moving cut-off cannot yet be left out of the " +
-                 "build of a source that reads a #@ persist source " +
-                 `(${names.join(", ")}): its build would declare that source ` +
-                 "a second time"
-               : "the source stores only hidden fields, which its build " +
-                 "cannot read while it reads a #@ persist source " +
-                 `(${names.join(", ")})`,
-      });
+         ),
+      );
    }
    return compile(plans.filter((p) => !leaked.has(p.sourceID)));
 }
@@ -1114,17 +1109,11 @@ async function withBuildCopies(
    for (const { plan: original } of visitOrder) {
       const copied = await copiedPlan(original, ctx, kept, levels);
       if ("reason" in copied) {
-         refused.push({
-            sourceName: copied.plan.sourceName,
-            sourceID: copied.plan.sourceID,
-            reason: copied.reason,
-            outcome: {
-               refused: {
-                  reason: copied.refusal,
-                  tier: "database",
-               },
-            },
-         });
+         refused.push(
+            materializeRefusal(copied.plan, copied.reason, {
+               refused: copied.refusal,
+            }),
+         );
          continue;
       }
       kept.set(copied.plan.sourceID, copied.plan);
@@ -1865,19 +1854,14 @@ function nextRound(
             ...compileProblemFields(error),
          },
       );
-      ctx.refuse({
-         sourceName: plan.sourceName,
-         sourceID: plan.sourceID,
-         outcome: {
-            refused: {
-               reason: "generated_build_failed",
-               tier: "database",
-            },
-         },
-         reason:
+      ctx.refuse(
+         materializeRefusal(
+            plan,
             "its generated build did not compile, so it is not built " +
-            `(a Publisher bug; please report it): ${compileProblemOf(error).message}`,
-      });
+               `(a Publisher bug; please report it): ${compileProblemOf(error).message}`,
+            { refused: "generated_build_failed" },
+         ),
+      );
       return plans.filter((p) => p !== plan);
    }
    if (plans.some((p) => p.buildsOver)) {

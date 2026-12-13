@@ -121,10 +121,13 @@ describe("an inline= join whose rows read a given", () => {
          expect(generated?.plans.map((p) => p.sourceName)).toEqual(["plain"]);
          expect(refused).toEqual([
             {
+               kind: "materialize",
                sourceName: "wide",
                sourceID: expect.stringMatching(/^wide@/),
                outcome: {
                   refused: {
+                     sourceID: expect.stringMatching(/^wide@/),
+                     name: "wide",
                      reason: "reads_given",
                      tier: "database",
                   },
@@ -248,10 +251,16 @@ source: three is duckdb.table('rg')
       ]);
       expect(refused).toEqual([
          {
+            kind: "materialize",
             sourceName: "two",
             sourceID: expect.stringMatching(/^two@/),
             outcome: {
-               refused: { reason: "generated_build_failed", tier: "database" },
+               refused: {
+                  sourceID: expect.stringMatching(/^two@/),
+                  name: "two",
+                  reason: "generated_build_failed",
+                  tier: "database",
+               },
             },
             reason: expect.stringMatching(
                /^its generated build did not compile, so it is not built \(a Publisher bug; please report it\): .*no_such_field/,
@@ -302,7 +311,12 @@ source: c is a extend {
          [
             "b",
             {
-               refused: { reason: "upstream_table_unusable", tier: "database" },
+               refused: {
+                  sourceID: expect.stringMatching(/^b@/),
+                  name: "b",
+                  reason: "upstream_table_unusable",
+                  tier: "database",
+               },
             },
          ],
       ]);
@@ -378,7 +392,12 @@ source: c is a extend {
          [
             "c",
             {
-               refused: { reason: "upstream_table_unusable", tier: "database" },
+               refused: {
+                  sourceID: expect.stringMatching(/^c@/),
+                  name: "c",
+                  reason: "upstream_table_unusable",
+                  tier: "database",
+               },
             },
          ],
       ]);

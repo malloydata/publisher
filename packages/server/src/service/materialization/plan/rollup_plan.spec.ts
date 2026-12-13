@@ -9,8 +9,9 @@ import {
    planModelRollups,
    rollupName,
    rollupGateEnforcedAtRead,
-   type RollupRefusal,
 } from "./rollup_plan";
+import { refusalFinding, type RollupRefusal } from "./refusal";
+import type { PackageAnnotationFinding } from "../../annotation_reader";
 import {
    emitMeasureExpr,
    generateRollupBuildFile,
@@ -35,9 +36,9 @@ async function plan(
    files: Record<string, string>,
    declaredIn?: string,
    readUnderGates?: boolean,
-): Promise<{ plans: RollupVariantPlan[]; refused: RollupRefusal[] }> {
+): Promise<{ plans: RollupVariantPlan[]; refused: Reported[] }> {
    const modelDef = await mz.compile(files);
-   return planModelRollups(
+   const { plans, refused } = planModelRollups(
       SourceMap.of(modelDef),
       {
          packageRelativeSourceID: (id) => id.replace("file:///pkg/", ""),
@@ -45,6 +46,23 @@ async function plan(
       },
       declaredIn ? (url) => url === `file:///pkg/${declaredIn}` : undefined,
    );
+   return { plans, refused: refused.map(reported) };
+}
+
+/** A refusal as the plan reports it (its finding), beside its declaration's names. */
+type Reported = Pick<RollupRefusal, "sourceName" | "measure"> &
+   Pick<PackageAnnotationFinding, "outcome" | "code" | "message" | "refused">;
+
+function reported(r: RollupRefusal): Reported {
+   const { outcome, code, message, refused } = refusalFinding(r, "m.malloy");
+   return {
+      sourceName: r.sourceName,
+      ...(r.measure !== undefined ? { measure: r.measure } : {}),
+      outcome,
+      code,
+      message,
+      ...(refused ? { refused } : {}),
+   };
 }
 
 /** A refusal's reason, or the code of one that refuses nothing (an invalid declaration). */

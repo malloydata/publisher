@@ -63,10 +63,11 @@ import { pipelineReadsCurrentTime } from "./persist_dynamic_terms";
 import {
    planModelPersistedQueries,
    planModelPersistedViews,
+   queryRefusal,
    READS_A_GIVEN,
-   type PersistedQueryRefusal,
-   type PersistedViewRefusal,
+   viewRefusal,
 } from "./persisted_view";
+import type { QueryRefusal, ViewRefusal } from "./refusal";
 import {
    generatePersistedResultFile,
    persistedViewCompanionHref,
@@ -473,7 +474,7 @@ async function persistedQueryRefusalReason(
    // has no value at build, so the companion that declares the query's build
    // source would not compile, leaving out every persisted view and query of
    // the model. One with a default is refused by the build target's own
-   // check (persisted_view.ts, `persistedQueryReadsGivenRefusal`).
+   // check (build_plan.ts, `withoutGivenReadingTargets`).
    const declared = (modelDef as { givens?: Record<string, unknown> } | null)
       ?.givens;
    const unvalued = (givens ?? []).some(
@@ -559,19 +560,6 @@ async function persistedQueryRefusalReason(
    return undefined;
 }
 
-/** A planned query's refusal record. */
-function queryRefusalOf(
-   plan: PersistedQueryPlan,
-   refusal: { reason: string; refusal: RefusedReason },
-): PersistedQueryRefusal {
-   return {
-      queryName: plan.queryName,
-      ...refusal,
-      declaringURL: plan.declaringURL,
-      ...(plan.spelling ? { spelling: plan.spelling } : {}),
-   };
-}
-
 /** Why a persisted query over a gated source is not built, naming its gates' kinds. */
 function gatedQueryReason(routes: readonly (string | undefined)[]): string {
    return `it reaches an ${gateKindsName(routes)} gate, and a persisted query is never built over a gated source; it is answered live under the gate`;
@@ -594,8 +582,8 @@ export async function tryCompilePersistedViewCompanion(args: {
    materialized?: MaterializedBases;
 }): Promise<{
    generated?: GeneratedPersistedViews;
-   refused: PersistedViewRefusal[];
-   refusedQueries: PersistedQueryRefusal[];
+   refused: ViewRefusal[];
+   refusedQueries: QueryRefusal[];
    /** The views and queries a failure left out of the plan (see omitted_sources). */
    omitted?: Omission[];
    /** Why the companion failed, for the caller to report. */
@@ -605,8 +593,8 @@ export async function tryCompilePersistedViewCompanion(args: {
    const companionHref = persistedViewCompanionHref(
       pathToFileURL(modelFile).href,
    );
-   const refused: PersistedViewRefusal[] = [];
-   const refusedQueries: PersistedQueryRefusal[] = [];
+   const refused: ViewRefusal[] = [];
+   const refusedQueries: QueryRefusal[] = [];
    // The build sources admitted so far; until planned a failure cannot name them.
    let plannedNames: string[] | undefined;
    try {
@@ -622,11 +610,9 @@ export async function tryCompilePersistedViewCompanion(args: {
          );
          if (reason === undefined) plans.push(plan);
          else {
-            refused.push({
-               ...plan,
-               reason: reason.reason,
-               outcome: { refused: reason.refusal },
-            });
+            refused.push(
+               viewRefusal(plan, reason.reason, { refused: reason.refusal }),
+            );
          }
       }
       const plannedQueries = planModelPersistedQueries(
@@ -648,7 +634,11 @@ export async function tryCompilePersistedViewCompanion(args: {
                  args.materializer,
               );
          if (refusal === undefined) queries.push(plan);
-         else refusedQueries.push(queryRefusalOf(plan, refusal));
+         else {
+            refusedQueries.push(
+               queryRefusal(plan, refusal.reason, refusal.refusal),
+            );
+         }
       }
       plannedNames = [
          ...plans.map((p) => p.buildSourceName),
@@ -668,10 +658,10 @@ export async function tryCompilePersistedViewCompanion(args: {
             "a source-level `#@` line in its files could not be set aside, so its build would read a stored table";
          const refusal = "generated_build_failed" as const;
          for (const plan of plans) {
-            refused.push({ ...plan, reason, outcome: { refused: refusal } });
+            refused.push(viewRefusal(plan, reason, { refused: refusal }));
          }
          for (const plan of queries) {
-            refusedQueries.push(queryRefusalOf(plan, { reason, refusal }));
+            refusedQueries.push(queryRefusal(plan, reason, refusal));
          }
          return { refused, refusedQueries };
       }
