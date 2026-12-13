@@ -52,7 +52,11 @@ import {
    type EnvironmentRecord as DbEnvironment,
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
-import { StorageConfig, StorageManager } from "../storage/StorageManager";
+import {
+   isRemoteCatalogFailure,
+   StorageConfig,
+   StorageManager,
+} from "../storage/StorageManager";
 import {
    countRecreation,
    hasInterruptedSetAside,
@@ -1370,6 +1374,16 @@ export class EnvironmentStore
             "operator",
          );
          const mode = settings.get("store.onUnusable");
+         if (isRemoteCatalogFailure(error)) {
+            // The Postgres catalog refused: setting publisher.db and the
+            // package copies aside would move healthy local files and leave
+            // the catalog as it is.
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               "The refused store is the Postgres catalog at catalog.url, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
+            );
+         }
          if (mode !== "recreate" || !RECREATABLE.has(reason)) {
             throw new StoreUnusableError(
                reason,
@@ -2470,7 +2484,8 @@ export class EnvironmentStore
     * and the delete is repeated without it: retrieval's rows are derived data,
     * and a purge that cannot run must not keep the package from being deleted.
     * A repository that does not run `within` (it found no row to delete) gets
-    * the purge on its own afterwards.
+    * the purge on its own afterwards, and so does a Postgres catalog, whose
+    * transactions cannot reach publisher.db where retrieval's rows are.
     */
    private async deleteRowsWithPurge<T>(
       kind: RetrievalPurgeKind,
@@ -2481,6 +2496,14 @@ export class EnvironmentStore
       ) => Promise<T>,
    ): Promise<T> {
       if (!purge) return deleteRows();
+      if (!this.storageManager.catalogIsEmbedded()) {
+         // Retrieval's rows are in publisher.db and the catalog's in
+         // Postgres: no transaction holds both, so the rows go first and the
+         // purge runs on its own database after.
+         const result = await deleteRows();
+         await this.purgeAlone(kind, names, purge);
+         return result;
+      }
       let ran = false;
       let failed = false;
       const within = async (tx: TransactionQueries): Promise<void> => {

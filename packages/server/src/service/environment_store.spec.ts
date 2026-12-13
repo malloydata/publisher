@@ -3329,6 +3329,7 @@ describe("EnvironmentStore deletes a package's row and retrieval's rows together
          within?: (tx: never) => Promise<void>,
       ) => Promise<string[]>,
       purge: (tx?: unknown) => Promise<void>,
+      catalogIsEmbedded = true,
    ): EnvironmentStore {
       const repository = emptyRepository({
          getEnvironmentByName: async () => ({ id: "env-id", name: "e" }),
@@ -3340,6 +3341,7 @@ describe("EnvironmentStore deletes a package's row and retrieval's rows together
             storageManager: stubStorageManager({
                getRepository: () => repository,
                getDuckDbConnection: () => ({}),
+               catalogIsEmbedded: () => catalogIsEmbedded,
             }),
          }),
       );
@@ -3389,6 +3391,24 @@ describe("EnvironmentStore deletes a package's row and retrieval's rows together
       await store.finishedInitialization;
       expect(await store.deletePackageFromDatabase("e", "p")).toEqual(["v1"]);
       expect(events).toEqual(["purge in the row's transaction", "row deleted"]);
+   });
+
+   it("on a Postgres catalog, deletes the row on its own and then purges publisher.db apart", async () => {
+      const events: string[] = [];
+      const store = storeWithPackage(
+         events,
+         async (_id, within) => {
+            // No transaction of the catalog's can hold retrieval's rows.
+            expect(within).toBeUndefined();
+            events.push("row deleted");
+            return ["v1"];
+         },
+         async () => {},
+         false,
+      );
+      await store.finishedInitialization;
+      expect(await store.deletePackageFromDatabase("e", "p")).toEqual(["v1"]);
+      expect(events).toEqual(["row deleted", "purge alone"]);
    });
 
    it("a purge that fails is counted and logged, and the delete still goes through", async () => {

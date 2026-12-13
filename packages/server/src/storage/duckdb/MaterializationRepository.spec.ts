@@ -7,7 +7,8 @@ import {
    DuplicateActiveMaterializationError,
    MaterializationRepository,
 } from "./MaterializationRepository";
-import { initializeSchema } from "./schema";
+import type { CatalogDriver } from "../catalog_driver";
+import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 
 // Capture the SQL + params of reads (all) and writes (run) without touching a
 // real DuckDB.
@@ -51,20 +52,20 @@ describe("MaterializationRepository list bounds", () => {
 describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () => {
    const ENV_ID = "env-sched";
    const PKG = "pkg-a";
-   const dbs: DuckDBConnection[] = [];
+   const dbs: { close: () => Promise<void> }[] = [];
 
    afterEach(async () => {
       while (dbs.length) await dbs.pop()!.close();
    });
 
    async function freshRepo(): Promise<{
-      db: DuckDBConnection;
+      db: CatalogDriver;
       repo: MaterializationRepository;
    }> {
-      const db = new DuckDBConnection(":memory:");
-      dbs.push(db);
-      await db.initialize();
-      await initializeSchema(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
       // materializations.environment_id is a FK to environments(id).
       await db.run(
          `INSERT INTO environments (id, name, path, created_at, updated_at)
@@ -85,7 +86,7 @@ describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () 
    // stores metadata NULL; `null` stores a trigger-less object; a string stores
    // that trigger.
    async function insertRun(
-      db: DuckDBConnection,
+      db: CatalogDriver,
       id: string,
       createdAt: string,
       trigger: string | null | undefined,
@@ -187,17 +188,17 @@ describe("MaterializationRepository cascade deletes are records-only", () => {
 describe("MaterializationRepository versions (real DuckDB)", () => {
    const ENV_ID = "env-v";
    const PKG = "pkg-v";
-   const dbs: DuckDBConnection[] = [];
+   const dbs: { close: () => Promise<void> }[] = [];
 
    afterEach(async () => {
       while (dbs.length) await dbs.pop()!.close();
    });
 
    async function freshRepo(): Promise<MaterializationRepository> {
-      const db = new DuckDBConnection(":memory:");
-      dbs.push(db);
-      await db.initialize();
-      await initializeSchema(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
       await db.run(
          `INSERT INTO environments (id, name, path, created_at, updated_at)
           VALUES (?, 'v-env', '/tmp/v-env', now(), now())`,
@@ -293,20 +294,20 @@ describe("MaterializationRepository versions (real DuckDB)", () => {
 describe("MaterializationRepository edges (real DuckDB)", () => {
    const ENV_ID = "env-e";
    const PKG = "pkg-e";
-   const dbs: DuckDBConnection[] = [];
+   const dbs: { close: () => Promise<void> }[] = [];
 
    afterEach(async () => {
       while (dbs.length) await dbs.pop()!.close();
    });
 
    async function freshDb(): Promise<{
-      db: DuckDBConnection;
+      db: CatalogDriver;
       repo: MaterializationRepository;
    }> {
-      const db = new DuckDBConnection(":memory:");
-      dbs.push(db);
-      await db.initialize();
-      await initializeSchema(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
       await db.run(
          `INSERT INTO environments (id, name, path, created_at, updated_at)
           VALUES (?, 'e-env', '/tmp/e-env', now(), now())`,

@@ -229,6 +229,31 @@ describe("VersionService.publish", () => {
       expect(log).toEqual(["load sales@1.0.0", "release sales@1.0.0"]);
    });
 
+   it("keeps a version's files when the catalog stops answering mid-commit, since it may have committed", async () => {
+      const svc = service();
+      const commit = repo.commitPublish.bind(repo);
+      // The commit lands, and the answer is lost on the way back, as when a
+      // Postgres catalog's connection drops after its COMMIT.
+      repo.commitPublish = (async (...args: Parameters<typeof commit>) => {
+         await commit(...args);
+         throw Object.assign(new Error("read ECONNRESET"), {
+            code: "ECONNRESET",
+         });
+      }) as typeof commit;
+      try {
+         const error = await publish(
+            svc,
+            source("v1", { version: "1.0.0" }),
+         ).catch((err: unknown) => err);
+         expect((error as { code?: string }).code).toBe("ECONNRESET");
+      } finally {
+         repo.commitPublish = commit;
+      }
+      expect(await repo.getVersion(ENV_ID, PKG, "1.0.0")).not.toBeNull();
+      // The committed version still has its files.
+      expect(versionDirs()).toEqual(["1.0.0"]);
+   });
+
    it("a description never brings back a package a racing delete removed", async () => {
       // A further version publishes without the package lock a package delete
       // takes, so a delete can land right after its commit. Nothing written

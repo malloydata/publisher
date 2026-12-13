@@ -158,11 +158,21 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
 - **The role** needs to create tables in its default schema. At each boot the shape check also creates and drops a
   scratch schema (`publisher_shape_<pid>_<time>`) to build the declared shape in.
 - **One process per catalog,** as with the file: two servers on one Postgres catalog is not supported.
+- **The catalog and the server root are one state.** The records name the versions whose files are under
+  `publisher_data/`, and startup removes a version folder no record names. So point a server root at one catalog for
+  its life: setting `catalog.url` on a root that has run on `publisher.db`, or clearing it on one that has run on
+  Postgres, opens records that do not describe its files. Moving an existing `publisher.db` into Postgres is not
+  supported yet.
 - **Readiness follows the database.** A boot that cannot reach Postgres waits, not ready and alive, retrying with
   backoff until it answers; a refused password or a store too new fails the boot as before. While serving, a lost
   connection fails readiness (`503`, `reason: CATALOG_UNREACHABLE`) until the catalog answers again, seen within
   a few seconds by a `SELECT 1` ping; liveness stays `200`. `publisher_catalog_reachable` and
-  `publisher_catalog_unreachable_total` count it (configuration.md).
+  `publisher_catalog_unreachable_total` count it (configuration.md). A statement waits at most 30 seconds for the
+  server's answer, so a connection that stops carrying traffic without closing is dropped and counted as an outage
+  rather than holding the catalog. `store.onUnusable=recreate` never sets local files aside over a refusal from the
+  Postgres catalog: that boot fails, naming the catalog.
+- **`--initialize-storage`** drops only the tables Publisher declares, and its ledger, from the schema; another
+  application's tables in the same schema are left alone.
 - **Backups** of the records are the database's own (a dump or snapshot of that schema). `publisher.db` then holds
   only what the models rebuild.
 

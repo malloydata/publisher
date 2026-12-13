@@ -45,13 +45,26 @@ export async function readPostgresShape(
       constraint_type: string;
       column_name: string;
    }>(
-      `SELECT tc.table_name, tc.constraint_name, tc.constraint_type, ccu.column_name
+      // A key's own columns come from key_column_usage: constraint_column_usage
+      // names the columns a foreign key references, not the ones it
+      // constrains. A CHECK has no key columns, only the ones its expression
+      // uses, which constraint_column_usage gives.
+      `SELECT tc.table_name, tc.constraint_name, tc.constraint_type, kcu.column_name
+       FROM information_schema.table_constraints tc
+       JOIN information_schema.key_column_usage kcu
+         ON kcu.constraint_name = tc.constraint_name
+        AND kcu.constraint_schema = tc.constraint_schema
+        AND kcu.table_name = tc.table_name
+       WHERE tc.table_schema = current_schema()
+         AND tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')
+       UNION ALL
+       SELECT tc.table_name, tc.constraint_name, tc.constraint_type, ccu.column_name
        FROM information_schema.table_constraints tc
        JOIN information_schema.constraint_column_usage ccu
          ON ccu.constraint_name = tc.constraint_name
         AND ccu.constraint_schema = tc.constraint_schema
        WHERE tc.table_schema = current_schema()
-         AND tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY', 'CHECK')`,
+         AND tc.constraint_type = 'CHECK'`,
    );
    const byConstraint = new Map<string, ConstraintRow>();
    for (const row of keyed) {

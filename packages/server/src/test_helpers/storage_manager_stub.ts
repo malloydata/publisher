@@ -4,7 +4,7 @@
 /**
  * A stand-in `StorageManager` to inject through
  * `new EnvironmentStore(root, { storageManager })`. `initialize` defaults to a
- * no-op; anything the stub omits is absent, so an unexpected call fails loudly.
+ * no-op and `catalogIsEmbedded` to true; anything the stub omits is absent, so an unexpected call fails loudly.
  */
 
 import type { StorageManager } from "../storage/StorageManager";
@@ -13,11 +13,14 @@ export interface StorageManagerStub {
    initialize?: (reInit?: boolean) => Promise<void>;
    getRepository?: () => Record<string, unknown>;
    getDuckDbConnection?: () => unknown;
+   /** Defaults to true: the catalog in publisher.db. */
+   catalogIsEmbedded?: () => boolean;
 }
 
 export function stubStorageManager(stub: StorageManagerStub): StorageManager {
    return {
       initialize: async () => {},
+      catalogIsEmbedded: () => true,
       ...stub,
    } as unknown as StorageManager;
 }
