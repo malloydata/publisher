@@ -106,7 +106,14 @@ def setUpModule():
         WF = loop.make(TMP / "out-wait", TMP / "out-done")
     finally:
         loop.tearDown()
-    packages = {"wait": package(TMP / "out-wait", TMP / "wait"), "done": package(TMP / "out-done", TMP / "done")}
+    two = _TwoMeasures()
+    two.setUp()
+    try:
+        two.make(TMP / "out-two")
+    finally:
+        two.tearDown()
+    packages = {"wait": package(TMP / "out-wait", TMP / "wait"), "done": package(TMP / "out-done", TMP / "done"),
+                "two": package(TMP / "out-two", TMP / "two")}
     for name, writers in FIXTURES.items():
         packages[name] = package(fixture(name, *writers), TMP / name, FIXTURE_TARGETS.get(name, "t"))
     SERVER = history_server.Served(TMP / "server", packages)
@@ -157,7 +164,37 @@ def verdict_words(d: pathlib.Path) -> None:
         ("q4", "needs_human", "unsure", ""), ("q5", "match", "not_counted", "true"))])
 
 
-FIXTURES = {"three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
+def later_runs(d: pathlib.Path) -> None:
+    """three_checks, then three complete runs answering q9: a baseline that failed it, the kept change's that
+    passed it, and the dropped change's that failed it."""
+    history_model_test.three_checks(d)
+    history_model_test.write(d, "measurement", [
+        {"run_id": r, "workflow_run_id": "t_2612100000", "kind": "quality", "role": role, "candidate_id": c,
+         "content_hash": h, "status": "complete", "started_at": f"2026-12-10T0{n}:00:00+00:00"}
+        for r, role, c, h, n in (("s1", "baseline", "", "h0", 5), ("s2", "candidate", "t_2612100000_c1", "h1", 6),
+                                 ("s3", "candidate", "t_2612100000_c2", "h2", 7))])
+    history_model_test.write(d, "answer", [{"run_id": r, "qid": "q9", "attempt": 0, "outcome": o}
+                                           for r, o in (("s1", "fail"), ("s2", "pass"), ("s3", "fail"))])
+
+
+class _TwoMeasures(record_test.Base):
+    """Two measure-quality runs of one model: q3 wrong in both, q1 wrong in the second. A fixture, not a test."""
+
+    def runTest(self):
+        pass
+
+    def make(self, dest: pathlib.Path) -> None:
+        self.fake.default = {**{q: "match" for q in record_test.QIDS}, "q3": "no_match"}
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("end")
+        self.fake.default = {**{q: "match" for q in record_test.QIDS}, "q1": "no_match", "q3": "no_match"}
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        shutil.copytree(self.out, dest)
+
+
+FIXTURES = {"later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
             "split": (record_test.retrieval_split,)}
 # The fixtures whose rows are another target's than `t`.
@@ -355,6 +392,26 @@ class AnswerFamily(Served):
         self.assertTrue(needs and all(n["need"] and n["miss_reason"] for n in needs if not n["found"]))
 
 
+class StabilityFamily(Served):
+    """question_stability: each question over every complete run of the model people use now."""
+
+    def test_two_runs_of_one_model_give_each_question_a_stability(self):
+        got = {r["qid"]: (r["runs"], r["tries"], r["passes"], r["stability"])
+               for r in self.run_view("two", "question_stability", "by_question")}
+        self.assertEqual({q: got[q] for q in ("q0", "q1", "q3")},
+                         {"q0": (2, 2, 2, "always_pass"), "q1": (2, 2, 1, "unstable"), "q3": (2, 2, 0, "always_fail")})
+
+    def test_the_latest_model_in_use_is_the_kept_change_s(self):
+        """A baseline and a dropped change's run are not the model in use now: only the kept change's run counts."""
+        (q9,) = [r for r in self.run_view("later_runs", "question_stability", "by_question", "", "t") if r["qid"] == "q9"]
+        self.assertEqual((q9["runs"], q9["stability"]), (1, "always_pass"))
+
+    def test_an_aborted_run_does_not_make_a_question_unstable(self):
+        # q1 passed in both complete runs and failed in the aborted one.
+        got = {r["qid"]: (r["runs"], r["stability"]) for r in self.run_view("split", "question_stability", "by_question")}
+        self.assertEqual(got["q1"], (2, "always_pass"))
+
+
 class Compiles(unittest.TestCase):
     """The whole history package compiles, in the server's check mode."""
 
@@ -372,7 +429,7 @@ class Compiles(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     """Only this module's own tests: not the record_test methods _Loop inherits."""
     suite = unittest.TestSuite()
-    for case in (SearchFamily, CheckFamily, AnswerFamily, Compiles):
+    for case in (SearchFamily, CheckFamily, AnswerFamily, StabilityFamily, Compiles):
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite
 

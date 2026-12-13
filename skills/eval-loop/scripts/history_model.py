@@ -61,7 +61,8 @@ views and lays out what they return:
   answers -> by_question, by_run, one
                                     a measurement's answers, a question's answers, one answer in full.
                                     Real Malloy in the template's answers.malloy, with
-                                    measurement_splits, retrieval_points, retrieval_needs and issues
+                                    measurement_splits, retrieval_points, retrieval_needs, issues and
+                                    question_stability
   questions -> labels, by_question, one; golden_history -> revisions
                                     every question and its golden's status; each revision of a golden,
                                     with its value and both derivation queries, for the person
@@ -1049,32 +1050,6 @@ SET_NOISE = """select c.target, c.workflow_run_id, c.check_n, c.at, c.compared, 
 # uses this, and record.split_counts the same.
 SCORED = "outcome in ('pass', 'fail')"
 
-# Each question's stability over every run of the model people use now: the
-# model (content hash, else version) and set version of the latest
-# measurement of the model in use (`in_use`: a baseline, a plain measure, or
-# a kept change's own check), and every such measurement of that same model
-# and set. Only runs that completed (`complete`). `always_pass` passed every scored try, `always_fail` failed every
-# one, `unstable` did both; `held` has no scored try or a golden the judge doubted. With no minimum of tries, so
-# always_pass is not the keep rule's stable pass (boxes/compare_rules.py stable_pass), which needs three.
-QUESTION_STABILITY = """with m as (
-      select m.run_id, m.target, coalesce(nullif(m.content_hash, ''), m.base_version) as model_key, m.set_sha,
-        m.started_at
-      from ({measurement}) m where m.kind = 'quality' and not m.voided and {in_use_m} and {complete}),
-    -- each target's own latest model and set: two targets are never compared
-    latest as (select target, model_key, set_sha from m
-               qualify row_number() over (partition by target order by started_at desc nulls last, run_id desc) = 1),
-    a as (select a.target, a.qid, a.outcome, a.doubted, m.model_key, m.run_id
-          from ({answer}) a join m using (run_id)
-          join latest l on l.target = m.target and l.model_key = m.model_key
-            and l.set_sha is not distinct from m.set_sha)
-    select s.*, s.target || '|' || s.qid as stability_key, c.question,
-      case when s.tries = 0 or s.doubted then 'held' when s.passes = s.tries then 'always_pass'
-           when s.passes = 0 then 'always_fail' else 'unstable' end as stability
-    from (select target, qid, max(model_key) as model_key, count(distinct run_id) as runs,
-                 count(*) filter (where {scored}) as tries, count(*) filter (where outcome = 'pass') as passes,
-                 coalesce(bool_or(doubted), false) as doubted
-          from a group by target, qid) s
-    left join ({case}) c on c.target = s.target and c.qid = s.qid"""
 
 
 
@@ -2015,23 +1990,6 @@ source: questions is {db}.sql(\"\"\"{question_status}\"\"\") extend {{
 
 // Each question's stability over every run of the model people use now:
 // always passes, always fails, unstable, or held. The headline counts these.
-source: question_stability is {db}.sql(\"\"\"{question_stability}\"\"\") extend {{
-  primary_key: stability_key
-  measure:
-    question_count is count()
-    always_pass_count is count() {{ where: stability = 'always_pass' }}
-    always_fail_count is count() {{ where: stability = 'always_fail' }}
-    unstable_count is count() {{ where: stability = 'unstable' }}
-    held_count is count() {{ where: stability = 'held' }}
-  view: totals is {{
-    aggregate: question_count, always_pass_count, always_fail_count, unstable_count, held_count, runs is max(runs)
-  }}
-  view: by_question is {{
-    select: qid, question, stability, passes, tries, runs, doubted
-    order_by: stability, qid
-    limit: 5000
-  }}
-}}
 
 // The measured noise of each set: each A/A check (the baseline against
 // itself) and how many questions changed verdict between its two runs.
@@ -3388,8 +3346,6 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          effective_label=label("q.effective_status", EFFECTIVE_STATUS_LABEL))
     part("golden_history", GOLDEN_HISTORY, "golden_all review")
     part("set_versions", SET_VERSIONS, "set_version measurement")
-    part("question_stability", QUESTION_STABILITY, "measurement answer case candidate_status",
-         in_use_m=in_use("m"), complete=complete("m.status"))
     part("set_noise", SET_NOISE, "check check_run measurement", unedited_c=unedited("c.role"))
     part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run workflow",
          kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,

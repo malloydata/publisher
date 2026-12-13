@@ -4801,33 +4801,6 @@ def retrieval_split(d: pathlib.Path) -> None:
             a("r_d", "q1", "fail", "short", 0.0)])
 
 
-class RetrievalSplitTest(unittest.TestCase):
-    """A question's stability, in DuckDB, on rows written as R writes them.
-    history_malloy_test reads each answer's search split and each try's
-    counts from the same rows (retrieval_split)."""
-
-    def setUp(self):
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        self.d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.d, True)
-        retrieval_split(self.d)
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.d.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        self.src = history_model.sources(parts, TARGET)
-
-    def sql(self, name: str, select: str, where: str = "") -> list[dict]:
-        r = subprocess.run(["duckdb", "-json", "-c", f"select {select} from ({self.src[name]}) x {where}"],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout or "[]")
-
-    def test_an_aborted_run_does_not_make_a_question_unstable(self):
-        # q1 passed in both complete runs and failed in the aborted one.
-        got = {r["qid"]: (r["runs"], r["stability"]) for r in self.sql("question_stability", "qid, runs, stability")}
-        self.assertEqual(got["q1"], (2, "always_pass"))
-
-
 class TwoTargetTest(unittest.TestCase):
     """One model reads every target. Two targets share question ids, so a join
     or a window on a question id alone mixes them: every source filtered to
@@ -5266,28 +5239,8 @@ class SetVersionTest(Base):
 
 
 class StabilityTest(Base):
-    """Each question's stability over every run of the model people use now: it always passed, always failed, or
-    did both (unstable). The app's quality headline counts these."""
-
-    def test_two_runs_of_one_model_give_each_question_a_stability(self):
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        self.fake.default = {**{q: "match" for q in QIDS}, "q3": "no_match"}
-        self.R("begin", "--task", "measure-quality", "--target", TARGET)
-        self.R("measure")
-        self.R("end")
-        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "no_match", "q3": "no_match"}
-        self.R("begin", "--task", "measure-quality", "--target", TARGET)
-        self.R("measure")
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, TARGET)["question_stability"]
-        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
-                            f"select qid, runs, tries, passes, stability from ({body}) where qid in ('q0', 'q1', 'q3') order by qid"],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["q0|2|2|2|always_pass", "q1|2|2|1|unstable", "q3|2|2|0|always_fail"])
-
+    """The set's measured noise. Each question's stability is checked through Publisher
+    (history_malloy_test, StabilityFamily)."""
 
     def test_a_valid_baseline_check_is_the_sets_measured_noise(self):
         if not shutil.which("duckdb"):

@@ -337,3 +337,63 @@ source: issues is issue extend {
     limit: 500
   }
 }
+
+#(doc) A complete quality measurement of the model people use, not voided, with the model it measured: its content hash, else its version.
+source: stable_measurement is measurement_named extend {
+  where: kind = 'quality' and not voided and in_use and status = 'complete'
+  #(doc) The model it measured: its content hash, else its version.
+  dimension: model_key is pick content_hash when (content_hash ?? '') != '' else base_version
+  dimension: set_key is set_sha ?? ''
+}
+
+#(doc) Each target's own latest model and set in use: two targets are never compared.
+source: latest_model is stable_measurement -> {
+  group_by: target, model_key, set_key, started_at, run_id
+  calculate: k is row_number() { partition_by: target; order_by: started_at desc, run_id desc }
+} -> {
+  where: k = 1
+  select: target, model_key, set_key
+}
+
+#(doc) Each question's stability over every complete run of the model people use now (the model and set of the target's latest such measurement): always_pass passed every scored try, always_fail failed every one, unstable did both; held has no scored try or a golden the judge doubted. With no minimum of tries, so always_pass is not the keep rule's stable pass (compare_rules.stable_pass), which needs three.
+source: question_stability is answer extend {
+  join_one: m is stable_measurement on m.run_id = run_id
+  join_one: l is latest_model on l.target = m.target and l.model_key = m.model_key and l.set_key = m.set_key
+} -> {
+  where: l.target is not null
+  group_by: target, qid
+  aggregate:
+    model_key is max(m.model_key)
+    runs is count(run_id)
+    tries is count() { where: scored }
+    passes is count() { where: outcome_code = 'pass' }
+    doubted_tries is count() { where: doubted }
+} extend {
+  primary_key: stability_key
+  join_one: c is case_row on c.target = target and c.qid = qid
+  dimension:
+    stability_key is concat(target, '|', qid)
+    question is c.question
+    #(doc) The judge doubted its golden on some try.
+    doubted is doubted_tries > 0
+    #(doc) always_pass, always_fail, unstable or held.
+    stability is
+      pick 'held' when tries = 0 or doubted
+      pick 'always_pass' when passes = tries
+      pick 'always_fail' when passes = 0
+      else 'unstable'
+  measure:
+    question_count is count()
+    always_pass_count is count() { where: stability = 'always_pass' }
+    always_fail_count is count() { where: stability = 'always_fail' }
+    unstable_count is count() { where: stability = 'unstable' }
+    held_count is count() { where: stability = 'held' }
+  view: totals is {
+    aggregate: question_count, always_pass_count, always_fail_count, unstable_count, held_count, runs is max(runs)
+  }
+  view: by_question is {
+    select: qid, question, stability, passes, tries, runs, doubted
+    order_by: stability, qid
+    limit: 5000
+  }
+}
