@@ -297,6 +297,7 @@ tries, so it is unstable too (`compare_rules.series_reading`, the one reading
 |---|---|---|
 | `UNSTABLE-ANSWER` | the tries gave different answers: other numbers, another measure, another reading of the question. Usually a term the model leaves undefined, or two fields that can both answer | model; package-skill when the rule spans sources |
 | `UNSTABLE-JUDGE` | the tries gave the same answer and the judging differs (a verdict, or judges that were not sure): the rubric does not say what counts | dataset: a golden repair, which a person signs off, or a judge rule. No model edit. For an ambiguous question the rubric expects each reading, labelled, or a stated caveat |
+| `UNSTABLE-EVIDENCE` | the tries gave the same answer, and the judges of a try they left for a person were shown rows that do not hold the figure its answer leads with: the harness ran another query again than the one the answer rests on | dataset: the try is scored again (`eval.py run --from`), and a person records the outcome with `R override`. No rubric repair and no model edit |
 | `UNSTABLE-UNSORTED` | the script could not tell whether the answers differ | model, until you diagnose both runs and say which half |
 
 The script compares each right try with each other try. When both answers

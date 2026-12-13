@@ -289,7 +289,9 @@ class Unstable(unittest.TestCase):
          "want realised revenue, the figure is $243,317.77 across 1,260 orders.")]
 
     def test_answers_that_lead_with_the_same_figure_are_the_same_answer(self):
-        tries = self.tries(*self.SUMMER)
+        # The same answer, judged on the same evidence: the third try's rows hold the leading figure too.
+        same_rows = [*self.SUMMER[:2], ("neither", self.SUMMER[1][1], self.SUMMER[2][2])]
+        tries = self.tries(*same_rows)
         self.assertEqual([dr.lead_figure(t["answer_text"]) for t in tries], ["267422.53"] * 3)
         self.assertEqual(dr.same_answer(tries[0], tries[2]), "same")
         half, why = dr.unstable_half(tries)
@@ -299,6 +301,31 @@ class Unstable(unittest.TestCase):
         self.assertIn("a golden repair whose rubric says what counts", dr.UNSTABLE_FIX[half])
         self.assertIn("a person signs it off", dr.UNSTABLE_FIX[half])
         self.assertIn("No model edit", dr.UNSTABLE_FIX[half])
+
+    def test_judges_shown_rows_that_contradict_the_answer_s_own_figure_is_mismatched_evidence(self):
+        # Paid run 8 as stored: the third try's judges were shown 243,317.77 as the result of an answer
+        # that leads with 267,422.53. Round F7 called that the judge's half and named a rubric repair.
+        tries = self.tries(*self.SUMMER)
+        half, why = dr.unstable_half(tries)
+        self.assertEqual((half, dr.UNSTABLE_CODE[half], dr.UNSTABLE_OWNER[half]),
+                         ("evidence", "UNSTABLE-EVIDENCE", "dataset"))
+        self.assertEqual(why, "every try leads with the same figure (267422.53), and the rows the judges of r2 "
+                              "were shown do not hold it: they are another query's result")
+        self.assertIn("the evidence was mismatched", dr.UNSTABLE_CAUSE[half])
+        self.assertTrue(dr.UNSTABLE_FIX[half].startswith("score that try again."), dr.UNSTABLE_FIX[half])
+        self.assertIn("eval.py run --from", dr.UNSTABLE_FIX[half])
+        self.assertIn("No rubric repair and no model edit", dr.UNSTABLE_FIX[half])
+        self.assertNotIn("repair agent", dr.UNSTABLE_FIX[half])
+        self.assertEqual(dr.finding_group(dr.UNSTABLE_CODE[half]), dr.NONE_OF_THESE)
+
+    def test_evidence_is_mismatched_only_for_a_try_left_for_a_person_with_rows_stored(self):
+        right, (_, rows, text) = self.SUMMER[:2], self.SUMMER[2]
+        # A wrong verdict on those rows may be a figure no query of the answer supports: not said here.
+        self.assertEqual(dr.unstable_half(self.tries(*right, ("fail", rows, text)))[0], "judge")
+        # No rows stored for the try: nothing says what its judges were shown.
+        self.assertEqual(dr.unstable_half(self.tries(*right, ("neither", None, text)))[0], "judge")
+        # No right try was judged on rows that hold the figure: the figure may be in no result at all.
+        self.assertIsNone(dr.mismatched_evidence(self.tries(("pass", None, text)), self.tries(("neither", rows, text))))
 
     def test_a_year_is_not_the_figure_an_answer_leads_with(self):
         self.assertEqual(dr.lead_figure("Summer 2025 sales were $267,422.53, over 1,392 orders."), "267422.53")

@@ -64,7 +64,9 @@ that is flaky (eval-diagnose, "A question unstable across tries"):
 - `UNSTABLE-JUDGE`: the same answer was not judged alike on every try (a
   verdict differs, or the judges were not sure). No model edit: the golden is
   repaired so its rubric says what counts, and a person signs that off.
-- `UNSTABLE-UNSORTED`: diagnose both runs first; then one of the two above.
+- `UNSTABLE-EVIDENCE`: the judges of one try were shown another query's
+  rows. No edit and no repair: the try is scored again.
+- `UNSTABLE-UNSORTED`: diagnose both runs first; then one of the others above.
 `agent-skill` is the shared skill, not in this repo: editing one package's copy
 hides the gap from every other package.
 

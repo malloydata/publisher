@@ -114,6 +114,8 @@ class FakeEval:
         self.searches = lambda q: [{"target_type": "measure", "search_text": f"total {q}"}]  # what a run asks
         self.scopes = None  # the scope a run's answerer sent its searches under; None: the run recorded none
         self.answers: dict[str, dict[str, str]] = {}  # label -> qid -> the answer's text, else "It is 7 for <q>."
+        # label -> qid -> the rows the judge was shown as the answer's result (its final query, run again).
+        self.shown: dict[str, dict[str, list]] = {}
 
     def __call__(self, words, env_file, capture=False):
         self.calls.append(list(words))
@@ -157,7 +159,12 @@ class FakeEval:
                 # An answer given again (--recover) is a new answer, so its Measurement is new too.
                 again = " Answered again." if q in self.recovered.get(label, []) else ""
                 text = self.answers.get(label, {}).get(q, f"It is 7 for {q}.")
-                (art / "answerer.jsonl").write_text(answer_fixtures.transcript(f"{text}{again}"))
+                shown = self.shown.get(label, {}).get(q)
+                (art / "answerer.jsonl").write_text(answer_fixtures.transcript(
+                    f"{text}{again}", query="run: s -> v" if shown is not None else None))
+                if shown is not None:
+                    (art / "prediction.json").write_text(json.dumps(
+                        {"query": "run: s -> v", "givens": None, "rendered": "rows", "rows": shown}))
                 if vs.get(q):
                     doubt = "suspect" if q in self.doubted.get(label, []) else None
                     (art / "judge.md").write_text(answer_fixtures.reply(vs[q], doubt))
@@ -7183,6 +7190,33 @@ class UnstableQuestionTest(ModelRepoBase):
         self.assertIn(f"Where the model stands, check 1 (2 tries): 8 of 10 right on every try (8 steady right); 1 "
                       f"right on some tries; 1 steady wrong. Unstable, each a failure with a finding: q1 (finding "
                       f"{f['finding_id']}, UNSTABLE-JUDGE, owner dataset).", self.err)
+
+    def test_judges_shown_another_query_s_rows_is_mismatched_evidence_and_no_rubric_repair(self):
+        """Paid run 8, read again: the try left for a person led with the same figure as the right one, and
+        its judges were shown rows that hold another figure. That is no flaky judge and needs no rubric
+        repair: the try is scored again."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        a, b = f"q-{wf}-1a", f"q-{wf}-1b"
+        self.fake.verdicts[a] = {**self.fake.default, "q3": "no_match"}
+        self.fake.verdicts[b] = {**self.fake.default, "q1": "needs_human", "q3": "no_match"}
+        text = "Sales were $267,422.53. Realised revenue is $243,317.77."
+        self.fake.answers[a], self.fake.answers[b] = {"q1": text}, {"q1": text}
+        self.fake.shown[a] = {"q1": [{"total_sales": 267422.53}]}
+        self.fake.shown[b] = {"q1": [{"total_sales": 243317.77}]}
+        self.fake.classes["q1"] = "question_or_rubric"
+        self.R("measure"), self.R("measure"), self.R("check")
+        (f,) = self.unstable()
+        self.assertEqual((f["qids"], f["code"], f["owner"], f["failure_group"]),
+                         ("q1", "UNSTABLE-EVIDENCE", "dataset", "none"))
+        shown = self.R("show")[1]
+        self.assertIn(f"  unstable, a failure to fix: q1: right on 1 of 2 tries, 1 left for a person by judges that "
+                      f"were not sure; the evidence was mismatched: the tries gave the same answer, and the judges "
+                      f"of one were shown rows that do not hold the figure it leads with (finding {f['finding_id']}, "
+                      f"UNSTABLE-EVIDENCE, owner dataset); fix: score that try again.", shown)
+        self.assertIn("No rubric repair and no model edit", shown)
+        # The repair agent is named for a flaky judge only: nothing sends the conductor to repair this rubric.
+        self.assertNotIn("the repair agent for each question whose judging is the flaky half", shown)
 
     def test_the_check_counts_a_question_right_only_on_every_try(self):
         self.check(text_b="It is 9,100 for q1.")

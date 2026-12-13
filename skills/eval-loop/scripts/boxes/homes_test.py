@@ -58,7 +58,7 @@ HOMES = {
                        "SEARCH_UNFIXABLE_WORDS", "search_fixable", "SEARCH_EDIT_WORDS", "search_edit_order",
                        "SEARCH_EDIT_UNDESCRIBED", "SEARCH_EDIT_COPY", "search_edit_words", "description_moves", "first_hit_fits",
                        "UNSTABLE_HALVES", "UNSTABLE_CODE", "UNSTABLE_OWNER", "UNSTABLE_COMPONENT", "UNSTABLE_CAUSE",
-                       "UNSTABLE_FIX", "UNSTABLE_FROM_FLIP", "SAME_ANSWER_SHARE", "same_answer",
+                       "UNSTABLE_FIX", "UNSTABLE_FROM_FLIP", "SAME_ANSWER_SHARE", "same_answer", "mismatched_evidence",
                        "unstable_half", "EVIDENCE", "FAILURE_GROUPS", "GROUP_ORDER", "CODES_OUTSIDE_GROUPS", "group_of",
                        "NONE_OF_THESE", "finding_group", "MODEL_READER_CODES"],
     "propose_rules": ["ACTIONABLE_OWNERS", "NO_EDIT_CODES", "WORKING_SPLITS", "is_open", "open_findings",

@@ -247,6 +247,7 @@ The codes in no group, and why:
 | `WRONG-DEFINITION` | a bug in the model's definition: Golden settles it when the model and the raw data disagree, before the question is scored |
 | `UNSTABLE-ANSWER` | a symptom (a question right on some tries): its cause is one of the groups, found by diagnosing the tries |
 | `UNSTABLE-UNSORTED` | a symptom (a question right on some tries): its cause is one of the groups, found by diagnosing the tries |
+| `UNSTABLE-EVIDENCE` | the harness showed the judges of one try another query's rows: the try is scored again, and no edit and no repair fixes it |
 | `TABLE-REFUSED` | a speed finding from a query replay, not a quality failure |
 | `TABLE-NOT-BUILT` | a speed finding from a query replay, not a quality failure |
 | `SLOW-QUERY` | a speed finding from a query replay, not a quality failure |

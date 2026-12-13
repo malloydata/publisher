@@ -421,6 +421,8 @@ CODES_OUTSIDE_GROUPS = {
     "WRONG-DEFINITION": ("a bug in the model's definition: Golden settles it when the model and the raw data "
                          "disagree, before the question is scored"),
     "UNSTABLE-ANSWER": _SYMPTOM, "UNSTABLE-UNSORTED": _SYMPTOM,
+    "UNSTABLE-EVIDENCE": ("the harness showed the judges of one try another query's rows: the try is scored "
+                          "again, and no edit and no repair fixes it"),
     "TABLE-REFUSED": _SPEED, "TABLE-NOT-BUILT": _SPEED, "SLOW-QUERY": _SPEED, "LIVE-FALLBACK": _SPEED,
     "GATE-BLOCKED": _SPEED, "HOT-SOURCE": _SPEED,
 }
@@ -648,22 +650,41 @@ def failed_run(side: dict[str, Any]) -> bool:
 #            documentation first: a term it leaves undefined, or two fields
 #            that can both answer.
 #   judge    the tries gave the same answer and the judging differs: a
-#            verdict, or judges that were not sure. The golden and its rubric:
-#            a repair that says what counts, which a person signs off.
+#            verdict, or judges that were not sure, about the same evidence.
+#            The golden and its rubric: a repair that says what counts, which
+#            a person signs off.
+#   evidence the tries gave the same answer, and the judges of a try they
+#            left for a person were shown rows that do not hold the figure
+#            that answer leads with (mismatched_evidence). The harness ran
+#            another query again than the one the answer rests on, so the
+#            judges did not disagree about the answer: they were shown the
+#            wrong rows. The try is scored again. No rubric repair and no
+#            model edit (paid run 8: the summer sales rerun).
 #   unknown  the script could not tell; the diagnoser says which.
-UNSTABLE_HALVES = ("answer", "judge", "unknown")
+UNSTABLE_HALVES = ("answer", "judge", "evidence", "unknown")
 # Each half's code, from eval-diagnose's tables, its owner and its component.
-UNSTABLE_CODE = {"answer": "UNSTABLE-ANSWER", "judge": "UNSTABLE-JUDGE", "unknown": "UNSTABLE-UNSORTED"}
-UNSTABLE_OWNER = {"answer": "model", "judge": "dataset", "unknown": "model"}
-UNSTABLE_COMPONENT = {"answer": "get_context/model", "judge": "dataset", "unknown": "get_context/model"}
+UNSTABLE_CODE = {"answer": "UNSTABLE-ANSWER", "judge": "UNSTABLE-JUDGE", "evidence": "UNSTABLE-EVIDENCE",
+                 "unknown": "UNSTABLE-UNSORTED"}
+UNSTABLE_OWNER = {"answer": "model", "judge": "dataset", "evidence": "dataset", "unknown": "model"}
+UNSTABLE_COMPONENT = {"answer": "get_context/model", "judge": "dataset", "evidence": "dataset",
+                      "unknown": "get_context/model"}
 UNSTABLE_CAUSE = {"answer": "the answer is flaky: the tries gave different answers",
                   "judge": "the judge is flaky: the tries gave the same answer and the judging differs",
+                  "evidence": "the evidence was mismatched: the tries gave the same answer, and the judges of one "
+                              "were shown rows that do not hold the figure it leads with",
                   "unknown": "unstable, and the script could not tell whether the answers differ"}
 UNSTABLE_FIX = {"answer": "a model or package-skill edit that makes one answer the model's: define the term, "
                           "or say which field answers",
                 "judge": "a golden repair whose rubric says what counts (for an ambiguous question, each "
                          "reading, labelled, or a stated caveat): the repair agent, then R repair, or a judge "
                          "rule. It changes the golden, so a person signs it off. No model edit",
+                "evidence": "score that try again. The rows its judges were shown came from another query than "
+                            "the one its answer rests on. Reading the stored answer again takes the query whose "
+                            "own result holds the leading figure, and tells the judge when the rows are another "
+                            "query's (eval.py run --from <that try's run folder> --out <a new folder> --only "
+                            "<the question>: one judge call, on a server that serves the model the try was "
+                            "measured on). A person then records the outcome with R override. No rubric repair "
+                            "and no model edit",
                 "unknown": "diagnose both runs (diagnose --both-arms) and say which half is flaky"}
 # The flip classifier read both answers: these classes say they differ.
 UNSTABLE_FROM_FLIP = ("answerer_slip", "model_ambiguous")
@@ -722,6 +743,24 @@ def same_answer(x: dict[str, Any], y: dict[str, Any]) -> str:
     return ""
 
 
+def mismatched_evidence(right: list[dict[str, Any]], other: list[dict[str, Any]]) -> tuple[dict[str, Any], str] | None:
+    """(try, the figure its answer leads with) for the first try the judges
+    left for a person whose stored rows do not hold the figure its answer
+    leads with, while a right try that leads with the same figure was judged
+    on rows that hold it. Those rows are what the judges were shown as the
+    answer's result, so they were shown rows that contradict the answer's own
+    figure. None when no try is like that, or a try's rows or leading figure
+    are not stored."""
+    shown = {lead_figure(t.get("answer_text")) for t in right
+             if holds_figure(t.get("rows"), lead_figure(t.get("answer_text")))}
+    for t in other:
+        lead = lead_figure(t.get("answer_text"))
+        if t.get("outcome") == "neither" and lead in shown and isinstance(t.get("rows"), list) \
+                and not holds_figure(t["rows"], lead):
+            return t, lead
+    return None
+
+
 def unstable_half(tries: list[dict[str, Any]], flip_classes: Iterable[str] = ()) -> tuple[str, str]:
     """(half, why) for a question unstable across `tries`: each a stored
     answer with its `outcome` (pass, fail or neither), `rows`, `answer_text`
@@ -730,7 +769,9 @@ def unstable_half(tries: list[dict[str, Any]], flip_classes: Iterable[str] = ())
     every pair the same makes the judge flaky; else the script cannot tell.
     A try the judges left for a person (`neither`) is compared like a wrong
     one: the same answer judged right once and left undecided once is the
-    judge's half.
+    judge's half, unless the judges of that try were shown rows that do not
+    hold its leading figure (mismatched_evidence): then the evidence was
+    mismatched, and the try is scored again.
     The flip classifier's classes in UNSTABLE_FROM_FLIP are evidence of
     different answers: they settle a pair the script cannot tell, and
     against stored answers that read the same they leave it untold."""
@@ -749,6 +790,11 @@ def unstable_half(tries: list[dict[str, Any]], flip_classes: Iterable[str] = ())
         if slip:
             return "unknown", (f"the stored answers read the same, and the flip classifier said {slip[0]}: "
                                f"the script could not tell")
+        mis = mismatched_evidence(right, other)
+        if mis:
+            t, fig = mis
+            return "evidence", (f"every try leads with the same figure ({fig}), and the rows the judges of "
+                                f"{t.get('run')} were shown do not hold it: they are another query's result")
         lead = {x for x in leads.values() if x}
         return "judge", ((f"every try leads with the same figure ({sorted(lead)[0]})" if len(lead) == 1
                           and all(leads.values()) else "the same result cells and figures in every try")
