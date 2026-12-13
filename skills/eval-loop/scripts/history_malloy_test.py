@@ -4,19 +4,25 @@ for the views the app runs (history_server.py). No DuckDB command is needed.
 
 The record is record_test.SearchFirstTest's search loop, run with its fake
 servers: the base's search check, one change dropped at search, one kept that
-reaches the bar, then the answer check of the kept change. It is copied twice:
-while the kept change waits for its answer check, and after it.
+reaches the bar, then the answer check of the kept change, which ends the
+search phase with a search finding open and says why. It is copied twice:
+while the kept change waits for its answer check, and after it. A second
+loop keeps two changes at search, and their answer check loses a question.
 """
 from __future__ import annotations
 
 import contextlib
 import io
+import json
+import os
 import pathlib
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -36,6 +42,19 @@ class _Loop(record_test.SearchFirstTest):
     def runTest(self):
         pass
 
+    @contextlib.contextmanager
+    def model_repo(self):
+        """A git repo holding the model's file, which R reads as the model repo while the block runs."""
+        repo = self.tmp / "repo"
+        (repo / "model").mkdir(parents=True)
+        (repo / "model" / "m.malloy").write_text("source: s is t\n")
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "base"]):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env)
+        with mock.patch.object(record, "model_repo", lambda a: repo / "model"):
+            yield repo / "model"
+
     def make(self, wait: pathlib.Path, done: pathlib.Path) -> str:
         self.baseline()
         wf = self.state()["workflow"]
@@ -44,18 +63,47 @@ class _Loop(record_test.SearchFirstTest):
         self.served = "bad"
         self.R("measure", "--search")
         self.served = "base"
-        self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
-        self.served = "good"
-        self.R("measure", "--search")
+        # The kept change's edit is made in a model repo, so R measure --search stores its diff when search keeps it.
+        with self.model_repo() as model:
+            self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
+            (model / "m.malloy").write_text("source: s is t extend { dimension: region is 'good' }\n")
+            self.served = "good"
+            self.R("measure", "--search")
         shutil.copytree(self.out, wait)
         self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "holdout held": {"ok": True}}
         self.fake.accept_score = {"rise": 0.3, "gained": ["q0", "q1", "q2"], "lost": [], "net": 3}
         for side in "ab":
             self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"modelSha": "hash-good"}
         # The city's finding is still open: the answer check ends the search phase only with a reason.
-        self.R("measure", "--why", "the city is in no table, so no search edit can find it")
+        self.R("measure", "--why", ENDED_WHY)
         self.R("measure"), self.R("check"), self.R("decide")
         shutil.copytree(self.out, done)
+        return wf
+
+
+# Why the search loop's answer check went ahead with a search finding open.
+ENDED_WHY = "the city is in no table, so no search edit can find it"
+
+
+class _ConfirmLost(record_test.SearchFirstTest):
+    """record_test's confirm check that loses a question: two changes kept at search, then their answer check
+    loses q3, which drops both. A fixture, not a test."""
+
+    def runTest(self):
+        pass
+
+    def make(self, dest: pathlib.Path) -> str:
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("measure", "--search")
+        for title, targets, served in (("good", "q0,q1,q2", "good"), ("city", "q3", "best")):
+            self.R("candidate", "--targets", targets, "--title", title)
+            self.served = served
+            self.R("measure", "--search")
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": ["q3"], "net": 1}
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        shutil.copytree(self.out, dest)
         return wf
 
 
@@ -92,12 +140,13 @@ def voided_try(d: pathlib.Path) -> None:
 TMP: pathlib.Path
 SERVER: history_server.Served | None = None
 WF = ""
+LOST_WF = ""
 
 
 def setUpModule():
     """One Publisher for every test here, serving: the search loop's record while its kept change waits for its
     answer check (`wait`) and after it (`done`), and history_model_test's fixtures (target `t`)."""
-    global TMP, SERVER, WF
+    global TMP, SERVER, WF, LOST_WF
     history_server.need_server(unittest.TestCase)
     TMP = pathlib.Path(tempfile.mkdtemp())
     loop = _Loop()
@@ -106,6 +155,12 @@ def setUpModule():
         WF = loop.make(TMP / "out-wait", TMP / "out-done")
     finally:
         loop.tearDown()
+    lost = _ConfirmLost()
+    lost.setUp()
+    try:
+        LOST_WF = lost.make(TMP / "out-lost")
+    finally:
+        lost.tearDown()
     two = _TwoMeasures()
     two.setUp()
     try:
@@ -113,7 +168,7 @@ def setUpModule():
     finally:
         two.tearDown()
     packages = {"wait": package(TMP / "out-wait", TMP / "wait"), "done": package(TMP / "out-done", TMP / "done"),
-                "two": package(TMP / "out-two", TMP / "two")}
+                "two": package(TMP / "out-two", TMP / "two"), "lost": package(TMP / "out-lost", TMP / "lost")}
     for name, writers in FIXTURES.items():
         packages[name] = package(fixture(name, *writers), TMP / name, FIXTURE_TARGETS.get(name, "t"))
     SERVER = history_server.Served(TMP / "server", packages)
@@ -207,7 +262,15 @@ def edits(d: pathlib.Path) -> None:
                          "at": "2026-12-01T02:00:00"}])
 
 
-FIXTURES = {"edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
+def decisions(d: pathlib.Path) -> None:
+    """One candidate decided by the search check, by the answer rule, and by a latency confirm."""
+    history_model_test.write(d, "decision", [
+        {"decision_id": f"d-{i}", "candidate_id": "w1_c1", "workflow_run_id": "w1", "instrument": inst, "round": n,
+         "result": "kept", "at": f"2026-12-01T0{n}:00:00"} for i, (inst, n) in enumerate((("search", 1), ("answer", 2),
+                                                                                        ("replay", 3)))])
+
+
+FIXTURES = {"decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
             "split": (record_test.retrieval_split,)}
 # The fixtures whose rows are another target's than `t`.
@@ -244,6 +307,21 @@ class SearchFamily(Served):
         # After the answer check of the kept change, it reads as answer checked.
         done = {r["run_id"]: r["state"] for r in self.run_view("done", "search_checks", "over_time")}
         self.assertEqual(done[f"s-{wf}-c2"], "answer_checked")
+
+    def test_a_change_kept_at_search_then_dropped_at_its_answer_check_says_so(self):
+        """Both changes passed the search check; their answer check lost q3, so both were dropped there. The
+        reason is the newest event's code, in rules.json's words in the app."""
+        wf = LOST_WF
+        got = {r["run_id"]: (r["state"], r["result"], r["answer_checked"], r["answer_reason_code"])
+               for r in self.run_view("lost", "search_checks", "over_time")}
+        self.assertEqual(got, {f"s-{wf}-base1": ("base", None, False, None),
+                               f"s-{wf}-c1": ("answer_dropped", "kept", True, "lost_at_confirm"),
+                               f"s-{wf}-c2": ("answer_dropped", "kept", True, "lost_at_confirm")})
+        rules = json.loads((history_model.TEMPLATE / "rules.json").read_text())
+        self.assertEqual(rules["reasons"]["lost_at_confirm"]["words"], record.decide_rules.REASON_WORDS["lost_at_confirm"])
+        # A change dropped at its answer check is not one the search check dropped for free.
+        (run,) = self.run_view("lost", "search_checks", "by_run")
+        self.assertEqual((run["dropped_free"], run["waiting"]), (0, 0))
 
     def test_the_run_counts_the_answer_checks_it_did_not_pay_for(self):
         self.assertEqual(self.run_view("wait", "search_checks", "by_run"), [
@@ -437,8 +515,30 @@ class ChangeFamily(Served):
         wf = WF
         rounds = self.run_view("done", "decisions", "by_round", f"candidate_id = '{wf}_c2'")
         self.assertEqual([r["result"] for r in rounds], ["kept"])
-        life = [r["event"] for r in self.run_view("done", "candidate_events", "life", f"candidate_id = '{wf}_c2'")]
-        self.assertIn("kept", life)
+        life = [(r["event"], r["reason"]) for r in self.run_view("done", "candidate_events", "life",
+                                                                  f"candidate_id = '{wf}_c2'")]
+        # Kept by its answer check under the confirm rule for edits kept at search (the confirm keep stores the
+        # change's kept event again, with that reason).
+        self.assertEqual([e for e in life if e[0] == "kept"], [("kept", "search_gain_held")])
+
+    def test_decisions_are_the_answer_rule_s_and_the_search_check_s(self):
+        """A latency confirm's decision is read through its Comparison (query_pairs), never here."""
+        got = self.run_view("decisions", "decisions", "by_round", "candidate_id = 'w1_c1'", "t")
+        self.assertEqual([r["round"] for r in got], [1, 2])
+
+    def test_a_change_kept_at_search_stores_its_diff(self):
+        """Its edit is stored when search keeps it, before any answer check, as an answer-phase edit's is when
+        R decide decides it."""
+        (e,) = self.run_view("wait", "model_edits", "every", f"candidate_id = '{WF}_c2'")
+        self.assertEqual((e["edit_id"], e["kind"]), (f"{WF}_c2", "candidate"))
+        self.assertIn("good", e["diff"])
+
+    def test_the_change_that_ended_the_search_phase_stores_why(self):
+        """The answer check of the kept change went ahead with a search finding open: the gate and the reason are
+        stored on that change's row, where the Search page reads them (words.js searchEndedBy)."""
+        (c,) = self.run_view("done", "candidates", "candidate_row", f"candidate_id = '{WF}_c2'")
+        self.assertIn("search_open", c["gates"].split(","))
+        self.assertEqual(c["why"], ENDED_WHY)
 
 
 class Compiles(unittest.TestCase):
