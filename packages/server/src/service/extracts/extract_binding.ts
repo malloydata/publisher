@@ -686,6 +686,12 @@ interface ServedGeneration {
    snapshot: number;
    /** An incremental generation (its entry names a base). */
    incremental?: true;
+   /**
+    * The `freshnessMaxSeconds` the host sent on its manifest entry when it
+    * was last named: kept with a generation that serves as the fallback
+    * after the manifest moves on, so the host's tightening still holds it.
+    */
+   hostMaxSeconds?: number;
 }
 
 /**
@@ -1650,7 +1656,7 @@ export class ExtractBoundConnection implements Connection {
          const facts = extractFreshnessFacts(
             declaration,
             served.dataAsOf,
-            this.hostMaxOf(target.declared, served.generation),
+            this.hostMaxOfServed(target.declared, served),
          );
          const expired = freshnessOf(facts, new Date(now)) === "expired";
          const bound = freshnessBoundSeconds(facts);
@@ -1699,6 +1705,18 @@ export class ExtractBoundConnection implements Connection {
       return typeof max === "number" && Number.isSafeInteger(max) && max > 0
          ? max
          : undefined;
+   }
+
+   /**
+    * The host's max for a generation that serves: its entry's in the bound
+    * manifest, else the one kept when it was last named (a fallback the
+    * manifest no longer names).
+    */
+   private hostMaxOfServed(
+      target: string,
+      served: ServedGeneration,
+   ): number | undefined {
+      return this.hostMaxOf(target, served.generation) ?? served.hostMaxSeconds;
    }
 
    /** The schemas the managed connection may read, lower case, the extract schema never among them. */
@@ -2328,7 +2346,7 @@ export class ExtractBoundConnection implements Connection {
                extractFreshnessFacts(
                   target.declaration,
                   state.served.dataAsOf,
-                  this.hostMaxOf(target.declared, state.served.generation),
+                  this.hostMaxOfServed(target.declared, state.served),
                ),
                at,
             ) === "expired"
@@ -2561,7 +2579,13 @@ export class ExtractBoundConnection implements Connection {
          }
          this.args.outlasted(target.declaration, outlasted);
          if (holds(named, target.address)) {
-            this.lastServed.set(target.address, named!);
+            const hostMax = this.hostMaxOf(target.declared, named!.generation);
+            this.lastServed.set(
+               target.address,
+               hostMax !== undefined
+                  ? { ...named!, hostMaxSeconds: hostMax }
+                  : named!,
+            );
             states.set(target.address, { state: "bound", served: named! });
          } else if (holds(last, target.address)) {
             this.logProblem(

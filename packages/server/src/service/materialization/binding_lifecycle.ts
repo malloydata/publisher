@@ -887,7 +887,16 @@ export class BindingLifecycle implements BoundTables {
       for (const [sourceID, source] of Object.entries(
          this.plan.servingPlan()?.sources ?? {},
       )) {
-         if (source.extract || !refusesPastBound(source.freshness?.fallback)) {
+         // The fallback the declaration and the host's manifest give it
+         // together (tighten-only): a host's `refuse` holds while the table
+         // is withdrawn, when no binding is left to carry it.
+         if (
+            source.extract ||
+            (!refusesPastBound(source.freshness?.fallback) &&
+               !refusesPastBound(
+                  named[source.sourceEntityId]?.freshnessFallback,
+               ))
+         ) {
             continue;
          }
          const at = out.get(source.sourceEntityId);

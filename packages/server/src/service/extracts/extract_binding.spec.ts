@@ -1008,6 +1008,9 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
       const { manifest, crossing, start, read } =
          await pinnedSetUp("pinned_cross");
       try {
+         // The query begins at `start`, however long setting up took: the
+         // entry is then 1s inside its bound.
+         setSystemTime(new Date(start));
          await withPinnedExtracts([...manifest] as never, async () => {
             expect((await read(crossing)).rows).toEqual([{ id: 1 }]);
             setSystemTime(new Date(start + 10_000));
@@ -1105,6 +1108,59 @@ query: loose_extract is pg.table('main.src_orders') -> { select: id }
       expect(
          (await bound.runSQL(`SELECT * FROM credible.extracts.${loose}`)).rows,
       ).toEqual([{ id: 1 }]);
+      // Five hours old: past the declared 4h, which the host's 10h cannot
+      // loosen.
+      try {
+         setSystemTime(new Date(Date.now() + 2 * 3600_000));
+         expect(
+            errorReason(
+               await failureOf(
+                  bound.runSQL(`SELECT * FROM credible.extracts.${loose}`),
+               ),
+            ),
+         ).toBe("SOURCE_REFUSED");
+      } finally {
+         setSystemTime();
+      }
+   });
+
+   it("holds a last-served generation to the host's max after the manifest names a newer one not yet built", async () => {
+      const dir = writePackage("hostmax_fallback", {
+         "h.malloy": `#(extract) into="credible.held" freshness.window="2h"
+query: held_extract is pg.table('main.src_orders') -> { select: id }
+`,
+      });
+      const binder = binderFor("hostmax_fallback", dir);
+      const manifest = manifestOf(binder);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const held = [...bound.addresses].find((p) => p.startsWith("held__x"))!;
+      const start = Date.now();
+      await generation(held, 1, `SELECT 1 AS id`);
+      // Generation 1, 30 minutes old, its bound tightened by the host to 1h.
+      manifest.push({
+         ...entryOf(
+            "credible.held",
+            held,
+            1,
+            new Date(start - 30 * 60_000).toISOString(),
+         ),
+         freshnessMaxSeconds: 3600,
+      });
+      const read = () =>
+         bound.runSQL(`SELECT * FROM credible.extracts.${held}`);
+      expect((await read()).rows).toEqual([{ id: 1 }]);
+      // The manifest names generation 2, not in the destination yet: 1
+      // serves as the fallback, still under the host's 1h, now 90m old.
+      manifest.splice(0, 1, {
+         ...entryOf("credible.held", held, 2),
+         freshnessMaxSeconds: 3600,
+      });
+      try {
+         setSystemTime(new Date(start + 60 * 60_000));
+         expect(errorReason(await failureOf(read()))).toBe("SOURCE_REFUSED");
+      } finally {
+         setSystemTime();
+      }
    });
 
    it("#22: reports every finding of an extract on /status, one per column it cannot copy, its first as finding", async () => {

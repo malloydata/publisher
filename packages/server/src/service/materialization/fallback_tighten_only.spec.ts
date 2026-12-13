@@ -324,4 +324,30 @@ describe("a refuse table the bind takes out of serving", () => {
          "load-table-withdrawn",
       );
    });
+
+   it("keeps a host's refuse over a live declaration while the table is withdrawn", async () => {
+      const m = await facade("live");
+      await m.bindCompiled({
+         database: hosted("refuse", 60),
+         databaseAsGiven: true,
+         observed: new Map([
+            [ADDRESS, { columns: [{ name: "id", type: "VARCHAR" }] }],
+         ]),
+      });
+      const snapshot = m.snapshot();
+      expect(snapshot.entries[ADDRESS]).toBeUndefined();
+      expect(snapshot.refusing?.get(ADDRESS)).toMatchObject({
+         withdrawn: true,
+      });
+      // The declaration alone, with no host refuse: answered live.
+      const live = await facade("live");
+      await live.bindCompiled({
+         database: hosted("live", 60),
+         databaseAsGiven: true,
+         observed: new Map([
+            [ADDRESS, { columns: [{ name: "id", type: "VARCHAR" }] }],
+         ]),
+      });
+      expect(live.snapshot().refusing?.has(ADDRESS) ?? false).toBe(false);
+   });
 });
