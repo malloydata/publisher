@@ -5,10 +5,12 @@
   "port": null,
   "host": null,
   "rateLimit": 0,
+  "contractLargeColumns": 5000,
+  "contractLocationRoots": [],
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
   "versionPromotion": "on-publish",
-  "packageInlineFields": "on",
+  "packageInlineFields": "off",
   "modelPage": "explorer",
   "theme": null,
   "environments": null,
@@ -24,7 +26,9 @@
   "admin": {
     "port": null,
     "host": "127.0.0.1",
+    "allowedHosts": [],
     "requestTimeoutMs": 600000,
+    "loadSlots": 1,
     "memoryLimit": "1.5GB",
     "maxTempDirectorySize": "6GiB",
     "catalogDatabase": null,
@@ -52,7 +56,9 @@
     "highWaterFraction": 0.8,
     "lowWaterFraction": 0.7,
     "checkIntervalMs": 5000,
-    "backpressureEnabled": true
+    "backpressureEnabled": true,
+    "stuckReadinessAfterMs": 600000,
+    "stuckExitAfterMs": 1200000
   },
   "packageLoad": {
     "workers": 1,
@@ -64,14 +70,20 @@
     "memoryLimit": null,
     "threads": null,
     "sessionsPerDestination": null,
-    "tempDirectory": null
+    "destinationMemoryLimit": null,
+    "destinationThreads": null,
+    "destinationCacheValidation": null,
+    "bulkDeallocationFlushThreshold": "64MB",
+    "storageReadStats": true,
+    "tempDirectory": null,
+    "streamStallTimeoutMs": 600000
   },
   "ducklake": {
     "rowGroupSizeBytes": null,
     "targetFileSizeBytes": null
   },
-  "persist": {
-    "addressIncludesDestination": false
+  "store": {
+    "onUnusable": "refuse"
   },
   "materialization": {
     "schedulerEnabled": false,
@@ -106,6 +118,7 @@
       "concurrency": null,
       "maxCallsPerSync": null,
       "maxCallsPerRequest": null,
+      "credentialFile": null,
       "apiKey": null
     },
     "embedding": {
@@ -119,11 +132,22 @@
       "baseUrl": null,
       "dimensions": null,
       "minSimilarity": null,
-      "connectionSchemaIndexingEnabled": null
+      "connectionSchemaIndexingEnabled": null,
+      "credentialFile": null
     },
     "dimensionValues": {
       "enabled": null,
       "givens": null
+    }
+  },
+  "logs": {
+    "enabled": false,
+    "retentionDays": 30,
+    "package": {
+      "enabled": true
+    },
+    "toolArguments": {
+      "enabled": true
     }
   }
 }

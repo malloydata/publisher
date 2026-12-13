@@ -87,6 +87,7 @@ export function assertWithinModelRowLimit(
       recordQueryCapExceeded("rows", source);
       throw new PayloadTooLargeError(
          `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
+         "rows",
       );
    }
 }
@@ -106,6 +107,7 @@ export function assertWithinModelByteLimit(
       recordQueryCapExceeded("bytes", source);
       throw new PayloadTooLargeError(
          `Query response exceeded ${maxBytes} bytes (was ${serializedBytes}). Project fewer columns, add a LIMIT, or raise PUBLISHER_QUERY_MAX_RESPONSE_BYTES.`,
+         "bytes",
       );
    }
 }

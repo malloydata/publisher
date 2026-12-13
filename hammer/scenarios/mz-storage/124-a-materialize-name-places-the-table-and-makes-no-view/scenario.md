@@ -26,12 +26,12 @@ has built a version, that version serves the host's manifest or answers live,
 never a local run's tables, so a self-instructed run of it is refused (409
 `MATERIALIZATION_CONFLICT`).
 
-Proves, against a real DuckLake destination:
+Proves, against the Postgres warehouse:
 
 - the self-instructed build writes `nvt_daily`, a table;
 - a forced self-instructed build writes `nvt_daily` again, with the new rows;
 - the orchestrated build writes the generation the host named, and leaves
-  `nvt_daily` a table, untouched, with no view anywhere in the destination;
+  `nvt_daily` a table, untouched, with no view at `name=`;
 - a self-instructed run after the host's build is refused.
 
 ## Data orders_pg.nvt_orders
@@ -46,7 +46,7 @@ Proves, against a real DuckLake destination:
 ```malloy
 source: orders is orders_pg.table('public.nvt_orders')
 
-#(materialize) name="nvt_daily" storage="lake"
+#(materialize) name="nvt_daily"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -57,9 +57,14 @@ source: daily_orders is orders -> {
 
 Self-instructed: the table is called `nvt_daily` itself.
 
-expect binding: daily_orders -> lake
+expect binding: daily_orders -> orders_pg
 
-## Destination tables
+## Operator orders_pg
+
+```sql
+SELECT table_name AS name FROM information_schema.tables
+WHERE table_schema = 'public' AND table_name LIKE 'nvt\_daily%' ORDER BY 1;
+```
 
 Expect:
 
@@ -78,13 +83,13 @@ Expect:
 Self-instructed again, with the new order: the table at `name=` is rebuilt in
 place.
 
-expect binding: daily_orders -> lake
+expect binding: daily_orders -> orders_pg
 
-## Operator lake
+## Operator orders_pg
 
 ```sql
 SELECT order_date::VARCHAR AS order_date, total_amount::INTEGER AS total_amount
-FROM lake.nvt_daily ORDER BY order_date;
+FROM public.nvt_daily ORDER BY order_date;
 ```
 
 Expect:
@@ -107,11 +112,16 @@ overwrote it would hold 1307.
 
 The host names the generation; no view is made at `name=`.
 
-- daily_orders -> nvt_daily__g001 @ lake
-
-## Destination tables
+- daily_orders -> nvt_daily__g001
 
 Both are tables: the generation, and the package's own table at `name=`.
+
+## Operator orders_pg
+
+```sql
+SELECT table_name AS name FROM information_schema.tables
+WHERE table_schema = 'public' AND table_name LIKE 'nvt\_daily%' ORDER BY 1;
+```
 
 Expect:
 
@@ -120,15 +130,16 @@ Expect:
 | nvt_daily       |
 | nvt_daily__g001 |
 
-## Operator lake
+## Operator orders_pg
 
-No view anywhere in the destination, and `nvt_daily` still holds the rows the
-forced self-instructed build wrote, without the order the host's build read.
+No view at `name=`, and `nvt_daily` still holds the rows the forced
+self-instructed build wrote, without the order the host's build read.
 
 ```sql
-SELECT 'view:' || view_name AS item FROM duckdb_views() WHERE database_name = 'lake' AND NOT internal
+SELECT 'view:' || table_name AS item FROM information_schema.views
+WHERE table_schema = 'public' AND table_name LIKE 'nvt%'
 UNION ALL
-SELECT 'rows:' || CAST(sum(total_amount)::INTEGER AS VARCHAR) AS item FROM lake.nvt_daily
+SELECT 'rows:' || CAST(sum(total_amount)::INTEGER AS VARCHAR) AS item FROM public.nvt_daily
 ORDER BY item;
 ```
 

@@ -19,12 +19,11 @@ type Flag = Exclude<keyof Capabilities, "leafBudget">;
  * a dialect is allowed to do, so it says why in its commit.
  */
 const DECIDED: Record<Flag, DialectName[]> = {
-   incrementalSourceRange: ["postgres", "snowflake", "standardsql"],
+   incrementalSourceRange: ["duckdb", "postgres", "snowflake", "standardsql"],
    incrementalTargetDml: ["duckdb", "postgres", "snowflake", "standardsql"],
    merge: ["duckdb", "postgres", "snowflake", "standardsql"],
    mergeGatedByServerVersion: ["postgres"],
    decodedTablePath: ["duckdb", "postgres", "snowflake", "standardsql"],
-   pairDelta: ["duckdb"],
    passthroughNumericAsDouble: ["postgres"],
    // A kept table a probe cannot see may be hidden by a grant, not gone.
    catalogHidesTables: ["mysql", "snowflake"],
@@ -50,6 +49,16 @@ const DECIDED: Record<Flag, DialectName[]> = {
       "trino",
    ],
    needsQualifiedTable: ["standardsql"],
+   caseBlindColumnNames: [
+      "databricks",
+      "duckdb",
+      "mysql",
+      "presto",
+      "sqlserver",
+      "standardsql",
+      "trino",
+   ],
+   renamesCaseFoldedColumn: ["duckdb"],
    nestedColumns: ["duckdb", "standardsql"],
    driverKeepsBigIntegers: ["duckdb"],
    liveRoundsBigIntegersMeasured: ["postgres"],
@@ -72,6 +81,7 @@ const DECIDED: Record<Flag, DialectName[]> = {
       "duckdb",
       "postgres",
       "snowflake",
+      "sqlserver",
       "standardsql",
    ],
    bytewiseStringCompare: ["duckdb", "postgres", "snowflake", "standardsql"],
@@ -82,6 +92,8 @@ const DECIDED: Record<Flag, DialectName[]> = {
    // here (simulated materialization reads nothing elsewhere): decided per
    // dialect, never inferred from another capability.
    describesWithoutRunning: ["duckdb", "postgres", "standardsql"],
+   // An inlined join's bigint key reads both sides' native types at build.
+   mixedBigintKeys: ["duckdb"],
    // BigQuery and Postgres refuse GROUP BY on some types (F-45); a pair
    // table's build groups.
    ungroupableTypes: ["postgres", "standardsql"],

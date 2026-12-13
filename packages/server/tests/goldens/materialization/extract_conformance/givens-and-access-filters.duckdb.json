@@ -1,0 +1,160 @@
+{
+  "extracts": [
+    {
+      "target": "credible.gated",
+      "targetKind": "source",
+      "queryName": "gated",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.scoped",
+      "targetKind": "source",
+      "queryName": "scoped",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        },
+        {
+          "name": "order_date",
+          "type": "date"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "a per-caller where:, one caller",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "total": 440
+          },
+          {
+            "status": "returned",
+            "total": 420
+          },
+          {
+            "status": "shipped",
+            "total": 456
+          }
+        ]
+      },
+      {
+        "query": "a per-caller where:, another caller",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "total": 354
+          },
+          {
+            "status": "returned",
+            "total": 199.5
+          },
+          {
+            "status": "shipped",
+            "total": 331.5
+          }
+        ]
+      },
+      {
+        "query": "an access-filtered extension",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "total": 467.25
+          },
+          {
+            "status": "returned",
+            "total": 287.25
+          },
+          {
+            "status": "shipped",
+            "total": 503
+          }
+        ]
+      },
+      {
+        "query": "an access-filtered persisted source",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "total": 885
+          },
+          {
+            "region": "north",
+            "total": 1316
+          }
+        ]
+      },
+      {
+        "query": "an access-filtered persisted source, another caller",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "west",
+            "total": 1112.5
+          }
+        ]
+      },
+      {
+        "query": "an access-filtered extension, another caller",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "total": 375.75
+          },
+          {
+            "status": "returned",
+            "total": 405
+          },
+          {
+            "status": "shipped",
+            "total": 331.75
+          }
+        ]
+      }
+    ]
+  ]
+}

@@ -16,8 +16,6 @@ import { serializeExploreToSourceInfo } from "./source_info_serializer";
 // from its SourceInfo). Mirrors the extractDocsFromExplore test in
 // source_extraction.spec.ts.
 describe("serializeExploreToSourceInfo — source #(doc) inheritance (compile-backed)", () => {
-   // The `internal.malloy` URL makes extractCodeFromEntity (reached via
-   // inferType) read code from the docString we pass instead of from disk.
    const MODEL_URL = "file:///internal.malloy";
 
    async function sourceInfoByName(model: string, names: string[]) {
@@ -36,7 +34,6 @@ describe("serializeExploreToSourceInfo — source #(doc) inheritance (compile-ba
          for (const n of names) {
             out[n] = serializeExploreToSourceInfo(
                compiled.getExploreByName(n) as unknown as Explore,
-               model,
             );
          }
          return out;

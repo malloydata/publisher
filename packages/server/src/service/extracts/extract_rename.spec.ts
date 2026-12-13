@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { renameIdentifiers } from "./extract_binding";
+import { renameIdentifiers } from "./extract_rename";
 
 describe("renaming an address in a statement", () => {
    const names = new Map([

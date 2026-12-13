@@ -108,7 +108,9 @@ describe("Package.status: serving and loading", () => {
       await env.installPackage("pkg", (stagingPath) =>
          copyDir(fixture, stagingPath),
       );
-      const before = (await env.listPackages()).find((p) => p.name === "pkg");
+      const before = (await env.listPackages({ operational: true })).find(
+         (p) => p.name === "pkg",
+      );
       expect(before?.status).toEqual({ serving: true, loading: false });
 
       const compile = holdCompile();
@@ -120,7 +122,9 @@ describe("Package.status: serving and loading", () => {
       // The previous copy is still what answers queries, and the reinstall is
       // compiling under the lock. Both facts are on the listing; the package
       // was not dropped from it.
-      const during = (await env.listPackages()).find((p) => p.name === "pkg");
+      const during = (await env.listPackages({ operational: true })).find(
+         (p) => p.name === "pkg",
+      );
       expect(during).toBeDefined();
       expect(during?.status?.serving).toBe(true);
       expect(during?.status?.loading).toBe(true);
@@ -130,7 +134,9 @@ describe("Package.status: serving and loading", () => {
       compile.release();
       await reinstall;
 
-      const after = (await env.listPackages()).find((p) => p.name === "pkg");
+      const after = (await env.listPackages({ operational: true })).find(
+         (p) => p.name === "pkg",
+      );
       expect(after?.status).toEqual({ serving: true, loading: false });
    });
 
@@ -143,7 +149,9 @@ describe("Package.status: serving and loading", () => {
       const reload = env.getPackage(parsePackageName("pkg"), true);
       await compile.entered;
 
-      const during = (await env.listPackages()).find((p) => p.name === "pkg");
+      const during = (await env.listPackages({ operational: true })).find(
+         (p) => p.name === "pkg",
+      );
       expect(during?.status).toMatchObject({ serving: true, loading: true });
 
       compile.release();
@@ -174,9 +182,9 @@ describe("Package.status: serving and loading", () => {
       );
       // ...while the status listing names it, with the two facts an
       // orchestrator needs to tell its own dispatched load from an absence.
-      const onStatus = (await env.listPackages({ includeLoading: true })).find(
-         (p) => p.name === "pkg",
-      );
+      const onStatus = (
+         await env.listPackages({ includeLoading: true, operational: true })
+      ).find((p) => p.name === "pkg");
       expect(onStatus).toBeDefined();
       expect(onStatus?.status?.serving).toBe(false);
       expect(onStatus?.status?.loading).toBe(true);
@@ -198,8 +206,8 @@ describe("Package.status: serving and loading", () => {
       await install;
 
       for (const listing of [
-         await env.listPackages(),
-         await env.listPackages({ includeLoading: true }),
+         await env.listPackages({ operational: true }),
+         await env.listPackages({ includeLoading: true, operational: true }),
       ]) {
          const pkg = listing.find((p) => p.name === "pkg");
          expect(pkg?.status).toEqual({ serving: true, loading: false });
@@ -225,7 +233,9 @@ describe("Package.status: serving and loading", () => {
       // Refused at the door: no download was started, and the copy that was
       // serving is untouched and still listed as such.
       expect(downloader.called).toBe(false);
-      const still = (await env.listPackages()).find((p) => p.name === "pkg");
+      const still = (await env.listPackages({ operational: true })).find(
+         (p) => p.name === "pkg",
+      );
       expect(still?.status).toEqual({ serving: true, loading: false });
    });
 

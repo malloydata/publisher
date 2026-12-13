@@ -15,7 +15,18 @@
       "month:serves",
       "order:serves"
     ],
-    "warnings": []
+    "warnings": [
+      {
+        "code": "deprecated-persist-keys",
+        "message": "#@ persist source \"month\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"month\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "subject": "month"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "message": "#@ persist source \"order\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"order\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "subject": "order"
+      }
+    ]
   },
   "queries": [
     {
@@ -71,7 +82,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "order",
             "tableId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635"
@@ -81,7 +92,7 @@
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "month",
             "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48"
@@ -100,10 +111,11 @@
           "sourceName": "order"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635",
           "tableSql": "sha256:885ea137eeefa624",
           "tier": "database",
@@ -164,7 +176,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "month",
             "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48"
@@ -174,7 +186,7 @@
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "order",
             "tableId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635"
@@ -192,10 +204,11 @@
           "sourceName": "month"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48",
           "tableSql": "sha256:c485da0858c8b4fe",
           "tier": "database",
@@ -260,7 +273,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "month",
             "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48"
@@ -270,7 +283,7 @@
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "order",
             "tableId": "ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635"
@@ -290,10 +303,11 @@
           "sourceName": "month"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48",
           "tableSql": "sha256:92dc3791ffe9183a",
           "tier": "database",

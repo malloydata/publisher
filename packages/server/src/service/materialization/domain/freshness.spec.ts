@@ -6,8 +6,10 @@ import { describe, expect, it } from "bun:test";
 import type { FreshnessAwareManifestEntry } from "./types";
 import {
    declaredFreshnessFacts,
+   freshnessFallbackProblem,
    freshnessOf,
    freshnessWindowSeconds,
+   isFreshnessFallback,
 } from "./freshness";
 
 // A fixed "now" so age math is deterministic.
@@ -77,16 +79,6 @@ describe("freshnessOf", () => {
       expect(freshnessOf(entry, NOW)).toBe("stale_ok");
    });
 
-   it("drops a stale entry with fallback fail (interim: serve live in v1)", () => {
-      const entry: FreshnessAwareManifestEntry = {
-         tableName: "t",
-         dataAsOf: asOf(7200),
-         freshnessWindowSeconds: 3600,
-         freshnessFallback: "fail",
-      };
-      expect(freshnessOf(entry, NOW)).toBe("stale");
-   });
-
    it("drops a stale entry with no declared fallback (=> serve live)", () => {
       const entry: FreshnessAwareManifestEntry = {
          tableName: "t",
@@ -94,6 +86,25 @@ describe("freshnessOf", () => {
          freshnessWindowSeconds: 3600,
       };
       expect(freshnessOf(entry, NOW)).toBe("stale");
+   });
+});
+
+describe("freshness.fallback values", () => {
+   it("accepts live and stale_ok", () => {
+      for (const value of ["live", "stale_ok"]) {
+         expect(isFreshnessFallback(value)).toBe(true);
+         expect(freshnessFallbackProblem(value)).toBeUndefined();
+      }
+   });
+
+   it("refuses the retired fail by name, and any other value", () => {
+      expect(isFreshnessFallback("fail")).toBe(false);
+      expect(freshnessFallbackProblem("fail")).toBe(
+         '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"',
+      );
+      expect(freshnessFallbackProblem("never")).toBe(
+         "has a freshness.fallback= that is not one of live, stale_ok",
+      );
    });
 });
 
@@ -135,15 +146,12 @@ describe("declaredFreshnessFacts", () => {
       ).toEqual({ freshnessFallback: "stale_ok" });
    });
 
-   it("prefers live, then fail, over stale_ok across sharers", () => {
+   it("prefers live over stale_ok across sharers", () => {
       expect(
          declaredFreshnessFacts([
             { fallback: "stale_ok" },
-            { fallback: "fail" },
+            { fallback: "live" },
          ]),
-      ).toEqual({ freshnessFallback: "fail" });
-      expect(
-         declaredFreshnessFacts([{ fallback: "fail" }, { fallback: "live" }]),
       ).toEqual({ freshnessFallback: "live" });
    });
 
@@ -163,16 +171,5 @@ describe("declaredFreshnessFacts", () => {
             { fallback: "stale_ok" },
          ]),
       ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "stale_ok" });
-      // An explicit fail keeps its place before live's default.
-      expect(
-         declaredFreshnessFacts([
-            { fallback: "fail" },
-            { fallback: "stale_ok" },
-            {},
-         ]),
-      ).toEqual({ freshnessFallback: "live" });
-      expect(
-         declaredFreshnessFacts([{ window: "5s" }, { fallback: "fail" }]),
-      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "fail" });
    });
 });

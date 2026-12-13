@@ -12,19 +12,17 @@
  *
  * The drop cascades, in run order, as a run's refusal does: a table built over
  * one the simulation took out is refused as a missing upstream
- * (`upstream_not_built`), so a chain pair -> p -> p2 loses p and p2 alike.
+ * (`upstream_not_built`), so a chain pair -> pe -> pe2 loses pe and pe2 alike.
  *
  * On DuckDB (the package's own sandbox) for a database view over a database
  * pair table, and a chain of `#(materialize)` extensions over it; on a
- * Postgres warehouse with a DuckLake destination (when
- * `PUBLISHER_TEST_POSTGRES_URL` names a server) for a `storage=` view and
- * `#@ persist` source over a pair table in their destination, a
- * `#@ persist` source over that one, and a `#@ persist` source that only
- * declares a join to it for its readers, which its build never reads, so it
- * is kept.
+ * Postgres warehouse (when `PUBLISHER_TEST_POSTGRES_URL` names a server) for
+ * a view over a pair table. There, `#@ persist` query sources over the pair
+ * table (and over one another) build from the warehouse, never over the pair
+ * table, so its leaf key never takes them out; nor one that only declares a
+ * join to it for its readers, which its build never reads.
  */
 
-import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
@@ -45,42 +43,46 @@ const itemRows = (duplicate: boolean) =>
    `(100, 1, 3.0), (101, 1, 4.5), (102, 2, 6.0), (${duplicate ? 102 : 103}, 3, 1.5)`;
 const ORDER_ROWS = "(1, 'x'), (2, 'x'), (3, 'y'), (4, 'z')";
 
-/** A model over `table(name, rows, columns)`, the pair table and its downstreams placed by `storage`. */
+/**
+ * A model over `table(name, rows, columns)`: the pair table, a persisted view
+ * over it, and its `#(materialize)` extensions or, with `results`, the
+ * `#@ persist` sources over it.
+ */
 const model = (
    table: (name: string, rows: string, columns: string) => string,
    duplicate: boolean,
-   storage: string,
+   results: boolean,
 ) => `##! experimental.persistence
 source: items is ${table("sp_items", itemRows(duplicate), "item_id, order_id, price")} extend {
   primary_key: item_id
 }
 
-#(materialize)${storage} inline=["items"]
+#(materialize) inline=["items"]
 source: orders is ${table("sp_orders", ORDER_ROWS, "id, cust")} extend {
   primary_key: id
   join_many: items is items on items.order_id = id
 }
 
 source: s is orders extend {
-  #@ persist${storage}
+  #@ persist
   view: by_id is { group_by: id; aggregate: n is count(), price_sum is items.price.sum() }
 }
 ${
-   storage
+   results
       ? `
-#@ persist${storage}
+#@ persist
 source: p is orders -> {
   group_by: id
   aggregate: n is count(), price_avg is items.price.avg()
 }
 
-#@ persist${storage}
+#@ persist
 source: p2 is p -> {
   group_by: many is n > 1
   aggregate: orders_n is count()
 }
 
-#@ persist${storage}
+#@ persist
 source: pj is ${table("sp_orders", ORDER_ROWS, "id, cust")} -> {
   group_by: id, cust
 } extend {
@@ -123,7 +125,6 @@ const VIEW_QUERY =
 async function open(
    files: Record<string, string>,
    connections: unknown[],
-   destinations: unknown[] = [],
 ): Promise<{ env: Environment; close: () => Promise<void> }> {
    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "simulation-pair-"));
    const envPath = path.join(rootDir, "env");
@@ -135,12 +136,7 @@ async function open(
    const { restore } = installSettings({
       env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
    });
-   const env = await Environment.create(
-      "e",
-      envPath,
-      connections as never,
-      destinations as never,
-   );
+   const env = await Environment.create("e", envPath, connections as never);
    return {
       env,
       close: async () => {
@@ -160,7 +156,7 @@ for (const duplicate of [true, false]) {
       let close: () => Promise<void>;
       beforeAll(async () => {
          ({ env, close } = await open(
-            { "model.malloy": model(duckdbTable, duplicate, "") },
+            { "model.malloy": model(duckdbTable, duplicate, false) },
             [],
          ));
       });
@@ -214,12 +210,11 @@ for (const duplicate of [true, false]) {
 }
 
 for (const duplicate of POSTGRES_URL ? [true, false] : []) {
-   describe(`simulating storage= results over a pair table in their destination whose leaf key is ${duplicate ? "repeated" : "unique"} (Postgres, DuckLake)`, () => {
+   describe(`simulating results over a pair table whose leaf key is ${duplicate ? "repeated" : "unique"} (Postgres)`, () => {
       let env: Environment;
       let close: () => Promise<void>;
       const token = `${process.pid}_${Date.now()}_${duplicate ? "d" : "u"}`;
       const warehouseDb = `simpair_wh_${token}`;
-      const catalogDb = `simpair_lake_${token}`;
       const parsed = new URL(POSTGRES_URL ?? "postgres://x@localhost/x");
       const pg = {
          host: parsed.hostname,
@@ -235,9 +230,7 @@ for (const duplicate of POSTGRES_URL ? [true, false] : []) {
 
       beforeAll(async () => {
          const a = admin();
-         for (const db of [warehouseDb, catalogDb]) {
-            await a.runSQL(`CREATE DATABASE ${db}`);
-         }
+         await a.runSQL(`CREATE DATABASE ${warehouseDb}`);
          await a.close();
          const seed = new PostgresConnection({
             name: "seed",
@@ -250,22 +243,9 @@ for (const duplicate of POSTGRES_URL ? [true, false] : []) {
             `CREATE TABLE public.sp_orders AS SELECT * FROM (VALUES ${ORDER_ROWS}) AS t(id, cust)`,
          );
          await seed.close();
-         const dataDir = fs.mkdtempSync(
-            path.join(os.tmpdir(), "simpair-lake-"),
-         );
-         // The lake exists, as a host's does, holding no table.
-         const lake = new MalloyDuckDBConnection("make_lake", ":memory:");
-         await lake.runSQL(
-            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
-         );
-         await lake.runSQL(
-            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS made (DATA_PATH '${dataDir}/')`,
-         );
-         await lake.runSQL("DETACH made");
-         await lake.close();
          const table = (name: string) => `warehouse.table('public.${name}')`;
          ({ env, close } = await open(
-            { "model.malloy": model(table, duplicate, ' storage="lake"') },
+            { "model.malloy": model(table, duplicate, true) },
             [
                {
                   name: "warehouse",
@@ -273,58 +253,36 @@ for (const duplicate of POSTGRES_URL ? [true, false] : []) {
                   postgresConnection: { ...pg, databaseName: warehouseDb },
                },
             ],
-            [
-               {
-                  name: "lake",
-                  type: "ducklake",
-                  ducklakeConnection: {
-                     catalog: {
-                        postgresConnection: { ...pg, databaseName: catalogDb },
-                     },
-                     storage: { bucketUrl: dataDir },
-                  },
-               },
-            ],
          ));
       });
       afterAll(async () => {
          await close?.();
          const a = admin();
-         for (const db of [warehouseDb, catalogDb]) {
-            await a
-               .runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
-               .catch(() => undefined);
-         }
+         await a
+            .runSQL(`DROP DATABASE IF EXISTS ${warehouseDb} WITH (FORCE)`)
+            .catch(() => undefined);
          await a.close();
       });
 
       it(
          duplicate
-            ? "predicts the pair table and leaves the view, the #@ persist source and the one over it out, so their queries are answered live"
-            : "predicts the pair table, both results over it, and the #@ persist source over that one",
+            ? "predicts the pair table and leaves the view out, so its query is answered live, and keeps the #@ persist sources, which build from the warehouse"
+            : "predicts the pair table, the view over it, and the #@ persist sources",
          async () => {
             const p = await env.getPackage(parsePackageName("pkg"), false);
             const names = simulated(p);
             expect(names.some((n) => n.startsWith("orders"))).toBe(true);
             expect(names.includes("s__by_id__view")).toBe(!duplicate);
-            expect(names.includes("p")).toBe(!duplicate);
-            expect(names.includes("p2")).toBe(!duplicate);
-            expect(notedSteps(p, "p")).toEqual(duplicate ? ["pair_leaf"] : []);
-            expect(notedSteps(p, "p2")).toEqual(
-               duplicate ? ["upstream_not_built"] : [],
-            );
-            // Its join to p is only a read's: its build reads no stored table.
-            expect(names.includes("pj")).toBe(true);
-            expect(notedSteps(p, "pj")).toEqual([]);
+            for (const name of ["p", "p2", "pj"]) {
+               expect([
+                  name,
+                  names.includes(name),
+                  notedSteps(p, name),
+               ]).toEqual([name, true, []]);
+            }
             if (duplicate) {
-               for (const query of [
-                  VIEW_QUERY,
-                  "run: p -> { select: id, n, price_avg; order_by: id }",
-                  "run: p2 -> { select: many, orders_n; order_by: many }",
-               ]) {
-                  const result = await ask(p, query);
-                  expect(result.path?.servedBy.kind).toBe("live");
-               }
+               const result = await ask(p, VIEW_QUERY);
+               expect(result.path?.servedBy.kind).toBe("live");
             }
          },
       );

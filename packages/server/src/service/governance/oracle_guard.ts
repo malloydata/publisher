@@ -22,7 +22,10 @@ import type { GivenValue } from "@malloydata/malloy";
 import { hasCallerAuthorizeAnnotation } from "../authorize";
 import type { CallerRegion } from "../caller_joins";
 import type { GraftScope } from "../gate_classification";
-import { extractRunTargetSourceName } from "../query_text";
+import {
+   buildDerivationBaseMap,
+   extractRunTargetSourceName,
+} from "../query_text";
 
 /** The checks an {@link OracleGuard} sequences; `QueryGovernor` supplies them. */
 export interface OracleChecks {
@@ -46,6 +49,8 @@ export interface OracleChecks {
       bypassAuthorize: boolean,
       decided: Set<string>,
       includeHiddenFilesAndSources?: boolean,
+      /** A run target already admitted: its declared joins' paths are not re-decided. */
+      admittedRunTarget?: string,
    ): Promise<void>;
    assertLocksOnRequestDeclaredBases(
       entryPoint: string,
@@ -110,15 +115,7 @@ export class OracleGuard {
             ? this.checks.queries()?.find((q) => q.name === queryName)
                  ?.sourceName
             : undefined) ||
-         // A run target can be a declared QUERY (`run: locked_q + { … }`):
-         // resolve it to its source, or nothing gates it early and the
-         // refinement's compile errors leak the source.
-         (surfaceName &&
-         !this.checks.sources()?.some((s) => s.name === surfaceName)
-            ? this.checks.queries()?.find((q) => q.name === surfaceName)
-                 ?.sourceName
-            : undefined) ||
-         surfaceName;
+         this.sourceOfRunTarget(surfaceName);
       if (earlySource) {
          await this.checks.assertAuthorized(
             earlySource,
@@ -146,6 +143,7 @@ export class OracleGuard {
             bypassAuthorize,
             decided,
             includeHiddenFilesAndSources,
+            earlySource,
          );
       }
       return { earlySource };
@@ -172,6 +170,16 @@ export class OracleGuard {
    ): Promise<void> {
       const target = extractRunTargetSourceName(text);
       await this.checks.assertAuthorized(target, givens);
+      // A declared query's source, decided as `/query` decides it, so the
+      // scan below exempts the same joins on both routes. A file that
+      // redeclares the target replaces the saved declaration, so the saved
+      // one is not read for it; the derivation walk below checks the text's.
+      const redeclared =
+         options?.wholeFile &&
+         target !== undefined &&
+         buildDerivationBaseMap(text).has(target);
+      const entry = redeclared ? target : this.sourceOfRunTarget(target);
+      if (entry !== target) await this.checks.assertAuthorized(entry, givens);
       // Text carrying an annotation is left to the forgery rejecter, whose
       // refusal is the specific one.
       if (hasCallerAuthorizeAnnotation(text)) return;
@@ -187,7 +195,7 @@ export class OracleGuard {
          return;
       }
       // Locks only: `/compile` is exempt from the query boundary.
-      const decided = new Set(target ? [target] : []);
+      const decided = new Set([target, entry].filter((n): n is string => !!n));
       await this.checks.assertCallerJoinBasesEarly(
          text,
          givens,
@@ -199,6 +207,22 @@ export class OracleGuard {
          givens,
          false,
          decided,
+         false,
+         entry,
+      );
+   }
+
+   /**
+    * A run target's source: itself when it names a declared source, the
+    * source a declared query reads (`run: locked_q + { … }`) otherwise, or
+    * itself when it names neither. Resolving the query matters: else nothing
+    * gates it early and a refinement's compile errors describe the source.
+    */
+   private sourceOfRunTarget(name: string | undefined): string | undefined {
+      if (!name || this.checks.sources()?.some((s) => s.name === name))
+         return name;
+      return (
+         this.checks.queries()?.find((q) => q.name === name)?.sourceName ?? name
       );
    }
 }

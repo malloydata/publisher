@@ -68,11 +68,6 @@ async function settled(p: Promise<unknown>): Promise<boolean> {
 function richOutcome() {
    return makePlanOutcome({
       plan: makeTwoConnectionPlan(),
-      sourceEligibility: {
-         eligible: ["a@m.malloy", "b@m.malloy"],
-         refused: {},
-         gateKept: ["a@m.malloy"],
-      },
       databaseSourceEligibility: {
          eligibleEntityIds: new Set(["addr-a", "addr-b"]),
          refused: {},
@@ -97,7 +92,6 @@ describe("PlanLifecycle.load", () => {
       expect(plan.failed).toBe(false);
       expect(plan.buildPlan).toBe(outcome.plan);
       expect(plan.servingPlan()).toBe(outcome.plan);
-      expect(plan.sourceEligibility).toBe(outcome.sourceEligibility);
       expect(plan.databaseSourceEligibility).toBe(
          outcome.databaseSourceEligibility,
       );
@@ -118,7 +112,6 @@ describe("PlanLifecycle.load", () => {
       expect(plan.failed).toBe(true);
       expect(plan.buildPlan).toBeNull();
       expect(plan.servingPlan()).toBeNull();
-      expect(plan.sourceEligibility).toBeUndefined();
       expect(plan.databaseSourceEligibility).toBeUndefined();
       expect(plan.incrementalPolicySources).toEqual([]);
       expect([...plan.rollupsKeepingGates]).toEqual([]);
@@ -344,7 +337,6 @@ describe("PlanLifecycle after a failed refresh", () => {
       expect(plan.buildPlan).toBeNull();
       // ...but bindings still match against it.
       expect(plan.servingPlan()).toBe(outcome.plan);
-      expect(plan.sourceEligibility).toBe(outcome.sourceEligibility);
       expect(plan.compilerKeys).toEqual({ "addr-a": "build-a" });
       expect([...plan.databaseSourceEligibility!.eligibleEntityIds]).toEqual([
          "addr-b",
@@ -402,7 +394,6 @@ describe("PlanLifecycle after a failed refresh", () => {
       plan.markStale(["conn_a"]);
       await plan.refresh(async () => failedWorkerPlan());
       expect(plan.servingPlan()).toBeNull();
-      expect(plan.sourceEligibility).toBeUndefined();
       expect(plan.databaseSourceEligibility).toBeUndefined();
    });
 });

@@ -13,7 +13,7 @@
  * - a tree with a version: published (200); the same content again, in any
  *   form, is placement (200, nothing written); other content under that
  *   version is 409 VERSION_CONFLICT, and the first content keeps serving;
- * - a tree with no version: refused, 400 MANIFEST_VERSION_MISSING, and
+ * - a tree with no version: refused, 400 PACKAGE_VERSION_MISSING, and
  *   nothing is served under its name.
  *
  * Nothing leaves the process. The server's GCS and S3 clients are swapped
@@ -295,7 +295,7 @@ describe("publishing from each kind of location, over HTTP", () => {
             expect(await answerOf(name)).toBe(1);
          });
 
-         it("no version: refused with 400 MANIFEST_VERSION_MISSING, and nothing served", async () => {
+         it("no version: refused with 400 PACKAGE_VERSION_MISSING, and nothing served", async () => {
             const name = `${kind.slug}-unversioned`;
             const refused = await publish(
                name,
@@ -303,7 +303,7 @@ describe("publishing from each kind of location, over HTTP", () => {
             );
             expect([refused.status, refused.json.reason]).toEqual([
                400,
-               "MANIFEST_VERSION_MISSING",
+               "PACKAGE_VERSION_MISSING",
             ]);
             expect(fs.existsSync(path.join(envPath, name))).toBe(false);
          });

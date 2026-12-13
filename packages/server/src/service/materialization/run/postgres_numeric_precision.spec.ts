@@ -4,9 +4,6 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
-   decimalTypeOf,
-   guardDeltaDecimals,
-   isDecimalDeltaGuardFailure,
    numericAsTextSQL,
    numericStorageFor,
    postgresNumericColumns,
@@ -78,22 +75,7 @@ describe("numericAsTextSQL", () => {
    });
 });
 
-describe("decimalTypeOf", () => {
-   it("reads DESCRIBE's DECIMAL spelling, and nothing else", () => {
-      expect(decimalTypeOf("DECIMAL(38,3)")).toEqual({
-         precision: 38,
-         scale: 3,
-      });
-      expect(decimalTypeOf("decimal(10, 2)")).toEqual({
-         precision: 10,
-         scale: 2,
-      });
-      expect(decimalTypeOf("DOUBLE")).toBeUndefined();
-      expect(decimalTypeOf("VARCHAR")).toBeUndefined();
-   });
-});
-
-describe("staging and guarding in DuckDB", () => {
+describe("staging in DuckDB", () => {
    let db: DuckDBConnection;
    beforeAll(() => {
       db = new DuckDBConnection("numeric-precision-spec", ":memory:");
@@ -124,32 +106,6 @@ describe("staging and guarding in DuckDB", () => {
       );
       expect(sum).toEqual({ su: "0.3", sv: "-9.5", tn: "VARCHAR" });
       await staged.drop();
-   });
-
-   it("casts a delta value that fits its column, and refuses one that would round", async () => {
-      const guard = (value: string) =>
-         guardDeltaDecimals(`SELECT '${value}' AS c`, [
-            { column: "c", storedType: "DECIMAL(38,2)" },
-         ]);
-      expect(
-         await rows(`SELECT c::varchar AS c FROM (${guard("-1.5")})`),
-      ).toEqual([{ c: "-1.50" }]);
-      for (const value of ["0.125", "NaN", "1" + "0".repeat(36)]) {
-         let err: unknown;
-         try {
-            await db.runSQL(guard(value));
-         } catch (e) {
-            err = e;
-         }
-         expect(isDecimalDeltaGuardFailure(err)).toBe(true);
-      }
-   });
-
-   it("leaves a delta column stored as text, or not as DECIMAL, alone", () => {
-      const sql = "SELECT '1' AS c";
-      expect(
-         guardDeltaDecimals(sql, [{ column: "c", storedType: "VARCHAR" }]),
-      ).toBe(sql);
    });
 });
 

@@ -124,8 +124,12 @@ const HTTPFS_AMBIENT_OFF = [
    "SET GLOBAL s3_session_token=''",
 ];
 
-/** Extension policy and the explicit DuckLake stack, before every attach. */
+/**
+ * The session's allocator flush threshold (`duckdb.bulkDeallocationFlushThreshold`),
+ * then the extension policy and the explicit DuckLake stack, before every attach.
+ */
 const EXTENSIONS = [
+   "SET allocator_bulk_deallocation_flush_threshold = '64MB'",
    "SET autoinstall_known_extensions=false;",
    "SET autoload_known_extensions=true;",
    "INSTALL ducklake;",

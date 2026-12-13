@@ -91,9 +91,8 @@
     "refusedSources": {},
     "sources": {
       "orders__by_region__view@<pkg>/m.malloy.persist-view.malloy": {
-        "annotationFields": {
-          "storage": "lake"
-        },
+        "annotationFields": {},
+        "authorName": "orders -> by_region",
         "columns": [
           {
             "name": "region",
@@ -125,6 +124,7 @@
         "annotationFields": {
           "name": "orders_by_status"
         },
+        "authorName": "orders -> by_status",
         "columns": [
           {
             "name": "status",
@@ -149,10 +149,9 @@
         "sql": "sha256:8b0c58a474b6c64b"
       },
       "orders__recent__view@<pkg>/m.malloy.persist-view.malloy": {
-        "annotationFields": {
-          "storage": "lake"
-        },
+        "annotationFields": {},
         "asOfBuild": true,
+        "authorName": "orders -> recent",
         "columns": [
           {
             "name": "region",
@@ -177,9 +176,8 @@
         "sql": "sha256:2ceda63912538b71"
       },
       "orders__two_stage__view@<pkg>/m.malloy.persist-view.malloy": {
-        "annotationFields": {
-          "storage": "lake"
-        },
+        "annotationFields": {},
+        "authorName": "orders -> two_stage",
         "columns": [
           {
             "name": "region",

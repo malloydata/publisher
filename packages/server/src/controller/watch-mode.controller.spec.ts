@@ -17,7 +17,9 @@ import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
 import {
    coalescedReloads,
    ignoredByWatch,
+   liveReloadEventData,
    WatchModeController,
+   type WatchedChange,
    watchedPackageOf,
 } from "./watch-mode.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
@@ -198,10 +200,12 @@ describe("live reload of what a package's workflows serve", () => {
       removed = [];
       fs.mkdirSync(path.join(envDir, "pkg", SET, "skill"), { recursive: true });
       fs.mkdirSync(path.join(envDir, "pkg", "scripts"), { recursive: true });
+      fs.mkdirSync(path.join(envDir, "pkg", "data"), { recursive: true });
       before(path.join(envDir, "pkg"));
       const watched = [SET, "wf/instructions.md"];
       const reloaded: string[] = [];
       const announced: string[] = [];
+      const changes: WatchedChange[] = [];
       const waiting = new Map<string, () => void>();
       /** Resolves once the controller has announced `file`, which it does after any recompile the file calls for. */
       const announcedFile = (file: string) =>
@@ -215,6 +219,9 @@ describe("live reload of what a package's workflows serve", () => {
             {
                getPackageName: () => "pkg",
                workflowPaths: () => watched,
+               extractHashedFiles: () => ["data/orders.csv"],
+               extractReadsFile: (relative: string) =>
+                  /^data\/orders.*\.csv$/.test(relative),
             },
          ],
          getPackage: async (name: string, reload: boolean) => {
@@ -230,6 +237,9 @@ describe("live reload of what a package's workflows serve", () => {
             getEnvironment: async () => environment,
          }),
       );
+      controller.events.on("env/pkg", (change: WatchedChange) => {
+         changes.push(change);
+      });
       controller.events.on(
          "env/pkg",
          ({ path: file, kind }: { path: string; kind: string }) => {
@@ -257,7 +267,7 @@ describe("live reload of what a package's workflows serve", () => {
          resaves += (await writeUntil(file, content, () => done)) - 1;
          await announcedNow;
       };
-      return { reloaded, announced, announcedFile, save };
+      return { reloaded, announced, changes, announcedFile, save };
    }
 
    let probes = 0;
@@ -372,6 +382,43 @@ describe("live reload of what a package's workflows serve", () => {
       await save(sentinel, "source: s is duckdb.sql('select 1')");
       await save(inSet, "print(1)");
       expectSaves({ reloaded, announced }, [sentinel, inSet]);
+   }, 10_000);
+
+   it("recompiles the package for a data file its extracts read, added or edited, and not for another data file", async () => {
+      const { reloaded, announced, save } = await watchPackage();
+      const other = path.join(envDir, "pkg", "data", "other.csv");
+      const hashed = path.join(envDir, "pkg", "data", "orders.csv");
+      const added = path.join(envDir, "pkg", "data", "orders-2.csv");
+      fs.writeFileSync(other, "id\n1\n");
+      await save(hashed, "id\n1\n");
+      await save(added, "id\n2\n");
+      // A model save always recompiles, so its announcement closes the window in which `other` would have shown up.
+      const sentinel = await sentinelSaved(save);
+      expectSaves({ reloaded, announced }, [hashed, added, sentinel]);
+   }, 10_000);
+
+   it("names each change by its path in the package, which the live-reload event carries", async () => {
+      const { changes, save } = await watchPackage();
+      fs.mkdirSync(path.join(envDir, "pkg", "public"), { recursive: true });
+      await watcherSettled();
+      await save(
+         path.join(envDir, "pkg", "public", "tour-progress.json"),
+         "{}",
+      );
+      const sentinel = await sentinelSaved(save);
+      const saved = changes.filter((c) => c.kind !== "unlink");
+      expect([...new Set(saved.map((c) => c.packagePath))]).toEqual([
+         "public/tour-progress.json",
+         "scripts/sentinel.malloy",
+      ]);
+      expect(saved.at(-1)!.path).toBe(sentinel);
+      expect(liveReloadEventData(saved[0]!)).toBe(
+         '{"paths":["public/tour-progress.json"]}',
+      );
+      // The count the live-reload stream sends as each event's id: one per
+      // change sent for this package, and none for another.
+      expect(controller!.changeCount("env/pkg")).toBe(changes.length);
+      expect(controller!.changeCount("env/other")).toBe(0);
    }, 10_000);
 
    it("recompiles the package for its own publisher.json, which declares the workflows, and for one that appears at a set's root, which refuses them", async () => {

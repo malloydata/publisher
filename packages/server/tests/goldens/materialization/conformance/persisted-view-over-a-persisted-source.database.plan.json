@@ -1,7 +1,27 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"pv_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"pv_base\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "pv_base"
+      }
+    ],
     "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "pv_base@<pkg>/m.malloy": []
+        },
+        "order": [
+          "pv_base@<pkg>/m.malloy"
+        ]
+      },
       {
         "connectionName": "duckdb",
         "dependsOn": {
@@ -12,22 +32,64 @@
         "order": [
           "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy"
         ]
-      },
-      {
-        "connectionName": "duckdb",
-        "dependsOn": {
-          "pv_base@<pkg>/m.malloy": []
-        },
-        "order": [
-          "pv_base@<pkg>/m.malloy"
-        ]
       }
     ],
     "kinds": {
-      "pv_base@<pkg>/m.malloy": "persist",
+      "pv_base@<pkg>/m.malloy": "materialize",
       "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy": "view"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "pv_base@<pkg>/m.malloy": {
+        "buildSourceName": "pv_base__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "pv_base"
+        },
+        "persistSynonym": true,
+        "sourceID": "pv_base@<pkg>/m.malloy",
+        "sourceName": "pv_base",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "pv_base@<pkg>/m.malloy": {
@@ -44,7 +106,15 @@
       "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [],
+  "loadWarnings": [
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"pv_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"pv_base\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "pv_base"
+    }
+  ],
   "wirePlan": {
     "graphs": [
       {
@@ -52,10 +122,8 @@
         "nodes": [
           [
             {
-              "dependsOn": [
-                "pv_base@<pkg>/m.malloy"
-              ],
-              "sourceID": "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy"
+              "dependsOn": [],
+              "sourceID": "pv_base@<pkg>/m.malloy"
             }
           ]
         ]
@@ -65,8 +133,10 @@
         "nodes": [
           [
             {
-              "dependsOn": [],
-              "sourceID": "pv_base@<pkg>/m.malloy"
+              "dependsOn": [
+                "pv_base@<pkg>/m.malloy"
+              ],
+              "sourceID": "pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy"
             }
           ]
         ]
@@ -103,7 +173,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "pv_base",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
@@ -115,6 +185,7 @@
         "annotationFields": {
           "name": "pv_base_by_region"
         },
+        "authorName": "pv_base -> by_region",
         "columns": [
           {
             "name": "region",

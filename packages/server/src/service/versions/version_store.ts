@@ -14,8 +14,10 @@ import {
 } from "../../path_safety";
 import { hashPackageTree } from "./package_content_hash";
 import { isSemver, versionDirName } from "./semver";
-import { pathToFileURL } from "url";
-import { readPackageURL } from "../../utils";
+import {
+   type PackageManifestRead,
+   readPackageManifest,
+} from "../package_manifest";
 
 /** Downloads in progress, shared with the unversioned install path. */
 const STAGING_DIR_NAME = ".staging";
@@ -535,41 +537,40 @@ export class VersionStore {
 export async function readManifestVersion(
    packagePath: string,
 ): Promise<{ versionId: string; description: string | null }> {
-   const manifestPath = path.join(packagePath, PACKAGE_MANIFEST_NAME);
-   let text: string;
+   let read: PackageManifestRead;
    try {
-      // Inside the package only: a manifest that links out, to anything or
-      // nothing, reads as no manifest at all.
-      text = await readPackageURL(packagePath, pathToFileURL(manifestPath));
+      read = await readPackageManifest(packagePath);
    } catch {
+      read = { problem: "unreadable", message: "" };
+   }
+   // A manifest that links out, to anything or nothing, reads as no manifest
+   // at all.
+   if ("problem" in read && read.problem === "unreadable") {
       throw new PackageVersionError(
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
          `The package has no ${PACKAGE_MANIFEST_NAME}, so it declares no version. Add one with a "version" field (for example "1.0.0") to publish it.`,
       );
    }
-   let manifest: unknown;
-   try {
-      manifest = JSON.parse(text);
-   } catch {
+   // One the load refuses is refused here too, as the load words it.
+   if ("problem" in read) {
       throw new PackageVersionError(
-         "MANIFEST_VERSION_INVALID",
-         `The package's ${PACKAGE_MANIFEST_NAME} is not valid JSON, so its version cannot be read.`,
+         "PACKAGE_VERSION_INVALID",
+         read.problem === "not_json"
+            ? `The package's ${PACKAGE_MANIFEST_NAME} is not valid JSON, so its version cannot be read.`
+            : `${read.message} Its version cannot be read.`,
       );
    }
-   const fields =
-      manifest && typeof manifest === "object"
-         ? (manifest as Record<string, unknown>)
-         : {};
+   const fields = read.manifest;
    const version = fields.version;
    if (version === undefined || version === null || version === "") {
       throw new PackageVersionError(
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
          `The package's ${PACKAGE_MANIFEST_NAME} has no "version". Set one (for example "1.0.0") to publish it; bump it for every release.`,
       );
    }
    if (typeof version !== "string" || !isSemver(version)) {
       throw new PackageVersionError(
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
          `The "version" in the package's ${PACKAGE_MANIFEST_NAME} (${JSON.stringify(version)}) is not a semantic version such as "1.2.0" or "1.2.0-rc1".`,
       );
    }

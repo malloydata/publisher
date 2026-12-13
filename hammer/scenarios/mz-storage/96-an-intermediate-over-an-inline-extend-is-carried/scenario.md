@@ -45,13 +45,13 @@ table.
 source: orders is orders_pg.table('public.iie_orders')
 source: regions is orders_pg.table('public.iie_regions')
 
-#@ persist name="iie_daily" storage=lake
+#@ persist name="iie_daily"
 source: daily is orders -> {
   group_by: region_id
   aggregate: total is amount.sum()
 }
 
-#@ persist name="iie_regions" storage=lake
+#@ persist name="iie_regions_t"
 source: regions_kept is regions -> { select: * }
 
 source: hits is (daily extend {
@@ -61,7 +61,7 @@ source: hits is (daily extend {
   aggregate: total is total.sum()
 }
 
-#@ persist name="iie_rollup" storage=lake
+#@ persist name="iie_rollup"
 source: rollup is hits -> {
   group_by: region
   aggregate: grand_total is total.sum()
@@ -70,9 +70,9 @@ source: rollup is hits -> {
 
 ## Publish
 
-expect binding: daily -> lake
-expect binding: regions_kept -> lake
-expect binding: rollup -> lake
+expect binding: daily -> orders_pg
+expect binding: regions_kept -> orders_pg
+expect binding: rollup -> orders_pg
 expect upstreams: rollup -> reused
 
 ## Query rollup
@@ -98,7 +98,7 @@ Expect:
 
 Strict: `rollup` alone over the two stored tables, through the inline extend.
 
-- rollup -> iie_rollup__g2 @ lake (reused)
+- rollup -> iie_rollup__g2 (reused)
   reference: daily
   reference: regions_kept
 

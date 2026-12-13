@@ -62,13 +62,9 @@ export function storageTablePath(
 }
 
 /**
- * Whether two table names that differ only by case name one table: in a
- * `storage=` destination (DuckDB), or on a connection whose dialect folds
- * (its `foldsTableNameCase` capability).
+ * Whether two table names that differ only by case name one table: on a
+ * connection whose dialect folds (its `foldsTableNameCase` capability).
  */
-export function tableNamesFoldCase(
-   dialect: string | undefined,
-   inStorage: boolean,
-): boolean {
-   return inStorage || capabilitiesOf(dialect).foldsTableNameCase;
+export function tableNamesFoldCase(dialect: string | undefined): boolean {
+   return capabilitiesOf(dialect).foldsTableNameCase;
 }

@@ -11,14 +11,13 @@ SPDX-License-Identifier: MIT
 
 # A database `name=` in a schema that does not exist is refused at plan, not failed at build
 
-A database `#@ persist` (no `storage=`) is built in its own warehouse, at its
+A database `#(materialize)` is built in its own warehouse, at its
 `name=`. No build creates the schema a `name=` names: its owner does. Before,
 a `name=` naming a schema that did not exist planned cleanly, with no
 refusal and no warning, and every build then failed on the warehouse's own
 "schema does not exist". Now the plan reads each target schema once, and
 refuses a table whose schema is missing as `container_not_found`, with a
-`persist-not-built` warning naming the schema and the fix (the sibling `storage=`
-tier's `destinationSchema` check, on the database tier). The source answers
+`persist-not-built` warning naming the schema and the fix. The source answers
 live. Once the operator creates the schema and the package is planned again,
 it builds there.
 
@@ -46,7 +45,7 @@ Proves, against a real Postgres warehouse:
 
 source: orders is orders_pg.table('public.cnf_orders')
 
-#@ persist name="cnf_reports.daily_orders"
+#(materialize) name="cnf_reports.daily_orders"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

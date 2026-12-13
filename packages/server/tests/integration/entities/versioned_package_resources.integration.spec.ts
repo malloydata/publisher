@@ -84,7 +84,7 @@ describe("a versioned package's sub-resources", () => {
       expect((await at("/status")).json).toMatchObject({
          versionId: "2.0.0",
          loaded: true,
-         archiveStatus: "unarchive",
+         archived: false,
       });
       expect((await at("/status", "1.0.0")).json).toMatchObject({
          versionId: "1.0.0",
@@ -116,7 +116,7 @@ describe("a versioned package's sub-resources", () => {
       ]);
       for (const entry of entries) {
          expect(Object.keys(entry).sort()).toEqual([
-            "archiveStatus",
+            "archived",
             // What confirms a bind: the slim entry keeps it.
             "boundManifestDigest",
             "boundManifestUri",

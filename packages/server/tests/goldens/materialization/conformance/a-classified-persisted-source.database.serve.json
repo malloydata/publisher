@@ -12,6 +12,11 @@
     ],
     "warnings": [
       {
+        "code": "deprecated-persist-keys",
+        "message": "#@ persist source \"classified\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"classified\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "subject": "classified"
+      },
+      {
         "code": "classification-coverage",
         "message": "Source orders_raw publishes 9 fields with no #(classification): id, customer_id, region, status, amount, discount, order_date, created_at, order. This package classifies its fields, so every dimension and measure a caller can read needs a class, or the policy has nothing to say about it. Write #(classification) \"<class>\" above each; a field reached through a join, or derived from a classified field, is classified where that field is declared.",
         "subject": "orders_raw"
@@ -91,7 +96,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "classified",
             "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2"
@@ -109,10 +114,11 @@
           "sourceName": "classified"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2",
           "tableSql": "sha256:ff3c073adc579b47",
           "tier": "database",
@@ -172,7 +178,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "classified",
             "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2"
@@ -190,10 +196,11 @@
           "sourceName": "classified"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2",
           "tableSql": "sha256:2291b2f07936e8eb",
           "tier": "database",

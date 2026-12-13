@@ -81,7 +81,7 @@ export const query = [
       type: integer({ min: 1 }),
       default: DEFAULT_POSTGRES_POOL_MAX,
       description: "Open sessions per plain Postgres connection.",
-      notes: "Per-process cap on open database sessions for each Postgres connection, including one reached through an SSH proxy. Each query uses its own session and closes it; when all are busy a query waits up to 30 s for one, then fails with HTTP 502. Across a fleet the ceiling is roughly this value times the pods serving the environment, so size it against the role's `CONNECTION LIMIT`. Must be a positive integer.",
+      notes: "Per-process cap on open database sessions for each Postgres connection, including one reached through an SSH proxy. Each query uses its own session and closes it; when all are busy a query waits up to 30 s for one, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`, naming the connection. Across a fleet the ceiling is roughly this value times the pods serving the environment, so size it against the role's `CONNECTION LIMIT`. Must be a positive integer.",
       aliases: { env: ["PUBLISHER_POSTGRES_POOL_MAX"] },
    }),
    setting({
@@ -106,7 +106,7 @@ export const query = [
       noFlag: true,
       description:
          "Client application name every Snowflake session reports (a Snowflake partner's connection identifier).",
-      notes: "The name every Snowflake session Publisher opens reports to Snowflake as its client application (`CLIENT_ENVIRONMENT:APPLICATION` in `SNOWFLAKE.ACCOUNT_USAGE.SESSIONS`). A Snowflake technology partner sets it to the connection string identifier it registered with the Snowflake Partner Network, so Snowflake can attribute the sessions to it. Unset, Publisher sets none and each driver reports its own default. Applied on both Snowflake paths: the snowflake-sdk connection behind live queries and connection tests (`application`), and, in the Docker image, the ADBC driver behind DuckDB-attached Snowflake and `storage=` build passthrough (`adbc.snowflake.sql.client_option.app_name`, set by the driver shim in `packages/server/adbc-shim/`). The ADBC driver puts its own `[ADBC][Go-<version>]` prefix in front of the name, so those sessions report `[ADBC][Go-<driver version>]<name>`. Must start with a letter, followed by 1 to 50 letters, digits, `.`, `-` or `_`, which is snowflake-sdk's rule; anything else fails startup, and the value is not trimmed, so a trailing newline from a secret file fails it too (the shim reads the variable as it is). An environment variable only, with no flag or config-file key: the ADBC driver sees only the process environment, so any other source would tag one path and not the other.",
+      notes: "The name every Snowflake session Publisher opens reports to Snowflake as its client application (`CLIENT_ENVIRONMENT:APPLICATION` in `SNOWFLAKE.ACCOUNT_USAGE.SESSIONS`). A Snowflake technology partner sets it to the connection string identifier it registered with the Snowflake Partner Network, so Snowflake can attribute the sessions to it. Unset, Publisher sets none and each driver reports its own default. Applied on both Snowflake paths: the snowflake-sdk connection behind live queries and connection tests (`application`), and, in the Docker image, the ADBC driver behind DuckDB-attached Snowflake and an extract's build passthrough (`adbc.snowflake.sql.client_option.app_name`, set by the driver shim in `packages/server/adbc-shim/`). The ADBC driver puts its own `[ADBC][Go-<version>]` prefix in front of the name, so those sessions report `[ADBC][Go-<driver version>]<name>`. Must start with a letter, followed by 1 to 50 letters, digits, `.`, `-` or `_`, which is snowflake-sdk's rule; anything else fails startup, and the value is not trimmed, so a trailing newline from a secret file fails it too (the shim reads the variable as it is). An environment variable only, with no flag or config-file key: the ADBC driver sees only the process environment, so any other source would tag one path and not the other.",
    }),
    setting({
       key: "memory.maxBytes",
@@ -152,6 +152,24 @@ export const query = [
          "The memory governor's 503 refusals above the high-water mark; off keeps its sampling and reporting.",
       notes: "Set to `false` to turn off the memory governor's 503 refusals while it keeps sampling RSS and reporting it. For an operator who needs the refusals off, for example while a workload's memory profile is investigated, without a code change.",
       aliases: { env: ["PUBLISHER_MEMORY_BACKPRESSURE"] },
+   }),
+   setting({
+      key: "memory.stuckReadinessAfterMs",
+      type: integer({ min: 0 }),
+      default: 600_000,
+      description:
+         "How long the memory governor may stay back-pressured on native memory, idle and not shrinking, before /health/readiness fails, in ms; 0 turns this off.",
+      notes: "The memory governor's escape from a pressure it cannot relieve. Refusing work frees nothing when the memory above the high-water mark is native (DuckDB's buffers and allocator, not the JS heap), so back-pressure can hold for good on a pod that answers every query 503. The governor counts it stuck once back-pressure has held this long with native memory (RSS less the heap in use) outweighing the heap, no work in flight at any sample (a query, until its handler ends the response or settles, even after its client went away; a query that begins under back-pressure counts once it has run a second, since admission refuses queries and loads within milliseconds, and no stuck decision is made on a sample while one has just begun; a package load, dry run, build-plan re-derivation, container check or read, manifest bind or version table reclaim; an environment being added; an admin table load; a materialization run from its create until it settles; a retrieval index build), and RSS never falling by 5% or more below where the window began. Any sample that breaks a condition starts the window again. Stuck, `/health/readiness` answers 503 (the orchestrator routes elsewhere if it probes readiness: give a Kubernetes container a `readinessProbe` on it), a warning logs RSS, heap, native and the open DuckDB instances by owner, and `publisher_memory_stuck` reads 1. It clears when back-pressure clears, RSS falls by 5% or more below where the window began (a smaller fall does not clear it), or work starts. Heap pressure never counts: refusing work lets the collector catch up. `0` turns the rule off, and with it `memory.stuckExitAfterMs`. Read only while `memory.maxBytes` is set.",
+      defaultText: "`600000` (10 minutes)",
+   }),
+   setting({
+      key: "memory.stuckExitAfterMs",
+      type: integer({ min: 0 }),
+      default: 1_200_000,
+      description:
+         "How long readiness fails on a stuck memory governor before the process exits so it is restarted, in ms; 0 keeps it running, unready.",
+      notes: "The last resort after `memory.stuckReadinessAfterMs`: still stuck this long after readiness began failing, the governor logs an error with RSS, heap, native and the open DuckDB instances by owner and shuts the process down as SIGTERM does, without the drain (access records and telemetry flushed, the store closed), exiting with code `1`; should that shutdown hang, it exits 60 seconds past `shutdown.gracefulCloseTimeoutSeconds` anyway. A shutdown already under way is left to finish, and the exit is armed only once the server has bound its listeners. **Something must restart the process:** Kubernetes does, as does Docker with a restart policy (`--restart unless-stopped`); a server run by hand, or by a supervisor that does not restart it, stays down, so set this to `0` there, wherever the server reads it: a flag wins over the variable, which wins over the file. A restart releases the native memory nothing else could, and drops every loaded package, which the new process loads again. With the defaults the process exits at least 30 minutes after the conditions first held together: the waits run from when every condition last began to hold, not from when back-pressure set in. Both waits are timed on a monotonic clock, so a wall-clock step neither cuts them short nor stretches them. `0` keeps the process running and unready until the condition clears. Read only while `memory.maxBytes` is set.",
+      defaultText: "`1200000` (20 minutes)",
    }),
    setting({
       key: "packageLoad.workers",

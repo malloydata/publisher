@@ -51,7 +51,7 @@ source: products_with_given is duckdb.table('data/products.parquet') extend {
 `;
 
 const NOTEBOOK_SOURCE = `##! experimental.givens
-## artifact { layout=linear title="Test Givens Notebook" tiles=[intro { kind=text }, "products_with_given -> by_code"] }
+## artifact { layout="linear" title="Test Givens Notebook" tiles=["intro" { kind="text" }, "products_with_given -> by_code"] }
 import "test_givens.malloy"
 
 ##|(markdown) intro

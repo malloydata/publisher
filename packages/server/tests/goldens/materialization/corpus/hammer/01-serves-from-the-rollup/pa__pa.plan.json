@@ -2,15 +2,26 @@
   "internal": {
     "annotationFindings": [
       {
-        "code": "deprecated-rollup-namespace",
-        "message": "Measure \"regional\" of source \"orders\" places its rollup with namespace=\"rollups\": namespace= is deprecated: write name=\"rollups.<table>\" instead (its schema or dataset places the table, and <table> starts the table's name).",
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "pa.malloy",
-        "route": "rollup",
-        "subject": "orders.regional",
-        "tier": "deprecated"
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"analytics.pa_orders_tbl\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "orders"
       }
     ],
     "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "orders@<hammer>/pa/pa.malloy": []
+        },
+        "order": [
+          "orders@<hammer>/pa/pa.malloy"
+        ]
+      },
       {
         "connectionName": "orders_pg",
         "dependsOn": {
@@ -25,23 +36,65 @@
           "orders__rollup__category__389984bb@<hammer>/pa/pa.malloy.preaggregate.malloy",
           "orders__rollup__region__85a0fa84@<hammer>/pa/pa.malloy.preaggregate.malloy"
         ]
-      },
-      {
-        "connectionName": "orders_pg",
-        "dependsOn": {
-          "orders@<hammer>/pa/pa.malloy": []
-        },
-        "order": [
-          "orders@<hammer>/pa/pa.malloy"
-        ]
       }
     ],
     "kinds": {
-      "orders@<hammer>/pa/pa.malloy": "persist",
+      "orders@<hammer>/pa/pa.malloy": "materialize",
       "orders__rollup__category__389984bb@<hammer>/pa/pa.malloy.preaggregate.malloy": "rollup",
       "orders__rollup__region__85a0fa84@<hammer>/pa/pa.malloy.preaggregate.malloy": "rollup"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "orders@<hammer>/pa/pa.malloy": {
+        "buildSourceName": "orders__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "category",
+            "computed": false,
+            "dimension": "category"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "analytics.pa_orders_tbl"
+        },
+        "persistSynonym": true,
+        "sourceID": "orders@<hammer>/pa/pa.malloy",
+        "sourceName": "orders",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "category",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {
       "orders__rollup__category__389984bb@<hammer>/pa/pa.malloy.preaggregate.malloy": {
         "baseDeclaredName": "orders",
@@ -102,6 +155,7 @@
         "variant": true
       },
       "orders__rollup__region__85a0fa84@<hammer>/pa/pa.malloy.preaggregate.malloy": {
+        "authorTableName": "rollups.by_region",
         "baseDeclaredName": "orders",
         "baseGated": false,
         "baseSourceID": "orders@<hammer>/pa/pa.malloy",
@@ -123,6 +177,7 @@
           }
         ],
         "namespace": "rollups",
+        "prefix": "by_region",
         "rollupMeasures": [
           {
             "fanOutDimensions": [],
@@ -188,6 +243,17 @@
         "nodes": [
           [
             {
+              "dependsOn": [],
+              "sourceID": "orders@<hammer>/pa/pa.malloy"
+            }
+          ]
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
               "dependsOn": [
                 "orders@<hammer>/pa/pa.malloy"
               ],
@@ -198,17 +264,6 @@
                 "orders@<hammer>/pa/pa.malloy"
               ],
               "sourceID": "orders__rollup__region__85a0fa84@<hammer>/pa/pa.malloy.preaggregate.malloy"
-            }
-          ]
-        ]
-      },
-      {
-        "connectionName": "orders_pg",
-        "nodes": [
-          [
-            {
-              "dependsOn": [],
-              "sourceID": "orders@<hammer>/pa/pa.malloy"
             }
           ]
         ]
@@ -245,7 +300,7 @@
         "freshness": null,
         "modelPath": "pa.malloy",
         "name": "orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -304,6 +359,7 @@
         "annotationFields": {
           "name": "rollups.orders__rollup__region__85a0fa84"
         },
+        "authorTableName": "rollups.by_region",
         "columns": [
           {
             "name": "region",

@@ -35,6 +35,7 @@ export * from "./Home";
 export * from "./Loading";
 export * from "./Materializations";
 export * from "./Model";
+export * from "./ModelCode";
 export * from "./ModelViewer";
 export * from "./Package";
 export {

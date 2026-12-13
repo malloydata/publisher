@@ -4,7 +4,13 @@
 
 // Choose what a release run does, and plan it.
 //
-//   node scripts/release/release-candidate.mjs --creator <login> --out <dir> --staged <dir>
+//   node scripts/release/release-candidate.mjs --creator <login> --out <dir> --staged <dir> \
+//        [--skip-gates] [--version <x.y.z>] [--actor <login>]
+//
+// --version is a repository admin's choice of the Publisher version, in place
+// of the one the changes compute (overrideProblems checks it). It never
+// renumbers a release already tagged: a resumed release keeps the version its
+// record holds, and a --version that differs from it fails the run.
 //
 // GH_TOKEN (the workflow's token) reads commit statuses and PR authors;
 // RELEASE_TOKEN (the release App's) reads, downloads and deletes drafts, which
@@ -36,8 +42,9 @@
 //     and abandoned are in them.
 //
 // Prints the GitHub Actions outputs: `action` (release, resume or none),
-// `sha`, `primary`, `tags`, `publisher_version`, `dist_tag`,
-// `latest`, and for a resume `digest` (the staged image) and `draft_id`.
+// `sha`, `primary`, `tags`, `publisher_version`, `dist_tag`, `latest`,
+// `computed_version` (the version an override replaced, or empty), and for a
+// resume `digest` (the staged image) and `draft_id`.
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -51,11 +58,12 @@ import {
   RELEASE_BOT,
   shippedOf,
 } from "./draft.mjs";
-import { lastRelease } from "./git.mjs";
+import { lastRelease, releaseTags } from "./git.mjs";
 import { repo, request } from "./github.mjs";
 import {
   nextRelease,
   npmLatest,
+  overrideProblems,
   planWithAuthors,
   writePlan,
 } from "./next-release.mjs";
@@ -127,6 +135,40 @@ export function destinations(plan) {
   };
 }
 
+/**
+ * Why a resumed release cannot satisfy a dispatch's chosen `version`, or null.
+ * The resumed release's Publisher version is the one its record's tags claim;
+ * it is never recomputed, so a different choice cannot apply.
+ */
+export function resumeConflict(tags, version) {
+  if (!version) return null;
+  const { releases } = releasesOfTags(tags);
+  const resumed = releases.find((r) => r.line === "publisher")?.version;
+  if (resumed === version) return null;
+  return `${tags[0]} is tagged and not finished${resumed ? ` as Publisher ${resumed}` : ""}; it is finished at that version before any other is released, so version ${version} cannot be used now`;
+}
+
+/** The job summary's lines for a release's version. */
+export function versionSummary({ action, primary, override }) {
+  const lines = [
+    `### Release: ${action === "resume" ? "resuming " : ""}${primary}`,
+    "",
+  ];
+  if (override) {
+    lines.push(
+      `The Publisher version was overridden: computed **${override.computed}**, released as **${override.version}**.`,
+      "",
+    );
+  }
+  return lines.join("\n");
+}
+
+function summarize(text) {
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
+  }
+}
+
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
 }
@@ -154,6 +196,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // workflow allows it only for a repository admin's dispatch.
   const skipGates = process.argv.includes("--skip-gates");
   const actor = option("actor");
+  const version = option("version") || null;
   const head = git("rev-parse", "origin/main");
 
   const releases = await listReleases({ token: RELEASE_TOKEN });
@@ -183,6 +226,35 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.error(
         `::error title=Release record::${tag} is tagged, not finished and partly shipped (${shipped.join("; ")}), but its GitHub Release is gone, so it cannot be resumed. A person has to finish it; nothing is released until then.`,
       );
+      process.exit(1);
+    }
+  }
+
+  // A chosen version is checked before this run changes anything. A resumed
+  // release keeps the version its record holds.
+  if (version) {
+    const problems = resume
+      ? [resumeConflict(localRecord(resume.tag)?.tags ?? [resume.tag], version)]
+      : overrideProblems({
+          version,
+          permission: (
+            await request(
+              "GET",
+              `/repos/${repo()}/collaborators/${actor}/permission`,
+            )
+          ).permission,
+          latest: Object.fromEntries(
+            PUBLISHER_LINE.packages.map((name) => [name, npmLatest(name)]),
+          ),
+          onNpm,
+          tags: releaseTags(PUBLISHER_LINE).map((t) => t.version),
+          releases: releases.map((r) => r.tag),
+        });
+    const found = problems.filter(Boolean);
+    if (found.length) {
+      for (const problem of found) {
+        console.error(`::error title=Release version::${problem}`);
+      }
       process.exit(1);
     }
   }
@@ -229,6 +301,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         bytes,
       );
     }
+    summarize(
+      versionSummary({
+        action: "resume",
+        primary: resume.tag,
+        override: record.override,
+      }),
+    );
     output({
       action: "resume",
       sha: record.sha,
@@ -236,6 +315,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       tags: record.tags.join(","),
       digest: record.digest,
       draft_id: resume.id,
+      computed_version: record.override?.computed ?? "",
       ...destinations(releasesOfTags(record.tags)),
     });
   } else {
@@ -265,6 +345,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           ref: candidate,
           fallbackVersion: npmLatest,
           finished: (tag) => finished.has(tag),
+          version,
         }),
       );
       if (!plan.releases.length) {
@@ -277,6 +358,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     if (plan) {
       writePlan(out, plan);
+      summarize(
+        versionSummary({
+          action: "release",
+          primary: plan.primary.tag,
+          override: plan.override,
+        }),
+      );
       output({
         action: "release",
         skipped_gates: skipGates,
@@ -285,8 +373,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         tags: plan.releases.map((r) => r.tag).join(","),
         digest: "",
         draft_id: "",
+        computed_version: plan.override?.computed ?? "",
         ...destinations(plan),
       });
+    } else if (version) {
+      console.error(
+        `::error title=Release version::version ${version} was asked for, and there is nothing to release`,
+      );
+      process.exit(1);
     } else {
       output({ action: "none" });
     }

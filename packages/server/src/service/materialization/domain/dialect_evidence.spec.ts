@@ -47,15 +47,17 @@ const UNVERIFIED_COUNTS: Record<DialectName, number> = {
    // containerCatalog (F-03): a dataset's metadata, a schemata read; no
    // BigQuery or Snowflake runs in CI. describesWithoutRunning: the dry run.
    // nestedColumns: an ARRAY or STRUCT column read back as built.
-   standardsql: 17,
+   standardsql: 18,
    snowflake: 14,
    // naiveWatermarkExact: the extract build session's UTC pin, checked on
    // every build and by the opt-in live run, not by a conformance probe.
-   databricks: 6,
-   trino: 0,
-   presto: 3,
-   mysql: 0,
-   sqlserver: 5,
+   databricks: 7,
+   trino: 1,
+   presto: 4,
+   mysql: 1,
+   // naiveWatermarkExact: the live characterization spec, which needs a
+   // SQL Server engine CI does not run.
+   sqlserver: 7,
 };
 
 const DIALECTS = Object.keys(CAPABILITIES) as DialectName[];

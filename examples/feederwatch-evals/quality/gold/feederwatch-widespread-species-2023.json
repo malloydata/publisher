@@ -1,0 +1,84 @@
+{
+ "qid": "feederwatch-widespread-species-2023",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species extend { dimension: full_code is pick alt_full_spp_code when alt_full_spp_code is not null pick null when american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else species_code } on SPECIES_CODE = s.species_code; join_one: p is t_species on s.full_code = p.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and s.full_code is not null; group_by: name is p.american_english_name; aggregate: value is count(LOC_ID); order_by: value desc, name; limit: 5 }",
+ "truthRows": [
+  {
+   "name": "Dark-eyed Junco",
+   "value": 14180
+  },
+  {
+   "name": "House Finch",
+   "value": 13276
+  },
+  {
+   "name": "Downy Woodpecker",
+   "value": 13260
+  },
+  {
+   "name": "Mourning Dove",
+   "value": 12576
+  },
+  {
+   "name": "Northern Cardinal",
+   "value": 12173
+  }
+ ],
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species extend { dimension: full_code is pick alt_full_spp_code when alt_full_spp_code is not null pick null when american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else species_code } on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and s.full_code is not null; group_by: code is s.full_code, LOC_ID } -> { group_by: code; aggregate: value is count(); order_by: value desc, code; limit: 5 }",
+ "verifyRows": [
+  {
+   "code": "daejun",
+   "value": 14180
+  },
+  {
+   "code": "houfin",
+   "value": 13276
+  },
+  {
+   "code": "dowwoo",
+   "value": 13260
+  },
+  {
+   "code": "moudov",
+   "value": 12576
+  },
+  {
+   "code": "norcar",
+   "value": 12173
+  }
+ ],
+ "independent": {
+  "saw": [
+   "question",
+   "tables"
+  ],
+  "query": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code; join_one: p is t_species on p.species_code = coalesce(s.alt_full_spp_code, s.species_code); dimension: full_code is coalesce(s.alt_full_spp_code, s.species_code) } -> { where: PROJ_PERIOD_ID = \"PFW_2024\" and p.american_english_name !~ \"%/%\" and p.american_english_name !~ \"%sp.%\" and p.american_english_name !~ \"%hybrid%\"; group_by: name is p.american_english_name; aggregate: value is count(LOC_ID); order_by: value desc; limit: 8 }",
+  "rows": [
+   {
+    "name": "Dark-eyed Junco",
+    "value": 14180
+   },
+   {
+    "name": "House Finch",
+    "value": 13276
+   },
+   {
+    "name": "Downy Woodpecker",
+    "value": 13260
+   },
+   {
+    "name": "Mourning Dove",
+    "value": 12576
+   },
+   {
+    "name": "Northern Cardinal",
+    "value": 12173
+   }
+  ]
+ },
+ "agreement": {
+  "agree": true,
+  "note": "agree on name, value; the independent derivation agrees too"
+ },
+ "derivedAt": "2026-12-10",
+ "truthPackage": "feederwatch-truth"
+}

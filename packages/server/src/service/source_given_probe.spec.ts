@@ -1,8 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Contract test for where a *source-level* `where:` referencing a given ends up
-// in the compiled model, and for `readReportModelFacts` reading it.
+// Contract test for a *source-level* `where:` referencing a given reaching
+// what a report tile's compiled query reads (`compileTileGivens`).
 //
 // Scoping a source once — `source: scoped is orders extend { where: category ~
 // $CATEGORY }` — is the idiomatic way to apply a given to everything built on
@@ -12,17 +12,17 @@
 // `filterList`, *not* in any view's pipeline, so a walk of the pipeline alone
 // misses it — and the symptom is silent: the dashboard renders filtered results
 // with no control to change them. Pinned here against the real compiler, since
-// a Malloy change to where that filter lives would reintroduce exactly that.
+// a Malloy change to what `PreparedQuery.givens` covers would reintroduce
+// exactly that.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
    InMemoryURLReader,
    Runtime,
 } from "@malloydata/malloy";
-import type { ModelDef } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
 
-import { readReportModelFacts } from "./report_manifest";
+import { compileTileGivens } from "./report_manifest";
 
 const ROOT = "file:///probe/";
 let connections: FixedConnectionMap;
@@ -71,34 +71,42 @@ source: scoped is orders extend {
 }
 `;
 
-async function facts() {
+const TILES = [
+   "scoped -> by_category",
+   "scoped -> filtered_brands",
+   "orders -> by_brand",
+];
+
+/** What each tile's compiled query reads. */
+async function viewGivens() {
    const urlReader = new InMemoryURLReader(
       new Map([[`${ROOT}m.malloy`, MODEL]]),
    );
    const runtime = new Runtime({ urlReader, connections });
-   const model = await runtime
-      .loadModel(new URL(`${ROOT}m.malloy`), { importBaseURL: new URL(ROOT) })
-      .getModel();
-   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-   const def = (model as any)._modelDef as ModelDef;
-   return readReportModelFacts("m.malloy", def, ["CATEGORY", "BRAND"]);
+   const materializer = runtime.loadModel(new URL(`${ROOT}m.malloy`), {
+      importBaseURL: new URL(ROOT),
+   });
+   const compiled = await compileTileGivens(TILES, materializer, () => []);
+   return new Map(
+      Array.from(compiled, ([tile, { reads }]) => [tile, reads] as const),
+   );
 }
 
 describe("givens applied on a source reach that source's views", () => {
    it("credits a source-level where: to every view of the source", async () => {
-      const { viewGivens } = await facts();
-      expect(viewGivens.get("scoped -> by_category")).toEqual(["CATEGORY"]);
+      const views = await viewGivens();
+      expect(views.get("scoped -> by_category")).toEqual(["CATEGORY"]);
    });
 
    it("unions the source's givens with the view's own", async () => {
-      const { viewGivens } = await facts();
+      const views = await viewGivens();
       expect(
-         [...(viewGivens.get("scoped -> filtered_brands") ?? [])].sort(),
+         [...(views.get("scoped -> filtered_brands") ?? [])].sort(),
       ).toEqual(["BRAND", "CATEGORY"]);
    });
 
    it("leaves an unscoped source's views alone", async () => {
-      const { viewGivens } = await facts();
-      expect(viewGivens.get("orders -> by_brand")).toEqual([]);
+      const views = await viewGivens();
+      expect(views.get("orders -> by_brand")).toEqual([]);
    });
 });

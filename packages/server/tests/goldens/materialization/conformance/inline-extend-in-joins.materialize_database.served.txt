@@ -1,0 +1,21 @@
+// conformance: inline extend in joins [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { persistence }
+##! experimental { virtual_source }
+type: by_customer__served is {
+   customer_id::number,
+   seg_up::string,
+   total::number,
+   n::number
+}
+
+import "raw.malloy"
+
+#(materialize)
+source: by_customer is duckdb.virtual('71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99')::by_customer__served extend {
+  private rename:
+    customer_id__stored is customer_id
+  dimension:
+    customer_id is customer_id__stored::"BIGINT"
+}

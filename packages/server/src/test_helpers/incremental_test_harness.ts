@@ -1,10 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import {
-   chainBuildStringReads,
-   planChainBuildText,
-} from "../service/materialization";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -17,10 +13,8 @@ import {
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import {
-   plannedSources,
-   type BuildPlanPackage,
-} from "../service/materialization/plan/build_plan";
+import { plannedSources } from "../service/materialization/plan/addressing";
+import { type BuildPlanPackage } from "../service/materialization/domain/plan_input";
 
 /**
  * Shared real-compile harness for the incremental specs (declaration,
@@ -144,8 +138,6 @@ export function tempBuildPlanPackages(): {
             getMaterializationConfig: () => null,
             getPackageMetadata: () => ({}),
             getVersionId: () => undefined,
-            planChainBuildText: planChainBuildText(dir, malloyConfig),
-            planChainStringReads: chainBuildStringReads,
             ...overrides,
          };
       },

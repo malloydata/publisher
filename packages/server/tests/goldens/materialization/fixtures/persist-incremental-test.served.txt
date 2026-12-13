@@ -1,0 +1,26 @@
+// fixture: persist-incremental-test: files generated while serving
+
+// ==== <pkg>/persist_incremental_test.malloy
+##! experimental.persistence
+
+##! experimental { virtual_source }
+type: daily_orders__served is {
+   order_date::date,
+   category::string,
+   total_orders::number,
+   total_revenue::number
+}
+
+source: raw_orders is duckdb.table('data/orders.csv')
+
+// A coherent incremental declaration: the watermark names a real output
+// dimension of an orderable type. The dialect is what the gate refuses — DuckDB
+// has no proven transactional delta apply — and that refusal is fatal, so this
+// package is here to NOT load and to NOT publish.
+#(materialize) name="daily_orders" refresh="incremental" watermark="order_date"
+source: daily_orders is duckdb.virtual('6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2')::daily_orders__served extend {
+  private rename:
+    total_revenue__stored is total_revenue
+  dimension:
+    total_revenue is total_revenue__stored::"HUGEINT"
+}

@@ -59,7 +59,7 @@ source: b_dim is duckdb.table('ev') extend {
   dimension: tag is pick 'me' when org = $ORG else 'other'
   measure: n is count()
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_dim is b_dim extend { measure: total is amt.sum() }
 
 // A measure filtered by a given, on the base only.
@@ -67,7 +67,7 @@ source: b_meas is duckdb.table('ev') extend {
   measure: mine_total is amt.sum() { where: org = $ORG }
   view: v is { group_by: org; aggregate: mine_total }
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_meas is b_meas extend { dimension: z is upper(org) }
 
 // A row-level gate on the base, which declares a measure.
@@ -75,7 +75,7 @@ source: m_meas is b_meas extend { dimension: z is upper(org) }
 source: b_gate is duckdb.table('ev') extend {
   measure: n is count()
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_gate is b_gate extend { measure: total is amt.sum() }
 
 // A source gate on the base, which declares a view.
@@ -84,7 +84,7 @@ source: b_auth is duckdb.table('ev') extend {
   measure: n is count()
   view: by_org is { group_by: org; aggregate: n }
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_auth is b_auth extend { measure: total is amt.sum() }
 
 // extend / include / extend on the base.
@@ -94,7 +94,7 @@ source: b_multi is duckdb.table('ev') extend {
   view: v is { group_by: org; aggregate: t }
   dimension: gold is tier = 'gold'
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_multi is b_multi extend { dimension: zz is upper(org) }
 
 // A base declaring a join and a measure through it.
@@ -102,13 +102,13 @@ source: b_join is duckdb.table('ev') extend {
   join_one: l is duckdb.table('labels') on l.org = org
   measure: n is count()
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_join is b_join extend { measure: total is amt.sum() }
 
 // A measure two steps up the chain.
 source: b_top is duckdb.table('ev') extend { measure: n is count() }
 source: b_mid is b_top extend { dimension: big is amt > 6 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_chain is b_mid extend { measure: total is amt.sum() }
 
 // A constant where: on a base that also declares a measure (re-applied over
@@ -117,7 +117,7 @@ source: b_where is duckdb.table('ev') extend {
   where: amt > 4
   measure: n is count()
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_where is b_where extend { measure: total is amt.sum() }
 
 // A base that renames a column and declares a measure.
@@ -125,7 +125,7 @@ source: b_ren is duckdb.table('ev') extend {
   rename: company is org
   measure: n is count()
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_ren is b_ren extend { measure: total is amt.sum() }
 
 // A base that drops a column and declares a measure.
@@ -133,7 +133,7 @@ source: b_exc is duckdb.table('ev') extend {
   except: tier
   measure: n is count()
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_exc is b_exc extend { measure: total is amt.sum() }
 `;
 
@@ -290,14 +290,14 @@ given: GROUPS :: string[]
 source: b_gate is duckdb.table('ev') extend {
   measure: n is count()
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_gate is b_gate extend { measure: total is amt.sum() }
 
 #(access_filter) org in $GROUPS
 source: b_plain is duckdb.table('ev') extend {
   dimension: big is amt > 6
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_plain is b_plain extend { measure: total is amt.sum() }
 `;
 
@@ -347,7 +347,7 @@ source: b_ok is orders_raw extend {
   measure: n is count()
   view: by_region is { group_by: region; aggregate: n }
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_ok is b_ok extend { measure: total is amount.sum() }
 
 source: b_multi is orders_raw extend {
@@ -355,14 +355,14 @@ source: b_multi is orders_raw extend {
 } include { public: *; internal: status } extend {
   view: v is { group_by: region; aggregate: t }
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_multi is b_multi extend { dimension: zz is upper(region) }
 
 source: b_exc is orders_raw extend {
   except: discount
   measure: n is count()
 }
-#(materialize) storage="lake"
+#(materialize)
 source: m_exc is b_exc extend { measure: total is amount.sum() }
 `;
 

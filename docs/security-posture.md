@@ -48,7 +48,13 @@ stands in front of Publisher and does all of the following:
      model gate applies. On a connection whose driver accepts more than one statement, or anything
      but a SELECT, that SQL can modify data or the schema as far as those credentials allow; only a
      DuckDB-backed connection and a managed database hold it to a single SELECT (below). Restrict
-     these routes to callers you would give the connection's credentials;
+     these routes to callers you would give the connection's credentials. These routes, and the
+     table and listing routes below, read whatever the connection reaches: for a managed DuckLake
+     connection, its `main` schema, the schemas its `readableSchemas` lists, and the schema each
+     storage destination over its catalog writes into (`destinationSchema`), read-only. Publisher's
+     own stored tables and extracts are no exception: Publisher hides none of its own tables from
+     them, at environment or package scope, and time travel (`AT (VERSION => n)`) is allowed.
+     Restricting who may call them is the gateway's job;
    - a connection's table stats route (`…/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats`,
      on every prefix, from the release that adds it). It returns no row value, but it describes
      the size of any table the connection can read, the model's gates aside. On DuckDB and
@@ -117,10 +123,27 @@ authenticate end users.**
 
 Concretely:
 
+- **Operator diagnostics carry what end users should not see.** An extract finding's `detail`
+  (on `/status`, on a publish or reload refusal, in `loadErrors`) may hold the SQL sent to the
+  warehouse, its literals, physical table and schema names, and the warehouse's error; only
+  credentials (and, on `/status`, storage URLs) are redacted. Restrict `/status` and refusals to
+  operators at the gateway ([extracts](extracts.md#findings)).
 - **The API is unauthenticated.** REST on `:4000` and MCP on `:4040` have no authn or authz.
   Anyone who can reach the port can list packages, compile Malloy, and run queries against every
   connected database. This is deliberate and documented — network isolation or an authenticating
   gateway is the intended control, not anything in the process.
+- **The admin listener refuses a page that reaches it by a name or an origin that is not its own.** It
+  answers only a `Host` that is loopback or in `PUBLISHER_ADMIN_ALLOWED_HOSTS`, and refuses a request
+  whose `Origin` is another origin or whose `Sec-Fetch-Site` is not `same-origin` or `none`, so a
+  DNS-rebinding page and a cross-origin page cannot drive it from a browser on the same machine or
+  network. A request with neither header (a script, `curl`, the control plane) passes: this is not
+  authentication. What stays readable to a request with neither header is `/health*`, with strict
+  readiness's package names, and, on an admin-only process, `/metrics`, but only on an IP-literal
+  `Host` (a probe or scrape by pod IP); on a name, loopback and listed names included, and on any
+  request with one of the headers, the listener's checks apply, because a rebinding page served
+  over plain http sends neither header and its `Host` is a name. The main API and MCP have no Host check, so a
+  rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
+  browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own
   defaults, so a model can read and write local files and open network connections. That is what
   lets a package read the Parquet beside it, and on a single-tenant deployment it is ordinary. It
@@ -257,8 +280,8 @@ Concretely:
     `/compile`, so a save that declares a real `#(authorize)` or `#(access_filter)` gate outside
     prose is refused with 400; gates live in the model file.
 - **Error bodies name the server's own paths, deliberately.** A filesystem access the server
-  cannot make (`EACCES`, `EPERM`, `EROFS`) answers 500 naming the errno, the operation and the
-  path, and `/api/v0/status` names a server root it cannot write in `initError` and the failing
+  cannot make (`EACCES`, `EPERM`, `EROFS`), or a write that runs out of space (`ENOSPC`, `EDQUOT`),
+  answers 500 naming the errno, the operation and the path, and `/api/v0/status` names a server root it cannot write in `initError` and the failing
   path in a `loadErrors` entry. Those are the server's own paths -- a mount the operator has to fix -- and
   the message is composed from the errno's fields, never copied from a driver or an SDK. Every
   other 5xx keeps the generic body, because its message can carry a warehouse host, caller SQL
@@ -276,8 +299,18 @@ Concretely:
   path the environment configures, and `PATH_ACCESS_DENIED` for a path the query or model reads
   itself. The full text, bucket and path included, is in the server
   log.
-- **A `managed` DuckLake connection reads only its catalog's `main` schema and the schemas its
-  `readableSchemas` lists.** Its storage credential reaches only those schemas' files, and because
+- **A storage destination keeps signed request headers in DuckDB's in-memory log by default.** To
+  measure what each extract read fetched, every storage destination's DuckDB instance logs its HTTP
+  requests, URL and headers included, so a signed request's `Authorization` signature and session
+  token sit in that log until it is emptied. The log stays in memory: it is never written to disk or
+  to the server log, and the instance's lockdown refuses the logging functions to every statement
+  but Publisher's own. `duckdb.storageReadStats` (`PUBLISHER_DUCKDB_STORAGE_READ_STATS=false`,
+  `--no-duckdb-storage-read-stats`) turns the logging off. It is read when a destination's instance
+  opens, so the change takes effect after a restart or a destination edit. See
+  [access-record.md](access-record.md#storageread).
+- **A `managed` DuckLake connection reads only its catalog's `main` schema, the schemas its
+  `readableSchemas` lists, and the schema each storage destination over the same catalog writes
+  into.** Its storage credential reaches only those schemas' files, and because
   DuckLake answers some reads from catalog metadata alone (columns, row counts, file statistics,
   listings, inlined rows), SQL on it is also held to those schemas before it runs: a `.table()` or
   `.sql()` source when the model compiles, a raw SQL expression when the package loads, and raw SQL
@@ -357,18 +390,23 @@ a source that should not answer schema questions to outsiders wants a lock as we
   because the row-level change is what made it reachable — a whole-source gate denied on the source
   name before compiling anything.
 - **A stored table holds every caller's rows, with no gate.** A materialized source under its own
-  row-level gate (an `#(access_filter)`, an `#(authorize)` lock, or both) is built, database or in
-  a `storage=` destination, with every row, and the gate is re-applied each time Publisher reads
-  the table. Only reads through Publisher are gated. Anyone who reads the table directly reads
-  every row: in the author's own warehouse for a database table, in the destination for a
-  `storage=` one ([materialization.md](materialization.md#the-served-copy-materialization-v2)).
-  Tables are named predictably, by package and source. So **never configure a storage
-  destination's catalog, schema, data path or DuckDB file as an environment connection that models
-  can name**: through it, any package could read another package's gated rows by table name.
-  Publisher warns at environment load when a DuckLake connection names the same catalog and
-  metadata schema as a destination, or a data path that overlaps the destination's. That check is
-  not exhaustive (a DuckDB connection attaching the destination in its `setupSQL` is not caught),
-  so treat it as a backstop, not the control. The destination's own credentials are the control.
+  row-level gate (an `#(access_filter)`, an `#(authorize)` lock, or both) is built in the author's
+  own warehouse with every row, and the gate is re-applied each time Publisher reads the table. Only
+  reads through Publisher are gated. Anyone who reads the table directly reads every row
+  ([materialization.md](materialization.md#the-served-copy-materialization-v2)). An extract's copy
+  in a storage destination holds the rows of a query read for no caller, and its gates are enforced
+  per caller over the copy ([extracts.md](extracts.md)). Tables are named predictably, by package
+  and source. Publisher hides none of its own tables: a `managed` connection over a destination's
+  catalog reads the destination's schema, and any connection that reaches a destination's
+  catalog, data path or DuckDB file reads its tables by name, every caller's rows, with no gate.
+  Gates apply only to reads through the model; a model that reads one of these tables by its
+  physical name loads with a `physical-table-read-by-name` warning, since the name changes on a
+  rebuild. So who may reach such a connection, through raw SQL, a table route or a package author
+  writing a model, is the gateway's and the operator's to decide, as it is for the destination's
+  own credentials. Publisher warns at environment load when a DuckLake connection other than a
+  read-only `managed` view names the same catalog and metadata schema as a destination, or a data
+  path that overlaps the destination's; that check is not exhaustive (a DuckDB connection attaching the
+  destination in its `setupSQL` is not caught).
 
 - **No stored table is built over a gate reached through a join.** A build goes past only the
   gates it keeps on every read: the entry point's own proven row filter, or an `#(authorize)` lock
@@ -595,6 +633,34 @@ request that names an older version with `versionId` is answered under that vers
 until it is archived, and moving `latest` back rolls the rules back too. The MCP tools serve
 `latest` only. Archive a version whose rules must no longer apply
 ([package-versions.md](package-versions.md#limits-worth-knowing)).
+
+**8. The logs store, when on, is readable by anyone who can reach the server.** It is off by
+default. With `PUBLISHER_LOGS_ENABLED=true`, Publisher keeps its own events in
+`publisher_data/logs/logs.duckdb` and serves them through the built-in `logs` environment
+([local-state.md](local-state.md#the-logs-store)). That includes every environment's callers, the
+queries they ran (with the gates a refused query failed), and each MCP tool call's arguments,
+which hold what users searched for and the Malloy an agent wrote. `#(secure)` given values, the
+values of a tool call's `givens` and filter parameters, and error messages are not stored. A
+literal written into Malloy text, such as `where: region = 'West'` in an `execute_query` query, is
+kept as written, and so is the rest. The
+environment has no gate of its own, and a path rule at a gateway does not cover it: the legacy
+`/api/v0/projects/logs` routes reach it too, and the one `/mcp` endpoint takes the environment as a
+tool argument, so `execute_query` on `logs` answers there. Turn it on only where every caller may
+read every environment's activity, such as a server you run for yourself. To keep the history
+without serving it, leave the store off and send the events to a collector with
+`OTEL_EXPORTER_OTLP_ENDPOINT`: every event goes there whether the store is on or off, and with
+the store off a tool call's record carries no arguments. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false`
+drops tool arguments only.
+
+**9. The main listener has no Host or Origin check, and still serves deprecated copies of admin
+operations.** The admin listener refuses a rebinding or cross-origin page (see [the trust
+boundary](#the-trust-boundary)); the main API and MCP do not, and the main API still serves
+`POST /watch-mode/start` and `/stop` (`routes/api.ts`) and a storage destination's `fileCleanups`
+(`routes/storage_destinations.ts`), both deprecated in favor of the admin API's resources. A page
+that rebinds a name to the main port can therefore reach them. The main listener is deliberately
+not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
+is the same guard on every listener, each with its own allowed list, and those deprecated copies
+removed in v1, so the operations an operator uses exist only where the guard already is.
 
 ## If isolation gets built
 

@@ -33,6 +33,34 @@ export function backupSuffix(sourceEntityId: string): string {
    return `_o${sourceEntityId.replace(/-/g, "").substring(0, STAGING_ID_LEN - 1)}`;
 }
 
+/** The name `tableName` is built under before it is swapped into place. */
+export function stagingNameOf(
+   tableName: string,
+   sourceEntityId: string,
+): string {
+   return suffixedTableName(tableName, stagingSuffix(sourceEntityId));
+}
+
+/** The name a served `tableName` is moved aside to during the swap. */
+export function backupNameOf(
+   tableName: string,
+   sourceEntityId: string,
+): string {
+   return suffixedTableName(tableName, backupSuffix(sourceEntityId));
+}
+
+/**
+ * `tableName` with `suffix` appended to its last part: inside that part's
+ * quotes when the path is written as SQL (`"Sales"."orders"`), so the
+ * result is still one table path that parses.
+ */
+function suffixedTableName(tableName: string, suffix: string): string {
+   const last = tableName[tableName.length - 1];
+   return last === '"' || last === "`"
+      ? `${tableName.slice(0, -1)}${suffix}${last}`
+      : `${tableName}${suffix}`;
+}
+
 /**
  * Physical table name the publisher self-assigns in auto-run mode: the
  * `#@ persist name=<table>` value if present, else the Malloy source name.

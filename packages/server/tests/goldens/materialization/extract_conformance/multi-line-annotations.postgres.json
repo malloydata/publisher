@@ -1,0 +1,98 @@
+{
+  "extracts": [
+    {
+      "target": "credible.annotated",
+      "targetKind": "source",
+      "queryName": "annotated",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "order_month",
+          "type": "date"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "an annotated output field and an annotated measure",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "order_month": "2025-01-01T00:00:00.000Z",
+            "grand": 885
+          },
+          {
+            "region": "north",
+            "order_month": "2024-11-01T00:00:00.000Z",
+            "grand": 1316
+          },
+          {
+            "region": "south",
+            "order_month": "2025-02-01T00:00:00.000Z",
+            "grand": 1257.5
+          },
+          {
+            "region": "west",
+            "order_month": "2024-12-01T00:00:00.000Z",
+            "grand": 1112.5
+          },
+          {
+            "region": null,
+            "order_month": "2024-11-01T00:00:00.000Z",
+            "grand": 28
+          },
+          {
+            "region": null,
+            "order_month": "2024-12-01T00:00:00.000Z",
+            "grand": 21.25
+          },
+          {
+            "region": null,
+            "order_month": "2025-01-01T00:00:00.000Z",
+            "grand": 14.5
+          },
+          {
+            "region": null,
+            "order_month": "2025-02-01T00:00:00.000Z",
+            "grand": 7.75
+          }
+        ]
+      },
+      {
+        "query": "a stored measure column re-aggregated",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "order_month": "2024-11-01T00:00:00.000Z",
+            "t": 1344
+          },
+          {
+            "order_month": "2024-12-01T00:00:00.000Z",
+            "t": 1133.75
+          },
+          {
+            "order_month": "2025-01-01T00:00:00.000Z",
+            "t": 899.5
+          },
+          {
+            "order_month": "2025-02-01T00:00:00.000Z",
+            "t": 1265.25
+          }
+        ]
+      }
+    ]
+  ]
+}

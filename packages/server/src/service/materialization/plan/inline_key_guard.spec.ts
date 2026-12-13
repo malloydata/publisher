@@ -32,7 +32,7 @@ async function planOf(model: string) {
 /** `orders` inlining `name`, the joins written in `body`. */
 const inlining = (name: string, body: string) => `
 ${ARGS_AND_TYPES}
-#(materialize) storage="lake" inline=["${name}"]
+#(materialize) inline=["${name}"]
 source: orders is base extend {
   primary_key: id
 ${body}
@@ -372,7 +372,7 @@ describe("inline= join_one key types", () => {
             const { plans, refused } = await planOf(`
 ${ARGS_AND_TYPES}
 source: big_n is big extend { dimension: kn is k::number }
-#(materialize) storage="lake" inline=["j"]
+#(materialize) inline=["j"]
 source: orders is base extend {
   primary_key: id
   ${join}
@@ -391,7 +391,7 @@ source: orders is base extend {
       async () => {
          const { plans, refused } = await planOf(`
 ${ARGS_AND_TYPES}
-#(materialize) storage="lake" inline=["j"]
+#(materialize) inline=["j"]
 source: orders is base extend {
   primary_key: id
   join_many: j is big on j.k = kf
@@ -419,7 +419,7 @@ ${ARGS_AND_TYPES}
 source: big_lines is big extend {
   join_many: lines is base on lines.kf = k
 }
-#(materialize) storage="lake" inline=["j.lines"]
+#(materialize) inline=["j.lines"]
 source: orders is base extend {
   primary_key: id
   join_many: j is big_lines on j.k = kb
@@ -429,6 +429,69 @@ source: orders is base extend {
          expect(refused[0].reason).toMatch(
             /^inline= names `j\.lines`, whose `lines` has a condition that compares `lines\.kf` \(number, float or decimal\) to `k` \(number, bigint\)/,
          );
+      },
+      { timeout: 30000 },
+   );
+});
+
+// Malloy records DuckDB's HUGEINT and UHUGEINT alike (a bigint number), and
+// DuckDB compares the two as DOUBLE, so a bigint key is planned with a probe
+// whose native types a build describes (inline_uniqueness.ts).
+describe("inline= bigint keys on DuckDB", () => {
+   it(
+      "plans a key type probe of each bigint key, and none for an integer key against a bigint",
+      async () => {
+         const { plans } = await planOf(`
+${ARGS_AND_TYPES}
+#(materialize) inline=["j", "m"]
+source: orders is base extend {
+  primary_key: id
+  join_one: j is big on j.k = kb
+  join_one: m is big on m.k = ki
+}
+`);
+         expect(plans.map((p) => p.keyTypeProbe)).toEqual([
+            {
+               queryName: "orders__mat__key_types",
+               keys: [
+                  {
+                     join: "j",
+                     column: "k",
+                     joined: ["j", "k"],
+                     joining: ["kb"],
+                  },
+               ],
+               sql: undefined,
+            },
+         ]);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "plans each join of an inlined path, its other side read on the joined source before it",
+      async () => {
+         const { plans } = await planOf(`
+${ARGS_AND_TYPES}
+source: keyed_lines is base extend { primary_key: id }
+source: big_lines is big extend {
+  join_many: lines is keyed_lines on lines.kb = k
+}
+#(materialize) inline=["j.lines"]
+source: orders is base extend {
+  primary_key: id
+  join_many: j is big_lines on j.k = kb
+}
+`);
+         expect(plans[0]?.keyTypeProbe?.keys).toEqual([
+            { join: "j", column: "k", joined: ["j", "k"], joining: ["kb"] },
+            {
+               join: "j.lines",
+               column: "kb",
+               joined: ["j", "lines", "kb"],
+               joining: ["j", "k"],
+            },
+         ]);
       },
       { timeout: 30000 },
    );

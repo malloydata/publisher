@@ -5,7 +5,6 @@ import { describe, expect, it } from "bun:test";
 import type { components } from "../../../api";
 import { assembleEnvironmentConnections } from "../../connection_config";
 import { dropStorageTableSql } from "../run/storage_admin";
-import { deriveServeBindings } from "./binding";
 import {
    destinationSchemaOf,
    storageTablePath,
@@ -61,7 +60,7 @@ describe("storageTablePath", () => {
    });
 });
 
-describe("the build, the drop and the binding name the same table", () => {
+describe("the drop names the table the build wrote", () => {
    it("drops the table the build wrote, in the destination's schema", () => {
       expect(dropStorageTableSql("lake", "daily_g003")).toBe(
          'DROP TABLE IF EXISTS "lake"."daily_g003"',
@@ -69,45 +68,6 @@ describe("the build, the drop and the binding name the same table", () => {
       expect(dropStorageTableSql("lake", "daily_g003", "materialized")).toBe(
          'DROP TABLE IF EXISTS "lake"."materialized"."daily_g003"',
       );
-   });
-
-   it("binds a served source to the table in its destination's schema", () => {
-      const [binding] = deriveServeBindings(
-         {
-            se: {
-               sourceEntityId: "se",
-               sourceName: "daily",
-               physicalTableName: "daily_g003",
-               connectionName: "wh",
-               storageDestinationName: "lake",
-               schema: [{ name: "n", type: "BIGINT" }],
-               realization: "COPY",
-               rowCount: null,
-            },
-         } as never,
-         {},
-         (name) => (name === "lake" ? "materialized" : undefined),
-      );
-      expect(binding.tablePath).toBe("lake.materialized.daily_g003");
-   });
-
-   it("binds to main when no resolver is given, as before", () => {
-      const [binding] = deriveServeBindings(
-         {
-            se: {
-               sourceEntityId: "se",
-               sourceName: "daily",
-               physicalTableName: "daily_g003",
-               connectionName: "wh",
-               storageDestinationName: "lake",
-               schema: [{ name: "n", type: "BIGINT" }],
-               realization: "COPY",
-               rowCount: null,
-            },
-         } as never,
-         {},
-      );
-      expect(binding.tablePath).toBe("lake.daily_g003");
    });
 });
 
@@ -133,8 +93,7 @@ describe("destinationSchema validation", () => {
 });
 
 describe("which table names fold case", () => {
-   it("a storage destination, and the dialects that resolve names case-insensitively", () => {
-      expect(tableNamesFoldCase(undefined, true)).toBe(true);
+   it("the dialects that resolve names case-insensitively", () => {
       for (const dialect of [
          "duckdb",
          "trino",
@@ -142,13 +101,13 @@ describe("which table names fold case", () => {
          "databricks",
          "sqlserver",
       ]) {
-         expect(tableNamesFoldCase(dialect, false)).toBe(true);
+         expect(tableNamesFoldCase(dialect)).toBe(true);
       }
       // MySQL depends on lower_case_table_names; Postgres, Snowflake and
       // BigQuery keep the case Publisher quotes.
       for (const dialect of ["mysql", "postgres", "snowflake", "standardsql"]) {
-         expect(tableNamesFoldCase(dialect, false)).toBe(false);
+         expect(tableNamesFoldCase(dialect)).toBe(false);
       }
-      expect(tableNamesFoldCase(undefined, false)).toBe(false);
+      expect(tableNamesFoldCase(undefined)).toBe(false);
    });
 });

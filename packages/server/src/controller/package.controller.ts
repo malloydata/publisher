@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { requestContractLocation } from "../service/inputs/contract_location";
+import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
    type ReloadTrigger,
@@ -14,7 +16,6 @@ import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
 import {
    BadRequestError,
-   FrozenConfigError,
    internalErrorToHttpError,
    DryRunCapacityError,
    PackageAdmissionRefusedError,
@@ -72,12 +73,12 @@ function reloadedSummary(pkg: Package): {
 }
 
 /**
- * Which path a reload took. `in-place` recompiles the tree already on disk and
+ * Which path a reload took. `recompiled` recompiles the tree already on disk and
  * leaves it alone; `reinstalled` re-fetches from the package's install location,
  * which overwrites on-disk edits. `unchanged` answers for a published version,
  * which is immutable: nothing is recompiled or re-fetched.
  */
-export type PackageReloadMode = "in-place" | "reinstalled" | "unchanged";
+export type PackageReloadMode = "recompiled" | "reinstalled" | "unchanged";
 
 /**
  * The environment's version rules, or a 503 naming it. A publish from a
@@ -167,8 +168,33 @@ export class PackageController {
       packageName: string,
       reload: boolean,
       versionId: VersionRef = VersionRef.LATEST,
+      /**
+       * A reload's input-contract requests (docs/inputs.md, §2): where the
+       * version's host keeps its contract, and `strict`, the host's one-time
+       * capture load of a version with no contract.
+       */
+      inputs: { strict?: boolean; contractLocation?: string } = {},
    ): Promise<ApiPackage> {
       let metadata: ApiPackage;
+      let captured: ReturnType<Package["inputsAnswer"]> = {};
+      if (!reload && (inputs.strict || inputs.contractLocation)) {
+         throw new BadRequestError(
+            "`strict` and `contractLocation` take effect only on a reload: add `reload=true`.",
+         );
+      }
+      if (reload && (inputs.strict || inputs.contractLocation)) {
+         const recorded = await this.reloadInputs(
+            environmentName,
+            packageName,
+            versionId,
+            inputs,
+         );
+         captured = recorded.answer;
+         // The version resolved once, for the capture and the response: a
+         // promotion between the two never mixes another version's metadata
+         // with this one's contract.
+         versionId = VersionRef.of(recorded.versionId);
+      }
       if (reload) {
          const reloaded = await this.reloadPackage(
             environmentName,
@@ -181,6 +207,7 @@ export class PackageController {
          // read that another reload could race.
          metadata = {
             ...reloaded.metadata,
+            reloadMode: reloaded.mode,
             servedRevision: reloaded.operational.servedRevision,
             sourceContentSha: reloaded.operational.sourceContentSha,
             ...(reloaded.materializationSummary && {
@@ -235,6 +262,56 @@ export class PackageController {
          ...metadata,
          ...(embeddingIndex ? { embeddingIndex } : {}),
          ...(classification ? { classification } : {}),
+         ...captured,
+      };
+   }
+
+   /**
+    * A reload's input-contract requests, for a published version only:
+    * record the `contractLocation` its host names, and run the host's capture
+    * load (`strict=true`) of a version with no contract, whose answer
+    * returns the contract it captured.
+    */
+   private async reloadInputs(
+      environmentName: string,
+      packageName: string,
+      versionId: VersionRef,
+      inputs: { strict?: boolean; contractLocation?: string },
+   ): Promise<{
+      answer: ReturnType<Package["inputsAnswer"]>;
+      versionId: string;
+   }> {
+      // Each records something for the version: a write, refused on a
+      // frozen server as a publish is.
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "recording a version's input contract",
+      );
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const versions = environment.getVersionService();
+      const version = versions
+         ? await versions.resolve(packageName, versionId.requested())
+         : null;
+      if (!version) {
+         throw new BadRequestError(
+            "`strict` and `contractLocation` apply only to a published version.",
+         );
+      }
+      // The version resolved above, not `latest` again: a promotion between
+      // the two reads would capture another version under this one's id.
+      // Recorded, captured and (on a failed capture) restored under the
+      // version's lock (Environment.reloadVersionInputs).
+      return {
+         answer: await environment.reloadVersionInputs(
+            packageName,
+            version,
+            inputs,
+         ),
+         versionId: version.versionId,
       };
    }
 
@@ -417,7 +494,7 @@ export class PackageController {
 
    /**
     * Reload a package and report which path ran: a reinstall overwrites
-    * on-disk edits and an in-place reload does not, so a caller surfacing the
+    * on-disk edits and a recompile does not, so a caller surfacing the
     * reload must be able to say which happened.
     */
    public async reloadPackage(
@@ -435,7 +512,7 @@ export class PackageController {
          recordPackageReload(trigger, "success");
          return reloaded;
       } catch (error) {
-         recordPackageReload(trigger, "failure");
+         recordPackageReload(trigger, "failed");
          throw error;
       }
    }
@@ -528,7 +605,7 @@ export class PackageController {
       return {
          metadata: _package.getPackageMetadata(),
          operational: _package.getOperationalFields(),
-         mode: "in-place",
+         mode: "recompiled",
          ...reloadedSummary(_package),
       };
    }
@@ -547,9 +624,11 @@ export class PackageController {
       environmentName: string,
       body: ApiPackage,
    ): Promise<ApiPackage> {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "publishing a package",
+      );
       if (!body.name) {
          throw new BadRequestError("Package name is required");
       }
@@ -566,7 +645,13 @@ export class PackageController {
       );
       requireVersionRules(environmentName, environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
-      versionedPublishFields(body);
+      const { contractLocation } = versionedPublishFields(body);
+      // A host's contract, loaded with as the publish would (docs/inputs.md,
+      // §2): one that holds no contract fails the dry run as it fails the
+      // publish.
+      const contract = contractLocation
+         ? await environment.readContractLocationFor(contractLocation)
+         : undefined;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
       try {
@@ -583,6 +668,7 @@ export class PackageController {
                validate: (loaded) => formatPublishRejections(loaded),
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
+               ...(contract ? { inputs: { contract } } : {}),
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.
@@ -604,6 +690,7 @@ export class PackageController {
                      ...(buildPlan && { buildPlan }),
                      ...(serveVerdicts.length > 0 && { serveVerdicts }),
                      ...(materializationSummary && { materializationSummary }),
+                     ...pkg.inputsAnswer(),
                   };
                },
             },
@@ -623,9 +710,11 @@ export class PackageController {
    }
 
    async addPackage(environmentName: string, body: ApiPackage) {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "adding a package",
+      );
       if (!body.name) {
          throw new BadRequestError("Package name is required");
       }
@@ -663,9 +752,9 @@ export class PackageController {
       //   - location: a published version. Its tree was downloaded into a
       //     fresh folder and the checks run before it is recorded, so a
       //     failure removes only that download.
-      //   - no-location: addPackage registered a *pre-existing* user directory,
-      //     so we validate after the fact and `unloadPackage` (evict from
-      //     memory, keep the files) rather than delete it.
+      //   - no-location: addPackage registers a *pre-existing* user
+      //     directory. The checks run on the loaded package before it is
+      //     served, so a refusal never serves it and never touches the files.
       let result;
       try {
          if (body.location) {
@@ -694,6 +783,7 @@ export class PackageController {
          } else {
             result = await environment.addPackage(packageName, {
                refreshSchemas: true,
+               validate: (pkg) => formatPublishRejections(pkg),
             });
          }
       } catch (error) {
@@ -707,9 +797,7 @@ export class PackageController {
          });
          if (
             answered.status >= 500 &&
-            !(error instanceof PackageAdmissionRefusedError) &&
-            // The environment is not ready, not the package broken.
-            !(error instanceof VersionRegistryUnboundError)
+            !(error instanceof PackageAdmissionRefusedError)
          ) {
             environment.recordPackageAddFailure(
                packageName,
@@ -722,16 +810,6 @@ export class PackageController {
       // Should never happen; fail loudly rather than skip validation below.
       if (!result) {
          throw new Error(`Failed to create package ${packageName}`);
-      }
-
-      if (!body.location) {
-         const invalidMsg = formatPublishRejections(result);
-         if (invalidMsg) {
-            await environment.unloadPackage(packageName).catch(() => {
-               /* best-effort; the package is not persisted below */
-            });
-            throw new BadRequestError(invalidMsg);
-         }
       }
 
       await this.environmentStore.addPackageToDatabase(
@@ -754,10 +832,12 @@ export class PackageController {
       location: string,
       body: ApiPackage,
    ): Promise<Package> {
-      const { manifestLocation } = versionedPublishFields(body);
+      const { manifestLocation, contractLocation } =
+         versionedPublishFields(body);
       const published = await versions.publish(packageName, download, {
          sourceLocation: location,
          manifestLocation,
+         ...(contractLocation ? { contractLocation } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
          validate: (pkg) => formatPublishRejections(pkg),
@@ -767,9 +847,11 @@ export class PackageController {
    }
 
    public async deletePackage(environmentName: string, packageName: string) {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "deleting a package",
+      );
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -807,9 +889,11 @@ export class PackageController {
       // Deprecated, and kept working for callers that predate versions: count
       // every request, whatever it answers.
       recordDeprecatedUsage("package_patch");
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "updating a package",
+      );
       // Before any field applies: a versioned package's description would
       // otherwise be written ahead of the refused bind.
       if (body.manifestLocation) {
@@ -992,6 +1076,7 @@ function dryRunOutcome(error: unknown): PackageDryRunOutcome {
  */
 function versionedPublishFields(body: ApiPackage): {
    manifestLocation: string | null | undefined;
+   contractLocation: string | undefined;
 } {
    const fields = body as Record<string, unknown>;
    if (
@@ -1003,5 +1088,6 @@ function versionedPublishFields(body: ApiPackage): {
    }
    return {
       manifestLocation: versionManifestLocation(fields.manifestLocation),
+      contractLocation: requestContractLocation(fields.contractLocation),
    };
 }

@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The one ownership rule (`tableOwnerOf`): which leg owns a source's table,
- * read from its own notes and Malloy's own shape predicate.
+ * The one ownership rule (`tableOwnerOf`): whether a source owns a table,
+ * read from its own notes. `#@ persist` on a source is a synonym of
+ * `#(materialize)`, so its table is the materialize leg's, whatever the
+ * source's shape.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -16,8 +18,6 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { modelDefOf } from "../../governance/ir/compiled_model";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import { tableOwnerOf } from "./declaration";
-import { declaresOwnPersist } from "./addressing";
-import type { PersistSource } from "@malloydata/malloy";
 
 const duckdb = new DuckDBConnection("duckdb", ":memory:");
 afterAll(() => duckdb.close());
@@ -53,12 +53,12 @@ const T = `source: t is duckdb.sql("SELECT 1 AS a")\n`;
 const FLAG = "##! experimental.persistence\n";
 
 describe("tableOwnerOf", () => {
-   it("gives an own #@ persist on a query or .sql() source to the persist leg", async () => {
+   it("gives an own #@ persist on a query or .sql() source to the materialize leg", async () => {
       expect(
          await ownersOf(
             `${FLAG}${T}#@ persist\nsource: q is t -> { select: * }\n#@ persist\nsource: s is duckdb.sql("SELECT 2 AS b")\n`,
          ),
-      ).toMatchObject({ t: "none", q: "persist", s: "persist" });
+      ).toMatchObject({ t: "none", q: "materialize", s: "materialize" });
    });
 
    it("gives an extension that only inherits #@ persist no table of its own", async () => {
@@ -66,15 +66,15 @@ describe("tableOwnerOf", () => {
          await ownersOf(
             `${FLAG}${T}#@ persist\nsource: q is t -> { select: * }\nsource: e is q extend { where: a > 0 }\nsource: r is q\n`,
          ),
-      ).toMatchObject({ q: "persist", e: "none", r: "none" });
+      ).toMatchObject({ q: "materialize", e: "none", r: "none" });
    });
 
-   it("calls an own #@ persist on a table-shaped source not materializable", async () => {
+   it("gives an own #@ persist on a table-shaped source a table too, as #(materialize) does", async () => {
       expect(
          await ownersOf(
             `${FLAG}source: base is duckdb.table('x')\n#@ persist\nsource: p is base extend { where: a > 0 }\n`,
          ),
-      ).toMatchObject({ base: "none", p: "not_materializable" });
+      ).toMatchObject({ base: "none", p: "materialize" });
    });
 
    it("gives an own #(materialize) to the materialize leg, and both to neither", async () => {
@@ -90,13 +90,13 @@ describe("tableOwnerOf", () => {
          await ownersOf(
             `${FLAG}${T}#@ persist name="q_t"\nsource: q is t -> { select: * }\n#@ name="e_t"\nsource: e is q extend { where: a > 0 }\n#@ storage="lake"\nsource: f is q extend { where: a > 1 }\n`,
          ),
-      ).toMatchObject({ q: "persist", e: "persist", f: "persist" });
+      ).toMatchObject({ q: "materialize", e: "materialize", f: "materialize" });
    });
 
    it("never counts queryMetadata as claiming a table", async () => {
       expect(
          await ownersOf(
-            `${FLAG}${T}#@ queryMetadata.team="ops"\nsource: tq is duckdb.table('x')\n#@ queryMetadata.team="ops"\nsource: qq is t -> { select: * }\n#(materialize)\n#@ queryMetadata.team="ops"\nsource: mq is t extend { dimension: c is a + 1 }\n`,
+            `${FLAG}${T}#@ query_metadata.team="ops"\nsource: tq is duckdb.table('x')\n#@ query_metadata.team="ops"\nsource: qq is t -> { select: * }\n#(materialize)\n#@ query_metadata.team="ops"\nsource: mq is t extend { dimension: c is a + 1 }\n`,
          ),
       ).toMatchObject({ tq: "none", qq: "none", mq: "materialize" });
    });
@@ -106,7 +106,7 @@ describe("tableOwnerOf", () => {
          await ownersOf(
             `${FLAG}${T}#@ persist name="q_t"\nsource: q is t -> { select: * }\n#(materialize)\n#@ name="m_t"\nsource: m is q extend { where: a > 0 }\n`,
          ),
-      ).toMatchObject({ q: "persist", m: "materialize" });
+      ).toMatchObject({ q: "materialize", m: "materialize" });
    });
 
    it("honours #@ -persist, and counts a line that reads the environment", async () => {
@@ -114,35 +114,6 @@ describe("tableOwnerOf", () => {
          await ownersOf(
             `${FLAG}${T}#@ persist name="q_t"\nsource: q is t -> { select: * }\n#@ -persist\nsource: off is q extend { where: a > 0 }\n#@ persist name=@env.TABLE\nsource: envd is t -> { select: * }\n`,
          ),
-      ).toMatchObject({ off: "none", envd: "persist" });
-   });
-});
-
-describe("declaresOwnPersist: the fold's reading of the ownership rule", () => {
-   it("counts a source own by tableOwnerOf as declaring, on either shape, and an inherited-only one as not", async () => {
-      const contents = await contentsOf(
-         `${FLAG}${T}source: base is duckdb.table('x')\n#@ persist name="q_t"\nsource: q is t -> { select: * }\nsource: e is q extend { where: a > 0 }\n#@ name="n_t"\nsource: n is q extend { where: a > 1 }\n#@ persist\nsource: p is base extend { where: a > 0 }\n#@ queryMetadata.team="ops"\nsource: qm is t -> { select: * }\n`,
-      );
-      const declares = (name: string) =>
-         declaresOwnPersist({
-            _sourceDef: contents[name],
-            _model: { _modelDef: { contents } },
-         } as unknown as PersistSource);
-      expect(declares("q")).toBe(true);
-      expect(declares("n")).toBe(true);
-      expect(declares("p")).toBe(true);
-      expect(declares("e")).toBe(false);
-      expect(declares("qm")).toBe(false);
-   });
-
-   it("does not count an unreadable source as declaring", () => {
-      expect(declaresOwnPersist({} as unknown as PersistSource)).toBe(false);
-      expect(
-         declaresOwnPersist({
-            get _sourceDef() {
-               throw new Error("unreadable");
-            },
-         } as unknown as PersistSource),
-      ).toBe(false);
+      ).toMatchObject({ off: "none", envd: "materialize" });
    });
 });

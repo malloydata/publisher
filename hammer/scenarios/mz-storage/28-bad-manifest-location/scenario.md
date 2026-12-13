@@ -15,7 +15,7 @@ A host can name a `manifestLocation` the publisher cannot fetch in two ways, and
 the publisher answers them differently on purpose (#2020, #2025):
 
 1. **A PATCH naming it is refused.** The orchestrator binds a `file://` URI with
-   nothing at it. The PATCH answers 400 `MANIFEST_NOT_FOUND` and applies nothing:
+   nothing at it. The PATCH answers 400 `MANIFEST_UNAVAILABLE` and applies nothing:
    `manifestLocation` and `manifestBindingStatus` stay what they were, and the
    package keeps serving the snapshot it served. The host is told at once rather
    than finding out from the data.
@@ -44,7 +44,7 @@ load, because of a manifest the host cannot reach.
 
 source: orders is orders_pg.table('public.bml_orders')
 
-#@ persist name="bml_daily" storage=lake
+#(materialize) name="bml_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -53,7 +53,7 @@ source: daily is orders -> {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query rollup
 
@@ -76,7 +76,7 @@ Expect:
 
 ## Query rollup (again)
 
-Stale ⇒ served from the storage snapshot (the publisher's local-store rebind).
+Stale ⇒ served from the stored snapshot (the publisher's local-store rebind).
 
 Expect:
 
@@ -88,7 +88,7 @@ Expect:
 ## Bind bml (bad)
 
 The orchestrator PATCHes an unreachable `manifestLocation` while the package is
-serving. The step asserts the refusal (400 `MANIFEST_NOT_FOUND`) and that the
+serving. The step asserts the refusal (400 `MANIFEST_UNAVAILABLE`) and that the
 package's `manifestLocation` and `manifestBindingStatus` are what they were
 before the PATCH.
 

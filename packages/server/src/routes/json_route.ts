@@ -5,6 +5,7 @@ import type express from "express";
 import {
    internalErrorToHttpError,
    logInternalFailure,
+   QueryCancelledError,
    WriteRollbackFailedError,
    WriteRolledBackError,
 } from "../errors";
@@ -89,7 +90,8 @@ export function logRefusal(
  * through `refused` (the caller's, so at `warn`), a 5xx at `error` — by the
  * mapping when it logs that class itself, here otherwise (a 503 or 504, say).
  * A 501 is a feature this server lacks, not a fault, so it is not logged; nor
- * is a report write's rollback, which the write logged where it happened.
+ * is a report write's rollback, which the write logged where it happened, nor
+ * a cancelled query, whose client is gone.
  */
 export function sendRouteError(
    res: express.Response,
@@ -101,11 +103,13 @@ export function sendRouteError(
    const { json, status, headers } = internalErrorToHttpError(error, {
       onLogged: () => (logged = true),
    });
-   if (status < 500) {
+   // A cancelled query's client left: nobody reads the answer, so no line.
+   if (error instanceof QueryCancelledError) {
+      // fall through to the (unread) answer
+   } else if (status < 500) {
       refused(status);
    } else if (
       !logged &&
-      status !== 501 &&
       !(error instanceof WriteRolledBackError) &&
       !(error instanceof WriteRollbackFailedError)
    ) {

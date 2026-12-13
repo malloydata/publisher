@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { prsInPush } from "./git.mjs";
-import { nextRelease, releasePlan } from "./next-release.mjs";
+import { nextRelease, overrideProblems, releasePlan } from "./next-release.mjs";
 
 let dir: string;
 let tick = 0;
@@ -181,5 +181,128 @@ describe("a release tagged but not finished", () => {
     );
     expect(p.primary?.tag).toBe("v0.20.1");
     expect(p.abandoned).toEqual(["v0.20.0"]);
+  });
+});
+
+describe("an admin's version override", () => {
+  it("numbers the Publisher line as chosen, keeps the breaking notes, and records both versions", () => {
+    land("feat(server)!: a breaking change (#18)", {
+      "packages/server/src/a.ts": "9",
+      ".changeset/break.md":
+        '---\n"@malloy-publisher/server": minor\n---\n\nA breaking change\n\nThe story.\n',
+    });
+    const computed = plan();
+    expect(computed.primary?.tag).toBe("v0.21.0");
+    expect(computed.override).toBeNull();
+
+    const p = releasePlan(
+      nextRelease({ cwd: dir, fallbackVersion: npm, version: "0.20.2" }),
+      { repoUrl: "u" },
+    );
+    expect(p.primary?.tag).toBe("v0.20.2");
+    expect(p.override).toEqual({ computed: "0.21.0", version: "0.20.2" });
+    expect(p.releases.find((r) => r.line === "publisher")).toMatchObject({
+      version: "0.20.2",
+      tag: "v0.20.2",
+      level: "minor",
+    });
+    for (const name of [
+      "@malloy-publisher/sdk",
+      "@malloy-publisher/app",
+      "@malloy-publisher/server",
+      "@malloy-publisher/cli",
+    ]) {
+      expect(p.versions[name]).toBe("0.20.2");
+    }
+    // The scaffolder keeps its own rule; only the lockstep line is renumbered.
+    expect(p.releases.find((r) => r.line === "scaffolder")?.version).toBe(
+      computed.releases.find((r) => r.line === "scaffolder")?.version,
+    );
+    expect(p.notes).toContain("### Breaking");
+    expect(p.notes).toContain("#### A breaking change");
+  });
+
+  it("refuses to number a release the Publisher line does not have", () => {
+    land("feat(skills): only skills (#19)", { "skills/y/SKILL.md": "y" });
+    git("tag", "v0.21.0");
+    expect(() =>
+      nextRelease({ cwd: dir, fallbackVersion: npm, version: "0.21.1" }),
+    ).toThrow("the Publisher line ships nothing new");
+  });
+});
+
+describe("overrideProblems", () => {
+  const ok = {
+    version: "0.19.1",
+    permission: "admin",
+    latest: {
+      "@malloy-publisher/server": "0.19.0",
+      "@malloy-publisher/sdk": "0.19.0",
+    },
+    onNpm: () => false,
+    tags: ["0.18.9", "0.19.0"],
+    releases: ["v0.19.0", "@malloy-publisher/skills@0.1.70"],
+  };
+
+  it("accepts a plain version above npm latest and every tag, claimed nowhere", () => {
+    expect(overrideProblems(ok)).toEqual([]);
+  });
+
+  it("refuses a non-admin, whatever the version", () => {
+    expect(overrideProblems({ ...ok, permission: "write" })).toEqual([
+      "a version override is for repository admins, not write",
+    ]);
+  });
+
+  it("refuses a malformed version", () => {
+    for (const version of [
+      "v0.19.1",
+      "0.19",
+      "0.19.1-rc.1",
+      "0.019.1",
+      "",
+      undefined,
+    ]) {
+      expect(overrideProblems({ ...ok, version })).toEqual([
+        `"${version}" is not a plain major.minor.patch version`,
+      ]);
+    }
+  });
+
+  it("refuses a version at or below npm latest", () => {
+    expect(overrideProblems({ ...ok, version: "0.19.0" })).toContain(
+      "0.19.0 is not above @malloy-publisher/server's npm latest 0.19.0",
+    );
+    expect(
+      overrideProblems({
+        ...ok,
+        latest: { ...ok.latest, "@malloy-publisher/sdk": "0.19.2" },
+      }),
+    ).toEqual([
+      "0.19.1 is not above @malloy-publisher/sdk's npm latest 0.19.2",
+    ]);
+  });
+
+  it("refuses a version at or below any tag of the train, finished or not", () => {
+    expect(overrideProblems({ ...ok, tags: [...ok.tags, "0.19.4"] })).toEqual([
+      "0.19.1 is not above the newest Publisher tag v0.19.4",
+    ]);
+  });
+
+  it("refuses a version that already exists as a tag, a release or on npm", () => {
+    expect(overrideProblems({ ...ok, tags: [...ok.tags, "0.19.1"] })).toEqual([
+      "0.19.1 is not above the newest Publisher tag v0.19.1",
+      "v0.19.1 is already a tag",
+    ]);
+    expect(overrideProblems({ ...ok, releases: ["v0.19.1"] })).toEqual([
+      "v0.19.1 is already a GitHub Release",
+    ]);
+    expect(
+      overrideProblems({
+        ...ok,
+        onNpm: (name: string, version: string) =>
+          name === "@malloy-publisher/cli" && version === "0.19.1",
+      }),
+    ).toEqual(["@malloy-publisher/cli@0.19.1 is on npm"]);
   });
 });

@@ -105,6 +105,10 @@ describe("managed catalog scope", () => {
       ["a dotted name", `SELECT * FROM "x.csv"`],
       ["format_type", "SELECT format_type(23, NULL)"],
       ["get_block_size", "SELECT get_block_size('lake')"],
+      // The session's settings, variables and secrets.
+      ["current_setting", "SELECT current_setting('s3_endpoint')"],
+      ["getvariable", "SELECT getvariable('x')"],
+      ["which_secret", "SELECT * FROM (SELECT which_secret('s3://b/x', 's3'))"],
    ])("refuses %s", async (_label, sql) => {
       expect(await managedCatalogRefusal(sql, "lake")).toBeString();
    });

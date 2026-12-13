@@ -1,13 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { VersionContractStore } from "../storage/DatabaseInterface";
 import { codesOfLines } from "./annotation_reader";
-import {
-   initFailedLine,
-   redactPgSecrets,
-   redactSignedUrlParams,
-   redactStorageUrls,
-} from "../pg_helpers";
+import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
 import { Mutex } from "async-mutex";
 import crypto from "crypto";
@@ -39,8 +35,10 @@ import {
    messageWithFilesystemCause,
    PackageNotFoundError,
    PublisherConfigError,
+   withFilesystemPath,
 } from "../errors";
 import { getOperationalState, markNotReady, markReady } from "../health";
+import { errorCodeOf } from "../error_code";
 import { formatDuration, logger } from "../logger";
 import { lazyCounter } from "../telemetry";
 import {
@@ -55,6 +53,22 @@ import {
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
+import {
+   countRecreation,
+   hasInterruptedSetAside,
+   RECREATABLE,
+   recordRecreateRefused,
+   recordRecreation,
+   recoverInterruptedSetAside,
+   setAsideRefusalCode,
+   SetAsideJournalError,
+   setAsideStore,
+   storeIdentity,
+   StoreUnusableError,
+   unusableStoreReason,
+   unusableStoreRemedy,
+} from "../storage/unusable_store";
+import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
    storageDestinationRoot,
    validateConnectionSqlFields,
@@ -73,6 +87,17 @@ import {
    STAGING_DIR_NAME,
    type PackageListingOptions,
 } from "./environment";
+import {
+   builtinDirectoryOwner,
+   builtinNameTakenWarning,
+   isBuiltinEnvironment,
+   LOGS_ENVIRONMENT,
+   noLogsStore,
+   refuseBuiltinEnvironment,
+   releaseBuiltinDirectory,
+   setUpLogsEnvironment,
+   takesBuiltinName,
+} from "./logs/builtin_environment";
 import { formatPublishRejections } from "./publish_checks";
 import type { TransientFailure } from "./transient_retry";
 import type { Package } from "./package";
@@ -80,8 +105,9 @@ import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
 import { refuseUnderSimulation } from "./simulation";
 import { VersionStore } from "./versions/version_store";
-import { storageBindingResolverFor } from "./versions/materialization_scope";
+import { runStoreBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
+import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
 import { destinationSessionsReady } from "./destination_sessions";
@@ -124,8 +150,8 @@ export type UnrecoverableEntry = NonNullable<
 /**
  * The held-down scopes a live environment owns, by environment, kind and
  * name, each once: its connection (the scope's root is the environment's
- * path) or storage destination (the destination root) that its current
- * config still names, or its package's sandbox (the package's directory,
+ * path, and its kind the live connection's type) or storage destination
+ * (the destination root) that its current config still names, or its package's sandbox (the package's directory,
  * with the `versionId` of a loaded version). The roots the sharing module
  * records are mapped here and never leave it. A scope nothing live owns (a
  * deleted environment, a connection or destination the config no longer
@@ -149,7 +175,7 @@ export function unrecoverableEntries(
    >,
 ): UnrecoverableEntry[] {
    const listed = new Map<string, UnrecoverableEntry>();
-   for (const { owner, root, connection } of held) {
+   for (const { owner, root, connection, kind } of held) {
       if (
          owner !== "environment" &&
          owner !== "destination" &&
@@ -163,7 +189,9 @@ export function unrecoverableEntries(
          if (
             owner === "environment" &&
             root === environmentPath &&
-            loaded.listApiConnections().some((c) => c.name === connection)
+            loaded
+               .listApiConnections()
+               .some((c) => c.name === connection && c.type === kind)
          ) {
             entry = { environment, kind: "connection", name: connection };
          } else if (
@@ -205,6 +233,7 @@ export function packageLoadProblems(
    environment: Pick<
       Environment,
       | "getFailedPackages"
+      | "getFailedExtractFindings"
       | "getStaleCompileErrors"
       | "getExhaustedTransientFailures"
       | "getKeptUnreadUpstreams"
@@ -217,15 +246,18 @@ export function packageLoadProblems(
       attempts: failure.attempts,
       lastError: failure.lastError,
    });
+   const extractFindings = environment.getFailedExtractFindings();
    for (const [packageName, message] of environment.getFailedPackages()) {
       const load = transient.find(
          (t) => t.work === "load" && t.packageName === packageName,
       );
+      const findings = extractFindings.get(packageName);
       loadErrors.push({
          environment: environmentName,
          package: packageName,
          message,
          ...codesField(message),
+         ...(findings ? { extractFindings: [...findings] } : {}),
          ...(load ? transientFields(load.failure) : {}),
       });
    }
@@ -267,6 +299,9 @@ export function packageLoadProblems(
          message: stale.message,
          ...codesField(stale.message),
          failedAt: stale.failedAt,
+         ...(stale.extractFindings
+            ? { extractFindings: [...stale.extractFindings] }
+            : {}),
       });
    }
    for (const t of transient) {
@@ -367,6 +402,19 @@ type EnvironmentSyncPath = "request" | "boot" | "load" | "reload";
 const connectionSaveFailureCounter = lazyCounter(
    "publisher_connection_save_failures_total",
    "Environment syncs to the database whose connection rows did not all save, so the connections in memory will differ after a restart. Label: path ('request'|'boot'|'load'|'reload').",
+);
+
+type RetrievalPurgeKind = "package" | "environment";
+
+/**
+ * Deletes of the rows retrieval derived from a deleted package or environment
+ * that failed. They are logged here and nothing else reports them off-box;
+ * what a failed one leaves is search-index rows and stored warehouse values
+ * with no package to belong to.
+ */
+const retrievalPurgeFailureCounter = lazyCounter(
+   "publisher_retrieval_purge_failures_total",
+   "Deletes of the retrieval rows of a deleted package or environment that failed, leaving them behind. Label: scope ('package'|'environment').",
 );
 
 /**
@@ -496,10 +544,23 @@ interface EnvironmentHooks {
     * not handed to an Environment. Best effort: a rejection is logged.
     */
    packageDeleted:
-      | ((environmentName: string, packageName: string) => Promise<void>)
+      | ((
+           environmentName: string,
+           packageName: string,
+           within?: TransactionQueries,
+        ) => Promise<void>)
       | null;
-   /** An environment was deleted; like {@link packageDeleted}, for all of it. */
-   environmentDeleted: ((environmentName: string) => Promise<void>) | null;
+   /**
+    * An environment was deleted; like {@link packageDeleted}, for all of it.
+    * With `within`, the hook deletes on that transaction instead of its own,
+    * so its rows commit or roll back with the rows they belong to.
+    */
+   environmentDeleted:
+      | ((
+           environmentName: string,
+           within?: TransactionQueries,
+        ) => Promise<void>)
+      | null;
 }
 
 /** The hooks the store fires itself rather than handing to an Environment. */
@@ -577,6 +638,12 @@ export class EnvironmentStore
     * `getStatus`.
     */
    private failedEnvironments = new Map<string, string>();
+   /** Whether the config declares an environment with the built-in one's name; the config's wins. */
+   private configTakesBuiltinName = false;
+   /** A stored `logs` row whose directory is gone: whose it was is unknown, so the built-in steps aside. */
+   private storedRowWithoutDirectory = false;
+   /** Set during restore when a stored environment a user created has the built-in one's name. */
+   private storedTakesBuiltinName = false;
    /**
     * Why this server booted empty because no config was found (set by
     * logUnconfiguredNotice). Reported as `emptyReason` only while no
@@ -589,6 +656,12 @@ export class EnvironmentStore
     * this `/status` reads as still starting. Reported as `initError`.
     */
    private initError: string | null = null;
+
+   /**
+    * The store this boot could not use and did not recreate, when that is
+    * why initialization failed.
+    */
+   public storeUnusable: StoreUnusableError | undefined;
    private environmentMutexes = new Map<string, Mutex>();
    /**
     * Read in the constructor, not after storage opens: write paths check it
@@ -704,6 +777,14 @@ export class EnvironmentStore
       for (const env of this.environments.values()) {
          env.setMemoryGovernor(governor);
       }
+   }
+
+   /**
+    * Package loads running now, across every environment, a deleted one's
+    * included (see Environment.packageLoadsRunning).
+    */
+   public packageLoadsInFlight(): number {
+      return Environment.packageLoadsRunning();
    }
 
    /**
@@ -994,8 +1075,9 @@ export class EnvironmentStore
                   throw error;
                }
             } catch (error) {
-               const message = redactPgSecrets(
+               const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
+                  "operator",
                );
                logger.error(
                   `Failed to publish configured package "${configured.name}" as a version; skipping it`,
@@ -1013,7 +1095,11 @@ export class EnvironmentStore
                      error,
                   )
                ) {
-                  environment.setPackageMountError(configured.name, message);
+                  environment.setPackageMountError(
+                     configured.name,
+                     message,
+                     error,
+                  );
                }
             }
          }
@@ -1088,7 +1174,7 @@ export class EnvironmentStore
          // Redacted: bound for an HTTP response body.
          this.failedEnvironments.set(
             environmentName,
-            redactPgSecrets(
+            redactSecrets(
                error instanceof Error ? error.message : String(error),
             ),
          );
@@ -1106,6 +1192,29 @@ export class EnvironmentStore
       environmentManifest: ProcessedPublisherConfig,
       repository: ResourceRepository,
    ) {
+      if (takesBuiltinName(dbEnvironment.name)) {
+         // Unreadable is treated as someone else's: never taken over.
+         const owner = await builtinDirectoryOwner(dbEnvironment.path).catch(
+            () => "other" as const,
+         );
+         if (owner === "builtin") {
+            // The server's own row: set up afresh on every boot instead
+            // (setUpBuiltinEnvironment), and never restored, logs on or off.
+            // A configured environment of that name replaces it.
+            await this.replaceBuiltinRowWithConfigured(
+               dbEnvironment,
+               environmentManifest,
+            );
+            return;
+         }
+         // Someone else's `logs`: restored as any environment is, and the
+         // built-in environment steps aside for it. So does a row whose
+         // directory is gone, since nothing says whose it was; the restore
+         // below reports it, and the built-in setup must not reuse the row
+         // and drop its connections.
+         if (owner === "other") this.storedTakesBuiltinName = true;
+         if (owner === "none") this.storedRowWithoutDirectory = true;
+      }
       try {
          const environmentExists = await fs.promises
             .access(dbEnvironment.path)
@@ -1141,7 +1250,8 @@ export class EnvironmentStore
                   path: environmentInstance.metadata.location,
                });
 
-               return environmentInstance.listPackages();
+               await environmentInstance.loadRegisteredPackages();
+               return;
             } else {
                logger.error(
                   `Environment "${dbEnvironment.name}" not found in config and files missing`,
@@ -1205,7 +1315,7 @@ export class EnvironmentStore
          environmentInstance.restoreUnversionedBindingsFromLocalStore();
 
          // Registered as configured, not serving: none is loaded yet, and
-         // the first listing or request loads each.
+         // the first request for each loads it (listing never loads).
          const packages = await repository.listPackages(dbEnvironment.id);
          packages.forEach((pkg) => {
             environmentInstance.registerConfiguredPackage(pkg.name);
@@ -1213,9 +1323,74 @@ export class EnvironmentStore
 
          this.environments.set(dbEnvironment.name, environmentInstance);
 
-         return environmentInstance.listPackages();
+         await environmentInstance.loadRegisteredPackages();
       } catch (error) {
          this.recordEnvironmentInitializationFailure(dbEnvironment.name, error);
+      }
+   }
+
+   /**
+    * Open publisher.db. First finish any recreation an earlier boot started
+    * and did not complete. A store the migration runner refuses or DuckDB
+    * cannot read is unusable: with `store.onUnusable: recreate`, and for a
+    * reason it acts on (a store too new, a file DuckDB cannot read), it is set
+    * aside and an empty one opened, once. Otherwise, or when it cannot be set
+    * aside safely, startup fails with {@link StoreUnusableError}, naming the
+    * reason and the ways to recover. Anything else (a lock, a permission, a
+    * full disk) is the boot's own failure, as before.
+    */
+   private async openStore(reInit: boolean): Promise<void> {
+      const root = this.serverRootPath;
+      let recovered;
+      try {
+         recovered = hasInterruptedSetAside(root)
+            ? await recoverInterruptedSetAside(root)
+            : undefined;
+      } catch (error) {
+         // A journal that cannot be used, or another process finishing it:
+         // stop before any store opens, with nothing moved.
+         if (error instanceof SetAsideJournalError) {
+            logger.error(error.message, {
+               code: "store_set_aside_journal_unusable",
+            });
+         }
+         throw error;
+      }
+      if (recovered) recordRecreation(recovered);
+      try {
+         await this.storageManager.initialize(reInit);
+         if (!recovered) countRecreation();
+      } catch (error) {
+         const reason = unusableStoreReason(error);
+         if (!reason) throw error;
+         const detail = redactSecrets(
+            error instanceof Error ? error.message : String(error),
+            "operator",
+         );
+         const mode = settings.get("store.onUnusable");
+         if (mode !== "recreate" || !RECREATABLE.has(reason)) {
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               unusableStoreRemedy(reason, mode),
+            );
+         }
+         // After the failed open closed its handle: what failed, as it is now.
+         const failed = storeIdentity(root);
+         let setAside;
+         try {
+            setAside = await setAsideStore(root, reason, failed);
+         } catch (refused) {
+            const refusal = setAsideRefusalCode(refused);
+            recordRecreateRefused(reason, refusal);
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               unusableStoreRemedy(reason, mode, refusal),
+            );
+         }
+         recordRecreation(setAside, detail);
+         await this.storageManager.initialize(reInit);
       }
    }
 
@@ -1224,7 +1399,7 @@ export class EnvironmentStore
       const initialTime = performance.now();
 
       try {
-         await this.storageManager.initialize(reInit);
+         await this.openStore(reInit);
 
          // Re-read from the same settings the constructor read, so a store
          // built before its settings were installed (as tests do) still
@@ -1235,6 +1410,9 @@ export class EnvironmentStore
             await EnvironmentStore.reloadEnvironmentManifest(
                this.serverRootPath,
             );
+         this.configTakesBuiltinName = environmentManifest.environments.some(
+            (e) => takesBuiltinName(e.name),
+         );
 
          await this.cleanupAndCreatePublisherPath();
          if (reInit) {
@@ -1255,10 +1433,22 @@ export class EnvironmentStore
          let existingEnvironments: DbEnvironment[] = [];
          if (!reInit) {
             existingEnvironments = await repository.listEnvironments();
-            declaredEnvironments += existingEnvironments.length;
          }
+         // The rows the built-in logs environment wrote are the server's,
+         // not the operator's: a database holding only those is empty, so
+         // the config is read, as it was before the store was ever on.
+         const builtinRows: DbEnvironment[] = [];
+         const operatorRows: DbEnvironment[] = [];
+         for (const row of existingEnvironments) {
+            const builtin =
+               takesBuiltinName(row.name) &&
+               (await builtinDirectoryOwner(row.path).catch(() => "other")) ===
+                  "builtin";
+            (builtin ? builtinRows : operatorRows).push(row);
+         }
+         declaredEnvironments += operatorRows.length;
 
-         if (existingEnvironments.length > 0) {
+         if (operatorRows.length > 0) {
             await Promise.all(
                existingEnvironments.map((dbEnvironment) =>
                   this.restoreEnvironmentFromDatabase(
@@ -1268,15 +1458,27 @@ export class EnvironmentStore
                   ),
                ),
             );
+            await this.addConfiguredBuiltinNameIfMissing(
+               environmentManifest,
+               operatorRows,
+               builtinRows,
+            );
          } else {
             // From the config: always on --init, else when the database is
-            // empty.
+            // empty. A configured `logs` takes the built-in row's place.
+            if (this.configTakesBuiltinName) {
+               for (const row of builtinRows) {
+                  await this.releaseBuiltinRow(row.path);
+               }
+            }
             await Promise.all(
                environmentManifest.environments.map(async (environment) => {
                   await this.addConfiguredEnvironment(environment);
                }),
             );
          }
+
+         await this.setUpBuiltinEnvironment();
 
          // Before anything reports ready, so a gate that refuses the boot
          // prints PUBLISHER_INIT_FAILED in place of PUBLISHER_READY.
@@ -1295,13 +1497,21 @@ export class EnvironmentStore
       } catch (error) {
          markNotReady();
          // Redacted because initialization errors can carry connection strings.
-         this.initError = redactSignedUrlParams(
-            redactPgSecrets(messageWithFilesystemCause(error)),
-         );
+         this.initError = redactSecrets(messageWithFilesystemCause(error));
+         // A store this boot cannot use: startup fails with its reason and remedy.
+         if (error instanceof StoreUnusableError) this.storeUnusable = error;
          // A store the migration runner refused is an operator's outcome with a
          // coded reason, not a crash: logged once, without a stack trace.
          const code = (error as { code?: unknown } | null)?.code;
-         if (typeof code === "string" && code.startsWith("PUBLISHER_STORE_")) {
+         if (error instanceof StoreUnusableError) {
+            logger.error(error.message, {
+               code: error.code,
+               reason: error.reason,
+            });
+         } else if (
+            typeof code === "string" &&
+            code.startsWith("PUBLISHER_STORE_")
+         ) {
             logger.error("publisher.db refused at startup", {
                code,
                reason: this.initError,
@@ -1321,6 +1531,129 @@ export class EnvironmentStore
          } catch {
             // A failed stderr write must not mask the logged error above.
          }
+      }
+   }
+
+   /**
+    * A stored row the built-in environment wrote, met during restore. With
+    * no configured environment of its name it is skipped: setup writes it
+    * again. With one, the configured environment replaces it, as it would on
+    * a fresh server: the row and the bundled package copies go, and the
+    * store's file stays in the directory.
+    */
+   private async replaceBuiltinRowWithConfigured(
+      dbEnvironment: DbEnvironment,
+      environmentManifest: ProcessedPublisherConfig,
+   ): Promise<void> {
+      const configured = environmentManifest.environments.find((e) =>
+         takesBuiltinName(e.name),
+      );
+      if (!configured) return;
+      try {
+         await this.releaseBuiltinRow(dbEnvironment.path);
+      } catch (error) {
+         this.recordEnvironmentInitializationFailure(configured.name, error);
+         return;
+      }
+      await this.addConfiguredEnvironment(configured);
+   }
+
+   /**
+    * Hand the built-in environment's name and directory to another
+    * environment: its stored row (and the rows under it) goes, and so do the
+    * marker and the bundled package copies. logs.duckdb stays. A boot
+    * stopped part way through is finished by the next one
+    * ({@link addConfiguredBuiltinNameIfMissing}).
+    */
+   private async releaseBuiltinRow(directory: string): Promise<void> {
+      await this.deleteEnvironmentFromDatabase(LOGS_ENVIRONMENT);
+      await releaseBuiltinDirectory(directory);
+   }
+
+   /**
+    * A configured `logs` with no stored row of its own, on a boot that
+    * restored from the database. Restore loads only stored rows, so a
+    * replacement of the built-in row that stopped part way (the row deleted,
+    * the configured environment not yet stored) would otherwise leave the
+    * name unserved on every later boot. It is added now, after the built-in
+    * marker, if one is left, is released.
+    */
+   private async addConfiguredBuiltinNameIfMissing(
+      environmentManifest: ProcessedPublisherConfig,
+      operatorRows: DbEnvironment[],
+      builtinRows: DbEnvironment[],
+   ): Promise<void> {
+      const configured = environmentManifest.environments.find((e) =>
+         takesBuiltinName(e.name),
+      );
+      if (!configured) return;
+      // A stored row of the name: restore loaded it, or the built-in row's
+      // replacement ran (replaceBuiltinRowWithConfigured).
+      if (
+         [...operatorRows, ...builtinRows].some((r) => takesBuiltinName(r.name))
+      ) {
+         return;
+      }
+      const directory = safeJoinUnderRoot(
+         this.serverRootPath,
+         PUBLISHER_DATA_DIR,
+         configured.name,
+      );
+      try {
+         if ((await builtinDirectoryOwner(directory)) === "builtin") {
+            await releaseBuiltinDirectory(directory);
+         }
+      } catch (error) {
+         this.recordEnvironmentInitializationFailure(configured.name, error);
+         return;
+      }
+      await this.addConfiguredEnvironment(configured);
+   }
+
+   /**
+    * The built-in `logs` environment, set up after the configured ones and
+    * before the store reports ready (logs/builtin_environment.ts). A failure
+    * unloads it and is reported as its load error; the server still serves.
+    */
+   private async setUpBuiltinEnvironment(): Promise<void> {
+      if (!settings.get("logs.enabled") || settings.get("check")) {
+         noLogsStore();
+         return;
+      }
+      if (
+         this.configTakesBuiltinName ||
+         this.storedTakesBuiltinName ||
+         this.storedRowWithoutDirectory
+      ) {
+         logger.warn(
+            builtinNameTakenWarning(
+               this.configTakesBuiltinName
+                  ? "config"
+                  : this.storedTakesBuiltinName
+                    ? "stored"
+                    : "stored_without_directory",
+            ),
+         );
+         noLogsStore();
+         return;
+      }
+      try {
+         const outcome = await setUpLogsEnvironment(this, this.serverRootPath);
+         if (outcome === "directory_taken") {
+            logger.warn(builtinNameTakenWarning("directory"));
+            noLogsStore();
+         }
+      } catch (error) {
+         // A throw before the store opened never reached setup's own cleanup.
+         noLogsStore();
+         const environment = this.environments.get(LOGS_ENVIRONMENT);
+         this.environments.delete(LOGS_ENVIRONMENT);
+         await environment?.closeAllConnections().catch((closeError) =>
+            logger.warn("Logs environment's connections not closed", {
+               code: errorCodeOf(closeError),
+            }),
+         );
+         this.recordEnvironmentInitializationFailure(LOGS_ENVIRONMENT, error);
       }
    }
 
@@ -1409,8 +1742,8 @@ export class EnvironmentStore
       // it by tier (database + storage=) in rebindServeBindingsFromLocalStore.
       // A version of a `scope: version` package reads only its own runs;
       // everything else reads the package's shared runs.
-      environment.setStorageBindingResolver(
-         storageBindingResolverFor(repository, environmentId),
+      environment.setRunStoreBindingResolver(
+         runStoreBindingResolverFor(repository, environmentId),
       );
       environment.setKeptTablesResolver(
          keptTablesResolverFor(repository, environmentId),
@@ -1420,6 +1753,11 @@ export class EnvironmentStore
       );
       this.attachHooks(environment, VERSION_HOOKS);
       environment.bindVersions(repository, environmentId, {
+         // A standalone server keeps its versions' input contracts in its
+         // own store (docs/inputs.md, §2).
+         ...(versionContractStoreOf(repository)
+            ? { contracts: versionContractStoreOf(repository) }
+            : {}),
          downloaderFor: (packageName, location) => (stagingPath) =>
             this.downloadPackageInto(
                environmentName,
@@ -1427,8 +1765,28 @@ export class EnvironmentStore
                location,
                stagingPath,
             ),
-         packageRemoved: (packageName) =>
-            this.cleanupPackageEmbeddings(environmentName, packageName),
+         // The package row and retrieval's rows for it go in one commit.
+         purgeWithPackageRow: async (packageName, tx) => {
+            const hook = this.hooks.packageDeleted;
+            if (!hook) return;
+            try {
+               await hook(environmentName, packageName, tx);
+            } catch (error) {
+               this.reportPurgeFailure(
+                  "package",
+                  { environmentName, packageName },
+                  error,
+               );
+               throw error;
+            }
+         },
+         packageRemoved: (packageName, purgeAttempted) => {
+            // Only when the purge did not ride the row's transaction (it was
+            // never attempted), not after one that failed and was counted.
+            if (!purgeAttempted) {
+               this.cleanupPackageEmbeddings(environmentName, packageName);
+            }
+         },
       });
       if (alreadyBound) return;
       // Before any poll can list this environment's versions: /status reads
@@ -1581,21 +1939,31 @@ export class EnvironmentStore
    public async deleteEnvironmentFromDatabase(
       environmentName: string,
    ): Promise<void> {
-      // Before the metadata lookup: see deletePackageFromDatabase.
-      this.cleanupEnvironmentEmbeddings(environmentName);
-
       const repository = this.storageManager.getRepository();
+      const hook = this.hooks.environmentDeleted;
+      const purge = hook
+         ? (tx?: TransactionQueries) => hook(environmentName, tx)
+         : null;
 
       const dbEnvironment =
          await repository.getEnvironmentByName(environmentName);
 
       if (!dbEnvironment) {
          logger.error(`Environment "${environmentName}" not found in database`);
+         // Retrieval's rows are written off the in-memory environment, which
+         // can outlive a lost metadata row, so they are still owed a delete.
+         await this.purgeAlone("environment", { environmentName }, purge);
          return;
       }
 
-      // Cascades to connections and packages.
-      await repository.deleteEnvironment(dbEnvironment.id);
+      // Cascades to connections and packages, and takes retrieval's rows in
+      // the same commit.
+      await this.deleteRowsWithPurge(
+         "environment",
+         { environmentName },
+         purge,
+         (within) => repository.deleteEnvironment(dbEnvironment.id, within),
+      );
       logger.info(`Deleted environment "${environmentName}" from database`);
    }
 
@@ -1645,6 +2013,10 @@ export class EnvironmentStore
       environmentId: string,
       repository: ReturnType<typeof this.storageManager.getRepository>,
    ): Promise<void> {
+      // Loads what is registered but not resident, then lists it: the sync
+      // below writes each package's metadata, so a name-only entry would
+      // overwrite its row.
+      await environment.loadRegisteredPackages();
       const packages = await environment.listPackages();
 
       for (const pkg of packages) {
@@ -1825,20 +2197,24 @@ export class EnvironmentStore
          failures.unlisted = true;
          return failures;
       }
-      for (const row of stored) {
-         if (kept.has(row.name)) continue;
-         try {
-            await repository.deleteConnection(row.id);
+      // One transaction: a prune that fails part-way removes none of its rows,
+      // so the next boot reads back the state this one started from, not a
+      // half-pruned one.
+      const removed = stored.filter((row) => !kept.has(row.name));
+      if (removed.length === 0) return failures;
+      try {
+         await repository.deleteConnections(removed.map((row) => row.id));
+         for (const row of removed) {
             logger.info(
                `Removed connection ${row.name} from environment ${environmentName}`,
             );
-         } catch (err: unknown) {
-            logger.error(
-               `Could not delete removed connection "${row.name}" of environment "${environmentName}"`,
-               extractErrorDataFromError(err),
-            );
-            failures.unremoved.push(row.name);
          }
+      } catch (err: unknown) {
+         logger.error(
+            `Could not delete the removed connections ${removed.map((row) => `"${row.name}"`).join(", ")} of environment "${environmentName}"`,
+            extractErrorDataFromError(err),
+         );
+         failures.unremoved.push(...removed.map((row) => row.name));
       }
       return failures;
    }
@@ -1882,9 +2258,13 @@ export class EnvironmentStore
          }
 
          const stored = await repository.listStorageDestinations(environmentId);
-         for (const row of stored) {
-            if (!kept.has(row.name)) {
-               await repository.deleteStorageDestination(row.id);
+         // One transaction: a prune that fails part-way removes none of them.
+         const removed = stored.filter((row) => !kept.has(row.name));
+         if (removed.length > 0) {
+            await repository.deleteStorageDestinations(
+               removed.map((row) => row.id),
+            );
+            for (const row of removed) {
                logger.info(
                   `Removed storage destination ${row.name} from environment ${environment.metadata?.name}`,
                );
@@ -1981,9 +2361,10 @@ export class EnvironmentStore
          );
       }
 
-      const packages = await environment.listPackages();
-      const pkg = packages.find((p) => p.name === packageName);
-
+      // This package's entry alone, read before its lock is taken (a load
+      // takes it): no other package is described, loaded or recorded as
+      // failed by a write to this one.
+      const pkg = await environment.loadListedPackage(packageName);
       if (!pkg) {
          logger.warn(`Package "${packageName}" not found in environment`);
          return;
@@ -2008,18 +2389,23 @@ export class EnvironmentStore
       environmentName: string,
       packageName: string,
    ): Promise<string[]> {
-      // Before the metadata lookups: embeddings are written off the
-      // in-memory environment, which can outlive a lost metadata row,
-      // so the cleanup must not sit behind the missing-row early return.
-      this.cleanupPackageEmbeddings(environmentName, packageName);
-
       const repository = this.storageManager.getRepository();
+      const hook = this.hooks.packageDeleted;
+      const purge = hook
+         ? (tx?: TransactionQueries) => hook(environmentName, packageName, tx)
+         : null;
+      // Retrieval's rows are written off the in-memory environment, which can
+      // outlive a lost metadata row, so with no row to delete they are still
+      // owed a delete: the early returns below do it.
+      const purgeAlone = () =>
+         this.purgeAlone("package", { environmentName, packageName }, purge);
 
       const dbEnvironment =
          await repository.getEnvironmentByName(environmentName);
 
       if (!dbEnvironment) {
          logger.error(`Environment "${environmentName}" not found in database`);
+         await purgeAlone();
          return [];
       }
 
@@ -2028,8 +2414,19 @@ export class EnvironmentStore
          packageName,
       );
 
-      if (!existingPackage) return [];
-      const deleted = await repository.deletePackage(existingPackage.id);
+      if (!existingPackage) {
+         await purgeAlone();
+         return [];
+      }
+      // The package's row and retrieval's rows for it go in one commit: a
+      // crash leaves both or neither, never retrieval's rows (stored warehouse
+      // values among them) with nothing left to collect them.
+      const deleted = await this.deleteRowsWithPurge(
+         "package",
+         { environmentName, packageName },
+         purge,
+         (within) => repository.deletePackage(existingPackage.id, within),
+      );
       logger.info(`Deleted package "${packageName}" from database`);
       return deleted;
    }
@@ -2037,9 +2434,10 @@ export class EnvironmentStore
    /**
     * Best-effort, non-blocking: fire the packageDeleted hook, which drops a
     * deleted package's cached embeddings so churn does not grow publisher.db
-    * forever. Not awaited: it queues behind the package's sync mutex, which a
-    * bulk embed can hold for minutes. An orphaned row is inert, so failure is
-    * logged, never propagated.
+    * forever. For a package whose row is already gone (a version removal that
+    * dropped it); {@link deletePackageFromDatabase} awaits its own purge in
+    * the transaction that deletes the row. Failure is logged and counted,
+    * never propagated.
     */
    public cleanupPackageEmbeddings(
       environmentName: string,
@@ -2049,41 +2447,87 @@ export class EnvironmentStore
       if (!hook) return;
       try {
          hook(environmentName, packageName).catch((error: unknown) => {
-            logger.warn("Failed to clean up entity embeddings for package", {
-               environmentName,
-               packageName,
-               error: error instanceof Error ? error.message : String(error),
-            });
-         });
-      } catch (error) {
-         logger.warn("Failed to clean up entity embeddings for package", {
-            environmentName,
-            packageName,
-            error: error instanceof Error ? error.message : String(error),
-         });
-      }
-   }
-
-   /** Environment-wide variant of {@link cleanupPackageEmbeddings}. */
-   private cleanupEnvironmentEmbeddings(environmentName: string): void {
-      const hook = this.hooks.environmentDeleted;
-      if (!hook) return;
-      try {
-         hook(environmentName).catch((error: unknown) => {
-            logger.warn(
-               "Failed to clean up entity embeddings for environment",
-               {
-                  environmentName,
-                  error: error instanceof Error ? error.message : String(error),
-               },
+            this.reportPurgeFailure(
+               "package",
+               { environmentName, packageName },
+               error,
             );
          });
       } catch (error) {
-         logger.warn("Failed to clean up entity embeddings for environment", {
-            environmentName,
-            error: error instanceof Error ? error.message : String(error),
-         });
+         this.reportPurgeFailure(
+            "package",
+            { environmentName, packageName },
+            error,
+         );
       }
+   }
+
+   /**
+    * Run a delete of a package's or environment's rows with retrieval's purge
+    * on the same transaction (`deleteRows` hands `within` to the repository),
+    * so both commit or neither does. A purge that fails is logged and counted,
+    * and the delete is repeated without it: retrieval's rows are derived data,
+    * and a purge that cannot run must not keep the package from being deleted.
+    * A repository that does not run `within` (it found no row to delete) gets
+    * the purge on its own afterwards.
+    */
+   private async deleteRowsWithPurge<T>(
+      kind: RetrievalPurgeKind,
+      names: { environmentName: string; packageName?: string },
+      purge: ((tx?: TransactionQueries) => Promise<void>) | null,
+      deleteRows: (
+         within?: (tx: TransactionQueries) => Promise<void>,
+      ) => Promise<T>,
+   ): Promise<T> {
+      if (!purge) return deleteRows();
+      let ran = false;
+      let failed = false;
+      const within = async (tx: TransactionQueries): Promise<void> => {
+         try {
+            await purge(tx);
+            ran = true;
+         } catch (error) {
+            failed = true;
+            this.reportPurgeFailure(kind, names, error);
+            throw error;
+         }
+      };
+      let result: T;
+      try {
+         result = await deleteRows(within);
+      } catch (error) {
+         if (!failed) throw error;
+         // Rolled back with the purge's statement: delete without it.
+         return deleteRows();
+      }
+      if (!ran) await this.purgeAlone(kind, names, purge);
+      return result;
+   }
+
+   /** The purge on its own, awaited; a failure is logged and counted, never thrown. */
+   private async purgeAlone(
+      kind: RetrievalPurgeKind,
+      names: { environmentName: string; packageName?: string },
+      purge: ((tx?: TransactionQueries) => Promise<void>) | null,
+   ): Promise<void> {
+      if (!purge) return;
+      try {
+         await purge();
+      } catch (error) {
+         this.reportPurgeFailure(kind, names, error);
+      }
+   }
+
+   private reportPurgeFailure(
+      kind: RetrievalPurgeKind,
+      names: { environmentName: string; packageName?: string },
+      error: unknown,
+   ): void {
+      retrievalPurgeFailureCounter().add(1, { scope: kind });
+      logger.warn(`Failed to clean up retrieval rows for ${kind}`, {
+         ...names,
+         error: error instanceof Error ? error.message : String(error),
+      });
    }
 
    private async cleanupAndCreatePublisherPath() {
@@ -2274,6 +2718,17 @@ export class EnvironmentStore
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
       }
+      // The binding check's findings (docs/inputs.md, §4): reported only.
+      // Absent, not empty, when every checked version matches its contract.
+      const inputFindings = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .inputFindingsForStatus()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (inputFindings.length > 0) {
+         status.inputFindings = inputFindings;
+      }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
          status.emptyReason = this.unconfiguredNotice;
@@ -2307,7 +2762,7 @@ export class EnvironmentStore
       return loadErrors.map((e) => ({
          ...e,
          ...(e.message !== undefined
-            ? { message: redactStorageUrls(e.message) }
+            ? { message: redactSecrets(e.message) }
             : {}),
       }));
    }
@@ -2368,7 +2823,12 @@ export class EnvironmentStore
       assertSafePackageName(environmentName);
 
       const environment = this.environments.get(environmentName);
-      if (environment !== undefined && !reload) {
+      // The built-in environment is not in the config to reload from: a
+      // reload answers it as it is.
+      if (
+         environment !== undefined &&
+         (!reload || isBuiltinEnvironment(environmentName))
+      ) {
          return environment;
       }
 
@@ -2451,7 +2911,16 @@ export class EnvironmentStore
     * load, and `request`, a failed request, otherwise. A read that loads or
     * reloads from config passes its own.
     */
-   public async addEnvironment(
+   public addEnvironment(
+      ...args: Parameters<EnvironmentStore["addEnvironmentUncounted"]>
+   ): ReturnType<EnvironmentStore["addEnvironmentUncounted"]> {
+      // Counted for the memory governor: its packages download and load
+      // before the environment joins the map packageLoadsInFlight reads.
+      return trackBackgroundWork(() => this.addEnvironmentUncounted(...args));
+   }
+
+   /** {@link addEnvironment}'s body. */
+   private async addEnvironmentUncounted(
       environment: ApiEnvironment,
       skipInitialization: boolean = false,
       {
@@ -2469,6 +2938,13 @@ export class EnvironmentStore
    ) {
       if (!skipInitialization) {
          await this.finishedInitialization;
+      }
+      if (!skipInitialization) {
+         await refuseBuiltinEnvironment(
+            this,
+            environment.name,
+            "creating or changing it",
+         );
       }
       if (!skipInitialization && this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
@@ -2489,6 +2965,19 @@ export class EnvironmentStore
             ...this.environments.keys(),
             ...this.failedEnvironments.keys(),
          ]);
+         // A `logs` created while the store is off would otherwise land in
+         // the directory an earlier boot marked as the built-in's, and the
+         // next boot would skip it as the server's own row.
+         if (takesBuiltinName(environmentName)) {
+            const directory = safeJoinUnderRoot(
+               this.serverRootPath,
+               PUBLISHER_DATA_DIR,
+               environmentName,
+            );
+            if ((await builtinDirectoryOwner(directory)) === "builtin") {
+               await this.releaseBuiltinRow(directory);
+            }
+         }
       }
       if (existingEnvironment) {
          const updatedEnvironment =
@@ -2601,7 +3090,7 @@ export class EnvironmentStore
       assertSafePackageName(environmentName);
       assertBodyNamesPath("environment", environmentName, payload);
       const environment: ApiEnvironment = { ...payload, name: environmentName };
-      await this.finishedInitialization;
+      await refuseBuiltinEnvironment(this, environmentName, "updating it");
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
@@ -2625,7 +3114,7 @@ export class EnvironmentStore
    public async deleteEnvironment(
       environmentName: string,
    ): Promise<Environment | undefined> {
-      await this.finishedInitialization;
+      await refuseBuiltinEnvironment(this, environmentName, "deleting it");
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
@@ -2722,10 +3211,15 @@ export class EnvironmentStore
       );
       await fs.promises.mkdir(absoluteEnvironmentPath, { recursive: true });
       if (environment.readme) {
-         await fs.promises.writeFile(
-            safeJoinUnderRoot(absoluteEnvironmentPath, "README.md"),
-            environment.readme,
+         const readmePath = safeJoinUnderRoot(
+            absoluteEnvironmentPath,
+            "README.md",
          );
+         try {
+            await fs.promises.writeFile(readmePath, environment.readme);
+         } catch (error) {
+            throw withFilesystemPath(error, readmePath);
+         }
       }
       return absoluteEnvironmentPath;
    }
@@ -2761,7 +3255,10 @@ export class EnvironmentStore
          `Failed to download or mount location "${location}"`,
          extractErrorDataFromError(error),
       );
-      const message = redactPgSecrets(messageWithFilesystemCause(error));
+      const message = redactSecrets(
+         messageWithFilesystemCause(error),
+         "operator",
+      );
       for (const packageName of packageNames) {
          mountErrors.set(packageName, message);
       }
@@ -3090,4 +3587,16 @@ export class EnvironmentStore
          );
       }
    }
+}
+
+/** `repository`'s version contract store, when it keeps one. */
+function versionContractStoreOf(
+   repository: Partial<VersionContractStore>,
+): VersionContractStore | undefined {
+   return repository.getVersionContract &&
+      repository.putCapturedVersionContract &&
+      repository.setVersionContractLocation &&
+      repository.deleteVersionContract
+      ? (repository as VersionContractStore)
+      : undefined;
 }

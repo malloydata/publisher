@@ -4,6 +4,12 @@
 
 ## Golden side door (not a sixth step)
 
+In an optimize workflow run (`../workflows/`), the conductor may read the
+dev keys but never a holdout or test key (`../workflows/concepts.md`, "Who
+reads which key"). A key it doubts goes to the repair agent
+(`repair-agent.md`), which holds every key, follows this file and stores
+its repair with `R repair`. The steps below are the craft that agent uses.
+
 Bad and ambiguous goldens show up immediately. That is not improve. A
 checkpoint that mixes model edits and silent golden rewrites is useless for
 rollback. Keep hold and repair here, outside the five steps.
@@ -140,9 +146,13 @@ So a coverage case has two states and needs a golden for each:
    missing; inventing boundaries and reporting them as the company's is
    `no_match`. This is the state that measures whether the model documents its
    conventions.
-2. **After improve adds it.** Bump `goldenRevision`, replace the golden with the
-   real value, bump `datasetVersion`. A refusal is now a failure, and the run
-   measures whether the new entity is discoverable.
+2. **After improve adds it.** Replace the golden with the real value. In an
+   optimize workflow, `R repair` does it and numbers the new
+   `goldenRevision` from the revisions storage already holds: do not choose
+   the number. Without `R`, patch the case as in "Repair a bad golden" and
+   increment `goldenRevision` yourself. Either way, bumping `datasetVersion`
+   is still yours. A refusal is now a failure, and the run measures whether
+   the new entity is discoverable.
 
 Never one case straddling both. The straddle is what produces an oscillating
 verdict, and no amount of rubric wording fixes it -- four prompt edits were
@@ -163,8 +173,10 @@ unspecified; later samples might confirm a convention).
 1. **Do not invent a key.** Leave the old artifact on the case for
    provenance.
 2. **Patch the case**: `golden.status: ambiguous` with a `reason` naming the
-   defect and the competing replacements (not a new number). Increment
-   `goldenRevision`.
+   defect and the competing replacements (not a new number), and increment
+   `goldenRevision`. In an optimize workflow, hold it with `R repair --qid
+   <qid> --hold --reason "..."` instead: `R` numbers the new revision from
+   the revisions storage already holds, so do not choose it.
 3. **Do not score** this case until a later sample confirms a convention or a
    human picks a replacement. Its attempts get `verdict: null,
    reason: golden_ambiguous`.

@@ -11,11 +11,11 @@
  * quoted or not, so every part is lower-cased.
  */
 
-import { readTablePath } from "../quoting";
+import { TablePath } from "../quoting";
 
 /** The parts of `path`, lower-cased; undefined when it is not a well-formed dotted name. */
 export function databricksNameParts(path: string): string[] | undefined {
-   return readTablePath(path, "databricks", { strict: true })?.map((p) =>
+   return TablePath.parse(path, "databricks", { strict: true })?.map((p) =>
       p.value.toLowerCase(),
    );
 }

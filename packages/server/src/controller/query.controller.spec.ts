@@ -5,7 +5,11 @@ import { unrecordedAudit } from "../service/access_record";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import sinon from "sinon";
-import { BadRequestError, ModelNotFoundError } from "../errors";
+import {
+   BadRequestError,
+   ModelNotFoundError,
+   QueryCancelledError,
+} from "../errors";
 import {
    loadTempPackage,
    type LoadedTempPackage,
@@ -63,7 +67,7 @@ function controllerWith({
       rowLimit: 10,
       rowLimitSource: "server_default",
       queryCorrelationId: "corr-1",
-      servedFrom: "storage",
+      servedFrom: "database",
       executionTimeMs: 12,
       queryCostBytes: 345,
    });
@@ -100,8 +104,6 @@ function run(controller: QueryController, opts: Partial<QueryRequest> = {}) {
       environmentName: "env",
       packageName: "pkg",
       modelPath: "m.malloy",
-      sourceName: "s",
-      queryName: "",
       query: "run: s -> { group_by: a }",
       identity: {},
       ...opts,
@@ -114,11 +116,11 @@ describe("QueryController.getQuery", () => {
          query: { sourceName: "s" },
          servedBy: {
             kind: "materialized",
-            tier: "storage",
+            tier: "database",
             tableId: "t1",
             mode: "simulated",
             measuredOn: "live",
-            tableSql: "SELECT region FROM lake.t1",
+            tableSql: "SELECT region FROM pg.t1",
          },
          considered: [],
          notConsidered: [],
@@ -128,14 +130,14 @@ describe("QueryController.getQuery", () => {
       const compact = await run(controller, { compactJson: true });
       expect(compact.path?.servedBy).toEqual({
          kind: "materialized",
-         tier: "storage",
+         tier: "database",
          tableId: "t1",
          mode: "simulated",
          measuredOn: "live",
       });
       expect(JSON.stringify(compact)).not.toContain("tableSql");
       const full = await run(controller);
-      expect(full.path?.servedBy.tableSql).toBe("SELECT region FROM lake.t1");
+      expect(full.path?.servedBy.tableSql).toBe("SELECT region FROM pg.t1");
       expect(full.path?.servedBy.mode).toBe("simulated");
    });
 
@@ -178,6 +180,7 @@ describe("QueryController.getQuery", () => {
       const { controller, runQuery } = controllerWith();
       await run(controller, {
          query: null as unknown as string,
+         sourceName: "s",
          queryName: "q",
       });
       expect(runQuery.called).toBe(true);
@@ -200,7 +203,7 @@ describe("QueryController.getQuery", () => {
          queryRowLimit: 10,
          queryRowLimitSource: "server_default",
          queryCorrelationId: "corr-1",
-         servedFrom: "storage",
+         servedFrom: "database",
          executionTimeMs: 12,
          queryCostBytes: 345,
       });
@@ -250,7 +253,10 @@ describe("QueryController.getQuery", () => {
             return { result: plain, serializedResult: "S" };
          },
       );
-      await run(controller, { clientSignal: client.signal });
+      // Answered as cancelled although the run resolved: nobody reads it.
+      await expect(
+         run(controller, { clientSignal: client.signal }),
+      ).rejects.toBeInstanceOf(QueryCancelledError);
       expect(seen?.aborted).toBe(true);
       expect(seen?.reason).toBe("client gone");
    });

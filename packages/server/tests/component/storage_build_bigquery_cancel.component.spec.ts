@@ -9,7 +9,7 @@ import path from "node:path";
 
 import { BigQuery, type Job } from "@google-cloud/bigquery";
 import { storageDestinationRoot } from "../../src/service/connection_config";
-import { buildSourceIntoStorage } from "../../src/service/materialization/run/materialization_build_session";
+import { buildGeneration } from "../../src/service/materialization/run/materialization_build_session";
 
 /**
  * F-22, against a REAL BigQuery project: cancelling a `storage=` build stops
@@ -76,7 +76,7 @@ describe.skipIf(!hasCredentials())(
          const run = new AbortController();
          let job: Job | undefined;
          try {
-            const build = buildSourceIntoStorage({
+            const build = buildGeneration({
                destinationName: "lake",
                destinationConnection: { name: "lake", type: "duckdb" } as never,
                sourceConnection: {

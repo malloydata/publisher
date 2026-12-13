@@ -13,11 +13,7 @@ import {
    checkRequested,
    githubErrorCommand,
 } from "./check_signals";
-import {
-   initFailedLine,
-   redactPgSecrets,
-   redactSignedUrlParams,
-} from "./pg_helpers";
+import { initFailedLine, redactSecrets } from "./redaction";
 
 // Exits non-zero on an unsupported Node before argument parsing, storage init
 // or any listener; otherwise the failure surfaces only as an unexplained 500
@@ -45,7 +41,7 @@ if (failures.length > 0) {
    }
    const message = new SettingsError(failures).message;
    process.stderr.write(
-      `${redactSignedUrlParams(redactPgSecrets(message))}\n${initFailedLine(message)}`,
+      `${redactSecrets(message, "operator")}\n${initFailedLine(message)}`,
    );
    // Check mode could not check: its own line and code, so CI tells a broken
    // setup from broken models.

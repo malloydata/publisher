@@ -83,8 +83,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "gated_mat",
-          "storage": "lake"
+          "name": "gated_mat"
         },
         "sourceID": "gated_mat@<pkg>/m.malloy",
         "sourceName": "gated_mat",
@@ -179,8 +178,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "locked_mat",
-          "storage": "lake"
+          "name": "locked_mat"
         },
         "sourceID": "locked_mat@<pkg>/m.malloy",
         "sourceName": "locked_mat",
@@ -474,8 +472,7 @@
       },
       "gated_mat@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "gated_mat",
-          "storage": "lake"
+          "name": "gated_mat"
         },
         "columns": [
           {
@@ -530,8 +527,7 @@
       },
       "locked_mat@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "locked_mat",
-          "storage": "lake"
+          "name": "locked_mat"
         },
         "columns": [
           {

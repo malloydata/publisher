@@ -1,0 +1,23 @@
+{
+ "qid": "feederwatch-evegro-peak-month-2020",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2021' and SPECIES_CODE = 'evegro'; group_by: name is concat(cast(`Year` as string), pick '-0' when `Month` < 10 else '-', cast(`Month` as string)); aggregate: value is HOW_MANY.sum(); order_by: value desc; limit: 1 }",
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2021' and s.american_english_name = 'Evening Grosbeak'; group_by: SUB_ID, d is concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date; aggregate: n is HOW_MANY.sum() } -> { group_by: m is d.month; aggregate: value is n.sum(); order_by: value desc; limit: 1 }",
+ "truthRows": [
+  {
+   "name": "2021-01",
+   "value": 19337
+  }
+ ],
+ "verifyRows": [
+  {
+   "m": "2021-01-01T00:00:00.000Z",
+   "value": 19337
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

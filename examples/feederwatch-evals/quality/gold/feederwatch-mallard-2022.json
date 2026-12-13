@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-mallard-2022",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2023' and (pick s.alt_full_spp_code when s.alt_full_spp_code is not null pick null when s.american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else SPECIES_CODE) = 'mallar3'; aggregate: value is HOW_MANY.sum() }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2023' and (SPECIES_CODE = 'mallar3' or alt_full_spp_code = 'mallar3'); group_by: SUB_ID; aggregate: n is HOW_MANY.sum() } -> { aggregate: value is n.sum() }",
+ "truthRows": [
+  {
+   "value": 23103
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 23103
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

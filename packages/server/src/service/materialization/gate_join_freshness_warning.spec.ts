@@ -189,15 +189,15 @@ source: orders is ${ORDERS} extend {
 
       it("for a v1 #@ persist on a table-shaped source, whose gate dimension reads its join at read", async () => {
          await load(model('#@ persist name="t"'));
-         // Plan admits it, and its build refuses it
-         // (persist-not-materializable: v1 builds only a query-shaped
-         // source), so no table stores the joined value.
+         // `#@ persist` is `#(materialize)`'s synonym: the table does not
+         // inline the join, so the gate dimension reads it live at every
+         // query, as for `#(materialize)` above; nothing to warn of.
          expect(kept()).toHaveLength(1);
          expect(warnings()).toEqual([]);
       });
 
       it("for a query that selects the gate field from its own table", async () => {
-         await load(queryShaped('#@ persist name="t"', "org is org_id"));
+         await load(queryShaped('#(materialize) name="t"', "org is org_id"));
          expect(kept()).toHaveLength(1);
          expect(warnings()).toEqual([]);
       });
@@ -220,20 +220,10 @@ source: orders is ${ORDERS} extend {
          expect(warnings()).toEqual([]);
       });
 
-      it("with a freshness window that falls back to fail, which answers live past it", async () => {
-         await load(
-            model(
-               '#(materialize) name="t" inline=["a"] freshness.window="1h" freshness.fallback="fail"',
-            ),
-         );
-         expect(kept()).toHaveLength(1);
-         expect(warnings()).toEqual([]);
-      });
-
       it("for a query-shaped table with a freshness window that falls back to live", async () => {
          await load(
             queryShaped(
-               '#@ persist name="t" freshness.window="1h" freshness.fallback="live"',
+               '#(materialize) name="t" freshness.window="1h" freshness.fallback="live"',
             ),
          );
          expect(warnings()).toEqual([]);
@@ -265,11 +255,6 @@ source: orders_ext is orders extend { measure: n is count() }
          // Only the gated source itself is admitted; the extension is not.
          expect(kept()).toHaveLength(1);
          expect(warnings().map((w) => w.subject)).toEqual(["orders"]);
-      });
-
-      it("for a storage= table", async () => {
-         await load(model('#(materialize) storage="lake" inline=["a"]'));
-         expect(warnings()).toEqual([]);
       });
    });
 });

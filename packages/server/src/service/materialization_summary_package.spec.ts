@@ -61,7 +61,7 @@ describe("a package's materialization summary", () => {
          (summary?.items ?? []).map((item) => [item.name, item]),
       );
       expect(byName.orders).toMatchObject({
-         kind: "persist",
+         kind: "materialize",
          // Package-relative: no place the server keeps files.
          sourceID: "orders@orders.malloy",
          tier: "database",
@@ -164,6 +164,25 @@ source: dup is ${ROWS} -> { select: id }
       expect(digest?.hiddenNotServed).toBe(1);
    });
 
+   it("names a renamed export by the source it declares, not by its local name", async () => {
+      loaded = await loadTempPackage({
+         "m.malloy": `##! experimental.persistence
+#@ persist name="orders_t"
+source: orders is ${ROWS} -> { select: * }
+
+#@ persist name="internal_orders_t"
+source: internal_orders is ${ROWS} -> { select: id }
+`,
+         "index.malloy": `import { orders is internal_orders } from "m.malloy"\nexport { orders }\n`,
+      });
+      const digest = loaded.pkg.materialization().materializationDigest();
+      expect(digest?.counts.awaiting_build).toBe(2);
+      expect(digest?.notServed.map((i) => [i.name, i.modelPath])).toEqual([
+         ["internal_orders", "m.malloy"],
+      ]);
+      expect(digest?.hiddenNotServed).toBe(1);
+   });
+
    it("forgets a recorded failure once a host's manifest binds a table at its address", async () => {
       loaded = await loadTempPackage({ "orders.malloy": ORDERS });
       const mz = loaded.pkg.materialization();
@@ -171,7 +190,7 @@ source: dup is ${ROWS} -> { select: id }
          loaded.pkg.getBuildPlan()?.sources ?? {},
       ).find((source) => source.name === "staging")?.sourceEntityId;
       loaded.pkg.noteRunOutcome([], { [address!]: { reason: "boom" } });
-      mz.bind({
+      await mz.bindCompiled({
          database: {
             [address!]: {
                tableName: "staging_t",
@@ -185,7 +204,7 @@ source: dup is ${ROWS} -> { select: id }
       // Bound by this server's own run, the failure stands (an older table).
       expect(staging()?.state).toBe("failed");
       mz.markManifestBound("gs://bucket/manifest.json");
-      expect(staging()).toMatchObject({ state: "built", serves: "serves" });
+      expect(staging()).toMatchObject({ state: "bound", serves: "serves" });
    });
 
    it("reports a source whose last build failed, until a build of it lands", async () => {

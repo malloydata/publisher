@@ -12,6 +12,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
+import {
+   startMetricsHarness,
+   type MetricsHarness,
+} from "../../../test_helpers/metrics_harness";
+import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
 import { Reclaimer } from "./reclaimer";
@@ -20,13 +25,18 @@ const OLD = "orders__x0123456789abcdef";
 const KEPT = "events__x0123456789abcdef";
 
 let lake: FileLake;
+let harness: MetricsHarness;
 
 beforeEach(async () => {
    lake = await fileLake();
+   harness = await startMetricsHarness();
+   resetMaterializationTelemetryForTesting();
 });
 
-afterEach(() => {
+afterEach(async () => {
    lake.restore();
+   resetMaterializationTelemetryForTesting();
+   await harness.shutdown();
 });
 
 /** Commit `sql` as generation `generation` of `address`; its snapshot. */
@@ -162,6 +172,19 @@ describe("a version's reclaim of its extract generations", () => {
       expect(left).not.toContain(g1);
       expect(left).not.toContain(g2);
       expect(left).toContain(kept);
+      // Counted under the one word for the place an extract lives.
+      expect(
+         await harness.collectCounter(
+            "publisher_materialization_drop_tables_total",
+            { outcome: "success", tier: "extract", occasion: "reclaim" },
+         ),
+      ).toBe(2);
+      expect(
+         await harness.collectCounter(
+            "publisher_materialization_drop_tables_total",
+            { tier: "storage" },
+         ),
+      ).toBe(0);
    });
 
    it("keeps a generation's table another run of the package still names", async () => {

@@ -37,7 +37,7 @@ Two more facts about how a Publisher server sees the package, both easy to get w
 
 ## Step 1: Verify publisher.json
 
-Check if `publisher.json` exists in the package root. If it does and declares a `version`, proceed to Step 2. If it has no `version`, add one (`0.0.1` for a first publish, as below): a publish without one is refused with 400 `MANIFEST_VERSION_MISSING`, and outside watch mode a configured package without one fails to load.
+Check if `publisher.json` exists in the package root. If it does and declares a `version`, proceed to Step 2. If it has no `version`, add one (`0.0.1` for a first publish, as below): a publish without one is refused with 400 `PACKAGE_VERSION_MISSING`, and outside watch mode a configured package without one fails to load.
 
 If it doesn't exist, create one. Suggest a package name based on the model content, write a brief description, and default to version `0.0.1`.
 
@@ -132,12 +132,12 @@ A flat layout at the package root is the simplest default, for models and report
   user_order_facts.malloy       # Computed source
   order_analysis.malloy         # Source file (joins base sources)
   customer_health.malloy        # Source file
-  monthly_report.malloy         # Report (optional): ## artifact { layout=linear … }
+  monthly_report.malloy         # Report (optional): ## artifact { layout="linear" … }
 ```
 
 Publishable contents:
 - `.malloy` files - Semantic model definitions (base sources + joined sources)
-- Reports: `.malloy` files with an `## artifact { layout=linear … }` or `## artifact { layout=grid … }` tag, anywhere in the package (outside `public/`), written as tiles (see `skill:malloy-reports`). A linear tag with no tiles, the retired `run:`-cell form, is no report. The tag alone makes a file a report and sets its layout; the folder means nothing.
+- Reports: `.malloy` files with an `## artifact { layout="linear" … }` or `## artifact { layout="grid" … }` tag, anywhere in the package (outside `public/`), written as tiles (see `skill:malloy-reports`). A linear tag with no tiles, the retired `run:`-cell form, is no report. The tag alone makes a file a report and sets its layout; the folder means nothing.
 - Data files (CSV/Parquet/XLSX) - Embedded data published with package
 
 ## Version Management

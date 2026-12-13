@@ -9,6 +9,10 @@ import {
 import {
    assertDuckDBResourceConfig,
    getDefaultQueryRowLimit,
+   getDuckDBBulkDeallocationFlushThreshold,
+   getDuckDBDestinationCacheValidation,
+   getDuckDBDestinationMemoryLimit,
+   getDuckDBDestinationThreads,
    getDuckDBMemoryLimit,
    getDuckDBThreads,
    getDuckDBTempDirectory,
@@ -25,7 +29,6 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getPersistAddressIncludesDestination,
    getPostgresPoolMax,
    getSnowflakeApplicationName,
    getPublisherConfig,
@@ -79,6 +82,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    port: () => readiness().port,
    host: () => settings.get("host"),
    rateLimit: () => settings.get("rateLimit"),
+   contractLargeColumns: () => settings.get("contractLargeColumns"),
+   contractLocationRoots: () => settings.get("contractLocationRoots"),
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),
    versionPromotion: () => getVersionPromotionMode(),
@@ -103,6 +108,12 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    check: () => settings.get("check"),
    checkFailOnWarnings: () => settings.get("checkFailOnWarnings"),
 
+   "logs.enabled": () => settings.get("logs.enabled"),
+   "logs.retentionDays": () => settings.get("logs.retentionDays"),
+   "logs.package.enabled": () => settings.get("logs.package.enabled"),
+   "logs.toolArguments.enabled": () =>
+      settings.get("logs.toolArguments.enabled"),
+
    "mcp.port": () => readiness().mcpPort,
    "mcp.host": () => settings.get("mcp.host"),
    "mcp.corsOrigins": () => getMcpCorsOrigins(),
@@ -114,7 +125,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
 
    "admin.port": () => settings.get("admin.port") ?? null,
    "admin.host": () => settings.get("admin.host"),
+   "admin.allowedHosts": () => settings.get("admin.allowedHosts"),
    "admin.requestTimeoutMs": () => settings.get("admin.requestTimeoutMs"),
+   "admin.loadSlots": () => catalogAdminConfig()?.loadSlots ?? null,
    "admin.memoryLimit": () => {
       assertDuckDBResourceConfig();
       return settings.get("admin.memoryLimit");
@@ -145,6 +158,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "memory.checkIntervalMs": () => getMemoryGovernorConfig()?.checkIntervalMs,
    "memory.backpressureEnabled": () =>
       getMemoryGovernorConfig()?.backpressureEnabled,
+   "memory.stuckReadinessAfterMs": () =>
+      getMemoryGovernorConfig()?.stuckReadinessAfterMs,
+   "memory.stuckExitAfterMs": () => getMemoryGovernorConfig()?.stuckExitAfterMs,
    "packageLoad.workers": () => getPackageLoadWorkerCount(),
    "packageLoad.jobTimeoutMs": () => settings.get("packageLoad.jobTimeoutMs"),
    "packageLoad.schemaCacheBytes": () => getPackageLoadSchemaCacheBytes(),
@@ -159,6 +175,18 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       return getDuckDBThreads();
    },
    "duckdb.sessionsPerDestination": () => sessionsPerDestination(),
+   "duckdb.destinationMemoryLimit": () => {
+      assertDuckDBResourceConfig();
+      return getDuckDBDestinationMemoryLimit();
+   },
+   "duckdb.destinationThreads": () => getDuckDBDestinationThreads(),
+   "duckdb.destinationCacheValidation": () =>
+      getDuckDBDestinationCacheValidation(),
+   "duckdb.bulkDeallocationFlushThreshold": () => {
+      assertDuckDBResourceConfig();
+      return getDuckDBBulkDeallocationFlushThreshold();
+   },
+   "store.onUnusable": () => settings.get("store.onUnusable"),
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();
@@ -171,8 +199,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckLakeTargetFileSizeBytes();
    },
-   "persist.addressIncludesDestination": () =>
-      getPersistAddressIncludesDestination(),
+   "duckdb.storageReadStats": () => settings.get("duckdb.storageReadStats"),
+   "duckdb.streamStallTimeoutMs": () =>
+      settings.get("duckdb.streamStallTimeoutMs"),
    "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,
@@ -238,6 +267,10 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getRetrievalConfig(context.serverRoot)?.embedding?.projectId ?? null,
    "retrieval.embedding.location": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.location ?? null,
+   "retrieval.embedding.credentialFile": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.credentialFile ?? null,
+   "retrieval.llm.credentialFile": (context) =>
+      llm(context)?.credentialFile ?? null,
    "retrieval.embedding.queryPrefix": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.queryPrefix ?? "",
    "retrieval.embedding.documentPrefix": (context) =>

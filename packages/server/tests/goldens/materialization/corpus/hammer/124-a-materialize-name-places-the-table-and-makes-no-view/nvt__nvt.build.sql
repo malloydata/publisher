@@ -27,7 +27,7 @@ FROM __stage0 as base
 ##! experimental.persistence
 import { daily_orders__mat__base is daily_orders } from 'nvt.malloy'
 
-#@ persist name="nvt_daily" storage="lake"
+#@ persist name="nvt_daily"
 source: daily_orders__mat is daily_orders__mat__base -> {
   select:
     order_date,

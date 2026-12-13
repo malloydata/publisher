@@ -10,8 +10,8 @@
  * live, and a gate over a hidden column is answered from the stored table
  * with each caller's live rows.
  *
- * Gated serving is off until a security review, so a gated source stays
- * live; an ungated source is answered from storage.
+ * A gated source is answered from its table with its gate kept, as an
+ * ungated one is.
  *
  * The scenarios:
  *
@@ -52,14 +52,12 @@ async function failure(run: () => Promise<unknown>): Promise<unknown> {
 
 type Givens = Record<string, string[]>;
 
-/** A query answered from storage when ungated, else live. */
+/** A query answered from its table. */
 interface AnsweredRow {
    name: string;
    malloy: string;
    /** The caller's groups. */
    groups: string[];
-   /** Ungated: answered from storage. */
-   ungated?: boolean;
 }
 
 /** One scenario: its package, what live refuses and answers, and its own checks. */
@@ -136,7 +134,7 @@ source: base is duckdb.table('orders') include { private: id; internal: org_id; 
 }
 
 #(access_filter) org_id in $GROUPS
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend {
   private dimension: secret is amount * 2
   dimension: east is region_code = 'EAST'
@@ -147,7 +145,7 @@ source: east_orders is orders extend {
   where: east
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: wide is duckdb.table('orders') include { private: amount; public: * } extend {
   measure: amt is amount.sum()
 }
@@ -199,7 +197,6 @@ const plainAnswered: AnsweredRow[] = [
       name: "an ungated source whose own extend reads its private column",
       malloy: "run: wide -> { group_by: region; aggregate: amt }",
       groups: ["acme"],
-      ungated: true,
    },
    {
       // Malloy lets a caller's own extend read an internal field, live and
@@ -249,7 +246,7 @@ import "base.malloy"
 given: GROUPS :: string[]
 
 #(access_filter) org_id in $GROUPS and order_month >= @2026-02
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base include { private: order_day; internal: org_id, order_month; public: * } extend {
   private dimension: order_hour is ordered_at.hour
   measure: total is amount.sum(), n is count()
@@ -258,7 +255,7 @@ source: orders is base include { private: order_day; internal: org_id, order_mon
   view: by_month is { group_by: order_month; aggregate: total, n }
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: wide is base include { private: order_day; internal: org_id, order_month; public: * } extend {
   measure: total is amount.sum(), day_count is count(order_day)
   view: by_day is { group_by: order_day; aggregate: total }
@@ -267,68 +264,49 @@ source: wide is base include { private: order_day; internal: org_id, order_month
 
 const TIMEFRAME_GROUPS = ["acme", "globex"];
 
-/** Each answered from storage with exactly live's rows. */
+/** Each answered from its table with exactly live's rows. */
 const timeframeAnswered: AnsweredRow[] = (
    [
-      // [name, query, gated]
       [
          "a gate over an internal timeframe field",
          "run: orders -> { aggregate: total, n }",
-         true,
       ],
       [
          "a measure over a private timeframe field",
          "run: orders -> { group_by: region; aggregate: day_count, hour_count }",
-         true,
       ],
       [
          "the author's view over a private timeframe field",
          "run: orders -> by_day",
-         true,
       ],
       [
          "the author's view over an internal timeframe field",
          "run: orders -> by_month",
-         true,
       ],
       [
          "a caller's own extend over the internal timeframe field",
          "run: orders extend { dimension: m is order_month } -> { group_by: m; aggregate: total }",
-         true,
       ],
       [
          "a caller's include lifting the internal timeframe field",
          "run: orders include { public: order_month, total } -> { group_by: order_month; aggregate: total }",
-         true,
       ],
       [
          "a truncation of the internal timeframe field",
          "run: orders extend { dimension: q is order_month.quarter } -> { group_by: q; aggregate: total }",
-         true,
       ],
-      ["select: *", "run: orders -> { select: * }", true],
-      [
-         "an ungated view over a private timeframe field",
-         "run: wide -> by_day",
-         false,
-      ],
+      ["select: *", "run: orders -> { select: * }"],
+      ["an ungated view over a private timeframe field", "run: wide -> by_day"],
       [
          "an ungated measure over a private timeframe field",
          "run: wide -> { group_by: region; aggregate: day_count }",
-         false,
       ],
       [
          "an ungated caller extend over an inherited internal timeframe field",
          "run: wide extend { dimension: m is order_month } -> { group_by: m; aggregate: total }",
-         false,
       ],
-   ] as [string, string, boolean][]
-).map(([name, malloy, gated]) => ({
-   name,
-   malloy,
-   groups: TIMEFRAME_GROUPS,
-   ungated: !gated,
-}));
+   ] as [string, string][]
+).map(([name, malloy]) => ({ name, malloy, groups: TIMEFRAME_GROUPS }));
 
 /** Live refuses each; the served copy must too, carrying no hidden value. */
 const timeframeRefused: [string, string][] = [
@@ -531,7 +509,7 @@ for (const scenario of scenarios) {
 
       scenario.before(get);
 
-      for (const { name, malloy, groups, ungated } of scenario.answered) {
+      for (const { name, malloy, groups } of scenario.answered) {
          it(`answers ${name} ${scenario.answeredPhrase}`, async () => {
             const run = await fixture.run({
                name,
@@ -540,12 +518,8 @@ for (const scenario of scenarios) {
             });
             expect(run.live.length).toBeGreaterThan(0);
             expect(rowDifference(run.live, run.served)).toBeUndefined();
-            if (ungated) {
-               expect(run.servedVia).toBe("served_copy");
-               expect(run.servedFrom).toBe("storage");
-            } else {
-               expect(run.servedFrom).not.toBe("storage");
-            }
+            expect(run.servedVia).toBe("served_copy");
+            expect(run.servedFrom).toBe("database");
          });
       }
 

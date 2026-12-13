@@ -21,22 +21,17 @@ export const STAGE_ZONE_SEED = [
     ) AS t(id, amount, category, ts)`,
 ];
 
-/** How a rollup is declared: `#(rollup)`, or the older `#@ preaggregate`. */
+/** How a rollup is declared. */
 export const ROUTES = {
-   "#(rollup)": (grain: string, p: string) =>
-      `#(rollup) grain=["${grain}"]${p}`,
-   "#@ preaggregate": (grain: string, p: string) =>
-      `#@ preaggregate grain="${grain}"${p}`,
+   "#(rollup)": (grain: string) => `#(rollup) grain=["${grain}"]`,
 };
 
-/** The model: `table` reads the seeded table, `p` the rollup's placement. */
+/** The model: `table` reads the seeded table. */
 export function stageZoneModel(
    table: string,
-   persist: string,
-   p: string,
    route: keyof typeof ROUTES = "#(rollup)",
 ) {
-   const r = (grain: string) => ROUTES[route](grain, p);
+   const r = (grain: string) => ROUTES[route](grain);
    return `##! experimental { persistence }
 source: raw is ${table}
 // A rollup no zone touches, so every placement plans at least one.
@@ -44,7 +39,6 @@ source: plain is raw extend {
   ${r("category")}
   measure: plain_total is amount.sum()
 }
-${persist}
 source: daily is raw -> {
   timezone: 'America/Los_Angeles'
   group_by: d is ts.day, w is ts.week, h is ts.hour
@@ -59,7 +53,6 @@ source: daily is raw -> {
 }
 // The stage inherits the zone of the base it runs on.
 source: raw_la is ${table} extend { timezone: 'America/Los_Angeles' }
-${persist}
 source: inherited is raw_la -> {
   group_by: d is ts.day
   aggregate: amt is amount.sum()

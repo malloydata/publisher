@@ -1,6 +1,37 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"line_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"line_totals\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "line_totals"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"segment_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"segment_totals\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "segment_totals"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"with_lines\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"with_lines\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "with_lines"
+      }
+    ],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -17,11 +48,135 @@
       }
     ],
     "kinds": {
-      "line_totals@<pkg>/m.malloy": "persist",
-      "segment_totals@<pkg>/m.malloy": "persist",
-      "with_lines@<pkg>/m.malloy": "persist"
+      "line_totals@<pkg>/m.malloy": "materialize",
+      "segment_totals@<pkg>/m.malloy": "materialize",
+      "with_lines@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "line_totals@<pkg>/m.malloy": {
+        "buildSourceName": "line_totals__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "lines",
+            "computed": false,
+            "dimension": "lines"
+          },
+          {
+            "column": "avg_qty",
+            "computed": false,
+            "dimension": "avg_qty"
+          },
+          {
+            "column": "n",
+            "computed": false,
+            "dimension": "n"
+          }
+        ],
+        "persist": {
+          "name": "line_totals"
+        },
+        "persistSynonym": true,
+        "sourceID": "line_totals@<pkg>/m.malloy",
+        "sourceName": "line_totals",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "lines",
+            "type": "BIGINT"
+          },
+          {
+            "name": "avg_qty",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "n",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "segment_totals@<pkg>/m.malloy": {
+        "buildSourceName": "segment_totals__mat",
+        "columns": [
+          {
+            "column": "segment",
+            "computed": false,
+            "dimension": "segment"
+          },
+          {
+            "column": "t",
+            "computed": false,
+            "dimension": "t"
+          }
+        ],
+        "persist": {
+          "name": "segment_totals"
+        },
+        "persistSynonym": true,
+        "sourceID": "segment_totals@<pkg>/m.malloy",
+        "sourceName": "segment_totals",
+        "storedColumns": [
+          {
+            "name": "segment",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "t",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "with_lines@<pkg>/m.malloy": {
+        "buildSourceName": "with_lines__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "with_lines"
+        },
+        "persistSynonym": true,
+        "sourceID": "with_lines@<pkg>/m.malloy",
+        "sourceName": "with_lines",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "line_totals@<pkg>/m.malloy": {
@@ -43,7 +198,29 @@
       "with_lines@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [],
+  "loadWarnings": [
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"line_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"line_totals\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "line_totals"
+    },
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"segment_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"segment_totals\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "segment_totals"
+    },
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"with_lines\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"with_lines\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "with_lines"
+    }
+  ],
   "wirePlan": {
     "graphs": [
       {
@@ -97,7 +274,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "line_totals",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
@@ -124,7 +301,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "segment_totals",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
@@ -155,7 +332,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "with_lines",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,

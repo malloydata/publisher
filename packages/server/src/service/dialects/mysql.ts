@@ -5,7 +5,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    groupColumnRowsIntoTables,
    sqlInFilter,
@@ -35,6 +35,21 @@ export const MYSQL: ConnectionDialect = Object.freeze({
    }),
 });
 
+/**
+ * The setup every MySQL session runs: it clears NO_BACKSLASH_ESCAPES from the
+ * session's sql_mode, so a string literal reads `\` as an escape whatever the
+ * server's default mode. Malloy's MySQL dialect writes literals that way, and so
+ * do Publisher's own (introspection_sql.ts). The driver runs it once per
+ * session, when it opens one, after its own setup (time zone,
+ * group_concat_max_len, ONLY_FULL_GROUP_BY cleared). A MySQL connection's API
+ * config carries no setupSQL, so this is the only one; a user setupSQL, if one
+ * is ever accepted, goes after it, joined by `;\n` (the driver's separator).
+ * Not hashed into the connection's digest (secret_free_digest.ts), so stored
+ * tables keep their addresses.
+ */
+export const MYSQL_SESSION_SETUP_SQL =
+   "SET SESSION sql_mode=(SELECT REPLACE(@@sql_mode,'NO_BACKSLASH_ESCAPES',''))";
+
 function buildMySQLEntry(connection: NamedConnection): CoreConnectionEntry {
    return {
       is: "mysql",
@@ -43,6 +58,7 @@ function buildMySQLEntry(connection: NamedConnection): CoreConnectionEntry {
       user: connection.mysqlConnection?.user,
       password: connection.mysqlConnection?.password,
       database: connection.mysqlConnection?.database,
+      setupSQL: MYSQL_SESSION_SETUP_SQL,
    };
 }
 
@@ -75,7 +91,7 @@ async function listTablesForMySQL(
       async () => {
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM information_schema.columns WHERE table_schema = '${sqlLiteral(schemaName, connection.type)}' ${sqlInFilter("TABLE_NAME", tableNames, connection.type)} ORDER BY TABLE_NAME, ORDINAL_POSITION`,
+            `SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM information_schema.columns WHERE table_schema = ${sqlLiteralForType(schemaName, connection.type)} ${sqlInFilter("TABLE_NAME", tableNames, connection.type)} ORDER BY TABLE_NAME, ORDINAL_POSITION`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(rows, (t) => `${schemaName}.${t}`);

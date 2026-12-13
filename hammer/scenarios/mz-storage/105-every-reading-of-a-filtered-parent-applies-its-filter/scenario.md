@@ -41,7 +41,7 @@ rows: 1350.
 
 source: t is orders_pg.table('public.frp_deals')
 
-#@ persist name="frp_deals" storage=lake
+#@ persist name="frp_deals_t"
 source: deals is t -> { select: * } extend {
   where: not is_deleted
 }
@@ -50,22 +50,22 @@ source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
 source: deals_wide is deals -> { select: * }
 
-#@ persist name="frp_x" storage=lake
+#@ persist name="frp_x"
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
 
-#@ persist name="frp_y" storage=lake
+#@ persist name="frp_y"
 source: y is deals_alias -> { aggregate: total is amount.sum() }
 
-#@ persist name="frp_z" storage=lake
+#@ persist name="frp_z"
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 
-#@ persist name="frp_w" storage=lake
+#@ persist name="frp_w"
 source: w is deals_wide -> { aggregate: total is amount.sum() }
 ```
 
 ## Publish
 
-expect binding: deals -> lake
+expect binding: deals -> orders_pg
 expect upstreams: x -> reused
 expect upstreams: y -> reused
 expect upstreams: z -> reused
@@ -122,13 +122,13 @@ Expect:
 | --------- |
 | 350       |
 
-## Operator lake
+## Operator orders_pg
 
 The parent's table holds the deleted deal: the filter is a reading, not a
 property of the rows.
 
 ```sql
-SELECT count(*) AS n FROM lake.frp_deals;
+SELECT count(*) AS n FROM frp_deals_t;
 ```
 
 Expect:

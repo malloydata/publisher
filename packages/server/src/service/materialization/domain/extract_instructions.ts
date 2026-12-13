@@ -98,11 +98,11 @@ export function readEchoedGeneration(
       table = entry.physicalTableName;
    }
    if (
-      (entry.storageDestinationName ?? "").toLowerCase() !==
+      (entry.destination ?? "").toLowerCase() !==
       expected.destination.toLowerCase()
    ) {
       return {
-         problem: `it names destination ${String(entry.storageDestinationName)}, not ${expected.destination}, the storage destination over the target's catalog`,
+         problem: `it names destination ${String(entry.destination)}, not ${expected.destination}, the storage destination over the target's catalog`,
       };
    }
    return {

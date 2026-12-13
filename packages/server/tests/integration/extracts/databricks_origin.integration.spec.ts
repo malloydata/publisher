@@ -33,10 +33,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { recordConnectionType } from "../../../src/service/connection_type";
-import {
-   databricksExactSelect,
-   streamDatabricksRows,
-} from "../../../src/service/extracts/databricks_origin_read";
+import { streamDatabricksRows } from "../../../src/service/extracts/databricks_build_session";
 import {
    describeExtractColumns,
    type ExtractDescription,
@@ -45,6 +42,7 @@ import {
    stagedSelect,
    stageRows,
 } from "../../../src/service/extracts/staged_origin_read";
+import { databricksExactSelect } from "../../../src/service/materialization/run/databricks_origin_read";
 
 setDefaultTimeout(600_000);
 

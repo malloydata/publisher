@@ -1,8 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { parseSourceID } from "../../service/source_identity";
 import { isUnconditionalDenyAuthorize } from "../../service/entities/access_gates";
-import { GENERATED_PREFIX } from "../../service/extracts/extract_scan";
+import { isGeneratedExtractName } from "../../service/extracts/extract_scan";
 import { isOnRoute, payloadsOnRoute } from "../../service/annotation_reader";
 import { hasEnvReference, warnEnvReferenceDropped } from "../../service/motly";
 import path from "path";
@@ -12,8 +13,7 @@ import type { Relationship } from "@malloydata/malloy-interfaces";
 import type { ModelDef } from "@malloydata/malloy";
 import type { PackageLookup } from "../../service/environment_ports";
 import { Package } from "../../service/package";
-import { referencedGivenNames } from "../../service/authorize";
-import { splitSourceId } from "../../service/source_id";
+import { gateOf } from "../../service/governance/gate";
 import { identifier, MALLOY_BARE_KEYWORDS } from "../../service/malloy_text";
 import {
    findIrSource,
@@ -684,8 +684,8 @@ interface CompiledJoin {
  */
 function joinTargetSource(
    join: CompiledJoin,
-): { source: string; url: string } | undefined {
-   return splitSourceId(join.sourceID ?? join.referenceID);
+): { name: string; url: string } | undefined {
+   return parseSourceID(join.sourceID ?? join.referenceID);
 }
 
 /**
@@ -754,7 +754,7 @@ function buildJoinReaches(args: {
          : undefined;
       if (target && targetModelPath !== undefined) {
          out.push({
-            targetSource: target.source,
+            targetSource: target.name,
             targetModelPath,
             path: hopPath,
             fanout: here.fanout,
@@ -916,6 +916,7 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
    const droppedSources = new Set<string>();
    // Which sources each source reaches by joins; see buildJoinReaches.
    const topology = new Map<string, JoinReach[]>();
+   let givensUnknown = false;
    const sourceLines = new Map<string, string[]>();
    const joinLines = new Map<Entity, string[]>();
    // One reader for the whole walk: several sources share a model file.
@@ -950,6 +951,7 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
       const queries = model.getQueries() ?? [];
       // The compiled ApiSource carries the givens in scope and the gates in
       // force. Read defensively: a spec's stand-in may not implement it.
+      if (typeof model.getSources !== "function") givensUnknown = true;
       const apiSources = model.getSources?.() ?? [];
       // The compiled IR, for a field's expression. Absent for a spec stand-in
       // or a failed compile; fields then index without provenance.
@@ -1021,12 +1023,14 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
                   accessFilter: (apiSource.accessFilter ?? []).map(
                      (expression) => ({
                         expression,
-                        given_names: referencedGivenNames(expression),
+                        given_names: [
+                           ...gateOf("access_filter", expression).givens,
+                        ],
                      }),
                   ),
                   authorize: (apiSource.authorize ?? []).map((expression) => ({
                      expression,
-                     given_names: referencedGivenNames(expression),
+                     given_names: [...gateOf("authorize", expression).givens],
                   })),
                   filters: (apiSource.filters ?? []).flatMap((filter) =>
                      filter.name && filter.type
@@ -1269,7 +1273,10 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
          delete e.joinTargetModelPath;
       }
    }
-   // A join reaches nothing unless its target source is itself indexed.
+   // A join reaches nothing unless its target source is itself indexed. A
+   // path that passes THROUGH a deny-all source to an indexed one is kept:
+   // gates are edge controls (docs/authorize.md), so a query entering the
+   // joining source reads it, and search offers what a query can read.
    for (const [root, reaches] of topology) {
       const kept = reaches.filter((reach) =>
          indexedSources.has(
@@ -1285,6 +1292,7 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
       entities: collapsed,
       governance,
       droppedSources,
+      givensUnknown,
       topology,
       aliasedAway: new Set(
          deduped
@@ -1354,6 +1362,8 @@ interface CollectedModel {
     * KEY_SEPARATOR.
     */
    aliasedAway: Set<string>;
+   /** Some model could not say which givens it declares (no compiled sources). */
+   givensUnknown: boolean;
 }
 
 /**
@@ -1701,10 +1711,7 @@ export async function packageIndexOf(
    // An extracts compile's own query (`__publisher_extract__…`) is no
    // caller's to find, whatever surface it reached the walk through.
    const entities = collected.entities.filter(
-      (e) =>
-         ![e.name, e.source].some((n) =>
-            n?.toLowerCase().startsWith(GENERATED_PREFIX),
-         ),
+      (e) => ![e.name, e.source].some(isGeneratedExtractName),
    );
    const byId = new Map(entities.map((e) => [e.id, e]));
    const retrievalEntities = Object.freeze(Array.from(byId.values()));
@@ -1721,6 +1728,7 @@ export async function packageIndexOf(
       entityCount: entities.length,
       sourceContext: buildSourceContext(collected),
       droppedSources: collected.droppedSources,
+      ...(collected.givensUnknown ? { givensUnknown: true as const } : {}),
    };
    indexes.set(pkg, built);
    logger.debug("[MCP Tool getContext] Built and cached entity index", {

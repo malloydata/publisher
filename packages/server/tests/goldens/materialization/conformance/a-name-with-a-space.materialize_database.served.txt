@@ -1,0 +1,14 @@
+// conformance: a name with a space [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { persistence }
+##! experimental { virtual_source }
+type: spaced__served is {
+   status::string,
+   `line total`::number
+}
+
+import "raw.malloy"
+
+#(materialize)
+source: spaced is duckdb.virtual('ab7413d03101ccc433b90013f48de0df48c21d5097024c169a5d3b0d9b722f44')::spaced__served

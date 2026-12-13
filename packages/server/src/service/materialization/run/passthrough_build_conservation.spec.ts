@@ -7,27 +7,26 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "path";
 import type { components } from "../../../api";
-import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { storageDestinationRoot } from "../../connection_config";
 import type { FederatedSourceType } from "../../dialects";
-import type { IncrementalLineage } from "./incremental_apply";
-import { storageDeltaTarget } from "./incremental_storage";
 import {
-   buildSourceIntoStorage,
+   buildGeneration,
+   issuePassthroughRead,
    type BuildSessionDeps,
    type IsolatedSessionConnection,
-   type StorageIncrementalRefresh,
+   type GenerationDelta,
 } from "./materialization_build_session";
 
 /**
- * A `storage=` build's run path for each passthrough source type (each
+ * An extract's passthrough build path for each source type (each
  * warehouse's read preparation, its session tag and cost, the job cancel,
- * the numeric recast, the kept warehouse types and the late-row window
- * read), recorded in passthrough_build.golden.json: the statements the build
- * session sends after its lockdown, what the build returns or the refusal,
- * the BigQuery jobs a cancel lists and cancels, and an incremental delta's
- * reads. One case per behaviour that differs by type; every other
+ * the numeric recast and the kept warehouse types), recorded in
+ * passthrough_build.golden.json: the statements the build session sends
+ * after its lockdown, what the build returns or the refusal, the BigQuery
+ * jobs a cancel lists and cancels, and an incremental extract's delta read
+ * as its plan issues it on the build's session, with the reads of the table
+ * the session runs after the delta. One case per behaviour that differs by type; every other
  * connection type, a prototype name and an unknown one are refused before
  * any statement. The session lockdown itself is pinned in
  * duckdb_lockdown.spec.ts and destination_session_lockdown.spec.ts.
@@ -86,24 +85,23 @@ interface Case {
    noJobListing?: boolean;
    /** Snowflake reports a TIMEZONE other than UTC. */
    wrongTimezone?: boolean;
-   /** Offer an incremental plan that drives a delta target, then rebuilds. */
+   /** Run an incremental generation's delta in place of the full build. */
    incremental?: boolean;
 }
 
-const TAGGED_INCREMENTAL: Case = {
-   metadata: METADATA,
-   signal: true,
-   incremental: true,
-};
+const TAGGED: Case = { metadata: METADATA, signal: true };
+
+const INCREMENTAL: Case = { ...TAGGED, incremental: true };
 
 /**
- * Per passthrough type, the cases whose path differs. A tagged incremental
- * build covers the tag, the cost read, the numeric recast and the delta
- * reads at once; BigQuery's untagged read, its fallback when the job listing
+ * Per passthrough type, the cases whose path differs. A tagged build covers
+ * the tag, the cost read and the numeric recast at once, and an incremental
+ * one its delta read; BigQuery's untagged read, its fallback when the job listing
  * is refused and its cancel, and Snowflake's UTC refusal are their own paths.
  */
 const CASES: [string, string, Case][] = [
-   ["postgres", "tagged incremental", TAGGED_INCREMENTAL],
+   ["postgres", "tagged", TAGGED],
+   ["postgres", "incremental", INCREMENTAL],
    ["bigquery", "plain", {}],
    [
       "bigquery",
@@ -115,8 +113,10 @@ const CASES: [string, string, Case][] = [
       "cancelled at its read",
       { signal: true, abortOnMarkedRead: true },
    ],
-   ["bigquery", "tagged incremental", TAGGED_INCREMENTAL],
-   ["snowflake", "tagged incremental", TAGGED_INCREMENTAL],
+   ["bigquery", "tagged", TAGGED],
+   ["bigquery", "incremental", INCREMENTAL],
+   ["snowflake", "tagged", TAGGED],
+   ["snowflake", "incremental", INCREMENTAL],
    [
       "snowflake",
       "session refuses UTC",
@@ -200,63 +200,24 @@ function errorOf(error: unknown): { error: string; name: string } {
    };
 }
 
-/** Each delta-target read, as the late-row check and a refresh make them. */
-async function deltaReads(
+/** An incremental extract's delta read, as its plan issues it (extract_build.ts). */
+async function deltaRead(
    session: IsolatedSessionConnection,
    sourceType: FederatedSourceType,
-   metadata: Record<string, string> | undefined,
+   handle: string,
 ): Promise<Record<string, unknown>> {
-   const lineage: IncrementalLineage = {
-      physicalTableName: "t",
-      connectionName: "wh",
-      storageDestinationName: "lake",
-      sourceEntityId: "addr-1",
-      watermarkName: "amount",
-      watermarkType: "number",
-      mergeKeys: [],
-      scopeColumns: [],
-      strategy: "range_replace",
-   };
-   const delta = storageDeltaTarget({
-      session,
-      sourceType,
-      handle: "h'q",
-      destinationName: "lake",
-      physicalTableName: "t",
-      quotedTablePath: '"lake"."t"',
-      lineage,
-      persistSource: fakeSource({
-         name: "src",
-         sourceEntityId: "addr-1",
-         sql: BUILD_SQL,
-         connectionName: "wh",
-         dialectName: sourceType === "bigquery" ? "standardsql" : sourceType,
-         columns: ["amount", "s", "b"],
-      }),
-      buildSQL: BUILD_SQL,
-      ...(metadata ? { queryMetadata: metadata } : {}),
-   });
-   const out: Record<string, unknown> = {
-      windowRows: delta.target.windowRows !== undefined,
-   };
-   const attempt = async (key: string, run: () => Promise<unknown>) => {
-      try {
-         out[key] = { value: await run() };
-      } catch (error) {
-         out[key] = errorOf(error);
-      }
-   };
-   const start = { malloyType: "number", value: "1" } as const;
-   const end = { malloyType: "number", value: "2" } as const;
-   await attempt("frontier", () => delta.target.probeSourceFrontier());
-   await attempt("numericStoredAsDouble", () =>
-      delta.numericColumnsStoredAsDouble(),
-   );
-   if (delta.target.windowRows) {
-      const windowRows = delta.target.windowRows;
-      await attempt("window", () => windowRows(start, end, ["amount"]));
+   try {
+      const read = await issuePassthroughRead(
+         session,
+         sourceType,
+         handle,
+         `SELECT * FROM (${BUILD_SQL}) AS __d WHERE amount >= 1`,
+         undefined,
+      );
+      return { delta: { value: read.selectSQL } };
+   } catch (error) {
+      return { delta: errorOf(error) };
    }
-   return out;
 }
 
 async function observe(
@@ -323,20 +284,22 @@ async function observe(
          };
       },
    };
-   const plan: StorageIncrementalRefresh | undefined = c.incremental
-      ? {
-           plan: async ({ session, sourceType }) => {
-              incremental = await deltaReads(session, sourceType, c.metadata);
-              return undefined;
-           },
-           afterSeed: async () => undefined,
+   const delta: GenerationDelta | undefined = c.incremental
+      ? async ({ session, sourceType, handle }) => {
+           incremental = await deltaRead(session, sourceType, handle);
+           // Stands in for the delta's write: the table an earlier
+           // generation seeded, advanced in place, which the session then
+           // reads.
+           await session.runSQL(
+              `CREATE TABLE "lake"."t" AS SELECT 1.5 AS amount, 'x' AS s`,
+           );
         }
       : undefined;
    const dir = mkdtempSync(path.join(tmpdir(), "passthrough-build-"));
    mkdirSync(storageDestinationRoot(dir), { recursive: true });
    let outcome: unknown;
    try {
-      const result = await buildSourceIntoStorage({
+      const result = await buildGeneration({
          destinationName: "lake",
          destinationConnection: {
             name: "lake",
@@ -354,7 +317,7 @@ async function observe(
          environmentPath: dir,
          ...(c.metadata ? { queryMetadata: c.metadata } : {}),
          ...(c.signal || c.abortOnMarkedRead ? { signal: run.signal } : {}),
-         ...(plan ? { incremental: plan } : {}),
+         ...(delta ? { delta } : {}),
          deps,
       });
       outcome = {
@@ -383,7 +346,7 @@ beforeAll(() => {
 });
 afterAll(() => restoreSettings());
 
-describe("a storage= build's run path by source type", () => {
+describe("an extract's passthrough build path by source type", () => {
    it("builds each passthrough type as recorded", async () => {
       const actual: Record<string, unknown> = {};
       for (const [type, name, c] of CASES) {
@@ -399,7 +362,7 @@ describe("a storage= build's run path by source type", () => {
       for (const type of REFUSED) {
          expect(await observe(type, {})).toEqual({
             outcome: {
-               error: `Cannot materialize a '${type}' source into a storage destination: the native query-passthrough build supports source connections of type bigquery, snowflake, postgres only.`,
+               error: `Cannot extract a '${type}' source into a storage destination: the native query-passthrough build supports source connections of type bigquery, snowflake, postgres only.`,
                name: "BadRequestError",
             },
             statements: [],
@@ -408,7 +371,7 @@ describe("a storage= build's run path by source type", () => {
       expect(await observe("ducklake", {})).toMatchObject({
          outcome: {
             error: expect.stringContaining(
-               "Cannot materialize a 'ducklake' source into a storage destination that is a different catalog.",
+               "Cannot extract a 'ducklake' source into a storage destination that is a different catalog.",
             ),
             name: "BadRequestError",
          },

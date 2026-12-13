@@ -17,18 +17,18 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
-import { quoteRenameTarget, quoteTablePath } from "../../quoting";
+import { TablePath } from "../../quoting";
 import { storedColumnsOfOutput } from "../stored_column_types";
 import { capturedNativeSchema } from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
+import { markRule } from "../domain/watermark";
 import type {
    DatabaseBuildRequest,
    DatabaseSite,
    DroppedTable,
    KeyCheck,
    KeyCheckRecord,
-   TierAdapter,
 } from "./tier";
 import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
@@ -36,10 +36,11 @@ import {
    advanceLedgerAfterSeed,
    ledgerExtensionKeys,
    ledgerFields,
+   mergeKeyNotUniqueFields,
    refreshFields,
    resetLedger,
 } from "./incremental_build";
-import { backupSuffix, stagingSuffix } from "./build_table_names";
+import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { ContainerNotFoundError } from "../../../errors";
@@ -96,9 +97,7 @@ async function assertContainerExists(args: {
  * incremental source it also clears the ledger before the rebuild and records
  * the new boundary after it.
  */
-export class DatabaseTier
-   implements TierAdapter<DatabaseBuildRequest, DatabaseSite>
-{
+export class DatabaseTier {
    readonly tier = "database" as const;
 
    /** A delta for an incremental table the run can advance, else a rebuild in full. */
@@ -112,16 +111,17 @@ export class DatabaseTier
     * leave, and the previous copy a crash between the swap's two renames
     * can leave. The leftovers are dropped even when the table's own drop
     * fails (another object, such as a view, holds its name), and that
-    * failure is thrown after them, as the storage tier does.
+    * failure is thrown after them.
     */
    async drop(site: DatabaseSite, table: DroppedTable): Promise<void> {
       const { connection, runOptions } = site;
       const dialect = connection.dialectName;
-      const dropTable = (name: string) =>
-         connection.runSQL(
-            `DROP TABLE IF EXISTS ${quoteTablePath(name, dialect)}`,
+      const dropTable = async (name: string) => {
+         await connection.runSQL(
+            `DROP TABLE IF EXISTS ${TablePath.renderManifest(name, dialect)}`,
             runOptions,
          );
+      };
       let dropErr: unknown;
       try {
          await dropTable(table.physicalTableName);
@@ -130,16 +130,21 @@ export class DatabaseTier
       }
       if (table.leftoversOf !== undefined) {
          await dropTable(
-            `${table.physicalTableName}${stagingSuffix(table.leftoversOf)}`,
+            stagingNameOf(table.physicalTableName, table.leftoversOf),
          );
          await dropTable(
-            `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
+            backupNameOf(table.physicalTableName, table.leftoversOf),
          );
       }
       if (dropErr !== undefined) throw dropErr;
    }
 
-   /** On the warehouse connection itself. */
+   /**
+    * Run a key check over a table on the warehouse connection itself: what
+    * it found, or undefined when it did not run. A throw is read as the
+    * same: the key is unknown and the build goes on (instructed_build.ts,
+    * checkKeyAndWarn).
+    */
    checkKey(
       site: DatabaseSite,
       check: KeyCheck,
@@ -165,11 +170,14 @@ export class DatabaseTier
       const physicalTableName = instruction.physicalTableName;
       const dialect = persistSource.dialectName;
 
-      const stagingTableName = `${physicalTableName}${stagingSuffix(sourceEntityId)}`;
+      const stagingTableName = stagingNameOf(physicalTableName, sourceEntityId);
       // Names arrive logical (unquoted); quote for valid DDL (e.g. a hyphenated
       // BigQuery project id). The manifest echoes the logical name.
-      const quotedStaging = quoteTablePath(stagingTableName, dialect);
-      const quotedPhysical = quoteTablePath(physicalTableName, dialect);
+      const quotedStaging = TablePath.renderManifest(stagingTableName, dialect);
+      const quotedPhysical = TablePath.renderManifest(
+         physicalTableName,
+         dialect,
+      );
 
       // Drop the boundary BEFORE the rebuild: a crash mid-rebuild must not leave
       // a boundary for data that no longer exists for the next delta to trust.
@@ -251,7 +259,7 @@ export class DatabaseTier
          dialect,
          physicalTableName,
          stagingTableName,
-         backupTableName: `${physicalTableName}${backupSuffix(sourceEntityId)}`,
+         backupTableName: backupNameOf(physicalTableName, sourceEntityId),
          connectionName: persistSource.connectionName,
       });
 
@@ -262,8 +270,7 @@ export class DatabaseTier
 
       const durationMs = Math.round(performance.now() - startTime);
       // A database `#@ persist` table is bound on the served copy with the
-      // columns its build wrote, captured here as a `storage=` build captures
-      // them (the v1 cutover's).
+      // columns its build wrote, captured here (the v1 cutover's).
       const schema = await capturedDatabaseSchema({
          connection,
          physicalTableName,
@@ -291,6 +298,9 @@ export class DatabaseTier
               lineage: incrementalRefresh.lineage,
               quotedTablePath: quotedPhysical,
               dialect,
+              // Statements and one-row reads; a read of a row per column
+              // bounds itself (incremental_apply.ts).
+              // eslint-disable-next-line no-restricted-syntax
               runner: (sql) => connection.runSQL(sql, runOptions),
            })
          : undefined;
@@ -305,6 +315,7 @@ export class DatabaseTier
          ...ledgerFields(
             incrementalRefresh?.lineage,
             seededThrough,
+            seededThrough ? markRule(seededThrough.malloyType) : "unknown",
             ledgerExtensionKeys(
                incrementalRefresh,
                instruction.reseed,
@@ -315,6 +326,10 @@ export class DatabaseTier
          // Reported for any incremental source that rebuilt, so a full rebuild
          // is distinguishable from a delta.
          ...refreshFields(incrementalRefresh ? "full" : undefined),
+         ...mergeKeyNotUniqueFields(
+            incrementalRefresh?.context,
+            incrementalRefresh?.lineage,
+         ),
          rowCount: null,
          buildDurationMs: durationMs,
          // The recurring warehouse cost of keeping this source materialized.
@@ -329,8 +344,8 @@ export class DatabaseTier
 
 /**
  * The columns of a database table just built, read back from its warehouse
- * through the connection's own schema reader and spelled as a `storage=`
- * entry's are (DuckDB's names; `storedColumnsOfOutput`). Undefined when the
+ * through the connection's own schema reader and spelled in DuckDB's names
+ * (`storedColumnsOfOutput`). Undefined when the
  * read fails or yields nothing: the build stands, and the served copy derives
  * the columns from the compiled source instead (`persistStoredColumnsOf`,
  * serve/bind.ts).
@@ -344,7 +359,7 @@ export async function capturedDatabaseSchema(args: {
    const key = args.physicalTableName;
    // Read as the build CREATEd it: quoted for the dialect, so a name a
    // case-folding warehouse (Snowflake) keeps in its case is found.
-   const tablePath = quoteTablePath(key, args.dialect);
+   const tablePath = TablePath.renderManifest(key, args.dialect);
    try {
       const read = await args.connection.fetchSchemaForTables(
          { [key]: tablePath },
@@ -405,7 +420,7 @@ async function dropStagingAfterFailure({
 }): Promise<void> {
    try {
       await connection.runSQL(
-         `DROP TABLE IF EXISTS ${quoteTablePath(stagingTableName, dialect)}`,
+         `DROP TABLE IF EXISTS ${TablePath.renderManifest(stagingTableName, dialect)}`,
          runOptions,
       );
    } catch (cleanupErr) {
@@ -474,11 +489,13 @@ async function swapInTransaction({
    stagingTableName,
    connectionName,
 }: SwapArgs): Promise<void> {
-   const run = (sql: string) => connection.runSQL(sql, runOptions);
+   const run = async (sql: string) => {
+      await connection.runSQL(sql, runOptions);
+   };
    const swap = transactionalSwapSql(dialect, {
-      quotedPhysical: quoteTablePath(physicalTableName, dialect),
-      quotedStaging: quoteTablePath(stagingTableName, dialect),
-      renameTarget: quoteRenameTarget(physicalTableName, dialect),
+      quotedPhysical: TablePath.renderManifest(physicalTableName, dialect),
+      quotedStaging: TablePath.renderManifest(stagingTableName, dialect),
+      renameTarget: TablePath.renderRenameTarget(physicalTableName, dialect),
    });
    try {
       // Publisher's own transaction, several statements in one call: admitted
@@ -576,14 +593,19 @@ async function swapByRenamingAside({
    backupTableName,
    connectionName,
 }: SwapArgs): Promise<void> {
-   const run = (sql: string) => connection.runSQL(sql, runOptions);
-   const quotedPhysical = quoteTablePath(physicalTableName, dialect);
-   const quotedStaging = quoteTablePath(stagingTableName, dialect);
-   const quotedBackup = quoteTablePath(backupTableName, dialect);
+   const run = async (sql: string) => {
+      await connection.runSQL(sql, runOptions);
+   };
+   const quotedPhysical = TablePath.renderManifest(physicalTableName, dialect);
+   const quotedStaging = TablePath.renderManifest(stagingTableName, dialect);
+   const quotedBackup = TablePath.renderManifest(backupTableName, dialect);
    // Not always the bare name: on some dialects a bare rename target moves
    // the table into the session's default container.
-   const renameToPhysical = quoteRenameTarget(physicalTableName, dialect);
-   const moveAside = `ALTER TABLE ${quotedPhysical} RENAME TO ${quoteRenameTarget(backupTableName, dialect)}`;
+   const renameToPhysical = TablePath.renderRenameTarget(
+      physicalTableName,
+      dialect,
+   );
+   const moveAside = `ALTER TABLE ${quotedPhysical} RENAME TO ${TablePath.renderRenameTarget(backupTableName, dialect)}`;
    const dropStaging = () =>
       dropStagingAfterFailure({
          connection,

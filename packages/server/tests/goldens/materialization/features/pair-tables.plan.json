@@ -203,6 +203,47 @@
           "orders.lines",
           "big_orders"
         ],
+        "keyTypeProbe": {
+          "keys": [
+            {
+              "column": "customer_id",
+              "join": "orders",
+              "joined": [
+                "orders",
+                "customer_id"
+              ],
+              "joining": [
+                "id"
+              ]
+            },
+            {
+              "column": "order_id",
+              "join": "orders.lines",
+              "joined": [
+                "orders",
+                "lines",
+                "order_id"
+              ],
+              "joining": [
+                "orders",
+                "id"
+              ]
+            },
+            {
+              "column": "customer_id",
+              "join": "big_orders",
+              "joined": [
+                "big_orders",
+                "customer_id"
+              ],
+              "joining": [
+                "id"
+              ]
+            }
+          ],
+          "queryName": "customers_blocks__mat__key_types",
+          "sql": "SELECT \n   orders_0.\"customer_id\" as \"k0_joined\",\n   base.\"id\" as \"k0_joining\",\n   lines_0.\"order_id\" as \"k1_joined\",\n   orders_0.\"id\" as \"k1_joining\",\n   big_orders_0.\"customer_id\" as \"k2_joined\",\n   base.\"id\" as \"k2_joining\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) AS orders_0\n  ON orders_0.\"customer_id\"=base.\"id\"\n LEFT JOIN (\n  SELECT CAST(line_id AS BIGINT) AS line_id, CAST(order_id AS BIGINT) AS order_id,\n         sku, CAST(qty AS BIGINT) AS qty\n  FROM read_csv('data/lines.csv', header=true, all_varchar=true)\n) AS lines_0\n  ON lines_0.\"order_id\"=orders_0.\"id\"\n LEFT JOIN (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) AS big_orders_0\n  ON big_orders_0.\"customer_id\"=base.\"id\"\n"
+        },
         "nameDefaulted": true,
         "pair": {
           "childKey": "id",
@@ -279,8 +320,7 @@
           "levels": 2
         },
         "persist": {
-          "name": "customers_blocks",
-          "storage": "lake"
+          "name": "customers_blocks"
         },
         "sourceID": "customers_blocks@<pkg>/m.malloy",
         "sourceName": "customers_blocks",
@@ -583,6 +623,36 @@
           "orders",
           "orders.lines"
         ],
+        "keyTypeProbe": {
+          "keys": [
+            {
+              "column": "customer_id",
+              "join": "orders",
+              "joined": [
+                "orders",
+                "customer_id"
+              ],
+              "joining": [
+                "id"
+              ]
+            },
+            {
+              "column": "order_id",
+              "join": "orders.lines",
+              "joined": [
+                "orders",
+                "lines",
+                "order_id"
+              ],
+              "joining": [
+                "orders",
+                "id"
+              ]
+            }
+          ],
+          "queryName": "customers_path__mat__key_types",
+          "sql": "SELECT \n   orders_0.\"customer_id\" as \"k0_joined\",\n   base.\"id\" as \"k0_joining\",\n   lines_0.\"order_id\" as \"k1_joined\",\n   orders_0.\"id\" as \"k1_joining\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) AS orders_0\n  ON orders_0.\"customer_id\"=base.\"id\"\n LEFT JOIN (\n  SELECT CAST(line_id AS BIGINT) AS line_id, CAST(order_id AS BIGINT) AS order_id,\n         sku, CAST(qty AS BIGINT) AS qty\n  FROM read_csv('data/lines.csv', header=true, all_varchar=true)\n) AS lines_0\n  ON lines_0.\"order_id\"=orders_0.\"id\"\n"
+        },
         "nameDefaulted": true,
         "pair": {
           "childKey": "id",
@@ -603,8 +673,7 @@
           "parentRowColumn": "__parent_row"
         },
         "persist": {
-          "name": "customers_path",
-          "storage": "lake"
+          "name": "customers_path"
         },
         "sourceID": "customers_path@<pkg>/m.malloy",
         "sourceName": "customers_path",
@@ -804,6 +873,23 @@
         "inline": [
           "lines"
         ],
+        "keyTypeProbe": {
+          "keys": [
+            {
+              "column": "order_id",
+              "join": "lines",
+              "joined": [
+                "lines",
+                "order_id"
+              ],
+              "joining": [
+                "id"
+              ]
+            }
+          ],
+          "queryName": "orders_pair__mat__key_types",
+          "sql": "SELECT \n   lines_0.\"order_id\" as \"k0_joined\",\n   base.\"id\" as \"k0_joining\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN (\n  SELECT CAST(line_id AS BIGINT) AS line_id, CAST(order_id AS BIGINT) AS order_id,\n         sku, CAST(qty AS BIGINT) AS qty\n  FROM read_csv('data/lines.csv', header=true, all_varchar=true)\n) AS lines_0\n  ON lines_0.\"order_id\"=base.\"id\"\n"
+        },
         "nameDefaulted": true,
         "pair": {
           "childKey": "line_id",
@@ -813,8 +899,7 @@
           "parentRowColumn": "__parent_row"
         },
         "persist": {
-          "name": "orders_pair",
-          "storage": "lake"
+          "name": "orders_pair"
         },
         "sourceID": "orders_pair@<pkg>/m.malloy",
         "sourceName": "orders_pair",
@@ -954,8 +1039,7 @@
     "sources": {
       "customers_blocks@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "customers_blocks",
-          "storage": "lake"
+          "name": "customers_blocks"
         },
         "columns": [
           {
@@ -1094,8 +1178,7 @@
       },
       "customers_path@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "customers_path",
-          "storage": "lake"
+          "name": "customers_path"
         },
         "columns": [
           {
@@ -1194,8 +1277,7 @@
       },
       "orders_pair@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "orders_pair",
-          "storage": "lake"
+          "name": "orders_pair"
         },
         "columns": [
           {

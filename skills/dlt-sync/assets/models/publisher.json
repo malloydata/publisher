@@ -1,0 +1,5 @@
+{
+  "name": "models",
+  "version": "1.0.0",
+  "description": "Models over the tables dlt-sync loads into the local DuckLake"
+}

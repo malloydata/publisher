@@ -8,8 +8,13 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
+import { requestContractLocation } from "../service/inputs/contract_location";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
+import {
+   liveReloadEventData,
+   type WatchedChange,
+} from "../controller/watch-mode.controller";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
 import { readBypassAuthorize } from "../authorize_bypass_header";
@@ -19,10 +24,7 @@ import { setPackagePatchDeprecationHeaders } from "../controller/package.control
 import { BadRequestError, ServiceUnavailableError } from "../errors";
 import { setFilterDeprecationHeaders } from "../filter_deprecation";
 import { logger, redactSensitive } from "../logger";
-import {
-   normalizeQueryArray,
-   parseNonNegativeIntParam,
-} from "../query_param_utils";
+import { normalizeQueryArray } from "../query_param_utils";
 import { timeReportRead } from "../report_metrics";
 import {
    includeParam,
@@ -33,6 +35,8 @@ import {
    queryVersionRefOf,
    assertNoCollectionReload,
    assertNoDropTables,
+   limitParam,
+   offsetParam,
    versionRefOf,
 } from "../route_params";
 import { processStorageDestinationsOrThrow } from "../service/connection_config";
@@ -95,7 +99,7 @@ function registerStatusAndThemeRoutes(
          // a listed package has always meant one that can serve here, and only a
          // caller that reads `Package.status` can tell the two apart.
          const status = await environmentStore.getStatus({
-            includeLoading: req.query.includeLoading === "true",
+            includeLoading: booleanParam(req, "includeLoading"),
          });
          // The theme rides along to save the SDK a round trip; `{}` means no
          // overrides. Before storage is ready (themeStore.get() throws) it
@@ -188,10 +192,10 @@ function registerWatchModeRoutes(
       }
 
       if (sseConnectionCount >= MAX_SSE_CONNECTIONS) {
-         res.status(503).json({
-            code: 503,
-            message: "Too many live-reload connections; try again shortly.",
-         });
+         const full = new ServiceUnavailableError(
+            "Too many live-reload connections; try again shortly.",
+         );
+         sendRouteError(res, full, logRefusal(req, full));
          return;
       }
       sseConnectionCount++;
@@ -206,12 +210,19 @@ function registerWatchModeRoutes(
       res.flushHeaders();
 
       const watching = watchModeController.isWatching(envName);
-      res.write("event: hello\ndata: connected\n\n");
+      const key = `${envName}/${pkgName}`;
+      // Every event's id is the package's change count after it, so a page
+      // that reconnects can tell whether a change was sent while it had no
+      // stream open.
+      res.write(
+         `event: hello\nid: ${watchModeController.changeCount(key)}\ndata: connected\n\n`,
+      );
       res.write(`event: mode\ndata: ${watching ? "enabled" : "disabled"}\n\n`);
 
-      const key = `${envName}/${pkgName}`;
-      const send = () => {
-         res.write("event: changed\ndata: changed\n\n");
+      const send = (change: WatchedChange) => {
+         res.write(
+            `event: changed\nid: ${watchModeController.changeCount(key)}\ndata: ${liveReloadEventData(change)}\n\n`,
+         );
       };
       watchModeController.events.on(key, send);
       // Keep the connection alive through idle proxies.
@@ -455,18 +466,37 @@ function registerConnectionRoutes(
          req: express.Request,
          packageName: string | undefined,
          versionId: VersionRef,
+         signal: AbortSignal,
       ) => Promise<unknown>,
    ) => {
+      // A client that goes away cancels the statement it started, where the
+      // driver allows: the slot is released on `close`.
       app.post(
          `${conn}${suffix}`,
          querySlots.middleware,
-         apiRoute((req) => handler(req, undefined, VersionRef.LATEST)),
+         querySlots.guard(
+            apiRoute((req, res) =>
+               handler(
+                  req,
+                  undefined,
+                  VersionRef.LATEST,
+                  disconnectSignal(res),
+               ),
+            ),
+         ),
       );
       app.post(
          `${pkgConn}${suffix}`,
          querySlots.middleware,
-         apiRoute((req) =>
-            handler(req, req.params.packageName, versionRefOf(req)),
+         querySlots.guard(
+            apiRoute((req, res) =>
+               handler(
+                  req,
+                  req.params.packageName,
+                  versionRefOf(req),
+                  disconnectSignal(res),
+               ),
+            ),
          ),
       );
    };
@@ -476,24 +506,27 @@ function registerConnectionRoutes(
    app.post(
       `${conn}/extractDescribe`,
       querySlots.middleware,
-      apiRoute((req) =>
-         connectionController.describeExtract(
-            req.params.environmentName,
-            req.params.connectionName,
-            req.body,
+      querySlots.guard(
+         apiRoute((req) =>
+            connectionController.describeExtract(
+               req.params.environmentName,
+               req.params.connectionName,
+               req.body,
+            ),
          ),
       ),
    );
-   bothScopes("/sqlSource", (req, packageName, versionId) =>
+   bothScopes("/sqlSource", (req, packageName, versionId, signal) =>
       connectionController.getConnectionSqlSource(
          req.params.environmentName,
          req.params.connectionName,
          req.body.sqlStatement as string,
          packageName,
          versionId,
+         signal,
       ),
    );
-   bothScopes("/sqlQuery", (req, packageName, versionId) =>
+   bothScopes("/sqlQuery", (req, packageName, versionId, signal) =>
       connectionController.getConnectionQueryData(
          req.params.environmentName,
          req.params.connectionName,
@@ -506,9 +539,10 @@ function registerConnectionRoutes(
          },
          versionId,
          accessIdentityOf(req.headers),
+         signal,
       ),
    );
-   bothScopes("/sqlTemporaryTable", (req, packageName, versionId) =>
+   bothScopes("/sqlTemporaryTable", (req, packageName, versionId, signal) =>
       connectionController.getConnectionTemporaryTable(
          req.params.environmentName,
          req.params.connectionName,
@@ -516,6 +550,7 @@ function registerConnectionRoutes(
          packageName,
          versionId,
          accessIdentityOf(req.headers),
+         signal,
       ),
    );
 }
@@ -603,7 +638,12 @@ function registerPackageRoutes(
             parseEnvironmentName(req.params.environmentName),
             false,
          );
-         return environment.describePackage(added);
+         // A publish also answers what the version reads and the contract
+         // it captured (docs/inputs.md, §2).
+         return {
+            ...(await environment.describePackage(added)),
+            ...added.inputsAnswer(),
+         };
       }),
    );
    // A package's published versions, their lifecycle and its `latest`.
@@ -612,12 +652,26 @@ function registerPackageRoutes(
       pkg,
       apiRoute((req) => {
          const reload = booleanParam(req, "reload");
-         return packageController.getPackage(
-            req.params.environmentName,
-            req.params.packageName,
-            reload,
-            versionRefOf(req),
+         // A reload's input-contract requests (docs/inputs.md, §2), passed
+         // only when asked for.
+         const strict = booleanParam(req, "strict");
+         const contractLocation = requestContractLocation(
+            req.query.contractLocation,
          );
+         return strict || contractLocation
+            ? packageController.getPackage(
+                 req.params.environmentName,
+                 req.params.packageName,
+                 reload,
+                 versionRefOf(req),
+                 { strict, contractLocation },
+              )
+            : packageController.getPackage(
+                 req.params.environmentName,
+                 req.params.packageName,
+                 reload,
+                 versionRefOf(req),
+              );
       }),
    );
    // Deprecated (see setPackagePatchDeprecationHeaders), and kept working.
@@ -817,7 +871,7 @@ function registerPackageRoutes(
       // one /compile. Ungated it would also convoy: slot-holding compiles on
       // the package would pile up behind a save holding the mutex.
       querySlots.middleware,
-      reportWriteRoute(reportController),
+      querySlots.guard(reportWriteRoute(reportController)),
    );
    app.get(
       `${pkg}/reports`,
@@ -866,7 +920,7 @@ function registerQueryRoutes(
    app.post(
       `${pkg}/models/*?/query`,
       querySlots.middleware,
-      async (req: express.Request, res: express.Response) => {
+      querySlots.guard(async (req: express.Request, res: express.Response) => {
          let includeHiddenFilesAndSources: boolean;
          try {
             includeHiddenFilesAndSources =
@@ -926,15 +980,19 @@ function registerQueryRoutes(
             setFilterDeprecationHeaders(res, { filterParams, bypassFilters });
             res.status(200).json(result);
          } catch (error) {
-            // Nobody is waiting for the answer: not worth a log line.
-            if (disconnected.signal.aborted) return;
+            // Nobody is waiting for the answer: not worth a log line. Ended
+            // all the same, so the query stops counting as running.
+            if (disconnected.signal.aborted) {
+               res.end();
+               return;
+            }
             sendRouteError(
                res,
                error as Error,
                logRefusal(req, error as Error),
             );
          }
-      },
+      }),
       recordGateRefusal(recordRefusal),
    );
 
@@ -954,18 +1012,20 @@ function registerQueryRoutes(
       // Compile runs real Malloy compilation (and resolves source schemas
       // against the connection), so it is admission-controlled like a query.
       querySlots.middleware,
-      apiRoute((req) =>
-         compileController.compile(
-            req.params.environmentName,
-            req.params.packageName,
-            wildcardParam(req),
-            req.body.source,
-            req.body.includeSql === true,
-            req.body.givens as Record<string, GivenValue> | undefined,
-            // compileSource rejects an invalid scope with a 400.
-            req.body.scope ?? "append",
-            versionRefOf(req),
-            req.body.files,
+      querySlots.guard(
+         apiRoute((req) =>
+            compileController.compile(
+               req.params.environmentName,
+               req.params.packageName,
+               wildcardParam(req),
+               req.body.source,
+               req.body.includeSql === true,
+               req.body.givens as Record<string, GivenValue> | undefined,
+               // compileSource rejects an invalid scope with a 400.
+               req.body.scope ?? "append",
+               versionRefOf(req),
+               req.body.files,
+            ),
          ),
       ),
    );
@@ -1000,8 +1060,8 @@ function registerMaterializationRoutes(
             req.params.environmentName,
             req.params.packageName,
             {
-               limit: parseNonNegativeIntParam(req.query.limit),
-               offset: parseNonNegativeIntParam(req.query.offset),
+               limit: limitParam(req),
+               offset: offsetParam(req),
                versionId: versionRefOf(req),
             },
          ),
@@ -1022,9 +1082,9 @@ function registerMaterializationRoutes(
       materialization,
       apiRoute((req) => {
          const action = req.query.action;
-         if (action !== "stop") {
+         if (action !== "cancel") {
             throw new BadRequestError(
-               `Unsupported action '${String(action ?? "")}'. Expected 'stop'.`,
+               `Unsupported action '${String(action ?? "")}'. Expected 'cancel'.`,
             );
          }
          return materializationController.stopMaterialization(

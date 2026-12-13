@@ -1,0 +1,3 @@
+##! experimental { persistence }
+#@ persist name="warned"
+source: warned is duckdb.sql("SELECT 1 AS a") -> { group_by: a }

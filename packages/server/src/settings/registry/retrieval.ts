@@ -71,14 +71,16 @@ export const retrieval = [
    setting({
       key: "retrieval.llm.timeoutMs",
       type: integer({ min: 1 }),
-      description: "Milliseconds one chat call may take.",
+      description:
+         "Milliseconds one chat call may take. A get_context judge attempt gets a fifth of it, at least 6 s and at most this.",
       defaultText: `\`${DEFAULT_LLM_TIMEOUT_MS}\` with a provider`,
       aliases: { file: ["retrieval.llm.timeoutMs"] },
    }),
    setting({
       key: "retrieval.llm.concurrency",
       type: integer({ min: 1 }),
-      description: "Chat calls in flight at once.",
+      description:
+         "Chat calls in flight at once, counted per `get_context` call and per index build: two running together each get this many.",
       defaultText: `\`${DEFAULT_LLM_CONCURRENCY}\` with a provider`,
       aliases: { file: ["retrieval.llm.concurrency"] },
    }),
@@ -94,7 +96,7 @@ export const retrieval = [
       key: "retrieval.llm.maxCallsPerRequest",
       type: integer({ min: 1 }),
       description:
-         "Most chat calls one get_context request may make; a request past it fails, naming this setting.",
+         "Most chat requests one get_context request may send; a judge call past it is not sent, and that source is served its top search matches, unchecked.",
       defaultText: `\`${DEFAULT_LLM_MAX_CALLS_PER_REQUEST}\` with a provider`,
       aliases: { file: ["retrieval.llm.maxCallsPerRequest"] },
    }),
@@ -152,8 +154,8 @@ export const retrieval = [
       type: structured(),
       kind: "structured",
       description:
-         "Local development: per package, the givens the value index reads with, so a source gated by `column = $GIVEN` is indexed for the listed values only.",
-      notes: 'An object of packages, each an object of givens, each one value or a list: `{ "<package>": { "REPORT_ID": [123, 456] } }`. Each `#(index)` dimension is read once per combination of the listed values (at most 50), through its gate. A source gated by `column = $GIVEN` is skipped unless its given is listed here. Never published with a package, and not a way to limit what hosted Credible indexes. See "Dimension value search" below.',
+         "Local development only: per package, givens passed to every value-index read, so a source that filters on one is indexed for the listed values only.",
+      notes: 'Local development only. An object of packages, each an object of givens, each one value or a list: `{ "<package>": { "REGION": ["West", "South"] } }`. Each `#(index)` dimension is read once per combination of the listed values (at most 50). A source whose model filters on a listed given is read with it, so its values come only from the matching rows; a source that does not use the given is read whole. A source gated by `column = $GIVEN`, or filtering on a given with no default, is skipped unless its given is listed here. Never published with a package, and hosted Credible never reads it. See "Narrowing the value index for local development" below.',
       defaultText: "_unset_ (gated sources skipped)",
       aliases: { file: ["retrieval.dimensionValues.givens"] },
    }),
@@ -217,6 +219,22 @@ export const retrieval = [
          "Let search_database_schema send a connection's table and column names to the embedding provider.",
       notes: "Allows `search_database_schema` to send a connection's schema name, table names, column names and column types, plus the agent's search text, to the embedding endpoint for semantic ranking. Never row values. A second switch on top of `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY`, which alone covers only your own model text; unset, schema search still works and ranks lexically. Accepts `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`. It is read when the tool is called, not at startup, so an unrecognised value does not stop the server: the tool logs a warning and ranks lexically for that call. See \"Semantic ranking for search_database_schema\" below.",
       aliases: { env: ["EMBEDDING_INDEX_CONNECTION_SCHEMA"] },
+   }),
+   setting({
+      key: "retrieval.embedding.credentialFile",
+      type: string(),
+      description:
+         "JSON file holding the embedding key, base URL and extra headers, read again whenever it changes.",
+      notes: 'Path to a JSON file that holds the embedding provider\'s credential, for a key that arrives after startup or rotates (a mounted secret, say). Publisher checks the file\'s modification time, size and inode at each embedding call and reads it again when one changed, so a file replaced by an atomic rename is always seen. Its `apiKey` wins over `retrieval.embedding.apiKey`, its `baseUrl` over `retrieval.embedding.baseUrl`, and its `headers` are sent on every embedding request. `"apiKey": null` with a `reason` means no key for now. Not read for a `vertex` provider. Unset: the key comes from `retrieval.embedding.apiKey` as before. See "Credentials from a file" below.',
+      defaultText: "_unset_",
+   }),
+   setting({
+      key: "retrieval.llm.credentialFile",
+      type: string(),
+      description:
+         "JSON file holding the retrieval LLM's key, base URL and extra headers, read again whenever it changes.",
+      notes: 'Path to a JSON file that holds the retrieval LLM\'s credential, in the same format as `retrieval.embedding.credentialFile` (both may name one file). Its modification time, size and inode are checked at each chat call, and it is read again when one changed. Its `apiKey` wins over `retrieval.llm.apiKey`, its `baseUrl` over `retrieval.llm.baseUrl`, and its `headers` are sent on every chat request. Needs `retrieval.llm.provider`. Not read for a `vertex` provider. Unset: the key comes from `retrieval.llm.apiKey` as before. See "Credentials from a file" below.',
+      defaultText: "_unset_",
    }),
    setting({
       key: "retrieval.llm.apiKey",

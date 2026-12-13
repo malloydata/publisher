@@ -42,7 +42,7 @@ on the entry, and a rollup that still reads 375 because it was computed from
 
 source: orders is orders_pg.table('public.cti_orders')
 
-#@ persist name="cti_daily" storage=lake
+#@ persist name="cti_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -52,7 +52,7 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: big_day is total_amount > 100
 }
 
-#@ persist name="cti_rollup" storage=lake
+#@ persist name="cti_rollup"
 source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -63,8 +63,8 @@ source: rollup is daily_wide -> {
 Both materialize, and `rollup` is built from `daily`'s stored table — through
 `daily_wide`, which the build carries.
 
-expect binding: daily -> lake
-expect binding: rollup -> lake
+expect binding: daily -> orders_pg
+expect binding: rollup -> orders_pg
 expect upstreams: rollup -> reused
 
 ## Query rollup
@@ -91,7 +91,7 @@ Rebuild `rollup` alone, reusing the `daily` already built, under strict. The
 entry must say the upstream was reused: a recompute would have read the
 warehouse, where a 1000 now sits.
 
-- rollup -> cti_rollup__g2 @ lake (reused)
+- rollup -> cti_rollup__g2 (reused)
   reference: daily
 
 ## Bind cti

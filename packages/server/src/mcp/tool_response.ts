@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { redactSecrets, redactSecretsDeep } from "../redaction";
 import type { ErrorDetails } from "./error_messages";
 
 /**
@@ -72,7 +73,8 @@ export function formatErrorText(details: ErrorDetails): string {
 /**
  * Wraps a JSON payload in the resource-content shape, optionally adding a text
  * block. `text` is opt-in on success: duplicating a query result as prose would
- * double the payload.
+ * double the payload. An error's payload and text are redacted here, the one
+ * place every MCP error answer is built.
  *
  * @param space JSON.stringify indentation; compact unless given.
  */
@@ -87,13 +89,20 @@ export function jsonResource(
       replacer?: (key: string, value: unknown) => unknown;
    },
 ): ToolResult {
+   const isError = options?.isError ?? false;
    const content: ToolContent[] = [
-      resourceBlock(uri, payload, options?.space, options?.replacer),
+      resourceBlock(
+         uri,
+         isError ? redactSecretsDeep(payload) : payload,
+         options?.space,
+         options?.replacer,
+      ),
    ];
    if (options?.text !== undefined) {
-      content.push({ type: "text" as const, text: options.text });
+      const text = isError ? redactSecrets(options.text) : options.text;
+      content.push({ type: "text" as const, text });
    }
-   return { isError: options?.isError ?? false, content };
+   return { isError, content };
 }
 
 /**
@@ -114,6 +123,7 @@ export function jsonToolError(
          error: details.message,
          suggestions: details.suggestions,
          ...(details.reason ? { reason: details.reason } : {}),
+         ...(details.details ? { details: details.details } : {}),
          ...extraPayload,
       },
       { isError: true, text: formatErrorText(details) },

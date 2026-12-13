@@ -14,7 +14,7 @@
 import type { components } from "../api";
 import { BadRequestError, InvalidArgumentError } from "../errors";
 import { logger } from "../logger";
-import { sqlLiteral } from "./introspection_sql";
+import { sqlLiteralForType } from "./introspection_sql";
 
 type ApiTable = components["schemas"]["Table"];
 type ApiColumn = NonNullable<ApiTable["columns"]>[number];
@@ -80,7 +80,7 @@ export function sqlInFilter(
    connectionType?: string,
 ): string {
    if (!values || values.length === 0) return "";
-   const escaped = values.map((v) => `'${sqlLiteral(v, connectionType)}'`);
+   const escaped = values.map((v) => sqlLiteralForType(v, connectionType));
    return `AND ${columnName} IN (${escaped.join(", ")})`;
 }
 

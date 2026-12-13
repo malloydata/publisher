@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `.malloynb`'s own `##` settings, `## autorun=false` and a `## givens { … }`
+ * A `.malloynb`'s own `##` settings, `## autorun=@false` and a `## givens { … }`
  * starting value, reach the reports read, driven through `Package.create` on
  * the package-load worker pool.
  */
@@ -20,7 +20,7 @@ const NOTEBOOK = `>>>markdown
 # Settings
 >>>malloy
 ##! experimental.givens
-## autorun=false
+## autorun=@false
 ## givens { REGION="EU" }
 given: REGION :: string is "US"
 source: orders is duckdb.sql("select 1 as id, 'EU' as region") extend {

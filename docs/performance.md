@@ -308,9 +308,8 @@ October's in parentheses where comparable.
 (`ModelServing.run`) costs per query, in process, on the
 [R4 harness](../packages/server/tests/component/r4/harness.ts)'s real build-and-bind path. It has no
 HTTP, so it isolates the routing from transport. Materialization v2 replaces this chain with a
-variant router, and its phase 1 is held to these numbers. The numbers below were recorded on the
-storage serve shape, which the v1 cutover retired (6g); `storage=` queries are now answered by the
-served copy, so a rerun measures that path instead. The script is
+variant router, and its phase 1 is held to these numbers. The numbers below were recorded on an
+earlier serve shape; a rerun measures the served copy. The script is
 [`tests/perf/router_bench.ts`](../packages/server/tests/perf/router_bench.ts); `--rows`,
 `--iterations` and `--sources` take `--name value` or `--name=value`.
 
@@ -376,95 +375,128 @@ package directory and the rollup companion model, so they come with the variant 
 [performance-profile.md](performance-profile.md) attributes each of these to code, with the tooling
 to reproduce it, and ranks what to change.
 
-## Storage destinations: concurrency
+## Storage destinations: memory, threads and cache validation
 
-How many dashboard reads a second one Publisher answers from **one** DuckLake storage destination,
-as client concurrency grows. Before the session pool, every read over a destination ran on one DuckDB session, so
-they queued one service time apart however many arrived. A destination now keeps a pool of sessions
-(`PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION`, default half the native worker pool), and the native
-worker pool itself (`UV_THREADPOOL_SIZE`, see [deployment.md](deployment.md#the-native-worker-pool))
-is the next ceiling. The sweep measures both knobs.
+How a storage destination's own DuckDB settings change a read of a large stored table from object
+storage: `duckdb.destinationMemoryLimit`, `duckdb.destinationThreads` and
+`duckdb.destinationCacheValidation` (see [configuration.md](configuration.md)). Each sets one value on
+the destination's DuckDB instance only, so it can be raised without raising every package sandbox.
 
 ### Run it
 
-Prerequisites: `bun run build` at the repo root, and Docker (for the throwaway Postgres, and for
-`--cpus`). From `packages/server/k6-tests`:
+From `packages/server/k6-tests`:
 
 ```bash
-bun run perf:destination --cpus 4 --catalog-latency-ms 2 \
-  --query-concurrency 1,2,4,8,16,32 --duration 30 --warmup-rounds 2
+bun run perf:destination-read --rows 45000000 --delay-ms 100
 ```
 
-What it does:
-
-- starts a throwaway `postgres:16-alpine` (or uses `--pg-url`), with a warehouse database holding a
-  fact table of `--rows` rows (default 1M) and an empty catalog database;
-- puts a TCP delay proxy (`perf/lib/delay_proxy.ts`, its own process) between the server and the
-  catalog, adding `--catalog-latency-ms` each way, since each statement pays about 25 catalog round
-  trips and a hosted catalog's RTT is what makes them cost;
-- writes a package whose fact source is `#(materialize) storage="lake"`, and a config whose one
-  storage destination `lake` is a DuckLake on that catalog with a local data path;
-- for each configuration, `--sessions` (default `1,default`) × `--uv` (default `unset,16`), boots a
-  server, builds the table once through the materialize API if it is not already served, then for
-  each client concurrency runs a closed loop of six GROUP BY aggregates (about 10 rows each) for
-  `--duration` seconds after `--warmup-rounds` dashboard rounds per client. Every answer must say
-  `servedFrom: storage`; a live answer fails the run.
-
-`--cpus N` runs the server in Docker (`ms2data/malloy-publisher:<server version>`, which is
-`oven/bun:1.4.4-slim` with the production dependencies; this checkout's `dist/` is mounted over the
-image's) with `--cpus=N`, so Bun sizes its native pool from the cgroup, as on a pod. On Linux without
-Docker, `--taskset 0-3` pins the server instead; Bun may still size its pool from every core, so the
-report records the pool the server detected. With neither, the run is "unconstrained".
-
-Each cell reports throughput, p50/p95/p99 latency, the median and p95 of `statement_usage`'s
-`gate_wait_ms` (waiting for a session) and `exec_ms` (running on it, including any wait for a native
-worker) for the destination's serve statements, the most `native_in_flight` seen, and the peak
-catalog backends sampled from `pg_stat_activity` every 100 ms. Results land in
-`results/destination-<timestamp>/` (`runs.csv`, `report.md`, one server log per configuration).
-
-It runs weekly in `nightly.yml` (`destination-scaling`), uploading `runs.csv`. It is not a pull
-request gate: its numbers depend on the runner's shared CPU and disk. A regression check, if one is
-wanted, should compare ratios (pooled ÷ one session at 16 clients), not absolute numbers.
+It drives DuckDB directly with the statements Publisher issues on a destination's instance; the server
+is not involved. It writes a Parquet file shaped like a stored table (`--rows` rows, about 91k a row
+group, the shape 32MB row groups give a narrow table) and serves it over HTTP with `--delay-ms` before
+every request, standing in for an object store's round trip. It reads the file on a fresh DuckDB
+instance per configuration, so each starts with an empty cache: a distinct count over a 2M-value
+column, one over the unique column, then both again. Each output line is one statement, a JSON
+object with its `config` and `statement` labels, its time in `seconds`, the `get` and `head` requests it
+made, and `peakSpillMB`, the most spill seen in its temp directory; the table below uses those labels. It needs
+about 1 GB of free disk for the file and the spill.
 
 ### Result
 
-Apple M-series host (18 CPUs), the server in Docker with `--cpus=4` on the
-`ms2data/malloy-publisher:0.18.9` image with this branch's `dist/`, a 2 ms catalog delay each way,
-1M fact rows, 30 s per cell. Every answer was served from storage; no errors.
+DuckDB 1.5.5, Apple M-series host (18 CPUs), 45M rows in 489 row groups (645 MB), 100 ms a request.
 
-| `UV_THREADPOOL_SIZE` | sessions | native pool | clients | stmts/s | p50 ms | p95 ms | gate wait p50 ms | exec p50 ms | max native in flight | peak catalog backends |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| unset | 1 | 4 | 1 | 13.7 | 71 | 87 | 1 | 65 | 0 | 1 |
-| unset | 1 | 4 | 4 | 14.0 | 282 | 318 | 208 | 69 | 0 | 1 |
-| unset | 1 | 4 | 16 | 14.8 | 1074 | 1117 | 1003 | 65 | 0 | 1 |
-| unset | 1 | 4 | 32 | 14.0 | 2268 | 2527 | 2193 | 68 | 0 | 1 |
-| unset | default (2) | 4 | 1 | 12.8 | 76 | 93 | 1 | 69 | 0 | 2 |
-| unset | default (2) | 4 | 4 | 27.2 | 145 | 172 | 68 | 72 | 1 | 2 |
-| unset | default (2) | 4 | 16 | 27.7 | 577 | 627 | 500 | 71 | 1 | 2 |
-| unset | default (2) | 4 | 32 | 27.4 | 1156 | 1283 | 1081 | 72 | 1 | 2 |
-| 16 | 1 | 16 | 1 | 12.7 | 76 | 100 | 2 | 70 | 0 | 1 |
-| 16 | 1 | 16 | 16 | 14.1 | 1128 | 1226 | 1053 | 69 | 0 | 1 |
-| 16 | 1 | 16 | 32 | 13.9 | 2287 | 2615 | 2211 | 70 | 0 | 1 |
-| 16 | default (8) | 16 | 1 | 12.1 | 80 | 101 | 2 | 71 | 0 | 6 |
-| 16 | default (8) | 16 | 4 | 44.7 | 88 | 114 | 2 | 81 | 3 | 6 |
-| 16 | default (8) | 16 | 8 | 72.7 | 105 | 157 | 2 | 99 | 7 | 8 |
-| 16 | default (8) | 16 | 16 | 72.4 | 213 | 291 | 101 | 106 | 7 | 8 |
-| 16 | default (8) | 16 | 32 | 69.1 | 447 | 589 | 326 | 109 | 7 | 8 |
+| config | statement | seconds | get | head | peakSpillMB |
+| --- | --- | --- | --- | --- | --- |
+| 768MB, 4 threads | distinct sub_id (2M values), first | 14.23 | 490 | 1 | 154 |
+| 768MB, 4 threads | distinct obs_id (every row), first | 14.53 | 490 | 1 | 150 |
+| 768MB, 4 threads | distinct sub_id, again | 14.82 | 490 | 1 | 155 |
+| 768MB, 4 threads | distinct obs_id, again | 14.42 | 490 | 1 | 147 |
+| 768MB, 16 threads | distinct sub_id (2M values), first | 4.24 | 490 | 1 | 122 |
+| 768MB, 16 threads | distinct obs_id (every row), first | 5.46 | 490 | 1 | 262 |
+| 768MB, 16 threads | distinct sub_id, again | 4.49 | 490 | 1 | 133 |
+| 768MB, 16 threads | distinct obs_id, again | 6.28 | 490 | 1 | 283 |
+| 2GB, 16 threads | distinct sub_id (2M values), first | 3.75 | 490 | 1 | 0 |
+| 2GB, 16 threads | distinct obs_id (every row), first | 3.77 | 489 | 1 | 0 |
+| 2GB, 16 threads | distinct sub_id, again | 0.38 | 0 | 1 | 0 |
+| 2GB, 16 threads | distinct obs_id, again | 0.49 | 0 | 1 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct sub_id (2M values), first | 3.62 | 490 | 1 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct obs_id (every row), first | 3.72 | 489 | 16 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct sub_id, again | 0.27 | 0 | 0 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct obs_id, again | 0.32 | 0 | 0 | 0 |
 
-Where each configuration saturates:
+- **At 768MB nothing stays cached.** Even the 2M-value distinct count spills, and every repeat read
+  fetches all 490 ranges again, so a repeat costs what a first read does. A table read this way is slow
+  on every statement, not only the first.
+- **Threads put more requests in flight.** At 16 a first read takes 4.2 s instead of 14.2 s, the same
+  490 requests. The time is the round trips, not CPU.
+- **At 2GB nothing spills and the cache holds.** A repeat read makes no range request, the distinct
+  count over all 45M values included.
+- **Validation is one request per file per statement** even when everything is cached; `NO_VALIDATION`
+  drops it. At 100 ms a request that is about a third of what a cached read has left.
 
-- **One session** (the behaviour before the pool) is flat at about 14 statements a second from one
-  client up, whatever `UV_THREADPOOL_SIZE` says: each statement takes about 70 ms on the session,
-  and everything past the first waits for it. Latency grows with the queue (gate wait ≈ latency).
-- **The default without the variable** (a 4-CPU cgroup sizes Bun's pool to 4, so 2 sessions) doubles
-  it, to about 27 a second, and saturates at 2 clients.
-- **The default with `UV_THREADPOOL_SIZE=16`** (8 sessions) reaches about 72 a second, 5× one
-  session, from 8 clients; past that the extra clients queue at the gate again. Execution time rises
-  from 70 to about 105 ms as eight statements share four CPUs.
-- `native_in_flight` is a lower bound (it misses the fetch after each statement), so it reads 7 with 8
-  sessions busy. The catalog held at most 8 backends, as `min(sessions, native pool) + 1` predicts
-  give or take the attach's own.
+Fewer, larger row groups cut the request count itself; this run does not vary them.
 
-Full per-cell data (p99, the p95 of the waits) is in the run's `runs.csv`. The numbers depend on
-the host and on Docker Desktop's virtualization; compare ratios between configurations, not
-absolute rates between machines.
+## DuckDB memory: the limit and the process
+
+`duckdb.memoryLimit` (and an admin load's `admin.memoryLimit`) bounds what DuckDB holds, as
+`duckdb_memory()` reports it. It does not bound the process. On Linux DuckDB allocates through its
+bundled jemalloc, and memory DuckDB frees goes back to jemalloc, not to the operating system. DuckDB
+returns it in three ways:
+
+- each of its own worker threads flushes its allocator after it has been idle for half a second;
+- a single release larger than `allocator_bulk_deallocation_flush_threshold` flushes every allocator
+  arena in the process and trims the system heap;
+- jemalloc's background threads, which DuckDB leaves off by default, and turns off for the whole
+  process whenever any DuckDB instance closes.
+
+A session that runs with one thread, as an admin table load does, has no worker threads, so the first
+never happens, and DuckDB's default threshold of 512 MiB is rarely crossed by one release. Each
+statement's hash tables are freed after it and stay resident, so the process grows statement by
+statement while DuckDB's own accounting stays under the limit, until the kernel kills it.
+`duckdb.bulkDeallocationFlushThreshold` sets the threshold (64MB by default) on every session Publisher
+opens through its session setup and on the metadata store. Connections Malloy locks as they open, with
+only the options it passes, keep DuckDB's default: package sandboxes, and an environment `duckdb`
+connection that has `setupSQL` and no attached database (its configuration is locked around that setup,
+so no `SET` reaches it). They run with the general thread pool, whose idle worker threads flush. macOS and Windows use the system allocator, so the effect, and the run below, are Linux's.
+
+### Run it
+
+From `packages/server`, in a Linux container capped as a pod is, so an over-limit run is killed rather
+than swapped:
+
+```bash
+docker run --rm --memory=4g --memory-swap=4g \
+  -e PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD -v "$PWD/../..":/src -w /src/packages/server \
+  oven/bun:1.4.4 bun run perf:keyed-replace-memory --stored 18558380 --replace 4940000
+```
+
+It builds a keyed DuckLake table of `--stored` rows and a Parquet object holding `--replace` of them,
+then, in a fresh process, runs the load Publisher runs for a keyed `replace` (`mergeIntoTable`) on a
+session set up as an admin load's is: the session funnel, `applyLoadSessionSettings`, one thread,
+`--memory-limit` (2GB). A second connection polls `duckdb_memory()` while it runs. It prints the load's
+time, the most memory the process held (and of that, anonymous memory), and the most DuckDB accounted
+for. Set `PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD` to compare thresholds.
+
+### Result
+
+DuckDB 1.5.5, linux/arm64 container capped at 4 GiB on an Apple M-series host, `memory_limit` 2GB, one
+thread. A keyed `replace` of 8M rows into a 14M-row table, a fresh table each run:
+
+| flush threshold | outcome | most memory the process held | load time |
+| --- | --- | --- | --- |
+| 512MB (DuckDB's default) | killed at the 4 GiB cap, twice | over 4.0 GiB | — |
+| 256MB | killed at the 4 GiB cap | over 4.0 GiB | — |
+| 128MB | finished | 2.7 GiB | 20.4 s |
+| 64MB | finished | 2.5 GiB | 20.2 s |
+| 32MB | finished | 2.7 GiB | 22.2 s |
+
+- **DuckDB stayed within its limit throughout.** `duckdb_memory()` peaked at 1.9 GiB in every run; the
+  process went from 1.5 GiB after staging the object to over 4 GiB, a step a statement. With no cap
+  the same default run reached 7.6 GiB.
+- **The allocator, not the operating system's malloc, keeps it.** Changing glibc's mmap threshold or
+  arena count, or preloading a separate jemalloc, left the run killed: DuckDB's allocations never pass
+  through them. `allocator_flush_threshold` did not help either; only worker threads read it.
+- **Flushing cost nothing measurable** between 32MB and 128MB.
+
+At the bench's default size, 18,558,380 stored rows and a 4,940,000-row replace (the command above), in
+the same container: at 512MB the load was killed at the 4 GiB cap; at 64MB it deleted 13,618,380 rows in
+19.4 s, the process peaking at 2.8 GiB while `duckdb_memory()` peaked at 1.9 GiB.

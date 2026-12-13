@@ -15,7 +15,7 @@ import {
    makePlanOutcome,
    okWorkerPlan,
 } from "../../test_helpers/materialization_test_fixtures";
-import type { FreshnessManifest, ManifestEntry } from "./domain/types";
+import type { FreshnessManifest } from "./domain/types";
 import { PackageMaterialization } from "./package_materialization";
 
 const ADDRESS = "build-orders";
@@ -75,14 +75,6 @@ describe("the bind's reads under simulation", () => {
       expect(observed.get(ADDRESS)).toBe(OBSERVED);
       // An address the simulated build did not predict answers live.
       expect(observed.get("other")).toEqual({ unread: "not_found" });
-      const stored = await m.readStorageColumns({
-         [ADDRESS]: {
-            sourceEntityId: ADDRESS,
-            physicalTableName: "orders_t",
-            storageDestinationName: "lake",
-         } as ManifestEntry,
-      });
-      expect(stored.get(ADDRESS)).toBe(OBSERVED);
       expect(reads).toEqual([]);
    });
 

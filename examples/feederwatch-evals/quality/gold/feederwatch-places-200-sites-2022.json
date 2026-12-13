@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-places-200-sites-2022",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2023'; group_by: SUBNATIONAL1_CODE; aggregate: n is count(LOC_ID) } -> { where: n > 200; aggregate: value is count() }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2023'; group_by: SUBNATIONAL1_CODE, LOC_ID } -> { group_by: SUBNATIONAL1_CODE; aggregate: n is count() } -> { aggregate: value is count() { where: n > 200 } }",
+ "truthRows": [
+  {
+   "value": 29
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 29
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

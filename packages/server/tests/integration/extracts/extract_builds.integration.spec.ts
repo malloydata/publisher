@@ -18,7 +18,9 @@
  * updating its own head table, both commit.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
- * create and drop databases on.
+ * create and drop databases on; the SQL Server origin's builds also need
+ * SQLSERVER_TEST_HOST (and SQLSERVER_TEST_PORT, SQLSERVER_TEST_USER,
+ * SQLSERVER_TEST_PASSWORD).
  */
 
 import { DuckDBInstance } from "@duckdb/node-api";
@@ -26,6 +28,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { DatabricksConnection } from "@malloydata/db-databricks";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import type { Connection } from "@malloydata/malloy";
+import { SQLServerConnection } from "@malloydata/db-sqlserver";
 import {
    afterAll,
    beforeAll,
@@ -50,8 +53,12 @@ import {
    type ExtractBuildContext,
 } from "../../../src/service/materialization/run/extract_build";
 import { issuePassthroughRead } from "../../../src/service/materialization/run/materialization_build_session";
-import { recordConnectionType } from "../../../src/service/connection_type";
-import { databricksExactSelect } from "../../../src/service/extracts/databricks_origin_read";
+import {
+   connectionConfigOf,
+   recordConnectionType,
+} from "../../../src/service/connection_type";
+import { databricksExactSelect } from "../../../src/service/materialization/run/databricks_origin_read";
+import { describeExtractColumns } from "../../../src/service/extracts/describe_extract";
 import { tempDir } from "../../harness/spawn_server";
 
 setDefaultTimeout(180_000);
@@ -59,6 +66,8 @@ setDefaultTimeout(180_000);
 type ApiConnection = components["schemas"]["Connection"];
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
+/** A SQL Server the SQL Server origin's builds may create a database on (SQLSERVER_TEST_*). */
+const sqlserverHost = process.env.SQLSERVER_TEST_HOST;
 
 describe.skipIf(!url)("extract builds", () => {
    const token = Math.random().toString(36).slice(2, 8);
@@ -160,6 +169,7 @@ describe.skipIf(!url)("extract builds", () => {
          sourceID: `${name}_extract@a.malloy`,
          target: `credible.${name}`,
          connection: "credible",
+         table: name,
          address,
          queryName: `${name}_extract`,
          modelPath: "a.malloy",
@@ -398,7 +408,7 @@ describe.skipIf(!url)("extract builds", () => {
       expect(first.entry).toMatchObject({
          sourceEntityId: p.sourceEntityId,
          physicalTableName: `${p.address}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          rowCount: 2,
          extract: {
             target: "credible.full",
@@ -468,7 +478,7 @@ describe.skipIf(!url)("extract builds", () => {
       expect(amounts[0].a).toEqual(["1.10", "9.99", "3.30"]);
       // Generation 1, at the snapshot that created it, is as it was.
       const created = await lake([
-         `SELECT snapshot_id FROM credible.snapshots() WHERE commit_extra_info LIKE '%"generation":1}}' AND commit_extra_info LIKE '%${p.address}%'`,
+         `SELECT snapshot_id FROM credible.snapshots() WHERE json_extract(commit_extra_info, '$.publisherExtract.generation')::INTEGER = 1 AND commit_extra_info LIKE '%${p.address}%'`,
       ]);
       expect(
          await idsAt(`${p.address}__g1`, Number(created[0].snapshot_id)),
@@ -581,7 +591,8 @@ describe.skipIf(!url)("extract builds", () => {
          expect([won.length, lost.length]).toEqual([1, 1]);
          // The loser lost a race: coded, and safe to try again.
          expect(lost[0].failure).toMatchObject({
-            code: "extract-build-conflict",
+            code: "extract_finding",
+            extractFinding: { code: "extract-build-conflict" },
             retryable: true,
          });
          // One snapshot landed: the winner's.
@@ -668,7 +679,8 @@ describe.skipIf(!url)("extract builds", () => {
       const lost = [a, b].filter((r) => r.failure !== undefined);
       expect([won.length, lost.length]).toEqual([1, 1]);
       expect(lost[0].failure).toMatchObject({
-         code: "extract-build-conflict",
+         code: "extract_finding",
+         extractFinding: { code: "extract-build-conflict" },
          retryable: true,
       });
    });
@@ -684,7 +696,8 @@ describe.skipIf(!url)("extract builds", () => {
       const failed = await build(plain, 1);
       expect(failed.entry).toBeUndefined();
       expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
          reason:
             "nan_plain_extract.amount holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
@@ -714,7 +727,8 @@ describe.skipIf(!url)("extract builds", () => {
       await origin.runSQL("INSERT INTO public.nan_wm VALUES (3, 'NaN')");
       const g2 = await build(wm, 2, g1);
       expect(g2.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
       });
       expect(await idsAt(`${wm.address}__g1`)).toEqual([1, 2]);
@@ -746,7 +760,8 @@ describe.skipIf(!url)("extract builds", () => {
       await origin.runSQL(`UPDATE public.longnames SET "${y}" = 'NaN'`);
       const nan = await build(p, 2);
       expect(nan.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
          reason: `longnames_extract.${y} holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`,
       });
@@ -769,7 +784,8 @@ describe.skipIf(!url)("extract builds", () => {
       });
       const failed = await build(p, 1);
       expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
          reason:
             "nan_array_extract.amounts holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
@@ -794,7 +810,8 @@ describe.skipIf(!url)("extract builds", () => {
       expect((await build(p, 1)).failure).toBeUndefined();
       await origin.runSQL("UPDATE public.nan_domain SET amount = 'NaN'");
       expect((await build(p, 2)).failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
          reason:
             "nan_domain_extract.amount holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
@@ -803,7 +820,8 @@ describe.skipIf(!url)("extract builds", () => {
          "UPDATE public.nan_domain SET amount = 1.10, amounts = ARRAY[2.20, 'NaN']::money2[]",
       );
       expect((await build(p, 3)).failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          reason:
             "nan_domain_extract.amounts holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
       });
@@ -842,7 +860,8 @@ describe.skipIf(!url)("extract builds", () => {
          ],
       });
       expect((await build(p, 1)).failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
       });
    });
@@ -911,7 +930,8 @@ describe.skipIf(!url)("extract builds", () => {
          const lost = [a, b].filter((r) => r.failure !== undefined);
          expect([a, b].filter((r) => r.entry !== undefined)).toHaveLength(1);
          expect(lost[0].failure).toMatchObject({
-            code: "extract-build-conflict",
+            code: "extract_finding",
+            extractFinding: { code: "extract-build-conflict" },
             retryable: true,
          });
       } finally {
@@ -1064,7 +1084,7 @@ describe.skipIf(!url)("extract builds", () => {
       const downEntry = first.entries[down.sourceEntityId];
       const upEntry = first.entries[up.sourceEntityId];
       expect(downEntry.extract?.upstreams).toEqual([
-         { target: "credible.up", generation: 1 },
+         { kind: "extract", target: "credible.up", generation: 1 },
       ]);
       expect(downEntry.dataAsOf).toBe(upEntry.dataAsOf);
       expect(await idsAt(`${down.address}__g1`)).toEqual([1, 2]);
@@ -1081,7 +1101,7 @@ describe.skipIf(!url)("extract builds", () => {
       });
       expect(down2.failure).toBeUndefined();
       expect(down2.entry.extract?.upstreams).toEqual([
-         { target: "credible.up", generation: 2 },
+         { kind: "extract", target: "credible.up", generation: 2 },
       ]);
       expect(
          await idsAt(`${down.address}__g1`, down2.entry.extract!.snapshot!),
@@ -1124,10 +1144,13 @@ describe.skipIf(!url)("extract builds", () => {
             "postgres",
             () => ({
                wrap: (sql: string) =>
-                  `SELECT q.*, CASE WHEN q."id" = 3 THEN 'id 3' END AS "__check" FROM (${sql}) q`,
+                  `SELECT q.*, CASE WHEN q."id" = 3 THEN 0 ELSE 1 END AS "__check", CASE WHEN q."id" = 3 THEN 'id 3' END AS "__witness" FROM (${sql}) q`,
                checks: ["__check"],
+               witnesses: { __check: "__witness" },
                findings: (row: Record<string, unknown>) =>
-                  row.__check ? [finding(String(row.__check))] : [],
+                  Number(row.__check) === 0
+                     ? [finding(String(row.__witness))]
+                     : [],
             }),
          ],
       ]);
@@ -1169,7 +1192,7 @@ describe.skipIf(!url)("extract builds", () => {
       const g2 = await withReads(2, g1.entry);
       expect(g2.entry).toBeUndefined();
       expect(g2.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
          reason: finding("id 3").message,
          retryable: false,
          extractFinding: finding("id 3"),
@@ -1178,7 +1201,7 @@ describe.skipIf(!url)("extract builds", () => {
       expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2]);
       // A full build that meets it writes no table.
       const g3 = await withReads(3);
-      expect(g3.failure?.code).toBe("extract-precision-lost");
+      expect(g3.failure?.extractFinding?.code).toBe("extract-precision-lost");
       expect(
          await lake([
             `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g3'`,
@@ -1245,21 +1268,6 @@ describe.skipIf(!url)("extract builds", () => {
                },
             ],
          ]);
-         // A registered streamer, as an origin whose driver does not stream
-         // registers one: given the connection and its configuration.
-         const streamedWith: string[] = [];
-         const originStreams: ExtractBuildContext["originStreams"] = new Map([
-            [
-               "duckdb",
-               (connection, config, sql, signal) => {
-                  streamedWith.push(`${connection.name}/${config?.type}`);
-                  return duck.runSQLStream(sql, {
-                     rowLimit: Number.MAX_SAFE_INTEGER,
-                     ...(signal ? { abortSignal: signal } : {}),
-                  });
-               },
-            ],
-         ]);
          const saved = context;
          context = {
             ...context,
@@ -1271,11 +1279,16 @@ describe.skipIf(!url)("extract builds", () => {
                      : saved.environment.getApiConnection(name),
             },
             originReads,
-            originStreams,
             originConnection: async (name) => {
                if (name !== "duck") throw new Error(`no connection ${name}`);
                return duck;
             },
+            describeOrigin: (connection, sql, options) =>
+               describeExtractColumns(
+                  connection,
+                  { sql, columns: [] },
+                  options,
+               ),
          };
          try {
             const g1 = await build(p, 1);
@@ -1284,15 +1297,13 @@ describe.skipIf(!url)("extract builds", () => {
                physicalTableName: `${p.address}__g1`,
                rowCount: 2,
             });
-            // The read was given the origin's described types, and the
-            // streamer the connection and its configuration.
+            // The read was given the origin's described types.
             expect(describedTypes[0]).toEqual([
                "id BIGINT",
                "updated_at TIMESTAMP",
                "amount DECIMAL(38,10)",
                "big BIGINT",
             ]);
-            expect(streamedWith).toEqual(["duck/duckdb"]);
             expect(g1.entry.schema).toEqual([
                { name: "id", type: "BIGINT" },
                { name: "updated_at", type: "TIMESTAMP" },
@@ -1303,7 +1314,7 @@ describe.skipIf(!url)("extract builds", () => {
                `SELECT list(amount::VARCHAR ORDER BY id) AS a, list(big::VARCHAR ORDER BY id) AS b FROM credible.extracts.${p.address}__g1`,
             ]);
             expect(exact[0]).toEqual({
-               a: ["1234567890123456789012345678.0123456789", "2.0000000000"],
+               a: ["1234567890123456789012345678.0123456789", "2.2000000000"],
                b: ["9007199254740993", "-1"],
             });
             // A delta: a changed row and a new one.
@@ -1332,13 +1343,16 @@ describe.skipIf(!url)("extract builds", () => {
             const g3 = await build(p, 3, g2.entry);
             expect(g3.entry).toBeUndefined();
             expect(g3.failure).toMatchObject({
-               code: "extract-precision-lost",
+               code: "extract_finding",
+               extractFinding: { code: "extract-precision-lost" },
                retryable: false,
             });
             expect(await snapshotCount()).toBe(before);
             // And a full generation that meets it writes no table.
             const g4 = await build(p, 4);
-            expect(g4.failure?.code).toBe("extract-precision-lost");
+            expect(g4.failure?.extractFinding?.code).toBe(
+               "extract-precision-lost",
+            );
             expect(
                await lake([
                   `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g4'`,
@@ -1351,6 +1365,310 @@ describe.skipIf(!url)("extract builds", () => {
          await duck.close();
       }
    });
+
+   /**
+    * `fn` with a fresh SQL Server database and a build context whose origin
+    * `mssql` is a connection to it, read through the staged path.
+    */
+   async function withSqlServer(
+      fn: (mssql: SQLServerConnection, db: string) => Promise<void>,
+   ): Promise<void> {
+      const db = `extract_builds_${token}_${Math.random().toString(36).slice(2, 6)}`;
+      const mssqlConfig = {
+         server: sqlserverHost,
+         port: Number(process.env.SQLSERVER_TEST_PORT ?? 1433),
+         user: process.env.SQLSERVER_TEST_USER ?? "sa",
+         password: process.env.SQLSERVER_TEST_PASSWORD,
+         trustServerCertificate: true,
+      };
+      const admin = new SQLServerConnection("admin", {
+         ...mssqlConfig,
+         database: "master",
+      });
+      await admin.runSQL(`CREATE DATABASE [${db}]`);
+      const mssql = recordConnectionType(
+         new SQLServerConnection("mssql", { ...mssqlConfig, database: db }),
+         "sqlserver",
+      );
+      const saved = context;
+      context = {
+         ...context,
+         environment: {
+            ...context.environment,
+            getApiConnection: (name) =>
+               name === "mssql"
+                  ? { name: "mssql", type: "sqlserver" }
+                  : saved.environment.getApiConnection(name),
+         },
+         originConnection: async (name) => {
+            if (name !== "mssql") throw new Error(`no connection ${name}`);
+            return mssql;
+         },
+         describeOrigin: (connection, sql, options) =>
+            describeExtractColumns(connection, { sql, columns: [] }, options),
+      };
+      try {
+         await fn(mssql, db);
+      } finally {
+         context = saved;
+         await mssql.close();
+         await admin.runSQL(
+            `ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}]`,
+         );
+         await admin.close();
+      }
+   }
+
+   it.skipIf(!sqlserverHost)(
+      "builds from a SQL Server origin through the staged read, every value exact, and refuses a digit past the microsecond",
+      () =>
+         withSqlServer(async (mssql, db) => {
+            await mssql.runSQL(
+               "CREATE TABLE dbo.orders (id int, amount decimal(38,10), fee money, big bigint, wide decimal(38,0), ratio float, at datetime2(7), zoned datetimeoffset(7), day date, name nvarchar(20) COLLATE Latin1_General_100_CI_AS)",
+            );
+            await mssql.runSQL(
+               "INSERT INTO dbo.orders VALUES " +
+                  "(1, 1234567890123456789012345678.0123456789, 922337203685477.5807, 9223372036854775807, 9223372036854775807, 0.1, '2026-01-01T00:00:00.123456', '2026-01-01T05:30:00.654321+05:30', '2026-01-01', N'Ünïcode '), " +
+                  "(2, -0.0000000001, -922337203685477.5808, -9223372036854775808, -9223372036854775808, -1.5e300, '2026-01-02T23:59:59.999999', '2026-01-02T00:00:00-08:00', '0001-01-01', N'b')",
+            );
+            const p = planned("mssql_orders", {
+               originConnection: "mssql",
+               originDialect: "sqlserver",
+               sql: `SELECT base."id" AS "id", base."amount" AS "amount", base."fee" AS "fee", base."big" AS "big", base."wide" AS "wide", base."ratio" AS "ratio", base."at" AS "at", base."zoned" AS "zoned", base."day" AS "day", base."name" AS "name" FROM "${db}"."dbo"."orders" AS base`,
+               columns: [
+                  { name: "id", type: "number" },
+                  { name: "amount", type: "number" },
+                  { name: "fee", type: "number" },
+                  { name: "big", type: "number" },
+                  { name: "wide", type: "number" },
+                  { name: "ratio", type: "number" },
+                  { name: "at", type: "timestamp" },
+                  { name: "zoned", type: "timestamptz" },
+                  { name: "day", type: "date" },
+                  { name: "name", type: "string" },
+               ],
+               exactCompare: ["name"],
+            });
+            const g1 = await build(p, 1);
+            expect(g1.failure).toBeUndefined();
+            expect(g1.entry).toMatchObject({ rowCount: 2 });
+            expect(g1.entry.schema).toEqual([
+               { name: "id", type: "INTEGER" },
+               { name: "amount", type: "DECIMAL(38,10)" },
+               { name: "fee", type: "DECIMAL(19,4)" },
+               { name: "big", type: "BIGINT" },
+               { name: "wide", type: "BIGINT" },
+               { name: "ratio", type: "DOUBLE" },
+               { name: "at", type: "TIMESTAMP" },
+               { name: "zoned", type: "TIMESTAMP WITH TIME ZONE" },
+               { name: "day", type: "DATE" },
+               { name: "name", type: "VARCHAR" },
+            ]);
+            const copied = await lake([
+               "SET TimeZone = 'UTC'",
+               `SELECT list(amount::VARCHAR ORDER BY id) AS amount, list(fee::VARCHAR ORDER BY id) AS fee, list(big::VARCHAR ORDER BY id) AS big, list(wide::VARCHAR ORDER BY id) AS wide, list(ratio ORDER BY id) AS ratio, list(strftime("at", '%Y-%m-%d %H:%M:%S.%f') ORDER BY id) AS "at", list(strftime(zoned, '%Y-%m-%d %H:%M:%S.%f') ORDER BY id) AS zoned, list(day::VARCHAR ORDER BY id) AS day, list(name ORDER BY id) AS name FROM credible.extracts.${p.address}__g1`,
+            ]);
+            expect(copied[0]).toEqual({
+               amount: [
+                  "1234567890123456789012345678.0123456789",
+                  "-0.0000000001",
+               ],
+               fee: ["922337203685477.5807", "-922337203685477.5808"],
+               big: ["9223372036854775807", "-9223372036854775808"],
+               wide: ["9223372036854775807", "-9223372036854775808"],
+               ratio: [0.1, -1.5e300],
+               at: ["2026-01-01 00:00:00.123456", "2026-01-02 23:59:59.999999"],
+               zoned: [
+                  "2026-01-01 00:00:00.654321",
+                  "2026-01-02 08:00:00.000000",
+               ],
+               day: ["2026-01-01", "0001-01-01"],
+               name: ["Ünïcode ", "b"],
+            });
+            // A multi-stage query, as Malloy compiles one for SQL Server
+            // (a WITH, which T-SQL refuses inside a derived table).
+            const staged = planned("mssql_staged", {
+               originConnection: "mssql",
+               originDialect: "sqlserver",
+               sql: `WITH __stage0 AS (\n  SELECT \n     base."id" as "id",\n     COALESCE(SUM(base."amount"),0) as "t"\n  FROM ${db}.dbo.orders as base\n  GROUP BY base."id"\n)\nSELECT \n   base."id" as "id",\n   base."t" as "t"\nFROM __stage0 as base\nORDER BY 1 ASC OFFSET 0 ROWS`,
+               columns: [
+                  { name: "id", type: "number" },
+                  { name: "t", type: "number" },
+               ],
+            });
+            const s1 = await build(staged, 1);
+            expect(s1.failure).toBeUndefined();
+            expect(
+               await lake([
+                  `SELECT list(t::VARCHAR ORDER BY id) AS t FROM credible.extracts.${staged.address}__g1`,
+               ]),
+            ).toEqual([
+               {
+                  t: [
+                     "1234567890123456789012345678.0123456789",
+                     "-0.0000000001",
+                  ],
+               },
+            ]);
+            // A 100-nanosecond digit the copy cannot hold fails the build.
+            await mssql.runSQL(
+               "INSERT INTO dbo.orders (id, at) VALUES (3, '2026-01-03T00:00:00.0000001')",
+            );
+            const g2 = await build(p, 2);
+            expect(g2.entry).toBeUndefined();
+            expect(g2.failure).toMatchObject({
+               code: "extract_finding",
+               extractFinding: { code: "extract-precision-lost" },
+               retryable: false,
+            });
+            // A decimal(38,0) is stored as a BIGINT: a value past its range
+            // fails the build, named.
+            for (const [g, past] of [
+               [3, "9223372036854775808"],
+               [4, "99999999999999999999999999999999999999"],
+            ] as const) {
+               await mssql.runSQL(
+                  `DELETE FROM dbo.orders WHERE id >= 3; INSERT INTO dbo.orders (id, wide) VALUES (3, ${past})`,
+               );
+               const refused = await build(p, g);
+               expect(refused.entry).toBeUndefined();
+               expect(refused.failure).toMatchObject({
+                  code: "extract_finding",
+                  extractFinding: { code: "extract-precision-lost" },
+                  retryable: false,
+               });
+               expect(refused.failure?.reason).toContain(
+                  `holds ${past} on mssql, a decimal(38,0) past the signed 64-bit range`,
+               );
+            }
+         }),
+   );
+
+   it.skipIf(!sqlserverHost)(
+      "extends a SQL Server extract on a decimal, bigint, datetime2 or datetimeoffset watermark, bounded exactly, a multi-stage one included",
+      () =>
+         withSqlServer(async (mssql, db) => {
+            const cases = [
+               {
+                  name: "dec",
+                  type: "decimal(38,10)",
+                  malloy: "number",
+                  seed: ["1.5", "2.2500000001"],
+                  // Below the mark by its last digit: never in the delta.
+                  under: "2.2500000000",
+                  past: "3.125",
+                  text: "wm::VARCHAR",
+                  expected: ["1.5000000000", "2.2500000001", "3.1250000000"],
+               },
+               {
+                  name: "dec0",
+                  type: "decimal(38,0)",
+                  malloy: "number",
+                  seed: ["1", "9007199254740993"],
+                  // A double reads the mark as 9007199254740992.
+                  under: "9007199254740992",
+                  past: "9223372036854775807",
+                  text: "wm::VARCHAR",
+                  expected: ["1", "9007199254740993", "9223372036854775807"],
+               },
+               {
+                  name: "big",
+                  type: "bigint",
+                  malloy: "number",
+                  seed: ["1", "9007199254740993"],
+                  // A double rounds the mark to 9007199254740992.
+                  under: "9007199254740992",
+                  past: "9007199254740995",
+                  text: "wm::VARCHAR",
+                  expected: ["1", "9007199254740993", "9007199254740995"],
+               },
+               {
+                  name: "dt2",
+                  type: "datetime2(7)",
+                  malloy: "timestamp",
+                  seed: [
+                     "'2026-01-01T00:00:00'",
+                     "'2026-01-02T00:00:00.000001'",
+                  ],
+                  under: "'2026-01-02T00:00:00'",
+                  past: "'2026-01-03T00:00:00.5'",
+                  text: "strftime(wm, '%Y-%m-%d %H:%M:%S.%f')",
+                  expected: [
+                     "2026-01-01 00:00:00.000000",
+                     "2026-01-02 00:00:00.000001",
+                     "2026-01-03 00:00:00.500000",
+                  ],
+               },
+               {
+                  name: "dto",
+                  type: "datetimeoffset(7)",
+                  malloy: "timestamptz",
+                  seed: [
+                     "'2026-01-01T00:00:00+00:00'",
+                     "'2026-01-02T05:30:00.000001+05:30'",
+                  ],
+                  // The mark's instant less a microsecond, in another offset.
+                  under: "'2026-01-01T16:00:00-08:00'",
+                  past: "'2026-01-02T00:00:00.000002+00:00'",
+                  text: "strftime(timezone('UTC', wm), '%Y-%m-%d %H:%M:%S.%f')",
+                  expected: [
+                     "2026-01-01 00:00:00.000000",
+                     "2026-01-02 00:00:00.000001",
+                     "2026-01-02 00:00:00.000002",
+                  ],
+               },
+            ];
+            for (const c of cases) {
+               const table = `${db}.dbo.inc_${c.name}`;
+               await mssql.runSQL(
+                  `CREATE TABLE ${table} (id int, wm ${c.type}); INSERT INTO ${table} VALUES (1, ${c.seed[0]}), (2, ${c.seed[1]})`,
+               );
+               const columns = [
+                  { name: "id", type: "number" },
+                  { name: "wm", type: c.malloy },
+               ];
+               const plain = planned(`mssql_inc_${c.name}`, {
+                  originConnection: "mssql",
+                  originDialect: "sqlserver",
+                  sql: `SELECT base."id" as "id", base."wm" as "wm" FROM ${table} as base`,
+                  columns,
+                  incremental: { watermark: "wm", mergeKey: "id" },
+               });
+               // As Malloy compiles a multi-stage SQL Server query: a WITH.
+               const staged = planned(`mssql_inc_${c.name}_staged`, {
+                  originConnection: "mssql",
+                  originDialect: "sqlserver",
+                  sql: `WITH __stage0 AS (\n  SELECT \n     base."id" as "id",\n     base."wm" as "wm"\n  FROM ${table} as base\n)\nSELECT \n   base."id" as "id",\n   base."wm" as "wm"\nFROM __stage0 as base`,
+                  columns,
+                  incremental: { watermark: "wm", mergeKey: "id" },
+               });
+               const firsts = [];
+               for (const p of [plain, staged]) {
+                  const g1 = await build(p, 1);
+                  expect(g1.failure).toBeUndefined();
+                  firsts.push(g1.entry);
+               }
+               await mssql.runSQL(
+                  `INSERT INTO ${table} VALUES (3, ${c.under}), (4, ${c.past})`,
+               );
+               for (const [i, p] of [plain, staged].entries()) {
+                  const g2 = await build(p, 2, firsts[i]);
+                  expect(g2.failure).toBeUndefined();
+                  expect(g2.entry).toMatchObject({
+                     physicalTableName: `${p.address}__g1`,
+                     extract: { generation: 2, base: { generation: 1 } },
+                  });
+                  const rows = await lake([
+                     "SET TimeZone = 'UTC'",
+                     `SELECT list(id::INTEGER ORDER BY id) AS ids, list(${c.text} ORDER BY id) AS wm FROM credible.extracts.${p.address}__g1 AT (VERSION => ${g2.entry.extract!.snapshot})`,
+                  ]);
+                  // Row 3 sits under the mark: a full read would hold it, a
+                  // delta bounded exactly does not.
+                  expect(rows[0]).toEqual({ ids: [1, 2, 4], wm: c.expected });
+               }
+            }
+         }),
+   );
 
    it("builds from a Databricks origin through its exact read, from the driver's recorded answers", async () => {
       // DESCRIBE QUERY's answer and the rows the exact read's SQL returns,
@@ -1389,6 +1707,15 @@ describe.skipIf(!url)("extract builds", () => {
             info: null,
          },
       ];
+      const config: ApiConnection = {
+         name: "dbx",
+         type: "databricks",
+         databricksConnection: {
+            host: "adb-1.net",
+            path: "/sql/1.0/w",
+            token: "t",
+         },
+      };
       const sent: string[] = [];
       const dbx = recordConnectionType(
          {
@@ -1400,16 +1727,8 @@ describe.skipIf(!url)("extract builds", () => {
             },
          } as unknown as Connection,
          "databricks",
+         { config },
       );
-      const config: ApiConnection = {
-         name: "dbx",
-         type: "databricks",
-         databricksConnection: {
-            host: "adb-1.net",
-            path: "/sql/1.0/w",
-            token: "t",
-         },
-      };
       const p = planned("dbx_orders", {
          originConnection: "dbx",
          originDialect: "databricks",
@@ -1455,8 +1774,15 @@ describe.skipIf(!url)("extract builds", () => {
          originStreams: new Map([
             [
                "databricks",
-               (_connection, c, sql) => {
-                  streamed.push({ sql, config: c?.type });
+               (connection, sql) => {
+                  streamed.push({
+                     sql,
+                     config: (
+                        connectionConfigOf(connection) as
+                           | ApiConnection
+                           | undefined
+                     )?.type,
+                  });
                   const answer = streamed.length === 1 ? rows : delta;
                   return (async function* () {
                      yield* answer;
@@ -1608,6 +1934,7 @@ describe.skipIf(!url)("extract builds", () => {
                token: dbxEnv.token!,
             }),
             "databricks",
+            { config },
          );
          const run = (sql: string) => safe(() => dbx.runSQL(sql));
          const saved = context;

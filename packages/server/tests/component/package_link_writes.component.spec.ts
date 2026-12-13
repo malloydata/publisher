@@ -112,7 +112,7 @@ describe("a report write onto a link planted in the package", () => {
    it("is refused the same way whether the link's target exists or not", async () => {
       const { env, served, root } = await installed();
       const there = path.join(root, "rpt_a.malloy");
-      const text = "## artifact { layout=linear }\n";
+      const text = '## artifact { layout="linear" }\n';
       fs.writeFileSync(there, text);
       const answers: string[] = [];
       for (const [name, target] of [
@@ -125,7 +125,7 @@ describe("a report write onto a link planted in the package", () => {
             await env.writeModelFileTransactional(
                "pkg",
                name,
-               '## artifact { layout=linear }\nimport "ok.malloy"\n',
+               '## artifact { layout="linear" }\nimport "ok.malloy"\n',
                () => {},
                async () => undefined,
             );
@@ -160,7 +160,7 @@ describe("a report write through a directory link that goes out of the package a
             await env.writeModelFileTransactional(
                "pkg",
                "rpt/r.malloy",
-               '## artifact { layout=linear }\nimport "../ok.malloy"\n',
+               '## artifact { layout="linear" }\nimport "../ok.malloy"\n',
                () => {},
                async () => undefined,
             );

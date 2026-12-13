@@ -28,9 +28,19 @@ nothing else changed: the key was untouched. The edit deleted the thing those
 cases existed to test, which was whether the documented default gets followed,
 and handed the model a pass.
 
-An ambiguous question is a finding, not an editing job. Report it, or mark the
-case `BAD-QUESTION` per `skill:eval-diagnose` and hold it. Do not resolve the
-ambiguity by rewriting the question.
+So when the model or its docs pick a reading, the question is not ambiguous:
+it tests whether that reading gets followed, and it stays as it is.
+
+A question with two fair readings that nothing in the model picks is not
+reworded either. People ask such questions, and the agent must handle them.
+The fix is in the model: a doc that names the default, or docs that say what
+each version counts. With no default, a right answer gives each version,
+labelled, and asks which was meant (`skill:eval-judge` rule 13), so the rubric
+accepts that answer. The repair agent (`repair-agent.md`) rewords a question
+only when it is wrong: it names something that does not exist, or says
+something false about the data. Anyone else holds a doubtful question for a
+person (`R repair --hold`, or `BAD-QUESTION` per `skill:eval-diagnose`). Never
+edit the question by hand.
 
 This is guarded, on any set imported through `skill:eval-import`. That skill
 stamps `questionSha` at conversion, and `verify_goldens.py` compares it against

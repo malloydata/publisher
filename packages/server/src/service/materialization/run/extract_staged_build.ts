@@ -21,33 +21,36 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import { describeExtractColumns } from "../../extracts/describe_extract";
+import type { QueryMetadata } from "../../query_metadata";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
+   StagedReadShortError,
+   StagedValueNotUnicodeError,
    stagingDirectory,
    type OriginRowStream,
    type StagedOrigin,
 } from "../../extracts/staged_origin_read";
-import { quoteIdentifier } from "../../quoting";
-import { STORAGE_DIALECT } from "../domain/dialect";
+import { subselectFor } from "../subselect";
 import {
    extractTargetFormOf,
    type ExtractBuildOrder,
 } from "../domain/extract_generation";
+import type { OriginDescribe } from "../host";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import {
-   claimGeneration,
-   confirmedSnapshot,
-   quoted,
-   rowsOf,
-   settleCommit,
    type Site,
+   confirmedWithRowCount,
+   fullGenerationCommit,
 } from "./extract_catalog";
-import { commitDelta, type GenerationWritten } from "./extract_delta";
+import {
+   commitDelta,
+   confirmDelta,
+   type GenerationWritten,
+} from "./extract_delta";
 import {
    originReadFor,
-   refuseOnFindings,
+   refuseReservedOutputs,
    type ExtractOriginRead,
    type ExtractOriginReads,
 } from "./extract_origin_read";
@@ -58,9 +61,6 @@ import {
    withDestinationSession,
 } from "./materialization_build_session";
 
-/** The DuckDB type a check column is staged as: its text, whatever the origin wrote. */
-const CHECK_TYPE = "VARCHAR";
-
 /** `order`'s generation, read from `origin` (connection type `type`) and staged. */
 export async function buildStagedGeneration(
    order: ExtractBuildOrder,
@@ -68,25 +68,42 @@ export async function buildStagedGeneration(
    origin: StagedOrigin,
    type: string,
    nonce: string,
+   describe: OriginDescribe,
    options: {
       signal?: AbortSignal;
+      /** The query metadata each origin read carries (extract_build.ts). */
+      queryMetadata?: QueryMetadata;
       originReads?: ExtractOriginReads;
-      /** Test seam: the registered row streamers. */
-      originStreams?: ReadonlyMap<string, OriginRowStream>;
+      /** Test seam: the registered row streamers (`ORIGIN_STREAMS`). */
+      streams?: ReadonlyMap<string, OriginRowStream>;
    } = {},
 ): Promise<GenerationWritten> {
    const { planned } = order;
-   const described = await describedColumns(order, origin.connection);
+   const described = await describedColumns(order, origin.connection, describe);
    const read = originReadFor(type, planned, options.originReads, described);
    const columns = [
       ...described.map((c) => ({ name: c.name, type: c.duckdbType! })),
-      ...read.checks.map((name) => ({ name, type: CHECK_TYPE })),
+      ...read.checks.map((name) => ({ name, type: "BIGINT" })),
+      ...Object.values(read.witnesses ?? {}).map((name) => ({
+         name,
+         type: "VARCHAR",
+      })),
    ];
    const staging = await stagingDirectory();
    const stage = (sql: string) =>
       stageOriginRead(origin, sql, columns, staging.dir, {
+         subselect: subselectFor(order.planned.originDialect),
+         ...(options.streams ? { streams: options.streams } : {}),
          ...(options.signal ? { signal: options.signal } : {}),
-         ...(options.originStreams ? { streams: options.originStreams } : {}),
+         ...(options.queryMetadata
+            ? { queryMetadata: options.queryMetadata }
+            : {}),
+      }).catch((error: unknown) => {
+         // The stream, not the data, ended early: a retry is not the fix.
+         throw error instanceof StagedReadShortError ||
+            error instanceof StagedValueNotUnicodeError
+            ? new ExtractBuildRefusedError(error.message)
+            : error;
       });
    const onSession = <T>(fn: Parameters<typeof withDestinationSession<T>>[2]) =>
       withDestinationSession<T>(
@@ -107,7 +124,7 @@ export async function buildStagedGeneration(
       );
    try {
       if (order.mode === "incremental") {
-         return await onSession((session) =>
+         const committed = await onSession((session) =>
             commitDelta(
                order,
                site,
@@ -118,17 +135,24 @@ export async function buildStagedGeneration(
                nonce,
             ),
          );
+         return await confirmDelta(site, order, committed);
       }
+      const readStarted = new Date();
       const { select } = await stage(read.wrap(planned.sql));
-      return await onSession((session) =>
-         writeFull(order, site, session, select, read, nonce),
+      const schema = await onSession((session) =>
+         writeFull(order, site, session, select, read, nonce, readStarted),
       );
+      return { ...(await confirmedWithRowCount(site, order)), schema };
    } finally {
       await staging.remove();
    }
 }
 
-/** A full generation from the staged rows `select` reads, written once. */
+/**
+ * A full generation from the staged rows `select` reads, written once: its
+ * columns, less the read's checks. {@link buildStagedGeneration} confirms
+ * it once the session is done.
+ */
 async function writeFull(
    order: ExtractBuildOrder,
    site: Site,
@@ -136,69 +160,48 @@ async function writeFull(
    select: string,
    read: ExtractOriginRead,
    nonce: string,
-): Promise<GenerationWritten> {
-   const target = quoted(site.destinationName, site.schema, order.table);
-   const checks = new Set(read.checks);
-   const state = { claimed: false, committed: false };
-   const schema = await createTableAndDescribe(session, target, select, {
+   readStarted: Date,
+): Promise<{ name: string; type: string }[]> {
+   const commit = fullGenerationCommit(order, site, nonce, read, readStarted);
+   const schema = await createTableAndDescribe(session, commit.target, select, {
       writeOnce: true,
-      beforeCommit: async () => {
-         // In the transaction: a finding rolls the table back.
-         await refuseOnFindings(session, target, read);
-         for (const check of read.checks) {
-            await session.runSQL(
-               `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(check, STORAGE_DIALECT)}`,
-            );
-         }
-         await claimGeneration(
-            session,
-            site,
-            order.planned.address,
-            order.generation,
-            nonce,
-         );
-         state.claimed = true;
-      },
-      afterCommit: () => {
-         state.committed = true;
-      },
+      beforeCommit: () => commit.beforeCommit(session),
+      afterCommit: commit.afterCommit,
    }).catch(async (error: unknown) => {
-      await settleCommit(error, order, site, nonce, state);
+      await commit.settle(error);
       return [];
    });
-   const [counted] = await rowsOf(
-      session,
-      `SELECT count(*) AS n FROM ${target}`,
-   ).catch(() => []);
-   return {
-      snapshot: await confirmedSnapshot(session, site, order),
-      schema: schema.flatMap((c) =>
-         c.name && c.type && !checks.has(c.name)
-            ? [{ name: c.name, type: c.type }]
-            : [],
-      ),
-      rowCount: Number.isFinite(Number(counted?.n)) ? Number(counted?.n) : null,
-   };
+   return commit.columns(schema);
 }
 
 /**
  * Each output column of `order`'s query as `origin` describes it now, each
  * with the DuckDB type that holds it; a column with none fails the build.
  */
-async function describedColumns(
+export async function describedColumns(
    order: ExtractBuildOrder,
    origin: Connection,
+   describe: OriginDescribe,
 ): Promise<ExtractDescribedColumn[]> {
    const { planned } = order;
-   const described = await describeExtractColumns(
-      origin,
-      { sql: planned.sql, columns: [] },
-      {
-         file: planned.modelPath,
-         target: extractTargetFormOf(planned),
-         exactCompare: planned.columns.map((c) => c.name),
-      },
-   );
+   const described = await describe(origin, planned.sql, {
+      file: planned.modelPath,
+      target: extractTargetFormOf(planned),
+      exactCompare: planned.columns.map((c) => c.name),
+   });
+   // The copy's columns are named case-insensitively, as DuckDB names them.
+   const seen = new Map<string, string>();
+   for (const c of described.columns) {
+      const other = seen.get(c.name.toLowerCase());
+      if (other !== undefined) {
+         throw new ExtractBuildRefusedError(
+            `its query outputs ${other === c.name ? `${c.name} twice` : `${other} and ${c.name}`}, which the copy cannot hold as two columns: DuckDB names columns case-insensitively. Give each output a name of its own`,
+         );
+      }
+      seen.set(c.name.toLowerCase(), c.name);
+   }
+   // The read adds columns of its own (its total, each check and witness).
+   refuseReservedOutputs(described.columns.map((c) => c.name));
    const out: ExtractDescribedColumn[] = [];
    for (const c of described.columns) {
       if (c.duckdbType === undefined) {

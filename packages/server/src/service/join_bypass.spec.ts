@@ -118,7 +118,7 @@ source: visits is ${VISITS} extend {
          "source visits (m.malloy) is open to every caller and joins person (source people), which is locked",
       );
       expect(
-         warnings.filter((w) => w.code === "classification-malformed"),
+         warnings.filter((w) => w.code === "classification-unread"),
       ).not.toHaveLength(0);
    });
 
@@ -137,6 +137,28 @@ source: visits is ${VISITS} extend {
       const message = await warned();
       expect(message).toContain(
          "source visits (m.malloy) is open to every caller and joins person (source people), which is locked",
+      );
+   });
+
+   it("wording (join-bypass once per importing file): warns once on a source every importing file exports again, naming its own file", async () => {
+      write(
+         "base.malloy",
+         `${GIVENS}
+#(authorize) false
+source: people is ${PEOPLE}
+
+source: visits is ${VISITS} extend {
+   join_one: person is people on person.id = person_id
+}
+`,
+      );
+      for (const file of ["a.malloy", "b.malloy"]) {
+         write(file, `import "base.malloy"\n`);
+      }
+      const found = await bypasses();
+      expect(found).toHaveLength(1);
+      expect(found[0]).toContain(
+         "source visits (base.malloy) is open to every caller and joins person (source people), which is locked",
       );
    });
 

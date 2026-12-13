@@ -243,6 +243,26 @@ describe("judgeExtractColumns", () => {
       expect(d.findings.every((f) => f.fix[0].requiresConfirmation)).toBe(true);
    });
 
+   it("writes a column name a cast fixes as Malloy reads it: quoted when it is no bare name", () => {
+      const d = judgeExtractColumns(
+         ["order date", "select", "plain"].map((name) => ({
+            name,
+            type: {
+               kind: "unmapped" as const,
+               origin: "interval",
+               fix: { cast: '::"text"', changesValues: true },
+            },
+         })),
+         CTX,
+      );
+      expect(
+         d.findings.map((f) => {
+            const edit = f.fix[0].edits[0];
+            return edit.kind === "set_query_column" ? edit.expression : "";
+         }),
+      ).toEqual(['`order date`::"text"', '`select`::"text"', 'plain::"text"']);
+   });
+
    it("fixes a nested member by selecting it as its own column, cast", () => {
       const d = judgeExtractColumns(
          [
@@ -501,5 +521,57 @@ describe("what the Snowflake and DuckDB describes add", () => {
             element: { kind: "scalar", origin: "INTEGER", duckdb: "INTEGER" },
          }),
       ).toBe("INTEGER[3]");
+   });
+});
+
+describe("a describer that types a column as a 128-bit integer", () => {
+   it("is refused, at any depth, with a cast to BIGINT: DuckLake holds no HUGEINT exactly", () => {
+      // As any describer might: a HUGEINT at the top, a UHUGEINT in a list.
+      const judged = judgeExtractColumns(
+         [
+            {
+               name: "big",
+               type: { kind: "scalar", origin: "bigint128", duckdb: "HUGEINT" },
+            },
+            {
+               name: "bigs",
+               type: {
+                  kind: "list",
+                  origin: "list<u128>",
+                  element: {
+                     kind: "scalar",
+                     origin: "u128",
+                     duckdb: "UHUGEINT",
+                  },
+               },
+            },
+            {
+               name: "ok",
+               type: { kind: "scalar", origin: "int8", duckdb: "BIGINT" },
+            },
+         ],
+         CTX,
+      );
+      expect(judged.columns.map((c) => [c.name, c.duckdbType])).toEqual([
+         ["big", undefined],
+         ["bigs", undefined],
+         ["ok", "BIGINT"],
+      ]);
+      expect(
+         judged.findings.map((f) => [f.code, f.location.column, f.fix.length]),
+      ).toEqual([
+         ["extract-type-unmapped", "big", 1],
+         ["extract-type-unmapped", "bigs[]", 0],
+      ]);
+      expect(judged.findings[0].fix[0]).toMatchObject({
+         requiresConfirmation: true,
+         edits: [
+            {
+               kind: "set_query_column",
+               column: "big",
+               expression: 'big::"bigint"',
+            },
+         ],
+      });
    });
 });

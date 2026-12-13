@@ -119,10 +119,10 @@ describe("a dry-run publish", () => {
    it("previews what the package would build and serve, and the status of a published one agrees", async () => {
       const files = {
          "orders.malloy": `##! experimental.persistence
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
-#@ persist name="staging_t"
+#(materialize) name="staging_t"
 source: staging is ${ROWS} -> { group_by: channel }
 
 source: orders_public is orders extend { measure: n is count() }
@@ -300,8 +300,8 @@ source: raw is ${MZ_ROWS}
 #(materialize)
 source: whole is raw extend { dimension: small is amount < 6 }
 
-#(materialize) refresh="incremental" watermark="id"
-source: inc is raw extend { dimension: big is amount > 6 }
+#@ persist refresh="incremental" watermark="id"
+source: inc is raw -> { group_by: id, category; calculate: prev is lag(id) }
 
 source: totals is raw extend {
   #(rollup) grain=["category"]
@@ -352,7 +352,7 @@ source: totals is raw extend {
          serves: "after_build",
       });
       expect(byName.inc).toMatchObject({
-         kind: "materialize",
+         kind: "materialize", // `#@ persist` on a source is `#(materialize)`'s synonym.
          state: "refused",
          serves: "not_judged",
       });
@@ -361,11 +361,11 @@ source: totals is raw extend {
       expect(rollup).toMatchObject({ state: "awaiting_build" });
       // A dry run builds and binds nothing: no item claims a table.
       for (const item of summary.items) {
-         expect(item.state).not.toBe("built");
+         expect(item.state).not.toBe("bound");
          expect(item.serves).not.toBe("serves");
          expect(item.facts).toBeUndefined();
       }
-      expect(summary.counts.built).toBe(0);
+      expect(summary.counts.bound).toBe(0);
       expect(summary.counts.refused).toBe(1);
       // The planned items' content addresses are the plan's.
       const planned = Object.values(
@@ -530,8 +530,9 @@ source: totals is raw extend {
          expect(refused).toBeLessThan(500);
          const named = recorded.mock.calls.filter(
             (call) =>
-               (call[1] as { malloy_package_name?: string })
-                  ?.malloy_package_name === "quiet",
+               (call[1] as { "malloy.package"?: string })?.[
+                  "malloy.package"
+               ] === "quiet",
          );
          expect(named).toEqual([]);
          const loadErrors = errorLog.mock.calls.filter((call) =>
@@ -589,7 +590,7 @@ source: totals is raw extend {
          );
          const dry = await post("unversioned", location, true);
          expect(dry.status).toBe(400);
-         expect(dry.json.reason).toBe("MANIFEST_VERSION_MISSING");
+         expect(dry.json.reason).toBe("PACKAGE_VERSION_MISSING");
          const real = await post("unversioned", location, false);
          expect(real.status).toBe(dry.status);
          expect(real.json.reason).toBe(dry.json.reason);

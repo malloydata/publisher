@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import sinon from "sinon";
 import type { components } from "../api";
-import { DashboardNotFoundError, PackageNotFoundError } from "../errors";
+import { PackageNotFoundError, ReportNotFoundError } from "../errors";
 import { VersionRef } from "../service/identity";
 import { ReportController } from "./report.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
@@ -81,7 +81,7 @@ describe("ReportController read routes", () => {
       const error = await controller
          .getReport("env", "pkg", "orders.malloy")
          .catch((e) => e);
-      expect(error).toBeInstanceOf(DashboardNotFoundError);
+      expect(error).toBeInstanceOf(ReportNotFoundError);
       expect(error.message).toBe(
          "Report orders.malloy does not exist in package pkg",
       );
@@ -94,7 +94,7 @@ describe("ReportController read routes", () => {
       const { controller, pkg } = harness();
       await expect(
          controller.getReport("env", "pkg", at as unknown as string),
-      ).rejects.toBeInstanceOf(DashboardNotFoundError);
+      ).rejects.toBeInstanceOf(ReportNotFoundError);
       expect(pkg.getReport.called).toBe(false);
    });
 

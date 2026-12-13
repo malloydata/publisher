@@ -32,7 +32,7 @@ import { beforeAll, describe, expect, it } from "bun:test";
 import {
    deriveAnnotationFields,
    deriveColumns,
-} from "./materialization/plan/build_plan";
+} from "./materialization/plan/persist_source_fields";
 import { renderSqlBound } from "./materialization/run/incremental_apply";
 import {
    compilePersistSources,
@@ -268,16 +268,17 @@ source: child_b is mz extend { }`,
 
    it("watermark=[…] parses, is ABSENT from the scalar read, and is visible on the raw tag", async () => {
       // The array form is a plausible author mistake (`watermark=["a","b"]`).
-      // deriveAnnotationFields drops it, so a gate reading only the flattened map
-      // would diagnose it as "refresh=incremental with no watermark" — pointing
-      // the author at a key they DID declare. Hence rule 5 reads the raw tag
-      // entries to name the real problem.
+      // deriveAnnotationFields carries it as a list, never a string, so a gate
+      // reading the flattened map as text would diagnose it as
+      // "refresh=incremental with no watermark" — pointing the author at a key
+      // they DID declare. Hence rule 5 reads the raw tag entries to name the
+      // real problem.
       const { sources } = await compile(
          `${RAW}#@ persist name="t" refresh="incremental" watermark=["order_date","region"]\n${ROLLUP}`,
       );
       const fields = deriveAnnotationFields(sources.mz);
       expect(fields.refresh).toBe("incremental");
-      expect(fields.watermark).toBeUndefined();
+      expect(fields.watermark).toEqual(["order_date", "region"]);
 
       const tag = sources.mz.annotations.parseAsTag("@").tag;
       expect(tag.has("watermark")).toBe(true);
@@ -392,14 +393,20 @@ source: mz is raw -> { group_by: order_date, ts, region, amount, flag }`,
       // predicate in SQL now, so this is the compiler standing in for warehouses
       // this suite cannot reach — a renderer that ignored the column's type would
       // fail every date-watermarked source, at build time.
-      const dateBound = renderSqlBound({
-         malloyType: "date",
-         value: "2024-06-01",
-      });
-      const timestampBound = renderSqlBound({
-         malloyType: "timestamp",
-         value: "2024-06-01 00:00:00",
-      });
+      const dateBound = renderSqlBound(
+         {
+            malloyType: "date",
+            value: "2024-06-01",
+         },
+         "duckdb",
+      );
+      const timestampBound = renderSqlBound(
+         {
+            malloyType: "timestamp",
+            value: "2024-06-01 00:00:00",
+         },
+         "duckdb",
+      );
       expect(dateBound).toBe("DATE '2024-06-01'");
       expect(timestampBound).toBe("TIMESTAMP '2024-06-01 00:00:00'");
    });

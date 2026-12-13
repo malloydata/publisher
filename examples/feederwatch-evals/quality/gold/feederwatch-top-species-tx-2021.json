@@ -1,0 +1,42 @@
+{
+ "qid": "feederwatch-top-species-tx-2021",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2022' and SUBNATIONAL1_CODE = 'US-TX'; group_by: k is pick s.alt_full_spp_code when s.alt_full_spp_code is not null pick null when s.american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else SPECIES_CODE, nm is s.american_english_name; aggregate: n is HOW_MANY.sum() } -> { where: k is not null; group_by: k; aggregate: value is n.sum(), name is nm.min(); order_by: value desc, k; limit: 3 }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2022' and SUBNATIONAL1_CODE = 'US-TX'; group_by: k is pick alt_full_spp_code when alt_full_spp_code is not null else SPECIES_CODE; aggregate: value is HOW_MANY.sum(); order_by: value desc, k; limit: 3 }",
+ "truthRows": [
+  {
+   "k": "whwdov",
+   "value": 38444,
+   "name": "White-winged Dove"
+  },
+  {
+   "k": "rewbla",
+   "value": 29247,
+   "name": "Red-winged Blackbird"
+  },
+  {
+   "k": "norcar",
+   "value": 28503,
+   "name": "Northern Cardinal"
+  }
+ ],
+ "verifyRows": [
+  {
+   "k": "whwdov",
+   "value": 38444
+  },
+  {
+   "k": "rewbla",
+   "value": 29247
+  },
+  {
+   "k": "norcar",
+   "value": 28503
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on k, value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

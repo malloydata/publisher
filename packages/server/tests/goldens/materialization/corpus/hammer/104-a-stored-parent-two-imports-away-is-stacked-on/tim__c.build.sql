@@ -77,68 +77,103 @@ FROM built.weekly as base
 
 -- generated files
 
--- ==== <hammer>/tim/a.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/tim/a.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.tim_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="tim_daily" storage=lake
-source: daily__persist is daily
-
--- ==== <hammer>/tim/a.malloy (text 2 of 2)
+-- ==== <hammer>/tim/a.malloy.b.malloy.0.materialize-chain.malloy
 ##! experimental.persistence
 
+import { daily__mat } from './a.malloy.materialize.malloy'
 source: orders is orders_pg.table('public.tim_orders')
 
-                                        
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
+                           
+source: daily is daily__mat
 
--- ==== <hammer>/tim/b.malloy (text 1 of 2)
+-- ==== <hammer>/tim/a.malloy.materialize.malloy
 ##! experimental.persistence
+import { daily__mat__base is daily } from 'a.malloy'
+
+#@ persist name="tim_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/tim/b.malloy
 ##! experimental.persistence
 
 import "a.malloy"
 
-                                         
+                            
 source: weekly is daily -> {
   group_by: order_date
   aggregate: weekly_total is total_amount.sum()
 }
 
-#@ persist name="tim_weekly" storage=lake
-source: weekly__persist is weekly
-
--- ==== <hammer>/tim/b.malloy (text 2 of 2)
+-- ==== <hammer>/tim/b.malloy.0.materialize-build.malloy
 ##! experimental.persistence
 
-import "a.malloy"
+import './a.malloy.b.malloy.0.materialize-chain.malloy'
 
-                                         
+                            
 source: weekly is daily -> {
   group_by: order_date
   aggregate: weekly_total is total_amount.sum()
 }
+
+-- ==== <hammer>/tim/b.malloy.c.malloy.0.materialize-chain.malloy
+##! experimental.persistence
+
+import { weekly__mat } from './b.malloy.materialize.malloy'
+import "a.malloy"
+
+                            
+source: weekly is weekly__mat
+
+-- ==== <hammer>/tim/b.malloy.materialize.malloy (text 1 of 2)
+##! experimental.persistence
+import { daily__mat } from 'a.malloy.materialize.malloy'
+import { weekly__mat__base is weekly } from 'b.malloy.0.materialize-build.malloy'
+
+#@ persist name="tim_weekly"
+source: weekly__mat is weekly__mat__base
+
+-- ==== <hammer>/tim/b.malloy.materialize.malloy (text 2 of 2)
+##! experimental.persistence
+import { weekly__mat__base is weekly } from 'b.malloy.0.materialize-build.malloy'
+
+#@ persist name="tim_weekly"
+source: weekly__mat is weekly__mat__base
 
 -- ==== <hammer>/tim/c.malloy
-##! experimental.persistence
 ##! experimental.persistence
 
 import "b.malloy"
 
-                                          
+                             
 source: monthly is weekly -> {
   aggregate: grand_total is weekly_total.sum()
 }
 
-#@ persist name="tim_monthly" storage=lake
-source: monthly__persist is monthly
+-- ==== <hammer>/tim/c.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import './b.malloy.c.malloy.0.materialize-chain.malloy'
+
+                             
+source: monthly is weekly -> {
+  aggregate: grand_total is weekly_total.sum()
+}
+
+-- ==== <hammer>/tim/c.malloy.materialize.malloy
+##! experimental.persistence
+import { weekly__mat } from 'b.malloy.materialize.malloy'
+import { monthly__mat__base is monthly } from 'c.malloy.0.materialize-build.malloy'
+
+#@ persist name="tim_monthly"
+source: monthly__mat is monthly__mat__base

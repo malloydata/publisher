@@ -27,7 +27,7 @@ import {
    storageDestinationFile,
    storageDestinationRoot,
 } from "../../connection_config";
-import { quoteIdentifier, quoteManifestTablePath } from "../../quoting";
+import { quoteIdentifier, TablePath } from "../../quoting";
 import { refuseUnderSimulation } from "../../simulation";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import {
@@ -46,6 +46,7 @@ import {
    withDestinationSession,
    withIsolatedSession,
 } from "./materialization_build_session";
+import { runSQLBounded } from "../../bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -56,7 +57,7 @@ export function dropStorageTableSql(
    schema?: string,
 ): string {
    // Must name the table the way the build CREATEd it (see the CTAS sites).
-   return `DROP TABLE IF EXISTS ${quoteManifestTablePath(
+   return `DROP TABLE IF EXISTS ${TablePath.renderManifest(
       storageTablePath(destinationName, physicalTableName, schema),
       STORAGE_DIALECT,
    )}`;
@@ -181,7 +182,8 @@ export async function listStorageTables(params: {
          destinationAllowlist({ destinationConnection, environmentPath }),
       );
       const rows = resultRows(
-         await session.runSQL(
+         await runSQLBounded(
+            session,
             `SELECT table_name FROM duckdb_tables() ` +
                `WHERE database_name = '${escapeSQL(destinationName)}' ` +
                `AND schema_name = '${escapeSQL(schemaName)}' ` +
@@ -210,7 +212,9 @@ export function expirableSnapshots(
    keep: ReadonlySet<number>,
 ): number[] {
    if (all.length === 0) return [];
-   const head = Math.max(...all);
+   // A reduce, not a spread: a catalog's snapshots outnumber the arguments
+   // a call may take.
+   const head = all.reduce((max, s) => (s > max ? s : max));
    return [...new Set(all)]
       .filter((s) => s !== head && !keep.has(s))
       .sort((a, b) => a - b);
@@ -264,7 +268,8 @@ async function headAndSnapshots(
    where: string,
 ): Promise<{ head: number[]; listed: number[] }> {
    const [row] = resultRows(
-      await session.runSQL(
+      await runSQLBounded(
+         session,
          `SELECT max(snapshot_id) AS head, list(snapshot_id::VARCHAR) FILTER (WHERE ${where}) AS l FROM ducklake_snapshots('${escapeSQL(catalog)}')`,
       ),
    );
@@ -370,7 +375,7 @@ export async function cleanupStorageFiles(params: {
             `snapshot_time < TIMESTAMPTZ '${snapshotsOlderThan.toISOString()}'`,
          );
          const tagged = await taggedSnapshots(
-            async (sql) => resultRows(await session.runSQL(sql)),
+            async (sql) => resultRows(await runSQLBounded(session, sql)),
             destinationName,
             undefined,
          );
@@ -379,11 +384,20 @@ export async function cleanupStorageFiles(params: {
             new Set(tagged.map((t) => t.snapshot)),
          );
          const call = expireSnapshotsSql(destinationName, expire);
-         const expired = call ? resultRows(await session.runSQL(call)) : [];
+         // Counted only, and read whole: a limit would fail a cleanup
+         // that already ran.
+         const expired = call
+            ? resultRows(
+                 await session.runSQL(call, {
+                    rowLimit: Number.MAX_SAFE_INTEGER,
+                 }),
+              )
+            : [];
          const deleted = resultRows(
             await session.runSQL(
                `CALL ducklake_cleanup_old_files('${escapeSQL(destinationName)}', older_than => ` +
                   `TIMESTAMPTZ '${filesOlderThan.toISOString()}')`,
+               { rowLimit: Number.MAX_SAFE_INTEGER },
             ),
          );
          return {

@@ -531,37 +531,37 @@ async function expectNothingPublished(): Promise<void> {
 describe("a tree that declares no semantic version, by location kind", () => {
    for (const { kind, needsZip, setUp } of LOCATION_KINDS) {
       it.skipIf(needsZip === true && !hasZip)(
-         `${kind}: refused with 400 MANIFEST_VERSION_MISSING, leaving nothing behind`,
+         `${kind}: refused with 400 PACKAGE_VERSION_MISSING, leaving nothing behind`,
          async () => {
             const error = await publish(setUp(NO_VERSION)).catch((e) => e);
             expect(error).toBeInstanceOf(PackageVersionError);
             expect((error as PackageVersionError).reason).toBe(
-               "MANIFEST_VERSION_MISSING",
+               "PACKAGE_VERSION_MISSING",
             );
             await expectNothingPublished();
          },
       );
    }
 
-   it("a version that is not semver: 400 MANIFEST_VERSION_INVALID", async () => {
+   it("a version that is not semver: 400 PACKAGE_VERSION_INVALID", async () => {
       const location = sourceFolder("not-semver", {
          ...FIRST,
          "publisher.json": JSON.stringify({ name: PKG, version: "1.0" }),
       });
       const error = await publish(location).catch((e) => e);
       expect((error as PackageVersionError).reason).toBe(
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       );
       await expectNothingPublished();
    });
 
-   it("a location that fetches no publisher.json: 400 MANIFEST_VERSION_MISSING", async () => {
+   it("a location that fetches no publisher.json: 400 PACKAGE_VERSION_MISSING", async () => {
       const location = sourceFolder("no-manifest", {
          "model.malloy": "source: s is x",
       });
       const error = await publish(location).catch((e) => e);
       expect((error as PackageVersionError).reason).toBe(
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
       );
       await expectNothingPublished();
    });

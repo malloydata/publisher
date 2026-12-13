@@ -56,18 +56,24 @@ function getClient(): PublisherClient {
   return new PublisherClient(globalUrl);
 }
 
-// Parse an optional non-negative integer flag (e.g. --limit / --offset),
-// erroring clearly instead of forwarding NaN to the server.
+// Parse an optional integer flag of at least `min` (e.g. --offset from 0,
+// --limit from 1, as the server requires), erroring clearly instead of
+// forwarding NaN or a value the server refuses.
 function parseOptionalCount(
   value: string | undefined,
   flag: string,
+  min = 0,
 ): number | undefined {
   if (value === undefined) {
     return undefined;
   }
   const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    logError(`${flag} must be a non-negative integer`);
+  if (!Number.isInteger(parsed) || parsed < min) {
+    logError(
+      min === 0
+        ? `${flag} must be a non-negative integer`
+        : `${flag} must be an integer of at least ${min}`,
+    );
     process.exit(1);
   }
   return parsed;
@@ -123,7 +129,7 @@ program
             options.environment,
             options.package,
             {
-              limit: parseOptionalCount(options.limit, "--limit"),
+              limit: parseOptionalCount(options.limit, "--limit", 1),
               offset: parseOptionalCount(options.offset, "--offset"),
             },
           );

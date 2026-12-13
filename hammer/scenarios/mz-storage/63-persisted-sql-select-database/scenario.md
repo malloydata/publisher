@@ -17,9 +17,7 @@ binds a manifest and lets the compiler rewrite the FROM. So a persisted
 `sql_select` queried directly is answered from its table, exactly as a persisted
 `query_source` is, and the build it paid for is the thing that answers.
 
-The sibling of `persisted-sql-select-storage`, which reaches the same answer by a
-different route — the storage tier routes through `virtualMap` rather than the
-compiler's manifest lookup. Two tiers, two source kinds, one rule.
+Two source kinds, one rule.
 
 Symmetry is the point, and it is asserted rather than assumed because the
 substitution is per source kind: the manifest lookup lives in one `case` per type,

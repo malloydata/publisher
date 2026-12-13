@@ -37,7 +37,7 @@ describe("llm_metrics", () => {
       ).toBe(1);
       expect(
          await harness.collectCounter("publisher_llm_calls_total", {
-            outcome: "failure",
+            outcome: "failed",
          }),
       ).toBe(1);
       expect(

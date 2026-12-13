@@ -89,6 +89,8 @@ export type IndexReach =
          * rollups over any of them.
          */
         reachable: string[];
+        /** See {@link RootReach}'s `tables`. */
+        tables?: string[];
      }
    | { unknown: IndexUpstreamsUnknown };
 
@@ -100,12 +102,22 @@ export interface IndexUpstreamsEntry {
 
 /**
  * What an indexed source itself reaches, whatever field is indexed: the
- * build IDs of the persistent structs beneath it, and every sourceID it
- * reaches by its declared edges. Plain data, so the load worker computes it
+ * build IDs of the persistent structs beneath it, every sourceID it
+ * reaches by its declared edges, and the tables it reads. Plain data, so the load worker computes it
  * and sends it to the main thread with the load (`RootReaches`, plan/index_upstreams.ts).
  */
 export type RootReach =
-   | { buildIds: string[]; reachable: string[] }
+   | {
+        buildIds: string[];
+        reachable: string[];
+        /**
+         * The last name of every table it reads, lower case: an extract's
+         * reader compiles to a table named by the extract's address, so the
+         * plan lists the extracts whose address is among them. Absent when
+         * it reads none.
+         */
+        tables?: string[];
+     }
    | { unknown: IndexUpstreamsUnknown };
 
 /**

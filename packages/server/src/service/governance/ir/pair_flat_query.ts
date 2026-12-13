@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * How an aggregate reads a pair table served flat (materialization v2, P5):
+ * How an aggregate reads a pair table served flat:
  * the ONE reader of compiled measure and query IR for it. Malloy exports no
  * type for any of this, so every node is duck-typed here, once.
  *

@@ -14,7 +14,7 @@
  * - An extension table whose chained build does not compile over its
  *   parent's build source is refused at plan (`upstream_table_unusable`),
  *   never built over the raw chain, and that one alone: its sibling still
- *   builds over the parent's stored table.
+ *   builds over the parent's table.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -51,18 +51,18 @@ source: regions is duckdb.table('rg') extend {
   where: region = $REGION
 }
 
-#(materialize) storage="lake" name="wide_t" inline=["r"]
+#(materialize) name="wide_t" inline=["r"]
 source: wide is duckdb.table('ev') extend {
   join_one: r is regions on rid = r.id
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake" name="plain_t"
+#(materialize) name="plain_t"
 source: plain is duckdb.table('ev') extend {
   measure: n is count(), total is amt.sum()
 }
 
-#(materialize) storage="lake" name="by_region_t"
+#(materialize) name="by_region_t"
 source: by_region is plain extend {
   where: region = $REGION
 }
@@ -105,7 +105,7 @@ source: by_region is plain extend {
          expect(rows[0]).not.toEqual(rows[1]);
       });
 
-      it("serves the model's other sources from storage, equal to live", async () => {
+      it("serves the model's other sources from their tables, equal to live", async () => {
          for (const REGION of ["east", "west"]) {
             for (const malloy of [
                "run: plain -> { group_by: region; aggregate: n, total }",
@@ -117,7 +117,7 @@ source: by_region is plain extend {
                   givens: { REGION },
                });
                expect(run.servedVia).toBe("served_copy");
-               expect(run.servedFrom).toBe("storage");
+               expect(run.servedFrom).toBe("database");
                expect(run.live.length).toBeGreaterThan(0);
                expect(rowDifference(run.live, run.served)).toBeUndefined();
             }
@@ -136,18 +136,18 @@ source: base is duckdb.table('ev') extend {
   join_one: r is regions on rid = r.id
 }
 
-#(materialize) storage="lake" name="a_t"
+#(materialize) name="a_t"
 source: a is base extend {
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake" name="b_t"
+#(materialize) name="b_t"
 source: b is a extend {
   where: r.label != 'Mid'
   dimension: big is amt > 10
 }
 
-#(materialize) storage="lake" name="c_t"
+#(materialize) name="c_t"
 source: c is a extend {
   where: region = 'east'
   dimension: dbl is amt * 2
@@ -167,10 +167,9 @@ source: c is a extend {
 
    it("refuses the failing extension at plan and builds its sibling over the parent's table", () => {
       expect(fixture.buildReads).toEqual({ a: [], c: ["a"] });
-      // Only `c` ran in the destination over `a`'s stored table.
-      expect(Object.keys(fixture.storedBuildSQL)).toEqual(["c"]);
-      expect(fixture.storedBuildSQL.c).toContain(fixture.physicalTables.a);
-      expect(fixture.storedBuildSQL.c).not.toMatch(/\bev\b/);
+      // `c` read `a`'s table, not the warehouse's.
+      expect(fixture.builtSQL.c).toContain(fixture.physicalTables.a);
+      expect(fixture.builtSQL.c).not.toMatch(/\bev\b/);
       // `b` is never built, from the warehouse or otherwise.
       expect(fixture.builtSQL.b).toBeUndefined();
       expect(
@@ -187,7 +186,7 @@ source: c is a extend {
          malloy: "run: c -> { group_by: dbl; aggregate: total }",
       });
       expect(run.servedVia).toBe("served_copy");
-      expect(run.servedFrom).toBe("storage");
+      expect(run.servedFrom).toBe("database");
       expect(run.live.length).toBeGreaterThan(0);
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
@@ -241,13 +240,13 @@ source: base is duckdb.table('ev') extend {
   join_one: r is regions on rid = r.id
 }
 
-#(materialize) storage="lake" name="a_t"
+#(materialize) name="a_t"
 source: a is base extend {
   measure: total is amt.sum()
 }
 
 ${siblings}
-#(materialize) storage="lake" name="c_t"
+#(materialize) name="c_t"
 source: c is a extend {
   where: region = 'east'
   dimension: dbl is amt * 2
@@ -265,16 +264,14 @@ source: c is a extend {
       await disposeScenarios();
    });
 
-   it("builds the extension over its parent's stored table", () => {
+   it("builds the extension over its parent's table", () => {
       expect(fixture.buildReads).toEqual({ a: [], c: ["a"] });
-      expect(fixture.storedBuildSQL.c).toContain(fixture.physicalTables.a);
-      expect(fixture.storedBuildSQL.c).not.toMatch(/\bev\b/);
+      expect(fixture.builtSQL.c).toContain(fixture.physicalTables.a);
+      expect(fixture.builtSQL.c).not.toMatch(/\bev\b/);
    });
 
-   // The served copy of this file does not compile today: it leaves `r` out
-   // of `a` (the destination cannot join it), and the plain siblings read it.
-   // That is the serve side's, unchanged here, so `c` answers live, equal to
-   // live; its stored rows are checked against live's below.
+   // `c` answers equal to live, whichever route answers it; its stored rows
+   // are checked against live's below.
    it("answers the extension equal to live", async () => {
       const run = await fixture.run({
          name: "c",

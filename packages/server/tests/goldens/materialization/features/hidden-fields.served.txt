@@ -34,16 +34,16 @@ source: base is duckdb.table('data/orders.csv') include { private: id; internal:
 }
 
 #(access_filter) region in $GROUPS
-#(materialize) storage="lake"
-source: orders is __served_copy_alias_of_lake.virtual('e3123e46ca09ab86ce28636d7ffe05042025dc5cda562c3786bcf0b9c4ad9ca6')::orders__served extend {
+#(materialize)
+source: orders is duckdb.virtual('e3123e46ca09ab86ce28636d7ffe05042025dc5cda562c3786bcf0b9c4ad9ca6')::orders__served extend {
   rename:
     customer_id__stored is customer_id
     order__stored is order
 } include { public: *; private: customer_id__stored, order__stored; internal: region_code } extend {
   dimension:
-    order is order__stored::"HUGEINT"
+    order is order__stored::"BIGINT"
   internal dimension:
-    customer_id is customer_id__stored::"HUGEINT"
+    customer_id is customer_id__stored::"BIGINT"
   private dimension: secret is amount * 2
   measure:
     total is amount.sum()
@@ -51,16 +51,16 @@ source: orders is __served_copy_alias_of_lake.virtual('e3123e46ca09ab86ce28636d7
     secret_total is secret.sum()
 }
 
-#(materialize) storage="lake"
-source: wide is __served_copy_alias_of_lake.virtual('096ef4223a870d93cbadb8d536e5ec94269c97c6aef6b62e8b89622774d48605')::wide__served extend {
+#(materialize)
+source: wide is duckdb.virtual('096ef4223a870d93cbadb8d536e5ec94269c97c6aef6b62e8b89622774d48605')::wide__served extend {
   rename:
     id__stored is id
     customer_id__stored is customer_id
     order__stored is order
 } include { public: *; private: amount, id__stored, customer_id__stored, order__stored } extend {
   dimension:
-    id is id__stored::"HUGEINT"
-    customer_id is customer_id__stored::"HUGEINT"
-    order is order__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
+    customer_id is customer_id__stored::"BIGINT"
+    order is order__stored::"BIGINT"
   measure: amt is amount.sum()
 }

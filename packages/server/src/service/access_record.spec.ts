@@ -7,7 +7,8 @@
  * classes, row count), the outcome a refusal maps to, the caller header, and
  * what one emitted record carries.
  */
-import { describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it, jest, spyOn } from "bun:test";
+import { trace, type Span } from "@opentelemetry/api";
 import type { GivenValue } from "@malloydata/malloy";
 import { DEFAULT_CALLER_HEADER } from "../constants";
 import {
@@ -27,7 +28,9 @@ import {
    accessPathOf,
    callerHeaderName,
    emitAccessRecord,
+   flushPendingAccessRecords,
    outcomeOf,
+   STORAGE_READ_RECORD_WAIT_MS,
    summarizeQueryAccess,
    unrecordedAudit,
    withAccessRecord,
@@ -423,6 +426,32 @@ describe("withAccessRecord", () => {
       }
    });
 
+   it("records a run that resolved after its client left as cancelled, not ok", async () => {
+      const { info, records } = emitted();
+      try {
+         const client = new AbortController();
+         const answer = await withAccessRecord(
+            base,
+            client.signal,
+            async () => {
+               client.abort(new Error("client disconnected"));
+               return "unread";
+            },
+         );
+         expect(answer).toBe("unread");
+         expect(records()).toMatchObject([
+            {
+               outcome: "cancelled",
+               status: 499,
+               errorCode: "query_cancelled",
+               error: "Query cancelled: client disconnected",
+            },
+         ]);
+      } finally {
+         info.mockRestore();
+      }
+   });
+
    it("marks a record whose path report could not be assembled, and only that one", async () => {
       const { info, records } = emitted();
       try {
@@ -469,6 +498,60 @@ describe("withAccessRecord", () => {
             withAccessRecord(base, undefined, async () => "rows"),
          ).resolves.toBe("rows");
       } finally {
+         info.mockRestore();
+      }
+   });
+
+   it("sets the span at the response, and logs one timed_out record when the storage read never settles", async () => {
+      const { info, records } = emitted();
+      const spanCalls: Record<string, unknown>[] = [];
+      const span = {
+         setAttributes: (attributes: Record<string, unknown>) => {
+            spanCalls.push(attributes);
+            return span;
+         },
+      } as unknown as Span;
+      const active = spyOn(trace, "getActiveSpan").mockReturnValue(span);
+      jest.useFakeTimers();
+      try {
+         const answer = await withAccessRecord(
+            base,
+            undefined,
+            async (audit) => {
+               audit.servedFrom = "extract";
+               audit.storageRead = new Promise(() => undefined);
+               return "rows";
+            },
+         );
+         expect(answer).toBe("rows");
+         // The span is set before the response; the log line waits.
+         expect(spanCalls).toHaveLength(1);
+         expect(spanCalls[0]).toMatchObject({
+            "publisher.access.outcome": "ok",
+            "publisher.access.status": 200,
+         });
+         expect(records()).toHaveLength(0);
+
+         jest.advanceTimersByTime(STORAGE_READ_RECORD_WAIT_MS - 1);
+         await Promise.resolve();
+         expect(records()).toHaveLength(0);
+
+         jest.advanceTimersByTime(1);
+         await flushPendingAccessRecords();
+         jest.advanceTimersByTime(STORAGE_READ_RECORD_WAIT_MS);
+         await flushPendingAccessRecords();
+         expect(records()).toHaveLength(1);
+         expect(records()[0]).toMatchObject({
+            outcome: "ok",
+            servedFrom: "extract",
+            storageReadUnavailable: "timed_out",
+         });
+         expect(records()[0]).not.toHaveProperty("storageRead");
+         // The late line does not set the span a second time.
+         expect(spanCalls).toHaveLength(1);
+      } finally {
+         jest.useRealTimers();
+         active.mockRestore();
          info.mockRestore();
       }
    });

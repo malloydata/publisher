@@ -117,7 +117,7 @@ const MOTHERDUCK: PublicShape = { database: "scalar" };
 const PUBLISHER: PublicShape = { connectionUri: "scalar" };
 
 // Object-store credentials. Key IDs are identifiers, not secrets, matching what
-// `SENSITIVE_KEY_NAMES` in logger.ts treats as safe to log; the paired secrets
+// `SECRET_FIELD_NAMES` in redaction.ts treats as safe to log; the paired secrets
 // (secretAccessKey, sessionToken, secret) are omitted. provider and chain say
 // HOW the credential is obtained (an enum and a list of provider names).
 const S3: PublicShape = {

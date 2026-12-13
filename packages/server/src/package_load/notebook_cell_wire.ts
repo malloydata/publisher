@@ -10,6 +10,8 @@ export interface SerializedNotebookCell {
    type: "code" | "markdown";
    /** Raw cell text. */
    text: string;
+   /** A code cell's first line in the file, 0-based. */
+   line?: number;
    /**
     * The cell's ModelDef at its point in the `extendModel` chain, hydrated by
     * the main thread so cell-level queries compile in the right scope.

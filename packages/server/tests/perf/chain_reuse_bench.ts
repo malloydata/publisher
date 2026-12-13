@@ -8,7 +8,7 @@
  * table of ROWS rows. Counts the run's statements that scan the raw rows and
  * times the child's build, then times the child built from the warehouse
  * (its planned SQL) on the same connection. With `rollup`, the same for a
- * database `#@ persist` base and its `#@ preaggregate` rollup
+ * database `#@ persist` base and its `#(rollup)` rollup
  * (rollup_reuse_bench.ts has more).
  *
  *   bun tests/perf/chain_reuse_bench.ts [rows] [rollup]
@@ -44,9 +44,9 @@ source: daily is raw -> {
   group_by: cat, sub
   aggregate: total is amt.sum(), n is count()
 } extend {
-  #@ preaggregate grain="cat"
+  #(rollup) grain=["cat"]
   measure: grand is total.sum()
-  #@ preaggregate grain="cat"
+  #(rollup) grain=["cat"]
   measure: rows is n.sum()
 }
 `;

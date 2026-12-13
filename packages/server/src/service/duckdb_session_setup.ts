@@ -14,14 +14,20 @@
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import {
+   getDuckDBBulkDeallocationFlushThreshold,
+   getDuckDBDestinationCacheValidation,
+   getDuckDBDestinationMemoryLimit,
+   getDuckDBDestinationThreads,
    getDuckDBMemoryLimit,
    getDuckDBTempDirectory,
    getExtensionFetchPolicy,
 } from "../config";
 import { logger } from "../logger";
 import { duckDBErrorLogFields } from "./duckdb_fatal";
+import { isStorageDestinationConnection } from "./duckdb_instance_sharing";
 import {
    clearAmbientS3Settings,
+   duckDBInstanceOf,
    isConfigurationFrozen,
 } from "./duckdb_lockdown";
 
@@ -43,6 +49,38 @@ const sessionLimitsApplied = new WeakMap<
 >();
 
 /**
+ * The thread count set on each storage destination's instance
+ * (`duckdb.destinationThreads`), by native instance, so every session of the
+ * destination's pool, which joins the instance after it is locked and sets
+ * nothing itself, reads the one value.
+ */
+const destinationThreadsOn = new WeakMap<object, number>();
+
+/** Whether a refused `allocator_bulk_deallocation_flush_threshold` has been warned about: once a process. */
+let flushThresholdRefusalWarned = false;
+
+/**
+ * The thread count {@link applySessionResourceLimits} set on the instance
+ * `connection` is on, when it is a storage destination's and
+ * `duckdb.destinationThreads` is set; undefined otherwise, where the
+ * instance runs the pool it opened with.
+ *
+ * Never throws: the statement gate calls it while it holds a session, where
+ * a throw would leave the session locked, and the instance lookup reads
+ * db-duckdb internals that a release can reshape. Undefined then.
+ */
+export function destinationThreadsOf(connection: unknown): number | undefined {
+   try {
+      const instance = duckDBInstanceOf(connection);
+      return instance === undefined
+         ? undefined
+         : destinationThreadsOn.get(instance);
+   } catch {
+      return undefined;
+   }
+}
+
+/**
  * Bound ONE DuckDB session's memory, and name where it spills.
  *
  * Every Publisher-owned session gets this: DuckDB sizes `memory_limit` per
@@ -57,9 +95,17 @@ const sessionLimitsApplied = new WeakMap<
  * already applied, because an attach may carry the session through the funnel
  * first, without knowing the caller's directory.
  *
+ * A storage destination's session (its isolation scope's owner is
+ * `destination`) takes the destination's own values instead: its memory
+ * limit, and when set its thread count and external file cache validation.
+ * Its first session sets them on the instance before the lock, and every
+ * later member of its pool shares them.
+ *
  * Failures are not swallowed: a rejected value is an operator error in a
  * resource bound, and continuing would run unbounded while config says
- * otherwise.
+ * otherwise. The one exception is the allocator's flush threshold, which
+ * bounds nothing DuckDB enforces: a session that refuses it is warned about
+ * once and opens with DuckDB's default.
  */
 export async function applySessionResourceLimits(
    connection: DuckDBConnection,
@@ -69,7 +115,10 @@ export async function applySessionResourceLimits(
    // tiers carry the memory limit and temp directory as options, and a
    // networked instance was bounded before its lock.
    if (isConfigurationFrozen(connection)) return;
-   const memoryLimit = getDuckDBMemoryLimit();
+   const destination = isStorageDestinationConnection(connection);
+   const memoryLimit = destination
+      ? getDuckDBDestinationMemoryLimit()
+      : getDuckDBMemoryLimit();
    // A networked instance's own private temp directory (its options, which
    // key its instance) is where it spills, unless the session names one.
    const ownTemp = (
@@ -98,10 +147,57 @@ export async function applySessionResourceLimits(
    if (memoryLimit !== undefined) {
       await connection.runSQL(`SET memory_limit = '${escapeSQL(memoryLimit)}'`);
    }
+   // memory_limit bounds what DuckDB holds, not what its allocator keeps after
+   // a free. On Linux that memory goes back to the system only when a worker
+   // thread idles (a one-thread session has none) or one release passes this
+   // threshold, so without it the process grows statement by statement past
+   // the limit until the kernel kills it (see docs/performance.md). Unlike
+   // memory_limit it bounds nothing DuckDB enforces, so a session that refuses
+   // it still opens, as it did before the setting existed. A connection Malloy
+   // locks as it opens (a package sandbox, or an environment connection with
+   // setupSQL and no attached database) returned above and keeps the default.
+   try {
+      await connection.runSQL(
+         `SET allocator_bulk_deallocation_flush_threshold = '${escapeSQL(getDuckDBBulkDeallocationFlushThreshold())}'`,
+      );
+   } catch (error) {
+      if (!flushThresholdRefusalWarned) {
+         flushThresholdRefusalWarned = true;
+         logger.warn(
+            "A DuckDB session refused allocator_bulk_deallocation_flush_threshold; it returns freed memory only at DuckDB's default, and this is not logged again",
+            duckDBErrorLogFields(error),
+         );
+      }
+   }
+   const threads = destination ? getDuckDBDestinationThreads() : undefined;
+   const cacheValidation = destination
+      ? getDuckDBDestinationCacheValidation()
+      : undefined;
+   if (threads !== undefined) {
+      // Validated as an integer by the settings registry.
+      await connection.runSQL(`SET threads = ${Number(threads)}`);
+      const instance = duckDBInstanceOf(connection);
+      if (instance !== undefined) {
+         destinationThreadsOn.set(instance, Number(threads));
+      }
+   }
+   if (cacheValidation !== undefined) {
+      // One of the registry's fixed values, never caller text.
+      await connection.runSQL(
+         `SET validate_external_file_cache = '${cacheValidation}'`,
+      );
+   }
    sessionLimitsApplied.set(connection, temp);
    logger.debug("Applied DuckDB session resource limits", {
       memoryLimit: memoryLimit ?? "<duckdb default>",
       tempDirectory: temp ?? "<duckdb default>",
+      ...(destination
+         ? {
+              storageDestination: true,
+              threads: threads ?? "<instance default>",
+              validateExternalFileCache: cacheValidation ?? "<duckdb default>",
+           }
+         : {}),
    });
 }
 

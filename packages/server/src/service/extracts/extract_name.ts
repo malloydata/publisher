@@ -23,6 +23,7 @@
  */
 
 import { createHash } from "crypto";
+import { EXTRACT_TABLE_NAME } from "../materialization/domain/extract_generation";
 import type { ExtractDeclaration } from "./extract_scan";
 
 /** Bumped only to re-address every extract on purpose. */
@@ -72,3 +73,42 @@ export function extractPhysicalName(input: ExtractNameInput): string {
       .slice(0, 16);
    return `${d.target.toLowerCase()}__x${hash}`;
 }
+
+/**
+ * `text` naming extract tables as a package's model writes them: each of
+ * `own` (the package's own extracts) by its declared target, never its
+ * address or a generation of it, and any other package's by no name.
+ */
+export function scrubPhysicalNames(
+   text: string,
+   own: Iterable<{ address: string; declared: string }>,
+): string {
+   let out = text;
+   for (const t of own) {
+      out = out.replace(
+         new RegExp(
+            `(?:[A-Za-z0-9_]+\\.){0,2}${t.address}(?:__g[0-9]+)?\\b`,
+            "g",
+         ),
+         () => t.declared,
+      );
+   }
+   return (
+      out
+         .replace(EXTRACT_TABLE_NAME, OTHER_EXTRACT)
+         // An address run into more name (`…__x<hex>_tmp`, `…__x<hex>__g`,
+         // `…__g3_x`), which the whole-name match above stops short of,
+         // still names no physical table.
+         .replace(CUT_EXTRACT_NAME, OTHER_EXTRACT)
+   );
+}
+
+/** What another package's extract table, or a cut one, is shown as. */
+const OTHER_EXTRACT = "a table that is not one of this package's extracts";
+
+/**
+ * An extract address wherever it appears, whatever follows it: its whole
+ * 16-hex hash (or `refused`), so a real name such as `tax__xfee` is not one.
+ */
+const CUT_EXTRACT_NAME =
+   /(?:[A-Za-z0-9_]+\.){0,2}[A-Za-z0-9_]+__x(?:[0-9a-f]{16}|refused)(?:__g[0-9]*)?[A-Za-z0-9_]*/g;

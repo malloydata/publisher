@@ -30,14 +30,10 @@ function controlPlanePrefix(c: {
    label: string;
    version?: string;
    dialect: string | undefined;
-   inDestination?: boolean;
 }): string {
    const scope =
       c.version === undefined ? "" : `__${readableVersion(c.version)}`;
-   const room = Math.max(
-      1,
-      leafBudget(c.dialect, c.inDestination ?? false) - (scope.length + 20),
-   );
+   const room = Math.max(1, leafBudget(c.dialect) - (scope.length + 20));
    return (
       fitReadable(
          readableSegment(c.pkg),
@@ -62,7 +58,6 @@ const CONFORMANCE: {
    label: string;
    version?: string;
    dialect: string | undefined;
-   inDestination?: boolean;
    prefix: string;
 }[] = [
    {
@@ -136,15 +131,6 @@ const CONFORMANCE: {
       prefix: "sales_ops__big_model_v__select",
    },
    {
-      name: "a storage destination takes the generous budget",
-      pkg: "ecommerce",
-      modelPath: "models/orders.malloy",
-      label: "orders_summary",
-      dialect: "postgres",
-      inDestination: true,
-      prefix: "ecommerce__orders__orders_summary",
-   },
-   {
       name: "a segment starting with a digit takes a t",
       pkg: "2024_metrics",
       modelPath: "kpis.malloy",
@@ -190,15 +176,14 @@ describe("the prefix shared with the control plane", () => {
 
    it("budgets by dialect", () => {
       for (const d of ["postgres", "mysql", "trino", "presto", undefined]) {
-         expect(leafBudget(d, false)).toBe(50);
+         expect(leafBudget(d)).toBe(50);
       }
-      expect(leafBudget("sqlserver", false)).toBe(115);
-      expect(leafBudget("DuckDB", false)).toBe(120);
-      expect(leafBudget("unknown_dialect", false)).toBe(50);
+      expect(leafBudget("sqlserver")).toBe(115);
+      expect(leafBudget("DuckDB")).toBe(120);
+      expect(leafBudget("unknown_dialect")).toBe(50);
       for (const d of ["duckdb", "snowflake", "standardsql", "databricks"]) {
-         expect(leafBudget(d, false)).toBe(120);
+         expect(leafBudget(d)).toBe(120);
       }
-      expect(leafBudget("postgres", true)).toBe(120);
    });
 
    it("the file segment is the author's base name", () => {
@@ -281,7 +266,6 @@ describe("the standalone name", () => {
       dialect: string | undefined = "postgres",
       extra: {
          container?: string;
-         inDestination?: boolean;
          label?: string;
       } = {},
    ) =>
@@ -289,7 +273,6 @@ describe("the standalone name", () => {
          identity: identity(over),
          label: extra.label ?? over.sourceName ?? "orders_summary",
          dialect,
-         inDestination: extra.inDestination ?? false,
          ...(extra.container ? { container: extra.container } : {}),
       });
 

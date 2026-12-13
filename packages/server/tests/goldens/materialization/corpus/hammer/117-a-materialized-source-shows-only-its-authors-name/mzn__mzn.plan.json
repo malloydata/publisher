@@ -47,8 +47,7 @@
           }
         ],
         "persist": {
-          "name": "mzn_orders_t",
-          "storage": "lake"
+          "name": "mzn_orders_t"
         },
         "sourceID": "mzn_orders@<hammer>/mzn/mzn.malloy",
         "sourceName": "mzn_orders",
@@ -109,8 +108,7 @@
     "sources": {
       "mzn_orders@<hammer>/mzn/mzn.malloy": {
         "annotationFields": {
-          "name": "mzn_orders_t",
-          "storage": "lake"
+          "name": "mzn_orders_t"
         },
         "columns": [
           {

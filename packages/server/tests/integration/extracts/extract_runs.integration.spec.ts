@@ -61,6 +61,25 @@ query: events_extract is pg.table('public.orders') -> { select: id, updated_at }
 source: events is credible.table('events') extend { measure: n is count() }
 `;
 
+/** An incremental extract over a window that holds no rows. */
+const EMPTY = `#(extract) into="credible.quiet" freshness.window="1h" refresh="incremental" watermark="updated_at"
+query: quiet_extract is pg.table('public.quiet') -> { select: id, updated_at }
+
+source: quiet is credible.table('quiet') extend { measure: n is count() }
+`;
+
+const EMPTY_DUCK = `#(extract) into="credible.quiet_duck" freshness.window="1h" refresh="incremental" watermark="updated_at"
+query: quiet_duck_extract is duckdb.sql("""SELECT 1::BIGINT AS id, TIMESTAMP '2026-01-01' AS updated_at WHERE false""") -> {
+  select: id, updated_at
+}
+
+#(extract) into="credible.quiet_duck_full" freshness.window="1h"
+query: quiet_duck_full_extract is duckdb.table('data/orders.csv') -> { where: id > 100; select: id, updated_at; limit: 500 }
+
+source: quiet_duck is credible.table('quiet_duck') extend { measure: n is count() }
+source: quiet_duck_full is credible.table('quiet_duck_full') extend { measure: n is count() }
+`;
+
 const CODED = `#(extract) into="credible.codes" freshness.window="1h" refresh="incremental" watermark="code"
 query: codes_extract is pg.table('public.codes') -> {
   select: id
@@ -75,6 +94,34 @@ const ARRAYS = `#(extract) into="credible.arrs" freshness.window="1h"
 query: arrs_extract is pg.table('public.arrs') -> { select: id, amounts }
 
 source: arrs is credible.table('arrs') extend { measure: n is count() }
+`;
+
+const DUCKCHAIN = `#(extract) into="credible.duck_orders" freshness.window="1h"
+query: duck_orders_extract is duckdb.table('data/orders.csv') -> {
+  select: id, updated_at, amount
+}
+
+#(extract) into="credible.duck_totals" freshness.window="1h"
+query: duck_totals_extract is credible.table('duck_orders') -> {
+  group_by: id
+  aggregate: total is amount.sum()
+}
+
+#(extract) into="credible.duck_named" freshness.window="1h"
+query: duck_named_extract is duck_orders_extract -> { select: id }
+
+source: totals is credible.table('duck_totals') extend { measure: n is count() }
+source: named is credible.table('duck_named') extend { measure: n is count() }
+
+source: orders_src is duckdb.table('data/orders.csv') extend {
+  #(extract) into="credible.duck_view"
+  view: by_id is { group_by: id; aggregate: total is amount.sum() }
+}
+
+#(extract) into="credible.duck_view_down" freshness.window="1h"
+query: duck_view_down_extract is orders_src -> by_id -> { select: id, total }
+
+source: view_down is credible.table('duck_view_down') extend { measure: n is count() }
 `;
 
 interface Run {
@@ -203,8 +250,11 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          headers: { "content-type": "application/json" },
          body: JSON.stringify({ name: pkg, manifestLocation: file }),
       });
-      const body = (await res.json()) as { manifestBindingStatus?: string };
-      expect([res.status, body.manifestBindingStatus]).toEqual([200, "bound"]);
+      expect(res.status).toBe(200);
+      const state = (await (await fetch(`${api(pkg)}/status`)).json()) as {
+         manifestBindingStatus?: string;
+      };
+      expect(state.manifestBindingStatus).toBe("bound");
    }
 
    beforeAll(async () => {
@@ -229,6 +279,9 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          "INSERT INTO public.orders VALUES (1, '2026-01-01', 1.10), (2, '2026-01-02', 2.20)",
       );
       await origin.runSQL(
+         "CREATE TABLE public.quiet (id bigint primary key, updated_at timestamp)",
+      );
+      await origin.runSQL(
          "CREATE TABLE public.codes (id bigint primary key, code text)",
       );
       await origin.runSQL("INSERT INTO public.codes VALUES (1, 'a'), (2, 'B')");
@@ -249,18 +302,37 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       await w.run(
          `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
       );
-      await w.run("CREATE SCHEMA credible.extracts");
+      // Named as a managed database's: a keyword DuckLake quotes when a
+      // snapshot names a table in it.
+      await w.run("CREATE SCHEMA credible.materialized");
       w.closeSync();
       instance.closeSync();
       for (const [name, text] of [
          ["hosted", HOSTED],
          ["standalone", STANDALONE],
+         ["empty", EMPTY],
+         ["emptyduck", EMPTY_DUCK],
          ["coded", CODED],
          ["arrays", ARRAYS],
+         ["duckchain", DUCKCHAIN],
       ] as const) {
          const dir = tempDir(`extract-runs-${name}-`);
          cleanups.push(dir.cleanup);
          fs.writeFileSync(path.join(dir.dir, `${name}.malloy`), text);
+         if (name === "emptyduck") {
+            fs.mkdirSync(path.join(dir.dir, "data"));
+            fs.writeFileSync(
+               path.join(dir.dir, "data", "orders.csv"),
+               "id,updated_at\n1,2026-01-01 00:00:00\n",
+            );
+         }
+         if (name === "duckchain") {
+            fs.mkdirSync(path.join(dir.dir, "data"));
+            fs.writeFileSync(
+               path.join(dir.dir, "data", "orders.csv"),
+               "id,updated_at,amount\n1,2026-01-01 00:00:00,1.5\n2,2026-01-02 00:00:00,2.25\n2,2026-01-03 00:00:00,0.25\n",
+            );
+         }
          fs.writeFileSync(
             path.join(dir.dir, "publisher.json"),
             JSON.stringify({ name, version: "0.0.1" }),
@@ -303,7 +375,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                         ducklakeConnection: {
                            catalog,
                            storage: { bucketUrl: dataPath },
-                           destinationSchema: "extracts",
+                           destinationSchema: "materialized",
                         },
                      },
                   ],
@@ -359,7 +431,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
             queryName: "orders_extract",
             modelPath: "hosted.malloy",
             address,
-            state: "not_built",
+            state: "awaiting_build",
          },
       ]);
    });
@@ -375,7 +447,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       );
       const [status] = (await statusOf("coded")) as { state: string }[];
       // Not refused: the server's encoding was read as UTF8.
-      expect(status.state).toBe("not_built");
+      expect(status.state).toBe("awaiting_build");
    });
 
    it("refuses an instruction the contract does not admit with a 400, building nothing", async () => {
@@ -419,11 +491,11 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       g1 = built.manifest!.entries![address] as Entry;
       expect(g1).toMatchObject({
          physicalTableName: `${address}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          extract: { target: "credible.orders", address, generation: 1 },
       });
       expect(typeof g1.dataAsOf).toBe("string");
-      // Not bound yet: its readers answer EXTRACT_NOT_BUILT.
+      // Not bound yet: its readers answer EXTRACT_AWAITING_BUILD.
       const before = await query(
          "hosted",
          "hosted.malloy",
@@ -431,7 +503,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       );
       expect([before.status, before.body.reason]).toEqual([
          409,
-         "EXTRACT_NOT_BUILT",
+         "EXTRACT_AWAITING_BUILD",
       ]);
       await bind("hosted", [g1]);
       const after = await query(
@@ -453,7 +525,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
             );
             const columns = (await (
-               await w.run(`DESCRIBE credible.extracts.${address}__g1`)
+               await w.run(`DESCRIBE credible.materialized.${address}__g1`)
             ).getRowObjectsJson()) as { column_name: string }[];
             expect(columns.map((c) => c.column_name)).toEqual([
                "id",
@@ -477,7 +549,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          generation: 1,
          manifestGeneration: 1,
          physicalTableName: `${address}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          dataAsOf: g1.dataAsOf,
       });
    });
@@ -523,6 +595,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          "run: orders -> { aggregate: n, total }",
       );
       expect(answered.rows).toEqual([{ n: 3, total: 9.1 }]);
+      // Never live: the result says an extract answered.
+      expect(answered.body.servedFrom).toBe("extract");
       // The path report names the generation that answered, at its snapshot.
       expect(
          (answered.body.path as { servedBy?: unknown } | undefined)?.servedBy,
@@ -602,20 +676,24 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       ).toEqual([{ n: 2 }]);
    });
 
-   it("refuses a numeric array at load today, so no NaN in one can reach a copy unchecked", async () => {
-      // Malloy's type predictor maps no array of numbers to a DuckDB type,
-      // so the extract is refused before any build; the build's numeric-
-      // array check (extract_builds.integration.spec.ts) applies once the
-      // describe maps arrays from the origin's own types.
-      const settled = await run("arrays");
-      expect(Object.keys(settled.manifest?.entries ?? {})).toEqual([]);
-      expect(await statusOf("arrays")).toMatchObject([
-         {
-            target: "credible.arrs",
-            state: "refused",
-            finding: { code: "extract-type-unmapped" },
-         },
-      ]);
+   it("loads a numeric array, and fails its build on a NaN, so none reaches a copy unchecked", async () => {
+      const status = (await (
+         await fetch(`${server.baseUrl}/api/v0/status`)
+      ).json()) as { loadErrors?: { package?: string; message?: string }[] };
+      expect(
+         (status.loadErrors ?? []).filter((e) => e.package === "arrays"),
+      ).toEqual([]);
+      const built = await run("arrays");
+      expect(built.status).toBe("FAILED");
+      expect(built.error ?? "").toContain(
+         "arrs_extract.amounts holds NaN on pg, a numeric",
+      );
+      const read = await query(
+         "arrays",
+         "arrays.malloy",
+         "run: arrs -> { aggregate: n }",
+      );
+      expect(read.status).toBe(409);
    });
 
    it("builds and serves a standalone package's own generations, the second extending the first", async () => {
@@ -657,5 +735,131 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          30_000,
          "the standalone run's incremental generation never served",
       );
+   });
+   for (const [pkg, model, sources] of [
+      ["empty", "empty.malloy", ["quiet"]],
+      ["emptyduck", "emptyduck.malloy", ["quiet_duck", "quiet_duck_full"]],
+   ] as const) {
+      it(`F-57: ${pkg}: an extract over a window with no rows, in a schema named materialized, confirms each generation and answers 0 rows, never 409`, async () => {
+         const generations: number[][] = [];
+         for (let i = 0; i < 2; i++) {
+            const settled = await run(pkg);
+            expect({
+               status: settled.status,
+               error: settled.error ?? null,
+               failures: settled.manifest?.failures ?? {},
+            }).toEqual({
+               status: "MANIFEST_FILE_READY",
+               error: null,
+               failures: {},
+            });
+            const entries = Object.values(
+               settled.manifest!.entries!,
+            ) as Entry[];
+            expect(entries.length).toBe(sources.length);
+            // Each generation committed and confirmed at its snapshot.
+            for (const e of entries) {
+               expect(e.rowCount).toBe(0);
+               expect(typeof e.extract.snapshot).toBe("number");
+            }
+            generations.push(entries.map((e) => e.extract.generation).sort());
+            for (const source of sources) {
+               const answer = await query(
+                  pkg,
+                  model,
+                  `run: ${source} -> { aggregate: n }`,
+               );
+               expect([answer.status, answer.rows]).toEqual([200, [{ n: 0 }]]);
+            }
+         }
+         // A rerun builds the next generation once, never skipping one.
+         expect(generations).toEqual([
+            sources.map(() => 1),
+            sources.map(() => 2),
+         ]);
+      });
+   }
+
+   it("builds a DuckDB origin's extract from a package file, and extracts chained on its copy through .table() and by name, each serving", async () => {
+      const done = await run("duckchain");
+      expect([
+         done.status,
+         done.error ?? null,
+         done.manifest?.failures ?? {},
+      ]).toEqual(["MANIFEST_FILE_READY", null, {}]);
+      const entries = Object.values(done.manifest!.entries!) as (Entry & {
+         dataAsOf: string;
+         extract: { target: string; upstreams?: unknown[] };
+      })[];
+      const byTarget = Object.fromEntries(
+         entries.map((e) => [e.extract.target, e]),
+      );
+      const up = byTarget["credible.duck_orders"];
+      expect(up.extract).toMatchObject({ generation: 1 });
+      expect(up.extract.upstreams).toBeUndefined();
+      // Each chained extract, through .table() or through the upstream's
+      // target by name, records the upstream generation it read, and its
+      // data is as old as that generation's: it is built from the copy,
+      // never from the origin.
+      for (const target of ["credible.duck_totals", "credible.duck_named"]) {
+         expect(byTarget[target].extract.upstreams).toEqual([
+            { kind: "extract", target: "credible.duck_orders", generation: 1 },
+         ]);
+         expect(byTarget[target].dataAsOf).toBe(up.dataAsOf);
+         expect(byTarget[target].connectionName).toBe("credible");
+      }
+      // A view target called by name in its own file: the package loads as
+      // served, and the extract chains to the view's copy.
+      const view = byTarget["credible.duck_view"];
+      expect(byTarget["credible.duck_view_down"].extract.upstreams).toEqual([
+         {
+            kind: "extract",
+            target: "credible.duck_view",
+            generation: view.extract.generation,
+         },
+      ]);
+      expect(byTarget["credible.duck_view_down"].dataAsOf).toBe(view.dataAsOf);
+      await until(
+         async () =>
+            (
+               await query(
+                  "duckchain",
+                  "duckchain.malloy",
+                  "run: totals -> { group_by: id, total; order_by: id }",
+               )
+            ).rows.length === 2,
+         30_000,
+         "the chained extract never served",
+      );
+      expect(
+         (
+            await query(
+               "duckchain",
+               "duckchain.malloy",
+               "run: totals -> { group_by: id, total; order_by: id }",
+            )
+         ).rows,
+      ).toEqual([
+         { id: 1, total: 1.5 },
+         { id: 2, total: 2.5 },
+      ]);
+      expect(
+         (
+            await query(
+               "duckchain",
+               "duckchain.malloy",
+               "run: named -> { aggregate: n }",
+            )
+         ).rows,
+      ).toEqual([{ n: 3 }]);
+      expect(
+         (
+            await query(
+               "duckchain",
+               "duckchain.malloy",
+               "run: view_down -> { aggregate: n }",
+            )
+         ).rows,
+      ).toEqual([{ n: 2 }]);
    });
 });

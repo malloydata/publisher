@@ -21,7 +21,6 @@ import {
 } from "./filter_deprecation";
 import { logger } from "./logger";
 import { recordDeprecatedFormatUsage } from "./service/deprecated/lints";
-import type { DeprecatedPersistAnnotation } from "./service/deprecated/persist_annotations";
 import {
    declaredDeprecatedManifestKeys,
    recordDeprecatedManifestKeys,
@@ -283,37 +282,20 @@ describe("publisher_deprecated_usage_total", () => {
       expect(await used("skills_dir")).toBe(2);
    });
 
-   it("counts each .malloynb file, each source declaring #(filter), and each measure declaring #@ preaggregate", async () => {
-      const model = (
-         filtered: string[],
-         persist: DeprecatedPersistAnnotation[] = [],
-      ) =>
+   it("counts each .malloynb file and each source declaring #(filter)", async () => {
+      const model = (filtered: string[]) =>
          ({
             declaredFilterSourceNames: () => filtered,
-            declaredDeprecatedPersistAnnotations: () => persist,
          }) as unknown as Model;
-      // Counted with materialization v2 off (the default), where the
-      // #@ preaggregate warning is not shown: the count is the evidence for
-      // when to show it.
       recordDeprecatedFormatUsage(
          new Map([
             ["a.malloynb", model([])],
             ["b.malloynb", model([])],
-            [
-               "base.malloy",
-               model(
-                  ["orders", "items"],
-                  [
-                     { kind: "preaggregate", source: "orders", measure: "a" },
-                     { kind: "preaggregate", source: "orders", measure: "b" },
-                  ],
-               ),
-            ],
+            ["base.malloy", model(["orders", "items"])],
             ["other.malloy", model([])],
          ]),
       );
       expect(await used("malloynb")).toBe(2);
       expect(await used("filter_annotation")).toBe(2);
-      expect(await used("preaggregate_annotation")).toBe(2);
    });
 });

@@ -616,6 +616,31 @@ describe("the #(materialize) re-root", () => {
       );
    });
 
+   it("keeps a timeframe column's classification in every spelling the registry reads", () => {
+      for (const note of [
+         '#(classification) "phi.x"\n',
+         '#[classification] "phi.x"\n',
+         '#|(classification) "phi.x"\n|#\n',
+      ]) {
+         const out = typeDeclaration({
+            typeName: "t__served",
+            columns: [
+               {
+                  name: "m",
+                  type: "DATE",
+                  timeframe: "month",
+                  notes: ['#(doc) "The month"\n', note],
+               },
+            ],
+         });
+         expect({ note, kept: out.includes('"phi.x"') }).toEqual({
+            note,
+            kept: true,
+         });
+         expect(out).not.toContain("The month");
+      }
+   });
+
    it("is not refused for a refinement-shaped declaration, unlike a #@ persist re-root", () => {
       const text = `source: orders is duckdb.table('ev')
 

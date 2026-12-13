@@ -24,7 +24,7 @@
  *
  * The baseline is as captured except where a fixture moved off a form that
  * was removed rather than deprecated: a fixture dashboard whose only tag was a
- * query-level `# artifact` now carries `## artifact { layout=grid tiles=[…] }`
+ * query-level `# artifact` now carries `## artifact { layout="grid" tiles=[…] }`
  * naming that query, so its manifest lists the query as its one tile where it
  * named it as `query`, and the single-query surface refusal reads as that
  * tile's; and the `explores` advice in `dashboards-curated` now names
@@ -66,6 +66,9 @@ const NEW_CODES = new Set([
    // A `.malloynb` cell the query route refuses for every reader, such as
    // `notebooks-malloyyo-surface`'s run of a source index.malloy hides.
    "malloynb-cell-refused",
+   // A model file's `##(filters)`, a notebook filter-bar setting nothing
+   // reads, which `notebooks/structure.malloy` still writes.
+   "deprecated-filters",
 ]);
 
 /** The fixture notebooks written as `run:` cells, the retired format. */

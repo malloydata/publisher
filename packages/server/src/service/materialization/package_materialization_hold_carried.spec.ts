@@ -219,7 +219,7 @@ describe("a standalone run reads only the tables it would carry", () => {
       const reported = spyOn(lifecycleOf(m), "reportIncompatible");
       const started = Date.now();
       const outcome = await run(m, undefined, (carried) =>
-         m.holdCarriedToContracts(carried, undefined, { budgetMs: 50 }),
+         m.holdCarriedToContracts(carried, { budgetMs: 50 }),
       );
       expect(Date.now() - started).toBeLessThan(5_000);
       // Unread is never moved: carried as before the read existed.
@@ -319,7 +319,6 @@ describe("a standalone run reads only the tables it would carry", () => {
          (kept) =>
             m.holdCarriedToContracts(
                kept,
-               undefined,
                budgetMs !== undefined ? { budgetMs } : {},
             ),
          "pkg",
@@ -428,7 +427,7 @@ describe("a standalone run reads only the tables it would carry", () => {
                incrementalPriors: { intact: built("intact") },
             }),
          () => m.incompatibleTables({}),
-         (kept) => m.holdCarriedToContracts(kept, undefined, { budgetMs: 50 }),
+         (kept) => m.holdCarriedToContracts(kept, { budgetMs: 50 }),
          "pkg",
       );
       expect(derived.instructions[0].reseed).toBe(true);
@@ -444,7 +443,6 @@ describe("a standalone run reads only the tables it would carry", () => {
       const cancel = new AbortController();
       const found = m.holdCarriedToContracts(
          { altered: built("altered") },
-         undefined,
          { signal: cancel.signal },
       );
       cancel.abort();

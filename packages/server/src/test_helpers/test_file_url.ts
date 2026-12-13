@@ -21,6 +21,7 @@
 
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { mkSourceID } from "../service/source_identity";
 
 /**
  * The absolute path `segments` name under the filesystem root (the current
@@ -49,5 +50,20 @@ export function testFileURL(...segments: string[]): string {
  * Windows, so code that reads the declaring file back as a path finds it.
  */
 export function testSourceID(name: string, ...segments: string[]): string {
-   return `${name}@${testFileURL(...segments)}`;
+   return mkSourceID(name, testFileURL(...segments));
+}
+
+/**
+ * A Malloy `import` of the file at an absolute path, spelled as its file URL.
+ * A path spliced into the quotes as it is fails on Windows: Malloy reads a
+ * backslash as a string escape, so `import "D:\Temp\i.txt"` reads
+ * `D:Tempi.txt`, a URL with the scheme `d:` that names no file. `api` is the
+ * platform the path is spelled for, the current one unless a test says.
+ */
+export function testImportOf(
+   absolutePath: string,
+   api: path.PlatformPath = path,
+): string {
+   const url = pathToFileURL(absolutePath, { windows: api.sep === "\\" });
+   return `import ${JSON.stringify(url.href)}`;
 }

@@ -19,6 +19,8 @@ import {
 } from "./db_utils";
 import { components } from "../api";
 import { CONNECTION_DIALECTS } from "./dialects";
+import { RELAYED_COLUMNS_CUT } from "./dialects/types";
+import { hostCollated } from "./materialization/serve/collation/bigquery";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -896,6 +898,33 @@ describe("getSchemasForConnection", () => {
    });
 
    describe("snowflake", () => {
+      it("compares a lower-case configured name as the catalog stores it", async () => {
+         const conn: ApiConnection = {
+            name: "test",
+            type: "snowflake",
+            snowflakeConnection: {
+               account: "test_account",
+               username: "user",
+               password: "pass",
+               database: "analytics",
+               schema: "public",
+            },
+         };
+         const m = mockConnection([
+            {
+               CATALOG_NAME: "ANALYTICS",
+               SCHEMA_NAME: "PUBLIC",
+               SCHEMA_OWNER: "SYSADMIN",
+            },
+         ]);
+         const schemas = await getSchemasForConnection(conn, m.conn);
+
+         expect(m.lastSQL).toContain("FROM analytics.INFORMATION_SCHEMA");
+         expect(m.lastSQL).toContain("CATALOG_NAME = 'ANALYTICS'");
+         expect(m.lastSQL).toContain("SCHEMA_NAME = 'PUBLIC'");
+         expect(schemas[0].isDefault).toBe(true);
+      });
+
       it("queries INFORMATION_SCHEMA.SCHEMATA with database filter", async () => {
          const conn: ApiConnection = {
             name: "test",
@@ -1300,6 +1329,47 @@ describe("publisher proxy introspection", () => {
       });
    });
 
+   it("relays the remote's relationKind only when it is a documented kind", async () => {
+      for (const [sent, relayed] of [
+         ["table", "table"],
+         ["view", "view"],
+         ["materialized_view", "materialized_view"],
+         // A spelling no release shipped is not a kind.
+         ["materialized view", undefined],
+         ["a-row-value", undefined],
+         [7, undefined],
+      ] as const) {
+         stubFetch({
+            resource: "s.t",
+            asOf: "2026-11-28T00:00:00.000Z",
+            relationKind: sent,
+            defaultCollation: "binary",
+         });
+         const collations = await forwardedTableCollations(conn, "s", "s.t");
+         expect(collations?.relationKind).toBe(relayed);
+      }
+   });
+
+   it("relays the remote's collationRead only when it is a documented one", async () => {
+      for (const [sent, relayed] of [
+         ["information_schema", "information_schema"],
+         ["table_metadata", "table_metadata"],
+         // A spelling no release shipped is not a read.
+         ["catalog", undefined],
+         ["tables.get", undefined],
+         ["a-row-value", undefined],
+      ] as const) {
+         stubFetch({
+            resource: "s.t",
+            asOf: "2026-11-28T00:00:00.000Z",
+            collationRead: sent,
+            defaultCollation: "binary",
+         });
+         const collations = await forwardedTableCollations(conn, "s", "s.t");
+         expect(collations?.collationRead).toBe(relayed);
+      }
+   });
+
    it("reads a remote table answer with no collation fields as collationUnsupported", async () => {
       stubFetch({ resource: "s.t", columns: [{ name: "a", type: "int" }] });
       expect(await forwardedTableCollations(conn, "s", "s.t")).toMatchObject({
@@ -1307,6 +1377,64 @@ describe("publisher proxy introspection", () => {
          collationUnsupported:
             "The remote connection does not report collations",
       });
+   });
+
+   it("proves no table from an answer whose column list it cut or could not relay whole", async () => {
+      const collated = {
+         name: "email",
+         nativeType: "STRING",
+         collation: "bigquery:und:ci",
+      };
+      const binaryColumns = (n: number) =>
+         Array.from({ length: n }, (_, i) => ({
+            name: `c${i}`,
+            nativeType: "STRING",
+            collation: "binary",
+         }));
+      for (const columns of [
+         // Past the relay's 10,000 entries: the collated one is cut.
+         [...binaryColumns(10_000), collated],
+         // A column with no native type is dropped: here the collated one.
+         [...binaryColumns(2), { name: "email", collation: "bigquery:und:ci" }],
+      ]) {
+         stubFetch({
+            asOf: "2026-11-28T00:00:00.000Z",
+            relationKind: "table",
+            collationRead: "information_schema",
+            defaultCollation: "binary",
+            columns,
+         });
+         const relayed = await forwardedTableCollations(conn, "s", "s.t");
+         expect(relayed?.collationUnsupported).toBe(RELAYED_COLUMNS_CUT);
+         expect(relayed?.defaultCollation).toBeUndefined();
+         expect(relayed?.columns?.some((c) => "collation" in c)).toBe(false);
+         // Before, the list relayed as complete and every string binary.
+         expect(hostCollated(relayed)).toBeUndefined();
+         // With no default collation the answer never claimed one, so it
+         // reads as a host that does not report collations: still unproved.
+         stubFetch({
+            asOf: "2026-11-28T00:00:00.000Z",
+            relationKind: "table",
+            collationRead: "information_schema",
+            columns,
+         });
+         const bare = await forwardedTableCollations(conn, "s", "s.t");
+         expect(bare?.collationUnsupported).toBe(
+            "The remote connection does not report collations",
+         );
+         expect(hostCollated(bare)).toBeUndefined();
+      }
+      // The same answer with nothing cut still proves.
+      stubFetch({
+         asOf: "2026-11-28T00:00:00.000Z",
+         relationKind: "table",
+         collationRead: "information_schema",
+         defaultCollation: "binary",
+         columns: [...binaryColumns(2), collated],
+      });
+      const whole = await forwardedTableCollations(conn, "s", "s.t");
+      expect(whole?.collationUnsupported).toBeUndefined();
+      expect(hostCollated(whole)).toEqual(new Map([["email", "und:ci"]]));
    });
 
    it("forwards stats on the same path shape, relayed as host", async () => {
@@ -1598,13 +1726,13 @@ describe("listTablesForSchema bigquery", () => {
 });
 
 describe("SQL escaping and identifier validation", () => {
-   it("escapes backslashes for exactly the dialects that treat them as escapes", async () => {
-      const { sqlLiteral } = await import("./db_utils");
-      // From Malloy's own dialect layer (stringLiteralStyle). Getting this set
-      // wrong is what left Snowflake and Databricks injectable after the fix
-      // that was supposed to close them.
+   it("writes each connection type's literal in main's form", async () => {
+      const { sqlLiteralForType } = await import("./db_utils");
+      // A backslash is doubled where the dialect reads one as an escape.
       for (const dialect of ["mysql", "snowflake", "databricks"]) {
-         expect(sqlLiteral("x\\' OR 1=1 #", dialect)).toBe("x\\\\'' OR 1=1 #");
+         expect(sqlLiteralForType("x\\' OR 1=1 #", dialect)).toBe(
+            "'x\\\\'' OR 1=1 #'",
+         );
       }
       // Doubled dialects: a backslash is an ordinary character, so doubling it
       // would corrupt a legitimate name like a Postgres schema `data\archive`.
@@ -1616,23 +1744,22 @@ describe("SQL escaping and identifier validation", () => {
          "trino",
          "sqlserver",
       ]) {
-         expect(sqlLiteral("data\\archive", dialect)).toBe("data\\archive");
+         expect(sqlLiteralForType("data\\archive", dialect)).toBe(
+            "'data\\archive'",
+         );
       }
       // Quote doubling applies everywhere, including with no dialect given.
-      expect(sqlLiteral("o'brien", "snowflake")).toBe("o''brien");
-      expect(sqlLiteral("o'brien")).toBe("o''brien");
-      expect(sqlLiteral("plain", "postgres")).toBe("plain");
+      expect(sqlLiteralForType("o'brien", "snowflake")).toBe("'o''brien'");
+      expect(sqlLiteralForType("o'brien")).toBe("'o''brien'");
+      expect(sqlLiteralForType("plain", "postgres")).toBe("'plain'");
    });
 
    it("refuses to build a BigQuery literal rather than mis-escaping one", async () => {
-      const { sqlLiteral } = await import("./db_utils");
-      // GoogleSQL is backslash-only: it does not read '' as an escaped quote,
-      // and it does not concatenate adjacent literals either, so the doubling
-      // this function always applies would not parse. Nothing reaches it today
-      // (BigQuery introspects through its client, building no SQL), so this
-      // pins the failure DIRECTION for whoever adds the first BigQuery SQL
-      // path: throw, rather than inherit an escape rule that does not hold.
-      expect(() => sqlLiteral("o'brien", "bigquery")).toThrow(
+      const { sqlLiteralForType } = await import("./db_utils");
+      // Nothing reaches it today (BigQuery introspects through its client,
+      // building no SQL), so this pins the failure DIRECTION for whoever adds
+      // the first BigQuery SQL path: throw, rather than build one unreviewed.
+      expect(() => sqlLiteralForType("o'brien", "bigquery")).toThrow(
          /Cannot build a SQL literal for "bigquery"/,
       );
    });
@@ -1754,15 +1881,15 @@ describe("an unclassified dialect fails loudly", () => {
    // inherit quote-doubling silently, because doubling alone on a
    // backslash-escaping dialect is exploitable rather than merely cosmetic.
    it("throws for a type that is given but unrecognised", async () => {
-      const { sqlLiteral } = await import("./db_utils");
-      expect(() => sqlLiteral("x", "some_new_warehouse")).toThrow(
+      const { sqlLiteralForType } = await import("./db_utils");
+      expect(() => sqlLiteralForType("x", "some_new_warehouse")).toThrow(
          /Unclassified SQL dialect/,
       );
    });
 
    it("still doubles quotes when no dialect is supplied at all", async () => {
-      const { sqlLiteral } = await import("./db_utils");
-      expect(sqlLiteral("o'brien")).toBe("o''brien");
+      const { sqlLiteralForType } = await import("./db_utils");
+      expect(sqlLiteralForType("o'brien")).toBe("'o''brien'");
    });
 
    // Kyle verified this by hand in review, against api-doc.yaml, which is the
@@ -1771,7 +1898,7 @@ describe("an unclassified dialect fails loudly", () => {
    // the enum rather than restating it, so the two cannot drift. Behavioural on
    // purpose, so it needs no new exports from the module under test.
    it("classifies every connection type in the api-doc enum", async () => {
-      const { sqlLiteral } = await import("./db_utils");
+      const { sqlLiteralForType } = await import("./db_utils");
       const { readFileSync } = await import("node:fs");
       const { resolve } = await import("node:path");
       // Same resolution style as theme_key_parity.spec.ts, the other spec that
@@ -1807,7 +1934,7 @@ describe("an unclassified dialect fails loudly", () => {
          // "Unclassified" means nobody decided, which is the state this test
          // exists to prevent.
          try {
-            expect(typeof sqlLiteral("o'brien", type)).toBe("string");
+            expect(typeof sqlLiteralForType("o'brien", type)).toBe("string");
          } catch (error) {
             expect((error as Error).message).toContain(
                "Cannot build a SQL literal",

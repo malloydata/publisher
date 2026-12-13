@@ -23,7 +23,7 @@ read most recently when it starts emitting.
   "component": "one of the six",
   "primary_code": "one code, verbatim from the skill",
   "contributing_codes": ["zero or more, verbatim"],
-  "owner": "model | retrieval | agent-skill | dataset",
+  "owner": "model | package-skill | retrieval | agent-skill | dataset",
   "sufficiency": "sufficient | insufficient | unknown",
   "severity": "high | medium | low",
   "confidence": "high | medium | low",
@@ -40,7 +40,7 @@ assumed. `reasoning` precedes the codes because the codes must follow from it.
 {"clusters": [
   {"cluster_id": "short-kebab-slug",
     "qids": ["every case in this cluster"],
-    "owner": "model | retrieval | agent-skill | dataset",
+    "owner": "model | package-skill | retrieval | agent-skill | dataset",
     "component": "the shared component",
     "codes": ["the primary codes present"],
     "rootCause": "one or two sentences: the ONE thing explaining all of them",

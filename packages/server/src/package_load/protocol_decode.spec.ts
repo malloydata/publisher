@@ -53,6 +53,13 @@ const fullModel = {
    ],
    renderTagResults: [{ label: "v" }],
    entities: plannedEntities(),
+   physicalTableReads: [
+      {
+         connection: "duckdb",
+         table: "t__x0123456789abcdef",
+         what: "A .sql() source",
+      },
+   ],
 };
 
 /** A well-formed entities plan for `m.malloy`, with `overrides`. */
@@ -143,6 +150,22 @@ describe("decodeSerializedModel", () => {
          "gateWarnings that are not an array",
          { modelPath: "m.malloy", modelType: "model", gateWarnings: "w" },
          /gateWarnings of kind string; expected array/,
+      ],
+      [
+         "physicalTableReads that are not an array",
+         { modelPath: "m.malloy", modelType: "model", physicalTableReads: {} },
+         /physicalTableReads of kind object; expected array/,
+      ],
+      [
+         "a physical table read without its table",
+         {
+            modelPath: "m.malloy",
+            modelType: "model",
+            physicalTableReads: [
+               { connection: "duckdb", what: "A .sql() source" },
+            ],
+         },
+         /physical table read that is not \{ connection, table, what \}/,
       ],
       [
          "a governsAccess that is not a boolean",
@@ -283,6 +306,46 @@ describe("checkLoadPackageResult", () => {
             }),
          ),
       ).toThrow(/serialized model "m\.malloy" has givens of kind number/);
+   });
+
+   describe("the refusal a load ships", () => {
+      const inventory = {
+         sqlSources: [],
+         tablePaths: [],
+         expressions: [],
+         byConnection: [],
+      };
+      const refusal = {
+         gateText: "m.malloy: invalid. [code]",
+         authorSql: [["m.malloy", inventory]],
+      };
+
+      it("accepts a refusal with its gate text and author SQL", () => {
+         const msg = result({ refused: refusal });
+         expect(checkLoadPackageResult(msg)).toBe(msg as never);
+      });
+
+      it("rejects a refusal that is not a record, has no gate text, or no author SQL list", () => {
+         for (const refused of [
+            "refused",
+            [],
+            { ...refusal, gateText: "" },
+            { ...refusal, gateText: 1 },
+            { gateText: refusal.gateText },
+            { ...refusal, authorSql: {} },
+            // Each entry is a model's path and its author SQL inventory.
+            { ...refusal, authorSql: ["m.malloy"] },
+            { ...refusal, authorSql: [["m.malloy"]] },
+            { ...refusal, authorSql: [[1, inventory]] },
+            { ...refusal, authorSql: [["m.malloy", null]] },
+            { ...refusal, authorSql: [["m.malloy", { sqlSources: [] }]] },
+            { ...refusal, authorSql: [["m.malloy", inventory, "extra"]] },
+         ]) {
+            expect(() => checkLoadPackageResult(result({ refused }))).toThrow(
+               /refused that is not a refusal/,
+            );
+         }
+      });
    });
 
    describe("the serving identity a load ships", () => {

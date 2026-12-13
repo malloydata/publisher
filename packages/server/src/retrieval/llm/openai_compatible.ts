@@ -61,6 +61,7 @@ export class OpenAiCompatibleChat implements RawChat {
       private readonly baseUrl: string,
       private readonly apiKey: string | undefined,
       private readonly fetchFn: FetchFn,
+      private readonly extraHeaders: Record<string, string> = {},
    ) {}
 
    async send(req: RawChatRequest): Promise<ChatResult> {
@@ -90,6 +91,7 @@ export class OpenAiCompatibleChat implements RawChat {
          fetchFn: this.fetchFn,
          url,
          headers: this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {},
+         extraHeaders: this.extraHeaders,
          body,
          signal: req.signal,
          timeoutMs: req.timeoutMs,
@@ -127,6 +129,8 @@ export function openAiEmbedChunk(args: {
    model: string;
    dimensions?: number;
    fetchFn: FetchFn;
+   /** Extra request headers; they never replace the client's own. */
+   headers?: Record<string, string>;
 }): EmbedChunkFn {
    const url = `${args.baseUrl}/embeddings`;
    return async (inputs, signal, timeoutMs) => {
@@ -134,6 +138,7 @@ export function openAiEmbedChunk(args: {
          fetchFn: args.fetchFn,
          url,
          headers: { Authorization: `Bearer ${args.apiKey}` },
+         ...(args.headers ? { extraHeaders: args.headers } : {}),
          body: {
             model: args.model,
             input: inputs,

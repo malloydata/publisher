@@ -75,14 +75,11 @@ describe("the serveVerdicts contract", () => {
    });
 
    // Every change to the tables a query reads compiles the served copy
-   // before the swap (a bind, a freshness edge), so the pending marker is
-   // retained in the schema for older clients and never produced.
-   it("retains the served copy's pending marker, never produced", () => {
-      const pending = schemas.ServeVerdict.properties?.servedCopyPending as
-         | { type?: string; deprecated?: boolean; description?: string }
-         | undefined;
-      expect(pending?.type).toBe("boolean");
-      expect(pending?.deprecated).toBe(true);
-      expect(pending?.description).toContain("no longer produced");
+   // before the swap (a bind, a freshness edge), so a verdict is never
+   // pending and the schema carries no pending marker.
+   it("declares no served-copy pending marker", () => {
+      expect(schemas.ServeVerdict.properties).not.toHaveProperty(
+         "servedCopyPending",
+      );
    });
 });

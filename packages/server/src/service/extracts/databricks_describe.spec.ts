@@ -10,10 +10,8 @@
 
 import type { Connection } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
-import {
-   databricksCollationComparison,
-   parseDatabricksType,
-} from "./databricks_describe";
+import { databricksCollationComparison } from "./databricks_describe";
+import { parseDatabricksType } from "./databricks_type";
 import {
    describeExtractColumns,
    describerRelayTable,

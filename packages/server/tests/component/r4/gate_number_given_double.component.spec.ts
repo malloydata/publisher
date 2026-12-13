@@ -2,27 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A number given the destination would read as a double, compared with an
- * exact stored number column, through the real package path (plan, bind,
- * router, `govern()`), on DuckDB alone.
- *
- * The destination reads an integer literal exactly and every other form (a
- * point, an exponent) as a double, and an exact column compared with a double
- * is compared as one (domain/number_given_literal.ts). So a `storage=` table
- * whose gate, or whose `where:`, compares an exact column with such a given
- * is not read: the query answers live. An integer given is still served from
- * the table. Every caller gets live's rows either way.
- *
- * The rule's other proof runs on a real Postgres warehouse
- * (storage_gate_exactness_postgres.integration.spec.ts), which pull requests
- * do not run; this one does.
+ * A number given compared with an exact stored number column, through the
+ * real package path (plan, bind, router, `govern()`), on DuckDB alone: a gate
+ * on the stored source, and a `where:` reading the given on an extension of
+ * an ungated stored base. The table is in the source's own warehouse, which
+ * reads the given's literal as live does, so every form of the given (an
+ * integer, a 64-bit integer as text, a fraction, a point, an exponent) is
+ * served from the table, and every caller gets live's rows.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -44,31 +36,31 @@ source: accounts is duckdb.sql("""
 
 // A gate on the stored source itself, kept past its own gate.
 #(access_filter) acct = $ACCT
-#(materialize) name="acct_gated" storage="${LAKE}"
+#(materialize) name="acct_gated"
 source: acct_gated is accounts -> { where: id > -1; select: * }
 
 // An ungated stored base, scoped when read by a where: that reads the given.
-#(materialize) name="acct_open" storage="${LAKE}"
+#(materialize) name="acct_open"
 source: acct_open is accounts -> { where: id > -2; select: * }
 source: acct_scoped is acct_open extend { where: acct = $ACCT }
 `;
 
 const SOURCES = ["acct_gated", "acct_scoped"];
 
-/** Each caller's ACCT, and whether the destination reads it exactly. */
-const CALLERS: Record<string, { ACCT: unknown; exact: boolean }> = {
-   "an integer": { ACCT: 7, exact: true },
-   "an integer, as text": { ACCT: "8", exact: true },
-   "a 64-bit integer, as text": { ACCT: "9007199254740993", exact: true },
-   "a fraction": { ACCT: 7.5, exact: false },
-   "an integer written with a point, as text": { ACCT: "7.0", exact: false },
-   "an exponent, as text": { ACCT: "9.007199254740993e15", exact: false },
+/** Each caller's ACCT. */
+const CALLERS: Record<string, { ACCT: unknown }> = {
+   "an integer": { ACCT: 7 },
+   "an integer, as text": { ACCT: "8" },
+   "a 64-bit integer, as text": { ACCT: "9007199254740993" },
+   "a fraction": { ACCT: 7.5 },
+   "an integer written with a point, as text": { ACCT: "7.0" },
+   "an exponent, as text": { ACCT: "9.007199254740993e15" },
 };
 
 const query = (source: string) =>
    `run: ${source} -> { group_by: region; aggregate: c is count(); order_by: region }`;
 
-describe("a number given read as a double is never compared on a stored exact column", () => {
+describe("a number given compared with a stored exact column", () => {
    let restore: () => void;
    let loader: Awaited<ReturnType<typeof loadFixture>>;
    let fixture: LoadedFixture;
@@ -111,13 +103,13 @@ describe("a number given read as a double is never compared on a stored exact co
    it("builds both tables", () => {
       expect(fixture.buildErrors).toEqual({});
       const built = fixture.built.map((b) => `${b.name}:${b.tier}`);
-      expect(built).toContain("acct_gated:storage");
-      expect(built).toContain("acct_open:storage");
+      expect(built).toContain("acct_gated:database");
+      expect(built).toContain("acct_open:database");
    });
 
    for (const source of SOURCES) {
-      for (const [caller, { exact }] of Object.entries(CALLERS)) {
-         it(`${source}, ${caller}: answers live's rows from ${exact ? "the table" : "live"}`, () => {
+      for (const caller of Object.keys(CALLERS)) {
+         it(`${source}, ${caller}: answers live's rows from the table`, () => {
             const want = live.get(key(source, caller))!;
             const got = served.get(key(source, caller))!;
             expect("answer" in want, JSON.stringify(want)).toBe(true);
@@ -126,11 +118,7 @@ describe("a number given read as a double is never compared on a stored exact co
             expect(
                rowDifference(want.answer.rows, got.answer.rows),
             ).toBeUndefined();
-            if (exact) {
-               expect(got.answer.servedBy).not.toBe("live");
-            } else {
-               expect(got.answer.servedBy).toBe("live");
-            }
+            expect(got.answer.servedBy).toBe("materialized");
          });
       }
    }

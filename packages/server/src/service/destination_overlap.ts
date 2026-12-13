@@ -92,7 +92,7 @@ export function destinationOverlaps(
    return out;
 }
 
-/** Refuses a connection whose `readableSchemas` lists a schema a destination on its catalog builds into: its stored copies, gated sources' rows among them, would be readable by name without their gate. */
+/** Refuses a connection whose `readableSchemas` lists a schema a destination on its catalog builds into: a destination's schema is never listed there (a managed connection over the catalog reads it without the entry, `withExtractSchemas`). */
 export function refuseListedDestinationSchema(
    connections: readonly ApiConnection[],
    destinations: readonly ApiConnection[],
@@ -102,7 +102,57 @@ export function refuseListedDestinationSchema(
    );
    if (listed) {
       throw new BadRequestError(
-         `Connection "${listed.connection}" lists schema "${listed.listsDestinationSchema}" in readableSchemas, which storage destination "${listed.destination}" builds into: that destination's stored copies, gated sources' rows among them, would be readable by name without their gate. Remove it from readableSchemas, or set the destination's destinationSchema to another schema.`,
+         `Connection "${listed.connection}" lists schema "${listed.listsDestinationSchema}" in readableSchemas, which storage destination "${listed.destination}" builds into: a destination's schema is never listed in readableSchemas (a managed connection over its catalog reads it without the entry). Remove it from readableSchemas.`,
       );
    }
+}
+
+/**
+ * `connections`, each managed DuckLake connection carrying the schemas the
+ * storage destinations over its own catalog write extracts into
+ * (`extractSchemas`, connection_type.ts `HeldConnection`), lower case and
+ * sorted; any other connection without one. Those schemas hold Publisher's
+ * own tables, which a reader of the database may read as it may a stored
+ * table: the managed connection's SQL, listings and storage secret reach them
+ * beside `main` and its `readableSchemas`, read-only like the rest.
+ */
+export function withExtractSchemas(
+   connections: readonly ApiConnection[],
+   destinations: readonly ApiConnection[],
+): ApiConnection[] {
+   const byConnection = new Map<string, Set<string>>();
+   for (const overlap of destinationOverlaps(connections, destinations)) {
+      if (!overlap.sameCatalog) continue;
+      const schemas = byConnection.get(overlap.connection) ?? new Set();
+      schemas.add(overlap.schema.toLowerCase());
+      byConnection.set(overlap.connection, schemas);
+   }
+   return connections.map((connection) => {
+      const { extractSchemas: _previous, ...rest } =
+         connection as ApiConnection & { extractSchemas?: string[] };
+      const schemas =
+         connection.managed === true
+            ? byConnection.get(connection.name ?? "")
+            : undefined;
+      return schemas && schemas.size > 0
+         ? ({ ...rest, extractSchemas: [...schemas].sort() } as ApiConnection)
+         : (rest as ApiConnection);
+   });
+}
+
+/** Whether every connection already carries the extract schemas `destinations` give it. */
+export function extractSchemasCurrent(
+   connections: readonly ApiConnection[],
+   destinations: readonly ApiConnection[],
+): boolean {
+   const next = withExtractSchemas(connections, destinations);
+   return connections.every(
+      (connection, i) =>
+         JSON.stringify(
+            (connection as { extractSchemas?: string[] }).extractSchemas ?? [],
+         ) ===
+         JSON.stringify(
+            (next[i] as { extractSchemas?: string[] }).extractSchemas ?? [],
+         ),
+   );
 }

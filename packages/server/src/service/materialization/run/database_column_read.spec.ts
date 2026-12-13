@@ -348,7 +348,8 @@ describe("observedDatabaseColumns: batched, bounded, timed out", () => {
          },
       ]);
       const observed = await observedColumnsOnly({
-         entries: { t: { tableName: "t" } },
+         // Snowflake stores the name as its engine resolves it.
+         entries: { t: { tableName: "T" } },
          connectionNameOf: () => "w",
          connection: async () => r.connection,
       });

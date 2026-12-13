@@ -4,9 +4,12 @@
 import { describe, expect, it } from "bun:test";
 import type { components } from "../api";
 import { BadRequestError } from "../errors";
+import { managedReadSchemas } from "./connection_type";
 import {
    destinationOverlaps,
+   extractSchemasCurrent,
    refuseListedDestinationSchema,
+   withExtractSchemas,
 } from "./destination_overlap";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -346,5 +349,60 @@ describe("refuseListedDestinationSchema", () => {
       );
       refuseListedDestinationSchema([listing("main")], [builds()]);
       refuseListedDestinationSchema([listing("materialized")], []);
+   });
+});
+
+describe("withExtractSchemas", () => {
+   const destination = (name: string, destinationSchema: string) => {
+      const dest = lake(name, {
+         host: "pg",
+         databaseName: "cat",
+         metadataSchema: "lake",
+      });
+      dest.ducklakeConnection!.destinationSchema = destinationSchema;
+      return dest;
+   };
+   const view = (name: string, databaseName = "cat") =>
+      Object.assign(
+         lake(name, { host: "pg", databaseName, metadataSchema: "lake" }),
+         { managed: true },
+      );
+
+   it("gives a managed view the schemas destinations over its own catalog write extracts into, and nothing else", () => {
+      const destinations = [
+         destination("d1", "Extracts"),
+         destination("d2", "stored"),
+      ];
+      const [same, other, plain] = withExtractSchemas(
+         [
+            view("same"),
+            view("other", "elsewhere"),
+            lake("plain", {
+               host: "pg",
+               databaseName: "cat",
+               metadataSchema: "lake",
+            }),
+         ],
+         destinations,
+      ) as (ApiConnection & { extractSchemas?: string[] })[];
+      expect(same.extractSchemas).toEqual(["extracts", "stored"]);
+      expect(other.extractSchemas).toBeUndefined();
+      expect(plain.extractSchemas).toBeUndefined();
+      expect([...managedReadSchemas(same)].sort()).toEqual([
+         "extracts",
+         "main",
+         "stored",
+      ]);
+      expect(extractSchemasCurrent([same], destinations)).toBe(true);
+      expect(extractSchemasCurrent([same], [])).toBe(false);
+   });
+
+   it("drops a value a config carried: only the destinations decide", () => {
+      const forged = Object.assign(view("v"), { extractSchemas: ["crm"] });
+      const [held] = withExtractSchemas([forged], []) as (ApiConnection & {
+         extractSchemas?: string[];
+      })[];
+      expect(held.extractSchemas).toBeUndefined();
+      expect([...managedReadSchemas(held)]).toEqual(["main"]);
    });
 });

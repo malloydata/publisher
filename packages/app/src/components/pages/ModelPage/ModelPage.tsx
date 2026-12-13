@@ -4,9 +4,12 @@
 import {
    DataAppViewer,
    encodeResourceUri,
+   Loading,
    Model,
+   ModelCode,
    packageFileUrl,
    useGivenUrlParams,
+   useRouterClickHandler,
    useServer,
 } from "@malloy-publisher/sdk";
 import Box from "@mui/material/Box";
@@ -14,10 +17,23 @@ import Link from "@mui/material/Link";
 import Typography from "@mui/material/Typography";
 import { useLocation, useParams } from "react-router-dom";
 import { MONO_FONT_FAMILY } from "../../../theme/colors";
+import {
+   codeViewHref,
+   codeViewRead,
+   isCodeSearch,
+} from "../../common/codeView";
 import { isEditSearch } from "../../common/documentRoutes";
+import { packagePath } from "../../common/packageRoute";
 import { usePackageRoute } from "../../common/usePackageRoute";
+import { useWatchedEnvironment } from "../../common/useWatchedEnvironment";
 import ReportPage from "../ReportPage/ReportPage";
 import RoutedDocument from "./RoutedDocument";
+import {
+   PrivateModelNote,
+   publishedSourceHref,
+   PUBLISHED_FILE,
+   usePrivateFile,
+} from "./PrivateModel";
 import { PAGE_FRAME_SX } from "../pageFrame";
 
 function ModelPage() {
@@ -26,12 +42,24 @@ function ModelPage() {
    // The path under the package, after the version segment a versioned
    // package's route carries (`/<env>/<pkg>/<version>/<path>`). The listing
    // is asked for on every route (the splat route does too, so it is shared).
-   const {
-      path: modelPath,
+   const route = usePackageRoute({ always: true });
+   const { path: modelPath, versionId, versionSegment, writable } = route;
+   const malloyFile = !!modelPath?.endsWith(".malloy");
+   const codeView = malloyFile && isCodeSearch(search);
+   // Asked for a model file's page, and afresh each time it opens.
+   const watched = useWatchedEnvironment(params.environmentName, malloyFile);
+   // Who may read the package's hidden files: the Code view's rule, for both
+   // views. A private file's Model view cannot query it, so it points at the
+   // published sources instead of failing.
+   const read = codeViewRead({ ...route, watched });
+   const privateFile = usePrivateFile({
+      environmentName: params.environmentName,
+      packageName: params.packageName,
+      modelPath,
       versionId,
-      versionSegment,
-      writable,
-   } = usePackageRoute({ always: true });
+      enabled: malloyFile && !codeView && read.includeHiddenFilesAndSources,
+   });
+   const routerClick = useRouterClickHandler();
    const { server } = useServer();
    // Given values ride in the query string, beside `?source=`, so a link to a
    // model (and its Copy link) opens with the values the page was running with.
@@ -134,7 +162,55 @@ function ModelPage() {
       versionId,
    });
 
+   if (codeView) {
+      const environmentName = params.environmentName;
+      const packageName = params.packageName;
+      return (
+         <Box sx={PAGE_FRAME_SX}>
+            {read.ready ? (
+               <ModelCode
+                  resourceUri={resourceUri}
+                  includeHiddenFilesAndSources={
+                     read.includeHiddenFilesAndSources
+                  }
+                  sourceName={query.source}
+                  importHref={(path) =>
+                     codeViewHref(
+                        environmentName,
+                        packageName,
+                        versionSegment,
+                        path,
+                     )
+                  }
+                  onNavigate={(href, event) => routerClick(href, event)}
+               />
+            ) : (
+               <Loading text="Fetching code..." />
+            )}
+         </Box>
+      );
+   }
    if (modelPath?.endsWith(".malloy")) {
+      if (!read.ready || privateFile.state === "loading")
+         return <Loading text="Fetching Model..." />;
+      if (privateFile.state === "private") {
+         const published = `${packagePath(
+            params.environmentName,
+            params.packageName,
+            versionSegment,
+         )}/${PUBLISHED_FILE}`;
+         return (
+            <Box sx={PAGE_FRAME_SX}>
+               <PrivateModelNote
+                  sources={privateFile.sources}
+                  sourceHref={(source) =>
+                     publishedSourceHref(published, search, source)
+                  }
+                  onNavigate={(href, event) => routerClick(href, event)}
+               />
+            </Box>
+         );
+      }
       return (
          <Box sx={PAGE_FRAME_SX}>
             <Model

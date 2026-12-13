@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { MalloyError } from "@malloydata/malloy";
+import { markDuckDBSpillRefusal } from "../../duckdb_spill";
 import { describe, expect, it } from "bun:test";
 import * as os from "os";
 import * as path from "path";
@@ -65,6 +66,19 @@ describe("classifyBuildError", () => {
       ],
    ])("reads %s as transient", (_label, message) => {
       expect(classifyBuildError(new Error(message))).toBe(true);
+   });
+
+   it("reads DuckDB's read-only crypto refusal as transient only when its connection marked it a spill", () => {
+      const refusal = () =>
+         new Error(
+            "Invalid Configuration Error:  DuckDB currently has a read-only crypto module loaded. " +
+               "Please ensure httpfs is loaded using `LOAD httpfs`, or for DuckDB database files consider READONLY mode.",
+         );
+      // Unmarked, it may be an encrypted write a setupSQL makes, which fails every attempt.
+      expect(classifyBuildError(refusal())).toBeUndefined();
+      const spill = refusal();
+      markDuckDBSpillRefusal(spill);
+      expect(classifyBuildError(spill)).toBe(true);
    });
 
    it("prefers a deterministic signature over a transient word the message echoes", () => {
@@ -161,6 +175,15 @@ describe("classifyBuildError", () => {
          name: "AbortError",
       });
       expect(classifyBuildError(aborted)).toBe(true);
+      // An abort is retried even when its cause carries a code that would
+      // otherwise read as a statement wrong in itself.
+      const abortedOverSyntax = Object.assign(
+         new Error("stopped", {
+            cause: Object.assign(new Error("syntax"), { code: "42601" }),
+         }),
+         { name: "AbortError" },
+      );
+      expect(classifyBuildError(abortedOverSyntax)).toBe(true);
    });
 
    describe("a warehouse's own code for a statement wrong in itself", () => {
@@ -209,6 +232,42 @@ describe("classifyBuildError", () => {
          expect(classifyBuildError(snowflake("22018"))).toBe(false);
          expect(classifyBuildError(snowflake("42000"))).toBe(false);
          expect(classifyBuildError(snowflake("42601"))).toBe(false);
+      });
+
+      it("F-59: Snowflake: an error carried as text alone (the DuckDB passthrough) is decided by the SQLSTATE in it", () => {
+         const passthrough = (text: string) =>
+            new Error("build failed", {
+               cause: new Error(`Invalid Input Error: Snowflake: ${text}`),
+            });
+         expect(
+            classifyBuildError(
+               passthrough(
+                  "100038 (22018): Numeric value 'TZM' is not recognized",
+               ),
+            ),
+         ).toBe(false);
+         expect(
+            classifyBuildError(
+               passthrough(
+                  "001003 (42000): SQL compilation error: syntax error",
+               ),
+            ),
+         ).toBe(false);
+         // A missing table stays unclassified; a transient state is never settled.
+         expect(
+            classifyBuildError(
+               passthrough(
+                  "002003 (42S02): SQL compilation error: Object 'T' does not exist or not authorized.",
+               ),
+            ),
+         ).toBeUndefined();
+         expect(
+            classifyBuildError(
+               passthrough(
+                  "000625 (57014): Statement reached its statement or warehouse timeout",
+               ),
+            ),
+         ).not.toBe(false);
       });
 
       it("BigQuery: an invalidQuery or invalid job error is deterministic", () => {
@@ -550,6 +609,37 @@ describe("strictMissReason", () => {
       );
       expect(reason).toContain("'bad' (sub/fail.malloy)");
       expect(reason).not.toContain(root);
+   });
+
+   it("names an upstream in a generated file by its author's model, directories kept", () => {
+      for (const file of [
+         "sub/m.malloy.materialize.malloy",
+         "sub/m.malloy.2.materialize-level.malloy",
+         "sub/m.malloy.1.materialize-build.malloy",
+         "sub/m.malloy.preaggregate.malloy",
+         "sub/m.malloy.persist-view.malloy",
+         // A level copy of a build copy beside another generated file.
+         "sub/m.malloy.down.malloy.1.materialize-level.malloy",
+      ]) {
+         const reason = strictMissReason(
+            "down",
+            strictMiss(`up__mat@${file}`),
+            [],
+         );
+         expect({ file, reason }).toEqual({
+            file,
+            reason: expect.stringContaining("'up__mat' (sub/m.malloy)"),
+         });
+      }
+   });
+
+   it("names a dotted author file whole from its direct companion", () => {
+      const reason = strictMissReason(
+         "down",
+         strictMiss("up__mat@sub/sales.malloy.daily.malloy.materialize.malloy"),
+         [],
+      );
+      expect(reason).toContain("'up__mat' (sub/sales.malloy.daily.malloy)");
    });
 
    it("leaves any other error to its own message", () => {

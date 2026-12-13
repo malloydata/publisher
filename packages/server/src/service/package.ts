@@ -1,6 +1,26 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { settings } from "../settings";
+import {
+   finishFinding,
+   inputCheckMode,
+   type LoadFinding,
+} from "./inputs/binding_check";
+import type { LoadInputsResult } from "../package_load/protocol";
+import { checkFileOf } from "./inputs/check_file";
+import {
+   contractForms,
+   inferredContractsOf,
+   inputRowsOf,
+   type ContractForms,
+   type PackageLoadInputs,
+   type InferredContractWire,
+   type InputRowWire,
+   type VersionContract,
+} from "./inputs/contract";
+import { trackBackgroundWork } from "./background_work";
+import { outsideQueryPin } from "./extracts/extract_pin";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
    ALL_PEERS,
@@ -9,29 +29,18 @@ import {
    inheritDigestConnections,
    recordDigestConnections,
 } from "./connection_digest_peers";
-import {
-   bigqueryBuildCompareBinary,
-   chainBuildStringReads,
-   planChainBuildText,
-} from "./materialization";
-import type { BoundTables } from "./materialization";
+import type { BoundTables, OriginDescribe } from "./materialization";
 import {
    ExtractBinder,
    extractBinderOf,
    type ExtractEnvironment,
 } from "./extracts/extract_binding";
+import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
-import { ExtractPlanState } from "./extracts/extract_plan_state";
-import type {
-   BoundStorageColumns,
-   BoundStorageContract,
-   BoundTableContract,
-   PlanChainBuildText,
-   PlanChainStringReads,
-   UpstreamStringCapabilityOf,
-} from "./materialization/domain/chain_build";
+import type { BoundTableContract } from "./materialization/domain/plan_input";
 import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
+import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
    managedSchemas,
    managedSchemasOf,
@@ -41,12 +50,14 @@ import {
 import {
    readTargetContainers,
    readUpstreamSchemas,
+   reportRefusedLoadPlan,
    type UpstreamReadFailure,
    withNameProblems,
    withheldKeysOf,
    connectionMismatch,
    connectionsByAddress,
    withoutWithheldKeys,
+   unfinalizedPostgresSQL,
 } from "./materialization";
 import {
    type UpstreamSchemaReadings,
@@ -135,6 +146,11 @@ import {
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
 import {
+   notePackageSandboxBuilt,
+   withPackageSandboxUse,
+} from "./package_sandbox_use";
+import type { AuthorSqlInventory } from "./author_sql_inventory";
+import {
    authorSqlRefusals,
    duckDBInstanceId,
    sandboxedDuckDBOptions,
@@ -154,14 +170,13 @@ import {
 } from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
 import { errorCodeOf } from "../error_code";
-import { withExtractPlan } from "./extracts/extract_plan";
+import { EXTRACT_UPSTREAM_REFUSED } from "./extracts/extract_stored_upstreams";
 import { ExtractStatusCache } from "./extracts/extract_status_cache";
 import type { PlannedExtract } from "./materialization/domain/extract_generation";
 import {
    recordReportDiscovery,
    recordReportDiscoveryDuration,
    summarizeReportDiscovery,
-   UNCODED_REPORT_FINDING,
    type ReportDiscoveryDuring,
    type ReportFileStatus,
 } from "../report_metrics";
@@ -203,11 +218,9 @@ import {
    BuildPlan,
    FreshnessManifest,
    ManifestEntry,
+   entryDestination,
+   isFailedRead,
 } from "./materialization/domain/types";
-import type {
-   ChainBuildRequest,
-   ChainBuildText,
-} from "./materialization/domain/chain_build";
 import type { KeptTable } from "./materialization/domain/types";
 import type {
    IncrementalCheckFinding,
@@ -226,7 +239,6 @@ import { isPackageInlineFieldsEnabled } from "../config";
 import type {
    DatabaseSourceEligibility,
    PersistNameProblem,
-   SourceEligibility,
 } from "./materialization/domain/package_plan";
 import {
    PackageMaterialization,
@@ -244,6 +256,11 @@ import {
    deprecatedFormatWarnings,
    recordDeprecatedFormatUsage,
 } from "./deprecated/lints";
+import {
+   isPublisherTableName,
+   PHYSICAL_TABLE_READ_BY_NAME,
+   physicalTableReadMessage,
+} from "./physical_table_reads";
 import { filterNoteWarnings } from "./filter_note_warnings";
 import {
    arrayQueryJoinRefusal,
@@ -309,8 +326,11 @@ import {
    type ReportLayout,
    type ReportTag,
 } from "./report";
-import { sqlLiteral } from "./introspection_sql";
-import { quoteManifestTablePath, UnquotableIdentifierError } from "./quoting";
+import {
+   duckdbTablePathLiteral,
+   TablePath,
+   UnquotableIdentifierError,
+} from "./quoting";
 import {
    transientRetryDelayMs,
    UPSTREAM_REREAD_ATTEMPTS,
@@ -319,7 +339,7 @@ import {
    isTransientDatabaseError,
    refuseTransientlyUnread,
 } from "../transient_database_errors";
-import { redactPgSecrets } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { Model, RENDER_TAG_CHECK_FAILED_CODE, RENDER_TAG_CODE } from "./model";
 import {
    callerVisibleText,
@@ -341,6 +361,8 @@ import {
    assertOutcomeStagesAvailable,
    assertServingIdentityShipped,
    loadOutcomeOrThrow,
+   refuseAuthorSql,
+   refuseInvalidAnnotations,
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
@@ -399,12 +421,15 @@ interface ReportDiscovery {
    /** Root `index.malloy` files (any letter case) whose artifact tag is ignored. */
    taggedIndexPaths: string[];
    /** Linear reports whose cells the reader refused. */
-   readerWarnings: ApiPackageWarning[];
+   readerWarnings: ReportWarning[];
 }
 
 export type ApiPackage = components["schemas"]["Package"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
+
+/** A report finding: a package warning that always names its code. */
+type ReportWarning = ApiPackageWarning & { code: string };
 
 /** A file a reload could not recompile and kept serving from its last good model. */
 interface KeptModel {
@@ -417,6 +442,21 @@ interface KeptModel {
 
 /** The package's warning code for a {@link KeptModel}. */
 export const MODEL_RECOMPILE_FAILED = "model-recompile-failed";
+
+/**
+ * The package's warning code for a build plan a run found moved that could
+ * not be derived again ({@link Package.replanWhereDefinitionChanged}).
+ */
+export const PLAN_REDERIVE_FAILED = "materialization-plan-rederive-failed";
+
+/**
+ * How long after a failed {@link Package.replanWhereDefinitionChanged} the
+ * same addresses wait before they are re-derived again, doubling with each
+ * failure in a row up to {@link DEFINITION_REPLAN_BACKOFF_CAP_MS}: each try
+ * refetches every schema the package reads.
+ */
+export const DEFINITION_REPLAN_BACKOFF_MS = 30_000;
+const DEFINITION_REPLAN_BACKOFF_CAP_MS = 30 * 60_000;
 
 /**
  * What {@link Package.withdrawChangedUpstreams} took out of serving: the
@@ -584,7 +624,6 @@ const COMPUTED_PACKAGE_FIELDS = [
    "boundManifestDigest",
    "servedRevision",
    "sourceContentSha",
-   "storageServeBindings",
    "serveVerdicts",
    "buildPlan",
    "secureGivens",
@@ -699,6 +738,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * keep this process's readings (readUpstreamSchemas).
     */
    private refreshesUpstreamSchemas = false;
+   /** What this load captured of the version's input contracts (docs/inputs.md). */
+   private inputs: LoadInputsResult | undefined;
+   /** Whether this load captured {@link inputs}' contract, rather than being handed it. */
+   private capturedContract = false;
+   /** The binding check's findings at this load; reported only (observe mode). */
+   private inputFindings: LoadFinding[] = [];
    /**
     * The package's materialization state: build plan, eligibility, bound
     * manifest, serve routing and persistence-policy findings.
@@ -730,9 +775,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
    private set buildPlan(plan: BuildPlan | null) {
       this.mz.plan.buildPlan = plan;
-   }
-   protected set sourceEligibility(eligibility: SourceEligibility | undefined) {
-      this.mz.plan.sourceEligibility = eligibility;
    }
    protected set databaseSourceEligibility(
       eligibility: DatabaseSourceEligibility | undefined,
@@ -770,6 +812,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    private compiledFrom = new Map<string, ReadonlyMap<string, string>>();
    /**
+    * The sha256 of every file and notebook the load read
+    * (`LoadPackageOutcome.fileDigests`, `notebookDigests`) when its gates
+    * passed: the only text a reload installs a recompile of
+    * ({@link readsGatedText}).
+    */
+   private gatedDigests: Readonly<Record<string, string>> | undefined;
+   /**
     * What the models were last compiled against (by {@link reloadAllModels},
     * or by a load given its manifest), so a rebind can skip the compile.
     * `compiledFor` is the part of the entries a compile reads
@@ -797,13 +846,37 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private containerRecheck:
       | { at: number; pending: boolean; promise: Promise<boolean> }
       | undefined;
+   /**
+    * The {@link replanWhereDefinitionChanged} re-derivation in flight, and
+    * the addresses the runs that joined it reported.
+    */
+   private definitionReplan:
+      | { promise: Promise<boolean>; joined: Set<string> }
+      | undefined;
+   /**
+    * The last {@link replanWhereDefinitionChanged} that failed: the plan it
+    * left in force, the sources the run found moved, and why; the addresses
+    * it tried (sorted, space-joined), how many times in a row, and when
+    * they may be tried again. Warned of while that plan serves; a
+    * derivation that succeeds replaces the plan, which ends the warning.
+    */
+   private definitionReplanFailure:
+      | {
+           plan: BuildPlan | null;
+           sources: string[];
+           error: string;
+           addresses: string;
+           failures: number;
+           retryAt: number;
+        }
+      | undefined;
    /** The annotations the entities extraction left out, as warnings. */
    private entitiesWarnings: ApiPackageWarning[] = [];
-   private reportWarnings: ApiPackageWarning[] = [];
+   private reportWarnings: ReportWarning[] = [];
    /** Refused `.malloynb` cells the last lint named only in a summary warning. */
    private malloynbCellsUnlisted = 0;
    /** Linear reports whose cells the reader refused; set with the reports. */
-   private readerWarnings: ApiPackageWarning[] = [];
+   private readerWarnings: ReportWarning[] = [];
    // Every served report keyed by path, in path order, computed per load (the
    // tag only changes with the models). A grid report that failed to compile
    // stays, carrying its error. Its keys define what is a report for the query
@@ -994,6 +1067,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The package-relative paths an edit to which changes what is served: each skill set's folder and each instructions file. */
    public workflowPaths(): readonly string[] {
       return this.workflows.watched;
+   }
+
+   /**
+    * The package-relative data files whose content this load's extract
+    * addresses hash: an edit to one is a package reload, which hashes it
+    * again and derives the build plan with it.
+    */
+   public extractHashedFiles(): readonly string[] {
+      return extractBinderOf(this.malloyConfig)?.hashedFiles() ?? [];
+   }
+
+   /**
+    * Whether `relative`, package-relative, is a data file this load's
+    * extracts read by content (hashed, or matched by a pattern they read):
+    * a save of one is a package reload in watch mode.
+    */
+   public extractReadsFile(relative: string): boolean {
+      return extractBinderOf(this.malloyConfig)?.readsFile(relative) ?? false;
    }
 
    private servedSource(definitionSha?: string): ApiServedSource {
@@ -1369,6 +1460,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
           * bound, and a reader of a target reads the managed connection.
           */
          extracts?: ExtractEnvironment;
+         /**
+          * The version's input contract (docs/inputs.md, §2): the stored one
+          * to load with, or whether to capture one. Absent, a published
+          * version's load captures one.
+          */
+         inputs?: PackageLoadInputs;
       } = {},
    ): Promise<Package> {
       return withSpan(
@@ -1393,6 +1490,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   options.database,
                   options.refreshSchemas === true,
                   options.extracts,
+                  options.inputs,
                ),
             ),
       );
@@ -1409,6 +1507,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       database?: Promise<FreshnessManifest | undefined>,
       refreshSchemas: boolean = false,
       extracts?: ExtractEnvironment,
+      inputs?: PackageLoadInputs,
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
@@ -1433,17 +1532,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             extracts ? { packageName, environment: extracts } : undefined,
          );
 
-         return await Package.loadViaWorker(
-            environmentName,
-            packageName,
-            packagePath,
-            malloyConfig,
-            startTime,
-            manifestValidationTime,
-            dryRun,
-            versionId,
-            database,
-            refreshSchemas,
+         // Everything the load runs on the package's own sandbox (the data-file
+         // probe, an extract's DESCRIBE and collation reads) is its upkeep,
+         // never a query (package_sandbox_use.ts).
+         const config = malloyConfig;
+         return await withPackageSandboxUse({ upkeep: true }, () =>
+            Package.loadViaWorker(
+               environmentName,
+               packageName,
+               packagePath,
+               config,
+               startTime,
+               manifestValidationTime,
+               dryRun,
+               versionId,
+               database,
+               refreshSchemas,
+               inputs,
+            ),
          );
       } catch (error) {
          // No caller ever holds a package whose load failed, so its own
@@ -1488,7 +1594,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          error: errMessage(error),
       });
       this.packageLoadHistogram().record(performance.now() - startTime, {
-         malloy_package_name: packageName,
+         "malloy.package": packageName,
          status: packageLoadFailureStatus(error),
       });
    }
@@ -1858,6 +1964,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             renderTagWarnings: pkg.surfacedRenderTagWarnings(renderTagWarnings),
             reportWarnings: [
                {
+                  code: "report-lint-incomplete",
                   message:
                      "The report checks did not run, so their findings " +
                      "are unknown rather than clean. Reload the package to " +
@@ -1899,8 +2006,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       versionId?: string,
       database?: Promise<FreshnessManifest | undefined>,
       refreshSchemas: boolean = false,
+      inputs?: PackageLoadInputs,
    ): Promise<Package> {
       const pool = getPackageLoadPool();
+      // A published version captures its contract unless it has one, or its
+      // caller says not to (docs/inputs.md, §2).
+      const capture =
+         versionId !== undefined &&
+         inputs?.contract === undefined &&
+         inputs?.capture !== false;
       const dispatchTime = performance.now();
       // Wrapped on its own so the 503 mapping never touches readDatabases' errors.
       const workerOutcome = loadOutcomeOrThrow(
@@ -1913,10 +2027,37 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             malloyConfig,
             defaultConnectionName: "duckdb",
             computeBuildPlan: true,
+            refuseInvalidAnnotations: true,
             withEntities: true,
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
+            // A published version's inferred contract, captured from what
+            // this compile reads (docs/inputs.md, §2).
+            ...(capture
+               ? {
+                    inputs: {
+                       capture: true,
+                       contractLargeColumns: settings.get(
+                          "contractLargeColumns",
+                       ),
+                    },
+                 }
+               : inputs?.contract
+                 ? // Compiled against its stored contract (docs/inputs.md, §8).
+                   {
+                      inputs: {
+                         contract: inputs.contract,
+                         mode: inputCheckMode(),
+                         contractLargeColumns: settings.get(
+                            "contractLargeColumns",
+                         ),
+                         ...(checkFileOf(inputs.contract)
+                            ? { checkFile: checkFileOf(inputs.contract) }
+                            : {}),
+                      },
+                   }
+                 : {}),
             adoptExtracts: true,
          }),
       );
@@ -1927,6 +2068,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          database?.catch(() => undefined),
       ]);
       assertOutcomeStagesAvailable(outcome);
+      if (outcome.refused) {
+         await Package.refuseLoad(
+            packageName,
+            malloyConfig,
+            outcome,
+            outcome.refused,
+            dryRun,
+         );
+      }
       assertServingIdentityShipped(outcome);
       const workerDoneTime = performance.now();
       // The worker compiled without them: a build manifest changes the SQL
@@ -2072,6 +2222,39 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.dryRun = dryRun;
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
+      pkg.inputs = inputs?.contract
+         ? { contract: inputs.contract }
+         : outcome.inputs;
+      pkg.capturedContract = outcome.inputs?.contract !== undefined;
+      // The binding check's findings (docs/inputs.md, §4). Observe mode:
+      // reported on the load's answer and /status, never refused.
+      const detectedAt = new Date();
+      pkg.inputFindings = (outcome.inputs?.findings ?? []).map((draft) =>
+         finishFinding(
+            draft,
+            { environment: environmentName, package: packageName, versionId },
+            detectedAt,
+         ),
+      );
+      // An `info` finding (a column the table gained) is no mismatch.
+      const mismatches = pkg.inputFindings.filter((f) => f.severity !== "info");
+      if (mismatches.length > 0) {
+         logger.warn("A published version's inputs do not match its contract", {
+            packageName,
+            versionId,
+            mode: inputCheckMode(),
+            codes: [...new Set(mismatches.map((f) => f.code))],
+         });
+      }
+      if (outcome.inputs?.captureError !== undefined) {
+         logger.warn("A published version's input contract was not captured", {
+            packageName,
+            versionId,
+            // A driver's text can carry credentials: redacted, as an
+            // operator's log line reads it.
+            detail: redactSecrets(outcome.inputs.captureError, "operator"),
+         });
+      }
       pkg.persistNameProblems = nameProblems;
       let reportTimings: Awaited<ReturnType<Package["discoverReports"]>>;
       let buildPlanMs: Awaited<
@@ -2101,11 +2284,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          extractBinderOf(malloyConfig)?.setManifestEntries(() =>
             pkg.mz.boundTables().boundExtractEntries(),
          );
+         // An extract whose stored upstream the build plan refused is
+         // refused alone: its readers answer 409 naming that upstream.
+         extractBinderOf(malloyConfig)?.setUpstreamRefusals((address) =>
+            pkg.storedUpstreamRefusal(address),
+         );
          // What the build plan and `/status` say of each extract.
          await pkg.refreshExtracts();
          void pkg.mz.recordStringCapabilitiesAtLoad();
 
          await applyLoadGates(pkg);
+         pkg.gatedDigests = Package.readDigestsOf(outcome);
          const entitiesStarted = performance.now();
          await pkg.computeEntities(Package.entityPlansOf(outcome));
          entitiesMs = performance.now() - entitiesStarted;
@@ -2139,7 +2328,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          return pkg;
       }
       this.packageLoadHistogram().record(executionTime, {
-         malloy_package_name: packageName,
+         "malloy.package": packageName,
          status: "success",
       });
       recordPackageLoadPhases(outcome.timings, "success");
@@ -2159,6 +2348,95 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          total: performance.now() - startTime,
       });
       return pkg;
+   }
+
+   /**
+    * Fails a load the worker refused (`LoadPackageOutcome.refused`) as the
+    * load gates fail it (package_load_gates.ts): its author SQL first, then
+    * its invalid annotations. Nothing is hydrated.
+    */
+   private static async refuseLoad(
+      packageName: string,
+      malloyConfig: MalloyConfig,
+      outcome: LoadPackageOutcome,
+      refused: NonNullable<LoadPackageOutcome["refused"]>,
+      dryRun: boolean,
+   ): Promise<void> {
+      reportRefusedLoadPlan(outcome.buildPlan, packageName);
+      try {
+         refuseAuthorSql(
+            packageName,
+            await Package.authorSqlRefusalText(
+               (connectionName) =>
+                  malloyConfig.connections.lookupConnection(connectionName),
+               refused.authorSql,
+            ),
+            [],
+         );
+         refuseInvalidAnnotations(packageName, refused.gateText);
+      } catch (err) {
+         if (!dryRun) {
+            recordPackageLoadPhases(
+               outcome.timings,
+               packageLoadFailureStatus(err),
+            );
+         }
+         throw err;
+      }
+   }
+
+   /**
+    * The version's input contract: the one this load captured, or the stored
+    * one it was handed; undefined when it has none.
+    */
+   public getInputContract(): VersionContract | undefined {
+      return this.inputs?.contract;
+   }
+
+   /**
+    * What a publish and its dry run answer about the version's inputs
+    * (docs/inputs.md, §2 and §3): `inferredContracts` and `inputs`. Empty
+    * when the load captured no contract.
+    */
+   public inputsAnswer(): {
+      inferredContracts?: InferredContractWire[];
+      /** Each with the binding check's findings, when this load checked it. */
+      inputs?: (InputRowWire & { findings?: LoadFinding[] })[];
+      contract?: ContractForms;
+   } {
+      const contract = this.getInputContract();
+      if (!contract) return {};
+      const checked = !this.capturedContract;
+      return {
+         inferredContracts: inferredContractsOf(contract),
+         inputs: inputRowsOf(contract).map((row) =>
+            checked
+               ? {
+                    ...row,
+                    findings: this.inputFindings.filter(
+                       (f) =>
+                          f.detail?.virtualName === row.handle &&
+                          f.detail?.connection === row.connectionName,
+                    ),
+                 }
+               : row,
+         ),
+         // The load that captured it returns it in both forms, for a host
+         // to keep (docs/inputs.md, §2).
+         ...(this.capturedContract
+            ? { contract: contractForms(contract) }
+            : {}),
+      };
+   }
+
+   /** The binding check's findings at this load (docs/inputs.md, §4); reported only. */
+   public getInputFindings(): readonly LoadFinding[] {
+      return this.inputFindings;
+   }
+
+   /** Whether this load captured its contract (a strict load), rather than being handed one. */
+   public capturedInputContract(): boolean {
+      return this.capturedContract;
    }
 
    /** The published version this package is, or undefined for a package with none. */
@@ -2225,21 +2503,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.forgetKeyUniqueness(sourceEntityIds);
    }
 
-   /**
-    * The extract targets this package declares into `connectionName`, lower
-    * case, or "every" when its declarations cannot be read: what a run's
-    * `storage=` build is refused over (run/storage_build_strategy.ts).
-    */
-   public async extractTargetsOf(
-      connectionName: string,
-   ): Promise<ReadonlySet<string> | "every"> {
-      return (
-         (await extractBinderOf(this.malloyConfig)?.targetsOf(
-            connectionName,
-         )) ?? new Set()
-      );
-   }
-
    /** The host port's `boundTableNames`: every database table bound now. */
    public boundTableNames(): string[] {
       const names = new Set<string>();
@@ -2258,11 +2521,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public boundStorageTableNames(destination?: string): string[] {
       return this.mz
          .boundTables()
-         .boundStorageEntries()
+         .boundExtractEntries()
          .filter(
             (e) =>
                (destination === undefined ||
-                  e.storageDestinationName === destination) &&
+                  entryDestination(e) === destination) &&
                e.physicalTableName,
          )
          .map((e) => e.physicalTableName!);
@@ -2297,24 +2560,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The host port's `holdCarriedToContracts` (see PackageMaterialization.holdCarriedToContracts). */
    public holdCarriedToContracts(
       prior: Readonly<Record<string, ManifestEntry>>,
-      site?: Parameters<PackageMaterialization["holdCarriedToContracts"]>[1],
-      options?: Parameters<PackageMaterialization["holdCarriedToContracts"]>[2],
+      options?: Parameters<PackageMaterialization["holdCarriedToContracts"]>[1],
    ): ReturnType<PackageMaterialization["holdCarriedToContracts"]> {
-      return this.mz.holdCarriedToContracts(prior, site, options);
+      return this.mz.holdCarriedToContracts(prior, options);
    }
 
-   /** The host port's `chainBuildText` (see PackageMaterialization.chainBuildText). */
    /** See {@link BuildEnvironment.reportIncompatible}. */
    public reportIncompatible(handles: readonly string[]): void {
       this.mz.reportIncompatible(handles);
    }
-
-   public chainBuildText(request: ChainBuildRequest): ChainBuildText {
-      return this.mz.chainBuildText(request);
-   }
-
-   /** See {@link BuildEnvironment.bigqueryBuildCompareBinary}. */
-   public readonly bigqueryBuildCompareBinary = bigqueryBuildCompareBinary;
 
    /** The persist build plan, or null when the package declares no persist source. */
    public getBuildPlan(): BuildPlan | null {
@@ -2328,32 +2582,81 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * plan, its indexes listed all the same.
     */
    public getServedBuildPlan(): BuildPlan {
-      return withExtractPlan(
-         this.mz.withIndexUpstreams(
-            this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
-         ),
-         this.getExtractPlan(),
-      );
+      return this.mz.getServedBuildPlan();
    }
-
-   /** The extracts the served models declare, as their binding plans them. */
-   private readonly extractPlan = new ExtractPlanState(
-      () => this.packageName,
-      (error) =>
-         logger.warn("Could not plan the package's extracts", {
-            packageName: this.packageName,
-            code: errorCodeOf(error),
-         }),
-   );
 
    /**
     * The extracts the package declares (`PlannedExtract`), as its load
     * planned them; while that planning outlasts its bound, a
-    * BuildPlanRefreshingError (extracts/extract_plan_state.ts).
+    * BuildPlanRefreshingError (materialization/extract_plan_state.ts).
     */
    public getExtractPlan(): readonly PlannedExtract[] {
-      return this.extractPlan.current();
+      return this.mz.getExtractPlan();
    }
+
+   /**
+    * What an extract over stored tables builds from (docs/extracts.md, "An
+    * extract over a stored source"): its query routed over the stored
+    * tables `entries` name (the run's own, and those it carries or was
+    * handed), the SQL of the leg that answers and the tables it reads; or
+    * why none answers. Never the origin's raw rows.
+    */
+   public async storedReadOf(
+      planned: PlannedExtract,
+      entries: Record<string, ManifestEntry>,
+   ): ReturnType<Model["routeOverStoredTables"]> {
+      const model = this.getModel(planned.modelPath);
+      if (!model || !planned.queryExpression) {
+         return {
+            notAnswered: `its query cannot be routed: ${planned.modelPath} serves no model it is declared in`,
+         };
+      }
+      const routed = await model.routeOverStoredTables(
+         // malloy-text: the extract's own query, token for token as declared
+         `run: ${planned.queryExpression}`,
+         await this.mz.snapshotOver(entries),
+      );
+      // Its rows, as a persisted query's build SQL reads them: Postgres's
+      // final stage (one JSON column per row) taken off.
+      return "sql" in routed
+         ? { ...routed, sql: unfinalizedPostgresSQL(routed.sql) }
+         : routed;
+   }
+
+   /**
+    * Why the extract at `address` is refused for a stored upstream the
+    * build plan refused (`extract-upstream-refused`); undefined when it is
+    * not, or while the extract plan is still being made.
+    */
+   public storedUpstreamRefusal(
+      address: string,
+   ): PlannedExtract["refusal"] | undefined {
+      let plan: readonly PlannedExtract[];
+      try {
+         plan = this.getExtractPlan();
+      } catch {
+         return undefined;
+      }
+      const refusal = plan.find((p) => p.address === address)?.refusal;
+      return refusal?.code === EXTRACT_UPSTREAM_REFUSED ? refusal : undefined;
+   }
+
+   /** See {@link MaterializationPackage.extractPackageFilesChanged}. */
+   public async extractPackageFilesChanged(
+      planned: PlannedExtract,
+   ): Promise<string | undefined> {
+      if (!planned.packageFiles?.length) return undefined;
+      return extractBinderOf(this.malloyConfig)?.packageFilesChanged(
+         planned.packageFiles,
+      );
+   }
+
+   /** An extract origin's columns as it describes them now: a staged build's types. */
+   public readonly describeExtractOrigin: OriginDescribe = (
+      connection,
+      sql,
+      options,
+   ) => describeExtractColumns(connection, { sql, columns: [] }, options);
 
    /**
     * Plan the extracts the served models declare again (each one's address,
@@ -2365,7 +2668,25 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.extractPlan.refresh(() => binder.planExtracts());
+      await this.mz.refreshExtractPlan(async () =>
+         (await binder.planExtracts()).map((planned) => {
+            // Its own file's and source's, never another's: a query against
+            // that source carries the same layers.
+            const model = this.getModel(planned.modelPath);
+            const modelQueryMetadata = model?.getDeclaredQueryMetadata();
+            const sourceName = planned.sourceName ?? planned.runTargetSource;
+            const sourceQueryMetadata = sourceName
+               ? model
+                    ?.getDeclaredSourceQueryMetadata()
+                    .find((s) => s.sourceName === sourceName)?.queryMetadata
+               : undefined;
+            return {
+               ...planned,
+               ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
+               ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
+            };
+         }),
+      );
       await this.refreshExtractStatuses();
    }
 
@@ -2402,15 +2723,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | undefined {
       return this.extractStatuses()?.now();
    }
-
-   /** The plan of a package that declares no persist source. */
-   private static readonly EMPTY_BUILD_PLAN: BuildPlan = Object.freeze({
-      graphs: [],
-      sources: {},
-      refusedSources: {},
-      omittedSources: [],
-      omittedFiles: [],
-   });
 
    /**
     * Record each fingerprinted `#(index)` dimension's reach against the plan
@@ -2876,6 +3188,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
          ...this.workflows.warnings,
          ...this.mz.warnings(this.annotationNearMissWarnings()),
+         ...this.definitionReplanWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
          ...this.emptyDiscoveryWarnings(),
          ...deprecatedFormatWarnings(this.models),
@@ -2883,6 +3196,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.classificationWarningsMemoized(),
          ...this.joinBypassWarnings(),
          ...this.gateLoadWarnings(),
+         ...this.inputContractWarnings(),
+         ...this.physicalTableReadWarnings(),
          // The 404s a broken surface causes name models that are not broken.
          ...this.brokenSurfaceWarnings(),
          ...(this.surfaceWidenedWarning !== undefined
@@ -2918,7 +3233,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | "boundManifestDigest"
       | "servedRevision"
       | "sourceContentSha"
-      | "storageServeBindings"
    > {
       const binding = this.mz.bindingState();
       return {
@@ -2928,9 +3242,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          boundManifestDigest: binding.boundManifestDigest,
          servedRevision: this.servedRevision,
          sourceContentSha: this.sourceContentSha,
-         ...(binding.storageServeBindings.length > 0 && {
-            storageServeBindings: binding.storageServeBindings,
-         }),
       };
    }
 
@@ -2945,15 +3256,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * in the load worker pool, as a load derives it, so a connection edit's
     * recompile stays off the main thread, at background priority.
     * `retryFailed` re-derives a plan a failed re-derivation left unavailable.
-    * Resolves true when it was derived.
+    * `refreshSchemas` refetches every schema the load reads, as a reload
+    * does. Resolves true when it was derived.
     */
    public refreshBuildPlan(
       options: {
          retryFailed?: boolean;
          isStale?: () => boolean;
          keepOnFailure?: boolean;
+         refreshSchemas?: boolean;
       } = {},
    ): Promise<boolean> {
+      const { refreshSchemas = false, ...refresh } = options;
       return this.mz.refreshBuildPlan(async () => {
          const outcome = await loadOutcomeOrThrow(
             getPackageLoadPool().loadPackage({
@@ -2972,10 +3286,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                // re-derivations never hold a user's load up for more than
                // the one already running.
                background: true,
+               ...(refreshSchemas ? { refreshSchemas: true } : {}),
             }),
          );
          return outcome.buildPlan;
-      }, options);
+      }, refresh);
    }
 
    /**
@@ -3014,6 +3329,164 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * Re-derive the build plan when a run found sources it was dispatched at
+    * addresses of this plan (`dispatched`) compiling to other addresses now
+    * (`definition_changed`): what they read changed at its origin since
+    * this plan was derived. Refetches every table schema the load reads and
+    * plans again in the load worker, as a reload does, behind the same load
+    * gates; the package's files and served models are untouched, so a
+    * published version stays as published, and only its plan, which is
+    * derived from the warehouse, moves. Nothing when this plan names none of
+    * `dispatched` (a re-derivation since has moved them).
+    *
+    * One at a time: a run that reports while one is in flight joins it, and
+    * when that one succeeds but still names an address a joined run
+    * reported (what it reads changed after the re-derivation read it), one
+    * more re-derivation follows. A failed re-derivation (an upstream that
+    * cannot be read now, say) keeps the plan in force, and so does one
+    * `isStale` says is not this package's; the same addresses are not tried
+    * again until a backoff ({@link DEFINITION_REPLAN_BACKOFF_MS}, doubling
+    * per failure) has passed. Resolves true when it re-derived the plan.
+    */
+   public replanWhereDefinitionChanged(
+      dispatched: readonly string[],
+      options: { isStale?: () => boolean } = {},
+   ): Promise<boolean> {
+      const inFlight = this.definitionReplan;
+      if (inFlight) {
+         for (const address of dispatched) inFlight.joined.add(address);
+         return inFlight.promise;
+      }
+      const moved = this.plannedAddresses(dispatched);
+      if (moved.length === 0) return Promise.resolve(false);
+      const failure = this.definitionReplanFailure;
+      if (
+         failure?.plan === this.mz.plan.servingPlan() &&
+         failure.addresses === moved.join(" ") &&
+         Date.now() < failure.retryAt
+      ) {
+         return Promise.resolve(false);
+      }
+      const joined = new Set<string>();
+      const promise = (async () => {
+         try {
+            const derived = await this.rederiveForMoved(moved, options);
+            const missed = derived ? this.plannedAddresses([...joined]) : [];
+            return missed.length > 0
+               ? await this.rederiveForMoved(missed, options)
+               : derived;
+         } finally {
+            this.definitionReplan = undefined;
+         }
+      })();
+      this.definitionReplan = { promise, joined };
+      return promise;
+   }
+
+   /** Those of `addresses` the plan in force names, sorted. */
+   private plannedAddresses(addresses: Iterable<string>): string[] {
+      const planned = new Set(
+         Object.values(this.mz.plan.servingPlan()?.sources ?? {}).map(
+            (source) => source.sourceEntityId,
+         ),
+      );
+      return [...new Set(addresses)].filter((a) => planned.has(a)).sort();
+   }
+
+   /**
+    * One {@link replanWhereDefinitionChanged} re-derivation, for `moved`,
+    * addresses the plan in force names: recording its failure, with when
+    * the same addresses may be tried again, or clearing the last one.
+    */
+   private async rederiveForMoved(
+      moved: string[],
+      options: { isStale?: () => boolean },
+   ): Promise<boolean> {
+      const sources = [
+         ...new Set(
+            Object.values(this.mz.plan.servingPlan()?.sources ?? {})
+               .filter((source) => moved.includes(source.sourceEntityId))
+               .map((source) => source.name),
+         ),
+      ].sort();
+      const context = {
+         environmentName: this.environmentName,
+         packageName: this.packageName,
+         ...(this.getVersionId() !== undefined
+            ? { versionId: this.getVersionId() }
+            : {}),
+         sourceCount: moved.length,
+      };
+      logger.info(
+         "Re-deriving the build plan: a run found sources compiling to other addresses than the plan names",
+         context,
+      );
+      this.mz.markBuildPlanStale();
+      const derived = await this.refreshBuildPlan({
+         keepOnFailure: true,
+         refreshSchemas: true,
+         ...(options.isStale ? { isStale: options.isStale } : {}),
+      });
+      if (derived) {
+         this.definitionReplanFailure = undefined;
+         return true;
+      }
+      const addresses = moved.join(" ");
+      const before = this.definitionReplanFailure;
+      const failures =
+         before?.addresses === addresses ? before.failures + 1 : 1;
+      this.definitionReplanFailure = {
+         plan: this.mz.plan.servingPlan(),
+         sources,
+         error: callerVisibleText(
+            redactSecrets(
+               this.mz.plan.lastDerivationError() ??
+                  "the package's files are not the model it serves",
+            ),
+            this.packagePath,
+         ),
+         addresses,
+         failures,
+         retryAt:
+            Date.now() +
+            Math.min(
+               DEFINITION_REPLAN_BACKOFF_MS * 2 ** (failures - 1),
+               DEFINITION_REPLAN_BACKOFF_CAP_MS,
+            ),
+      };
+      logger.warn(
+         "Could not re-derive the build plan after a run found sources compiling to other addresses; the plan in force keeps serving, and runs dispatched from it fail definition_changed until a reload or a later re-derivation",
+         { ...context, failures },
+      );
+      return false;
+   }
+
+   /**
+    * The `materialization-plan-rederive-failed` warning while the plan a
+    * failed {@link replanWhereDefinitionChanged} left in force serves.
+    */
+   private definitionReplanWarnings(): ApiPackageWarning[] {
+      const failure = this.definitionReplanFailure;
+      if (!failure || failure.plan !== this.mz.plan.servingPlan()) return [];
+      return [
+         {
+            code: PLAN_REDERIVE_FAILED,
+            ...(failure.sources.length === 1
+               ? { subject: failure.sources[0] }
+               : {}),
+            message:
+               `A run found ${failure.sources.join(", ")} compiling to another ` +
+               `address than the build plan names (what it reads changed at ` +
+               `its origin), and the plan could not be derived again: ` +
+               `${failure.error}. The plan in force keeps serving, so runs ` +
+               `dispatched from it fail definition_changed until a reload, or ` +
+               `a later such run, derives it.`,
+            severity: "warn",
+         },
+      ];
+   }
+
+   /**
     * Re-derive the build plan when a container it refused sources for as
     * `container_not_found` exists now (an operator created the schema after
     * the load): read just those containers, and re-derive only when one is
@@ -3040,7 +3513,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          waitMs?: number;
       } = {},
    ): Promise<boolean> {
-      const check = this.containerCheck(options);
+      // Counted for the memory governor until the check settles, not until a
+      // bounded request stops waiting for it.
+      const check = trackBackgroundWork(() => this.containerCheck(options));
       return options.waitMs === undefined
          ? check
          : boundedWait(
@@ -3256,42 +3731,44 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Author SQL in this package's models that would not run read-only on a
     * DuckDB connection, one line per refusal (duckdb_lockdown.ts).
     */
-   public async formatAuthorSqlRefusals(): Promise<string> {
+   public formatAuthorSqlRefusals(): Promise<string> {
+      return Package.authorSqlRefusalText(
+         (connectionName) => this.getMalloyConnection(connectionName),
+         [...this.models].map(([modelPath, model]) => [
+            modelPath,
+            model.authorSqlInventory(),
+         ]),
+      );
+   }
+
+   /**
+    * {@link formatAuthorSqlRefusals} over each model's author SQL inventory
+    * (author_sql_inventory.ts), which the load worker reads.
+    */
+   private static async authorSqlRefusalText(
+      connectionOf: (connectionName: string) => Promise<Connection>,
+      authorSql: readonly (readonly [string, AuthorSqlInventory])[],
+   ): Promise<string> {
       const lines: string[] = [];
       // A connection the model compiled against resolves; one that no longer
       // does is held to the narrowest managed scope, failing closed.
       const schemasOf = (connectionName: string) =>
-         this.getMalloyConnection(connectionName).then(
+         connectionOf(connectionName).then(
             (connection) => managedSchemasOf(connection),
             () => managedSchemas(),
          );
-      // A connection bound to this package's extracts holds its SQL to its
-      // own scope, and refuses author SQL outright.
+      // A connection bound to this package's extracts holds its `.table()`
+      // paths to its own scope.
       const extractScope = (connectionName: string) =>
-         this.getMalloyConnection(connectionName).then(
+         connectionOf(connectionName).then(
             (connection) => extractScopeOf(connection),
             () => undefined,
          );
-      // A refusal names the package file and line of the definition it is in.
-      const modelPathOf = (url: string): string | undefined => {
-         try {
-            const relative = path.relative(
-               path.resolve(this.packagePath),
-               fileURLToPath(url),
-            );
-            return relative.startsWith("..") || path.isAbsolute(relative)
-               ? undefined
-               : relative.replace(/\\/g, "/");
-         } catch {
-            return undefined;
-         }
-      };
-      for (const [modelPath, model] of this.models) {
+      for (const [modelPath, sql] of authorSql) {
          lines.push(
-            ...(await authorSqlRefusals(modelPath, model.getModelDef(), {
+            ...(await authorSqlRefusals(modelPath, sql, {
                managedSchemas: schemasOf,
                extractScope,
-               modelPathOf,
             })),
          );
       }
@@ -3385,6 +3862,59 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * entry point cannot express (it denies every request), or one that reads
     * no given or negates a membership test. Logged at load as well.
     */
+   /**
+    * One per read of a Publisher-written table by its physical name
+    * (physical_table_reads.ts), on the first model that makes it: a source
+    * several models import is read in each. This package's own readers,
+    * which compile to its extracts' addresses as `.table()` sources, are not
+    * reads by name.
+    */
+   private physicalTableReadWarnings(): ApiPackageWarning[] {
+      const own =
+         extractBinderOf(this.malloyConfig)?.ownAddresses() ??
+         new Set<string>();
+      const known = new Set(
+         [...this.boundTableNames(), ...this.boundStorageTableNames()].map(
+            (name) => (name.split(".").pop() ?? name).toLowerCase(),
+         ),
+      );
+      const seen = new Set<string>();
+      const warnings: ApiPackageWarning[] = [];
+      for (const [modelPath, model] of this.models) {
+         for (const read of model.physicalTableReads()) {
+            if (!isPublisherTableName(read.table, known)) continue;
+            if (
+               read.what === "A .table() source" &&
+               own.has(read.table.toLowerCase())
+            ) {
+               continue;
+            }
+            const key = `${read.connection}\u0000${read.table}\u0000${read.what}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            warnings.push({
+               model: modelPath,
+               subject: read.table,
+               code: PHYSICAL_TABLE_READ_BY_NAME,
+               severity: "warn",
+               message: physicalTableReadMessage(read),
+            });
+         }
+      }
+      return warnings;
+   }
+
+   /**
+    * The input contract's package-level warnings (`load-contract-large`,
+    * docs/inputs.md Appendix A): on the publish and dry-run answers, which
+    * capture the contract, and on every load that checks it.
+    */
+   private inputContractWarnings(): ApiPackageWarning[] {
+      return this.inputFindings
+         .filter((f) => f.scope === "package")
+         .map((f) => ({ code: f.code, severity: "warn", message: f.message }));
+   }
+
    private gateLoadWarnings(): ApiPackageWarning[] {
       // A source several models import is checked in each; it is reported
       // once, on the first model that found it.
@@ -3444,12 +3974,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // Optional: a model a spec stands in for need not implement it.
          for (const finding of model.annotationNearMisses?.() ?? []) {
             const line = finding.at
-               ? ` (line ${finding.at.range.start.line + 1})`
+               ? `line ${finding.at.range.start.line + 1}: `
                : "";
             warnings.push({
                model: modelPath,
                ...(finding.subject ? { subject: finding.subject } : {}),
-               message: `${finding.message}${line}; ${finding.rewrite}`,
+               message: `${line}${finding.message}; ${finding.rewrite}`,
                code: finding.code,
                severity: findingSeverity(finding),
             });
@@ -3802,7 +4332,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                  names,
                  hold: hold || (had && this.keptUnread.hold),
                  ...(error !== undefined
-                    ? { lastError: redactPgSecrets(error) }
+                    ? { lastError: redactSecrets(error) }
                     : {}),
                  since:
                     (had && this.keptUnread.since) || new Date().toISOString(),
@@ -3881,8 +4411,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          );
          return;
       }
+      // A timer outlives whatever armed it: never under a query's pin.
       const timer = setTimeout(() => {
-         void (async () => {
+         void outsideQueryPin(async () => {
             if (this.upstreamReread?.timer !== timer) return;
             this.upstreamReread = undefined;
             const withdrawn = await this.withdrawChangedUpstreams({
@@ -3903,7 +4434,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             if (this.keptUnread.names.size > 0 && !this.upstreamReread) {
                this.scheduleUpstreamReread(attempt + 1);
             }
-         })().catch((error: unknown) =>
+         }).catch((error: unknown) =>
             logger.warn("Reading upstream tables again failed", {
                packageName: this.packageName,
                error: errMessage(error),
@@ -3961,7 +4492,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          const reading = now[key];
          return (
             reading === undefined ||
-            ("unread" in reading && reading.unread === "read_failed")
+            ("unread" in reading && isFailedRead(reading.unread))
          );
       };
       // A source moves when a column its build SQL names changed or is
@@ -4162,7 +4693,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
          let tableName: string;
          try {
-            tableName = quoteManifestTablePath(
+            tableName = TablePath.renderManifest(
                entry.tableName,
                connection.dialectName,
             );
@@ -4199,39 +4730,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.malloyConfig;
    }
 
-   /** See {@link BuildPlanPackage.boundStorageColumns}. */
-   public readonly boundStorageColumns: BoundStorageColumns = (
-      sourceID,
-      destination,
-   ) => this.mz.boundTables().boundStorageColumns(sourceID, destination);
-
-   /** See {@link BuildPlanPackage.boundStorageContract}. */
-   public readonly boundStorageContract: BoundStorageContract = (
-      sourceID,
-      destination,
-   ) => this.mz.boundTables().boundStorageContract(sourceID, destination);
-
-   /** See {@link BuildPlanPackage.upstreamStringCapability}. */
-   public readonly upstreamStringCapability: UpstreamStringCapabilityOf = (
-      sourceID,
-   ) => this.mz.upstreamStringCapability(sourceID);
-
    /** See {@link BuildPlanPackage.boundTableContract}. */
-   public readonly boundTableContract: BoundTableContract = (
-      sourceID,
-      storage,
-   ) => this.mz.boundTables().boundTableContract(sourceID, storage);
-
-   /** See {@link BuildPlanPackage.planChainStringReads}. */
-   public readonly planChainStringReads: PlanChainStringReads =
-      chainBuildStringReads;
-
-   /** See {@link BuildPlanPackage.planChainBuildText}. */
-   public readonly planChainBuildText: PlanChainBuildText = (request, model) =>
-      planChainBuildText(this.getPackagePath(), this.getMalloyConfig())(
-         request,
-         model,
-      );
+   public readonly boundTableContract: BoundTableContract = (sourceID) =>
+      this.mz.boundTables().boundTableContract(sourceID);
 
    public getPackagePath(): string {
       return this.packagePath;
@@ -4247,11 +4748,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * a placeholder rather than aborting; pool failures propagate as
     * `ServiceUnavailableError` for the caller to retry.
     *
-    * Installs like {@link loadViaWorker} with three deliberate differences:
+    * Installs like {@link loadViaWorker} with two deliberate differences:
     * the build plan, the load gates and the entities are a load's alone (a
-    * reload keeps the ones the package loaded with), and a reload re-reads the
-    * surface from publisher.json and re-applies serve routing to the new
-    * models, which a fresh package has none of yet.
+    * reload keeps the ones the package loaded with), and a reload re-applies
+    * serve routing to the new models, which a fresh package has none of yet.
+    * Since the gates are a
+    * load's alone, it installs only a recompile of the text they passed
+    * ({@link readsGatedText}): when the files changed since, it binds the
+    * manifest over the models that serve and returns false.
     */
    public async reloadAllModels(
       entries: FreshnessManifest,
@@ -4375,6 +4879,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
       assertOutcomeStagesAvailable(outcome);
       assertServingIdentityShipped(outcome);
+      if (!this.readsGatedText(outcome)) {
+         await this.bindOverGatedModels(entries, observed);
+         return false;
+      }
 
       // The new models' own policy, undecided until they are installed below.
       const nextModelPolicy = new PackageModelPolicy();
@@ -4451,12 +4959,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             : undefined;
       // Moves the identity as soon as the new models are installed.
       this.adoptOutcomeMetadata(outcome);
-      // Pick up publisher.json edits to the surface and boundary mode.
-      const previousSurface = this.packageMetadata.explores;
-      this.packageMetadata.explores = outcome.packageMetadata.explores;
-      this.noteSurfaceChangeFrom(previousSurface);
-      this.packageMetadata.queryableSources =
-         outcome.packageMetadata.queryableSources;
       // A version's binding is serving state on its registry row, which a
       // reload keeps; its publisher.json is immutable content. Only a package
       // with no versions keeps its `manifestLocation` in publisher.json.
@@ -4469,11 +4971,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Applies the query boundary too, against the refreshed explore set.
       this.installReports(discovery);
       // New models read the snapshot through their new policy; compile
-      // their served copies over it now, once: the destinations and the
-      // entries they were compiled with go first, so the one compile the
-      // publish starts is not invalidated and started again.
+      // their served copies over it now, once.
       this.mz.wireServingResolvers();
-      this.mz.pushServeDestinationConfigToModels();
       await this.mz.bindCompiled({
          database: entries,
          databaseAsGiven: true,
@@ -4501,9 +5000,66 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * Whether `outcome`, a reload's recompile, read exactly what the load's
+    * gates passed ({@link gatedDigests}), under the listing they judged: every
+    * file the same text, no model or notebook added or removed, and the same
+    * `explores` and `queryableSources`. Only then is installing it a rebind
+    * of the content that serves now; anything else is new content, which only
+    * a load installs, through its gates.
+    */
+   private readsGatedText(outcome: LoadPackageOutcome): boolean {
+      const gated = this.gatedDigests;
+      const read = Package.readDigestsOf(outcome);
+      if (!gated || !read) return false;
+      const files = Object.keys(read);
+      if (
+         files.length !== Object.keys(gated).length ||
+         files.some((file) => gated[file] !== read[file])
+      ) {
+         return false;
+      }
+      const listing = (m: Pick<ApiPackage, "explores" | "queryableSources">) =>
+         JSON.stringify([m.explores ?? null, m.queryableSources ?? "declared"]);
+      return listing(outcome.packageMetadata) === listing(this.packageMetadata);
+   }
+
+   /** Every file and notebook `outcome` read, by URL, or undefined when it reports none. */
+   private static readDigestsOf(
+      outcome: LoadPackageOutcome,
+   ): Readonly<Record<string, string>> | undefined {
+      if (!outcome.fileDigests || !outcome.notebookDigests) return undefined;
+      return { ...outcome.notebookDigests, ...outcome.fileDigests };
+   }
+
+   /**
+    * A reload found the package's files changed since its load passed the
+    * gates: keep serving the models that load installed, and bind `entries`
+    * over them, as a reload refused for a busy database binds them
+    * ({@link keepModelsThroughRefusedReload}). The changed files serve once
+    * a reload of the package loads them through the gates.
+    */
+   private async bindOverGatedModels(
+      entries: FreshnessManifest,
+      observed: Awaited<
+         ReturnType<PackageMaterialization["readDatabaseColumns"]>
+      >,
+   ): Promise<void> {
+      logger.warn(
+         "The package's files changed since it loaded; binding the manifest to the models that load checked until the package is reloaded",
+         { packageName: this.packageName },
+      );
+      await this.mz.bindCompiled({
+         database: entries,
+         databaseAsGiven: true,
+         observed,
+         models: "installed",
+      });
+   }
+
+   /**
     * Read again the upstream tables of the stored tables withdrawn as unread
     * ({@link withdrawChangedUpstreams}), for a bind that does not recompile
-    * (an unchanged manifest's, or one that binds only `storage=` tables):
+    * (an unchanged manifest's, or one that binds only extract generations):
     * each found unchanged serves again, each found changed stays withdrawn
     * as changed, and the `model-recompile-failed` warnings and the stale
     * report say what is still withdrawn. Nothing compiled, so a hold in
@@ -4971,7 +5527,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          logger.debug("Report lint finding", {
             packageName: this.packageName,
             model: finding.model,
-            code: finding.code ?? UNCODED_REPORT_FINDING,
+            code: finding.code,
             severity: finding.severity,
             message: finding.message,
          });
@@ -5164,19 +5720,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                  ?.definitionIdentity(target.name, target.view)
             : undefined;
       };
-      const tileDefinitions = new Set<string>();
+      // The layout of the reports that name each definition as a tile; a
+      // grid wins, since it reads every tile tag a linear report does.
+      const tileLayouts = new Map<string, ReportLayout>();
       for (const report of this.reports.values()) {
-         if (report.layout !== "grid") continue;
          for (const tile of queryTiles(report.manifest?.tiles)) {
             const key = identity(report.path, tile.query);
-            if (key) tileDefinitions.add(key);
+            if (!key || tileLayouts.get(key) === "grid") continue;
+            tileLayouts.set(key, report.layout);
          }
       }
       const kept = dropGridTileLayoutFindings(raw, (finding) => {
          if (finding.model === undefined || finding.subject === undefined)
-            return false;
+            return undefined;
          const key = identity(finding.model, finding.subject);
-         return key !== undefined && tileDefinitions.has(key);
+         return key === undefined ? undefined : tileLayouts.get(key);
       });
       // One line per checked view, as the check logged them before. A finding
       // with no subject is the check itself not finishing, which
@@ -5227,8 +5785,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private attachNotebookCells(
       models: ReadonlyMap<string, Model>,
       files: ReadonlyMap<string, ReportFile>,
-   ): ApiPackageWarning[] {
-      const warnings: ApiPackageWarning[] = [];
+   ): ReportWarning[] {
+      const warnings: ReportWarning[] = [];
       for (const [modelPath, model] of models) {
          const report = files.get(modelPath)?.report;
          if (report?.layout !== "linear" || report.text === undefined) continue;
@@ -5296,8 +5854,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * cells it names only in a summary are kept in
     * {@link malloynbCellsUnlisted} so the lint metric counts every one.
     */
-   private async lintMalloynbCells(): Promise<ApiPackageWarning[]> {
-      const findings: ApiPackageWarning[] = [];
+   private async lintMalloynbCells(): Promise<ReportWarning[]> {
+      const findings: ReportWarning[] = [];
       const curated = this.queryBoundaryActive();
       const { unexported, fixFor } = this.surfaceFix();
       const home = !curated
@@ -5311,7 +5869,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const yielder = createEventLoopYielder();
       const notebooks: {
          model: string;
-         refusals: { cell: number; finding: ApiPackageWarning }[];
+         refusals: { cell: number; finding: ReportWarning }[];
       }[] = [];
       for (const [modelPath, model] of this.models) {
          if (!isMalloynbPath(modelPath)) continue;
@@ -5336,7 +5894,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             });
             continue;
          }
-         const cells: { cell: number; finding: ApiPackageWarning }[] = [];
+         const cells: { cell: number; finding: ReportWarning }[] = [];
          for (const refusal of refusals) {
             const { source, problem } = refusal;
             let why: string;
@@ -5418,16 +5976,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private async lintTilesAgainstSurface(
       modelPath: string,
       manifest: ServedReportManifest,
-   ): Promise<ApiPackageWarning[]> {
+   ): Promise<ReportWarning[]> {
       const model = this.models.get(modelPath);
       if (!model || !this.queryBoundaryActive()) return [];
       const { unexported, fixFor } = this.surfaceFix();
       const checks: {
+         code: "report-tile-off-surface" | "report-givens-suggest-off-surface";
          request: { queryName?: string; query?: string };
          describe: (source: string) => string;
       }[] = [];
       for (const tile of queryTiles(manifest.tiles)) {
          checks.push({
+            code: "report-tile-off-surface",
             // malloy-text: a report tile's query, the author's Malloy, run as written
             request: { query: `run: ${tile.query}` },
             describe: (source) =>
@@ -5447,6 +6007,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
               : undefined;
          if (!request) continue;
          checks.push({
+            code: "report-givens-suggest-off-surface",
             request,
             describe: (source) =>
                `Filter ${given.name} on dashboard ${manifest.name} suggests ` +
@@ -5458,11 +6019,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const refusals = await Promise.all(
          checks.map(({ request }) => model.surfaceRefusal(request)),
       );
-      const findings: ApiPackageWarning[] = [];
+      const findings: ReportWarning[] = [];
       refusals.forEach((refusal, i) => {
          if (!refusal) return;
          findings.push({
             model: modelPath,
+            code: checks[i].code,
             subject: manifest.name,
             message: `${checks[i].describe(refusal.source ?? "a source")} ${fixFor(refusal.source)}`,
             severity: "error",
@@ -5479,10 +6041,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private async lintReports(
       discovery: ReportDiscovery,
       textLint: boolean,
-   ): Promise<ApiPackageWarning[]> {
+   ): Promise<ReportWarning[]> {
       // Set again by the cell check; a pass that stops before it names none.
       this.malloynbCellsUnlisted = 0;
-      const warnings: ApiPackageWarning[] = [];
+      const warnings: ReportWarning[] = [];
       const files = Array.from(discovery.files).filter(([modelPath]) =>
          modelPath.endsWith(MODEL_FILE_SUFFIX),
       );
@@ -5492,6 +6054,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             if (status !== "dropped") continue;
             warnings.push({
                model: modelPath,
+               code: "report-unreadable",
                subject: name,
                message:
                   `"${modelPath}" carries an artifact tag but could not be ` +
@@ -5509,7 +6072,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             const manifest = file.report?.manifest;
             const facts =
                file.status !== "served" || manifest ? file.facts : undefined;
-            const fileFindings: ApiPackageWarning[] = [];
+            const fileFindings: ReportWarning[] = [];
             if (facts) {
                const findings = manifest
                   ? lintReport(facts, manifest)
@@ -5576,6 +6139,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // A truncated list would read as a cleaner package, so say so. The
          // thrown text, which is unbounded, stays in the log.
          warnings.push({
+            code: "report-lint-incomplete",
             message:
                `Report lint stopped early, so this list is incomplete: an ` +
                `unknown subset of the tile, report, drill, given, curation ` +
@@ -5628,8 +6192,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Curation findings: a tagged root `index.malloy` (the tag is ignored), and a
     * report on the surface, which adds nothing to it.
     */
-   private curationWarnings(discovery: ReportDiscovery): ApiPackageWarning[] {
-      const warnings: ApiPackageWarning[] = [];
+   private curationWarnings(discovery: ReportDiscovery): ReportWarning[] {
+      const warnings: ReportWarning[] = [];
       for (const modelPath of discovery.taggedIndexPaths) {
          warnings.push({
             model: modelPath,
@@ -5809,12 +6373,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          if (killer && !setupCrash) {
             setupCrash = new ConnectionSetupCrashedError(
                fatalErrorType(killer),
+               PACKAGE_SANDBOX_CONNECTION,
             );
             logSetupCrash(
                {
                   owner: "package",
                   root: packagePath,
-                  connection: "duckdb",
+                  connection: PACKAGE_SANDBOX_CONNECTION,
                   kind: "sandbox",
                },
                setupCrash.fatalType,
@@ -5849,7 +6414,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   // is rebuilt, as Malloy's managed lookup did after its close.
                   if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
                      // In this package's isolation scope, by its configured path: two packages never share a sandbox, even through a symlink.
-                     sandbox = withDuckDBIsolationScope(
+                     const built = withDuckDBIsolationScope(
                         {
                            owner: "package",
                            root: packagePath,
@@ -5857,14 +6422,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                         },
                         () => buildPackageSandbox(packagePath),
                      );
+                     sandbox = built;
                      // The package's own sandbox: releasing the package frees it.
-                     ownDuckDBConnection(malloyConfig, sandbox);
+                     ownDuckDBConnection(malloyConfig, built);
+                     // Telemetry: what opened it, and whether it serves a query later.
+                     notePackageSandboxBuilt(built, name, packagePath);
                   }
                   const connection = sandbox;
                   // Pin the sandbox against implicit auto-install too, or
                   // EXTENSION_FETCH_POLICY local-only would have a network hole.
                   const step = watchDuckDBKillers(
-                     () => applyExtensionSessionSettings(connection),
+                     () =>
+                        withPackageSandboxUse({ upkeep: true }, () =>
+                           applyExtensionSessionSettings(connection),
+                        ),
                      // Latched the moment the killer is marked, ahead of any concurrent lookup.
                      (killer) => crashed(killer),
                   );
@@ -5981,7 +6552,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          return [];
       }
       // One duckdb connection for every probe (each would otherwise do its
-      // own native init); Malloy caches it for later model compiles too.
+      // own native init); Malloy caches it for later model compiles too. The
+      // probe is the package's upkeep, not a query (package_sandbox_use.ts).
+      return withPackageSandboxUse(
+         { trigger: "read_databases", upkeep: true },
+         () => Package.probeDatabases(packagePath, databasePaths, malloyConfig),
+      );
+   }
+
+   private static async probeDatabases(
+      packagePath: string,
+      databasePaths: string[],
+      malloyConfig: MalloyConfig,
+   ): Promise<ApiDatabase[]> {
       const conn = await malloyConfig.connections.lookupConnection("duckdb");
       return await Promise.all(
          databasePaths.map(async (databasePath): Promise<ApiDatabase> => {
@@ -6089,7 +6672,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // quote, which left such a file listed as unreadable. So the path goes
       // in as a single-quoted SQL literal, which the check accepts and
       // canonicalizes to the same SQL a bare path gets.
-      const tableLiteral = `'${sqlLiteral(normalizedPath, "duckdb")}'`;
+      const tableLiteral = duckdbTablePathLiteral(normalizedPath);
       // That literal sits in a Malloy string, so the module escapes it
       // (quotes, backslashes and any control character a file name holds).
       const malloyString = stringLiteral(tableLiteral);

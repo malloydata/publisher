@@ -104,12 +104,12 @@ function writePackage(
          "model.malloy": [
             "##! experimental.persistence",
             `source: base is duckdb.sql("SELECT ${answer} AS answer")`,
-            '#@ persist name="summary"',
+            '#(materialize) name="summary"',
             "source: summary is base -> { group_by: answer }",
             "",
          ].join("\n"),
          "report.malloy":
-            '## artifact { layout=grid title="Report" tiles=["summary -> { select: answer }"] }\n' +
+            '## artifact { layout="grid" title="Report" tiles=["summary -> { select: answer }"] }\n' +
             "import { summary } from 'model.malloy'\n",
       },
       { manifest },
@@ -188,7 +188,7 @@ async function everyRunResponse(
       expect(second.status).toBe(201);
       const { id } = await body(second);
       const stop = await fetch(
-         `${pkgApi(name)}/materializations/${id}?action=stop`,
+         `${pkgApi(name)}/materializations/${id}?action=cancel`,
          { method: "POST" },
       );
       if (stop.status === 200) stopped = await body(stop);

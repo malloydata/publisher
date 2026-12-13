@@ -29,6 +29,8 @@ import {
    stubDuckLake,
 } from "../test_helpers/ducklake_fake";
 import { buildEnvironmentMalloyConfig } from "./connection";
+import { destinationThreadsOf } from "./duckdb_session_setup";
+import { installSettings } from "../test_helpers/settings_env";
 import { isManagedConnection, managedSchemasOf } from "./connection_type";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
 import { instanceSecretRenewers } from "./cloud_storage_secret";
@@ -139,6 +141,67 @@ describe("a storage destination's session pool", () => {
          await other.releaseConnections();
          await asConnection.releaseConnections();
          fs.rmSync(otherRoot, { recursive: true, force: true });
+      }
+   });
+
+   it("sets the destination's own limits on its instance before the lock, once for the pool, and leaves an environment connection on the general ones", async () => {
+      const settings = installSettings({
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "512MiB",
+            PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "2GiB",
+            PUBLISHER_DUCKDB_DESTINATION_THREADS: "16",
+            PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION: "NO_VALIDATION",
+         },
+      });
+      stubDuckLake({});
+      const runSQL = DuckDBConnection.prototype
+         .runSQL as unknown as sinon.SinonStub;
+      const env = destinationEnv(root, 3);
+      const asConnection = buildEnvironmentMalloyConfig(
+         [DESTINATION],
+         root,
+         false,
+      );
+      try {
+         const pool = await members(env, 3);
+         const plain = await lookup(asConnection);
+         const calls = runSQL.getCalls();
+         const on = (members: object[]) =>
+            calls
+               .filter((call) => members.includes(call.thisValue))
+               .map((call) => String(call.args[0]).trim());
+         const issued = on(pool);
+         const destinationSets = [
+            "SET memory_limit = '2GiB'",
+            "SET threads = 16",
+            "SET validate_external_file_cache = 'NO_VALIDATION'",
+         ];
+         const lock = issued.indexOf("SET lock_configuration=true");
+         expect(lock).toBeGreaterThan(-1);
+         for (const set of destinationSets) {
+            // Once for the whole pool, by the session that opened the
+            // instance, before its lock.
+            expect(issued.filter((q) => q === set)).toHaveLength(1);
+            expect(issued.indexOf(set)).toBeLessThan(lock);
+         }
+         expect(issued).not.toContain("SET memory_limit = '512MiB'");
+         for (const member of pool) {
+            expect(destinationThreadsOf(member)).toBe(16);
+         }
+
+         const plainIssued = on([plain]);
+         expect(plainIssued).toContain("SET memory_limit = '512MiB'");
+         expect(plainIssued.some((q) => q.startsWith("SET threads"))).toBe(
+            false,
+         );
+         expect(
+            plainIssued.some((q) => q.startsWith("SET validate_external")),
+         ).toBe(false);
+         expect(destinationThreadsOf(plain)).toBeUndefined();
+      } finally {
+         await env.releaseConnections();
+         await asConnection.releaseConnections();
+         settings.restore();
       }
    });
 
