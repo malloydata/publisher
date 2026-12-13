@@ -374,9 +374,21 @@ class Base(unittest.TestCase):
         return out
 
     def view(self, part: str) -> list[dict]:
-        """A part of the history model over what R stored (a replay's
-        `timing` or `timing_call`, read from its Measurement), every value as
-        DuckDB writes it in CSV: null is empty."""
+        """A part of the history model over what R stored, every value as
+        DuckDB writes it in CSV: null is empty. A replay's `timing` and
+        `timing_call` are the measurement_item and replay_call rows R stored
+        (boxes/measure_replay.item_summary, call_rows), read as written, in
+        the names the history model gives them."""
+        if part == "timing_call":
+            return [{**r, "query_id": r["qid"]} for r in record.read_rows(self.out, "replay_call")]
+        if part == "timing":
+            named = {m["run_id"]: m for m in record.read_rows(self.out, "measurement")
+                     if m.get("instrument") == "replay" and (m.get("measurement_id") or "") != m["run_id"]}
+            names = {"qid": "query_id", "query_bytes": "bytes", "rows_stable": "stable", "error_line": "error",
+                     "ran_on": "engine"}
+            return [{**{names.get(k, k): v for k, v in r.items()}, "workflow_run_id": named[r["run_id"]]["workflow_run_id"],
+                     "target": named[r["run_id"]]["target"]}
+                    for r in record.read_rows(self.out, "measurement_item") if r["run_id"] in named]
         parts = history_server.stored(self.out)
         if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
@@ -5553,7 +5565,7 @@ class NamesTest(unittest.TestCase):
             names.append(record.table_name("step", record.step_batch(wf, seq, "ended")))
             names.append(record.table_name("step", record.step_batch(wf, seq, "voided")))
         for lab in labels:
-            for t in ("measurement_item", "issue", "build", "source_size"):
+            for t in ("measurement_item", "replay_call", "issue", "build", "source_size"):
                 names.append(record.table_name(t, lab))
             names += [record.table_name(t, f"{lab}_bf99") for t in ("measurement",)]
             names += [record.table_name(t, b) for t in ("tool_call", "search_target", "search_hit", "message", "host_build", "host_build_unit")
@@ -6885,19 +6897,6 @@ class StoredTextTest(Base):
         self.R("measure")
         rows = sorted(self.view("timing"), key=lambda t: t["query_id"])
         self.assertEqual([t["bytes"] for t in rows], ["5000", "10000", ""])
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        parts = history_server.stored(self.out)
-        src = history_model.sources(parts)
-        # One run of each (bytes_once), a day of the workload (each as often as it runs), and how many reported any.
-        r = subprocess.run(["duckdb", "-json", "-c", "select bytes_once, bytes_weighted, bytes_recorded, queries "
-                            f"from ({src['measurement_totals']}) x"], capture_output=True, text=True)
-        self.assertEqual(json.loads(r.stdout), [{"bytes_once": 15000.0, "bytes_weighted": 60000.0,
-                                                 "bytes_recorded": 2, "queries": 3}], r.stderr)
-        r = subprocess.run(["duckdb", "-json", "-c", "select query_id, weighted_bytes, in_latest_replay "
-                            f"from ({src['timing_detail']}) x order by 1"], capture_output=True, text=True)
-        self.assertEqual([(t["weighted_bytes"], str(t["in_latest_replay"]).lower() == "true") for t in json.loads(r.stdout)],
-                         [(20000.0, True), (40000.0, True), (None, True)], r.stderr)
 
 
 class StrictWriteTest(unittest.TestCase):

@@ -75,6 +75,11 @@ names the Measurement. An old row never held the rows a query returned, the
 rest of its path report, or the base replay it was compared with, so a
 converted replay has no Scorecard of its own.
 
+Replay facts as columns. A replay item's facts (its typical, slowest and
+fastest time, what answered it, its rows' hash, its error on one line, ...)
+are filled as columns of the item (measure_replay.item_summary), and its calls
+as replay_call rows (measure_replay.call_rows), both from its event_json.
+
 Latency confirms as values. Each confirm replay R recorded before its
 Comparison was stored gets one (confirm_values): its rows and its base's
 measured, scored and compared from the stored rows (chain.rows_comparison),
@@ -474,6 +479,35 @@ def fill_answer_values(out: dict[pathlib.Path, tuple[str, list[dict]]],
                 r.update(measure_answer.item_summary(json.loads(r.get("event_json") or "null")))
 
 
+def fill_replay_values(out: dict[pathlib.Path, tuple[str, list[dict]]],
+                       new_files: dict[pathlib.Path, tuple[str, list[dict]]]) -> None:
+    """What a replay held only as JSON, as the rows Store writes now: each
+    replayed query's columns on its item (measure_replay.item_summary) and
+    its calls as replay_call rows (measure_replay.call_rows), both from the
+    item's event_json. A run that has replay_call rows keeps them."""
+    from boxes import measure_replay
+    placed = [*out.items(), *new_files.items()]
+    replay_runs = {r.get("run_id"): r for _, (t, rows) in placed if t == "measurement" for r in rows
+                   if r.get("instrument") == measure_replay.INSTRUMENT}
+    called = {r.get("run_id") for _, (t, rows) in placed if t == "replay_call" for r in rows}
+    for f, (t, rows) in placed:
+        if t != "measurement_item":
+            continue
+        for r in rows:
+            if r.get("run_id") not in replay_runs:
+                continue
+            event = json.loads(r.get("event_json") or "null")
+            if r.get("rows_stable") in (None, ""):
+                r.update(measure_replay.item_summary(event))
+            if r.get("run_id") not in called:
+                m = replay_runs[r["run_id"]]
+                made = [{"run_id": r["run_id"], "workflow_run_id": r.get("workflow_run_id") or m.get("workflow_run_id") or "",
+                         "target": r.get("target") or m.get("target") or "", "qid": r.get("qid"), **c}
+                        for c in measure_replay.call_rows(event)]
+                if made:
+                    new_files.setdefault(sibling(f, "replay_call"), ("replay_call", []))[1].extend(made)
+
+
 def first_answer_scorecards(meas: list[dict], cards: list[dict]) -> dict[str, str]:
     """Each run R named: the answer Scorecard the workflow made of it, its first (the history model's rule)."""
     named = {m.get("measurement_id"): m.get("run_id") for m in meas
@@ -709,11 +743,15 @@ def replay_values(run_id: str, timings: list[dict], calls: list[dict], m: dict) 
     base = {"workflow_run_id": m.get("workflow_run_id") or first.get("workflow_run_id") or "",
             "target": m.get("target") or first.get("target") or ""}
     j = json.dumps
+    from boxes import measure_replay
     return {
         "measurement_item": [{**base, "run_id": run_id, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
                               "error": it["error"], "request_json": j(it["request"], sort_keys=True),
-                              "event_json": j(it["event"], sort_keys=True, ensure_ascii=False)}
+                              "event_json": j(it["event"], sort_keys=True, ensure_ascii=False),
+                              **measure_replay.item_summary(it["event"])}
                              for n, it in enumerate(items, 1)],
+        "replay_call": [{**base, "run_id": run_id, "qid": it["qid"], **c}
+                        for it in items for c in measure_replay.call_rows(it["event"])],
         "_measurement_id": [{"id": ms_.id}]}
 
 
@@ -952,6 +990,10 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
     ctx: dict[str, Any] = {"issues": {}, "unsure": {}, "diffs": {}}
     ctx["instruments"] = {r.get("run_id"): r.get("instrument") for f, (t, _, rows) in data.items()
                           if t == "measurement" for r in rows}
+    ctx["started"] = {r.get("run_id"): r.get("started_at") for f, (t, _, rows) in data.items()
+                      if t == "measurement" for r in rows}
+    ctx["wf_started"] = {r.get("workflow_run_id"): r.get("started_at") for f, (t, _, rows) in data.items()
+                         if t == "workflow" for r in rows}
     for f, (t, _, rows) in [*data.items(), *gone.items()]:
         for r in rows:
             if t == "answer" and r.get("verdict") == "needs_human":
@@ -1007,7 +1049,8 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         ctx["replay_runs"][rid] = made.pop("_measurement_id")[0]["id"]
         home = next(f for f, t, _ in got if t == "timing")
         for t, rows in made.items():
-            new_files.setdefault(sibling(home, t), (t, []))[1].extend(rows)
+            if rows:
+                new_files.setdefault(sibling(home, t), (t, []))[1].extend(rows)
     # The confirm replays recorded before their Comparison was stored: each
     # gets one, and the Decision its recorded outcome holds (confirm_values).
     replays = {r: meas.get(r) or {} for r in ctx["replay_runs"]}
@@ -1083,6 +1126,7 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
             new_files.setdefault(sibling(f, "finding_item"), ("finding_item", []))[1].extend(made)
     fill_check_values(out, new_files)
     fill_answer_values(out, new_files)
+    fill_replay_values(out, new_files)
     tables: dict[str, list[dict]] = {}
     for t, rows in [*out.values(), *new_files.values()]:
         tables.setdefault(t, []).extend(rows)

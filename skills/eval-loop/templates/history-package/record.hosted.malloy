@@ -219,6 +219,11 @@ source: measurement_item is eval_data.table('opt.measurement_item') extend {
   primary_key: `key`
 }
 
+#(doc) Every stored replay_call row: one per run_id, qid and seq.
+source: replay_call is eval_data.table('opt.replay_call') extend {
+  primary_key: `key`
+}
+
 #(doc) Every stored scorecard row: one per scorecard_id.
 source: scorecard is eval_data.table('opt.scorecard') extend {
   primary_key: `key`

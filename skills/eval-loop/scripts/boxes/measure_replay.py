@@ -469,6 +469,94 @@ def calls_of(row: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+
+def _text(x: Any) -> str | None:
+    """A value as the history reads it: text, JSON for a list or an object, None for nothing or ''."""
+    if x is None:
+        return None
+    if isinstance(x, bool):
+        return "true" if x else "false"
+    if isinstance(x, (dict, list)):
+        return json.dumps(x, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
+    return str(x) if str(x) != "" else None
+
+
+def _float(x: Any) -> float | None:
+    try:
+        return None if x is None or x == "" or isinstance(x, bool) else float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _flag(x: Any) -> bool | None:
+    if isinstance(x, bool):
+        return x
+    t = str(x).strip().lower() if x is not None else ""
+    return True if t in ("true", "t", "1") else False if t in ("false", "f", "0") else None
+
+
+def item_summary(event: dict[str, Any] | None) -> dict[str, Any]:
+    """One replayed query as the history app shows it, stored beside its item
+    so no reader parses the replay row: its source, its typical, slowest and
+    fastest time, what answered it (`served_from`, the table, its tier and
+    mode), where it ran, the bytes the warehouse read for it, the hash of its
+    rows and whether they were stable, its text, how often the workload runs
+    it, its tags, how many rows its source held, and its error on one line.
+    None for what the replay did not record. A retired lake name in
+    `served_from` reads as the one in use (rules.EXTRACT)."""
+    import record  # here: record imports the boxes
+    import rules  # noqa: E402
+    e = event or {}
+    sb = e.get("served_by") if isinstance(e.get("served_by"), dict) else {}
+    sf = e.get("served_from")
+    served = ",".join(rules.EXTRACT if str(x) == rules.RETIRED_EXTRACT else str(x)
+                      for x in sf if str(x) != "") if isinstance(sf, list) else None
+    tags = e.get("tags")
+    surfaces = e.get("surfaces")
+    tag_text = (",".join(str(t) for t in tags) if isinstance(tags, list) and tags else None) \
+        or (",".join(sorted(surfaces)) if isinstance(surfaces, dict) and surfaces else None) or _text(e.get("surface"))
+    err = e.get("error")
+    err = None if err is None else re.sub(r"\s+", " ", err if isinstance(err, str) else _text(err)).strip() or None
+    text = e.get("query")
+    bytes_ = _float(e.get("query_cost_bytes"))
+    rows_held = _float(e.get("source_rows"))
+    skip = e.get("skipped")
+    return {"source_name": _text(e.get("source")), "median_ms": _float(e.get("median_ms")),
+            "max_ms": _float(e.get("max_ms")), "min_ms": _float(e.get("min_ms")), "served_from": served or None,
+            "query_bytes": None if bytes_ is None else int(bytes_), "rows_sha": _text(e.get("rows_sha")),
+            "rows_stable": not bool(_flag(e.get("unstable_rows"))), "error_line": err,
+            "query_text": record.clip("measurement_item", "query_text",
+                                      (text.strip() or None) if isinstance(text, str) else None),
+            "times_run": _float(e.get("count")), "table_id": _text(sb.get("tableId")), "ran_on": _text(e.get("ran_on")),
+            "tags": tag_text, "served_tier": _text(sb.get("tier")), "served_mode": _text(sb.get("mode")),
+            "measured_on": _text(sb.get("measuredOn")), "served_by_stable": _flag(e.get("served_by_stable")),
+            "as_of_form": _text(e.get("as_of_form")),
+            "skipped": _text(skip) if isinstance(skip, list) and skip else None,
+            "data_as_of": _text(sb.get("dataAsOf")), "error_reason": _text(e.get("error_reason")),
+            "source_rows": None if rows_held is None else int(rows_held)}
+
+
+def call_rows(event: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Each call a replayed query sent, in order (`seq` from 0), as the
+    `replay_call` rows the history reads: its role, start and end, the
+    server's time and the round trip, its id, the bytes it read, its error
+    (the text, else "the call failed"), and the table and tier that answered it."""
+    out = []
+    calls = (event or {}).get("call_log")
+    for n, c in enumerate(calls if isinstance(calls, list) else []):
+        if not isinstance(c, dict):
+            continue
+        b = _float(c.get("bytes"))
+        text = c.get("error_text")
+        err = (text.strip() if isinstance(text, str) and text.strip() else None) or (
+            "the call failed" if _flag(c.get("error")) else None)
+        out.append({"seq": n, "role": _text(c.get("role")), "started_at": _text(c.get("start")),
+                    "ended_at": _text(c.get("end")), "ms": _float(c.get("ms")),
+                    "round_trip_ms": _float(c.get("round_trip_ms")), "correlation_id": _text(c.get("correlation_id")),
+                    "bytes": None if b is None else int(b), "error": err, "table_id": _text(c.get("table_id")),
+                    "tier": _text(c.get("tier"))})
+    return out
+
 def measure_run(run_dir: Any, w: values.Workload, subject: values.Subject) -> values.Measurement:
     """A finished replay folder (query_replay.py's results.jsonl, rows/ and
     run.json) as a Measurement of `w`: each row whole, with the rows it kept

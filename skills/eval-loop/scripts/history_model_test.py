@@ -67,8 +67,12 @@ def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
                   "kind": "latency"})
         made = convert_record.replay_values(run, got["timing"], got["timing_call"], m)
         ANSWER_RUNS[(d, run)] = {"measurement_id": made.pop("_measurement_id")[0]["id"], "instrument": "replay"}
+        for f in d.glob(f"{record.PREFIX}replay_call__{run}.csv"):
+            f.unlink()
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(d, "measurement_item", run, made["measurement_item"])
+            if made["replay_call"]:
+                record.write(d, "replay_call", run, made["replay_call"])
         for f in files:
             kept = list(csv.DictReader(f.open()))
             record.write_csv(f, record.columns("measurement"), [

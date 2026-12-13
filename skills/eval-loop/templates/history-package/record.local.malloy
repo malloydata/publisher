@@ -219,6 +219,11 @@ source: measurement_item is duckdb.table('rows/measurement_item.parquet') extend
   primary_key: `key`
 }
 
+#(doc) Every stored replay_call row: one per run_id, qid and seq.
+source: replay_call is duckdb.table('rows/replay_call.parquet') extend {
+  primary_key: `key`
+}
+
 #(doc) Every stored scorecard row: one per scorecard_id.
 source: scorecard is duckdb.table('rows/scorecard.parquet') extend {
   primary_key: `key`

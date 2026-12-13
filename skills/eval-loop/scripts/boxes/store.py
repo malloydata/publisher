@@ -20,7 +20,7 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import instruments, keep_answer, measure_search, search_loop, values
+from boxes import instruments, keep_answer, measure_replay, measure_search, search_loop, values
 from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
@@ -252,8 +252,12 @@ class Store:
             "run_id": rid, "target": self.target, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
             "error": it["error"], "request_json": j(it["request"]), "event_json": j(it["event"]),
             **(measure_search.item_summary(it["request"], it["event"]) if m.instrument == measure_search.INSTRUMENT
-               else answer_item(it["event"]) if m.instrument == "answer" else {})}
+               else answer_item(it["event"]) if m.instrument == "answer"
+               else measure_replay.item_summary(it["event"]) if m.instrument == measure_replay.INSTRUMENT else {})}
             for n, it in enumerate(m.items, 1)])
+        if m.instrument == measure_replay.INSTRUMENT:
+            self.put("replay_call", rid, [{"run_id": rid, "target": self.target, "qid": it["qid"], **c}
+                                          for it in m.items for c in measure_replay.call_rows(it["event"])])
         if not searches:
             return m.id
         # The rows an answer run writes for what each search returned, with

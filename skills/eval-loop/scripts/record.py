@@ -983,7 +983,27 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # answerer cost, and its tokens read and written.
         ("final_query", "varchar", V), ("answer_text", "varchar", V), ("seconds", "double", V),
         ("turns", "integer", V), ("tool_calls", "integer", V), ("cost_usd", "double", V),
-        ("input_tokens", "bigint", V), ("output_tokens", "bigint", V)]),
+        ("input_tokens", "bigint", V), ("output_tokens", "bigint", V),
+        # A replayed query's item (boxes/measure_replay.item_summary): its
+        # source, typical, slowest and fastest time, what answered it, where it
+        # ran, the bytes read, its rows' hash and whether they held, its error
+        # on one line, its text, how often it runs, its tags, and how many rows
+        # its source held.
+        ("source_name", "varchar", V), ("median_ms", "double", V), ("max_ms", "double", V),
+        ("min_ms", "double", V), ("served_from", "varchar", V), ("query_bytes", "bigint", V),
+        ("rows_sha", "varchar", V), ("rows_stable", "boolean", V), ("error_line", "varchar", V),
+        ("query_text", "varchar", V), ("times_run", "double", V), ("table_id", "varchar", V),
+        ("ran_on", "varchar", V), ("tags", "varchar", V), ("served_tier", "varchar", V),
+        ("served_mode", "varchar", V), ("measured_on", "varchar", V), ("served_by_stable", "boolean", V),
+        ("as_of_form", "varchar", V), ("skipped", "varchar", V), ("data_as_of", "varchar", V),
+        ("error_reason", "varchar", V), ("source_rows", "bigint", V)]),
+    # Each call a replayed query sent, in order (boxes/measure_replay.call_rows).
+    "replay_call": (("run_id", "qid", "seq"), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("seq", "integer", V), ("role", "varchar", V), ("started_at", "timestamp", V),
+        ("ended_at", "timestamp", V), ("ms", "double", V), ("round_trip_ms", "double", V),
+        ("correlation_id", "varchar", V), ("bytes", "bigint", V), ("error", "varchar", V),
+        ("table_id", "varchar", V), ("tier", "varchar", V)]),
     # A Scorecard: the Measurement and Golden it read, what they measured, and
     # its totals (`totals_json` whole; the search check's as columns too).
     "scorecard": (("scorecard_id",), [
@@ -1160,6 +1180,7 @@ STORED_TEXT = {("candidate", "title"): 200, ("candidate", "summary"): 2000, ("st
                ("step", "why"): 1000, ("measurement_void", "why"): 1000,
                # An answer's own text, beside its item and verdict (the whole is in their JSON).
                ("measurement_item", "final_query"): 16000, ("measurement_item", "answer_text"): 16000,
+               ("measurement_item", "query_text"): 16000,
                ("verdict", "judge_reason"): 4000}
 CUT = " […]"
 

@@ -89,9 +89,8 @@ class Convert(unittest.TestCase):
 
     def test_a_replay_s_timings_become_its_measurement_and_read_back_the_same(self):
         """The old timing and timing_call rows (a real replay's) are gone; the
-        history model's timing views over the Measurement give their facts."""
-        import subprocess
-        import history_model
+        Measurement's items hold their facts as columns, and its calls are
+        replay_call rows (measure_replay.item_summary, call_rows)."""
         self.assertFalse((self.rows / "timing").exists() or (self.rows / "timing_call").exists())
         (m,) = rows(self.rows, "measurement")
         self.assertEqual(m["instrument"], "replay")
@@ -99,23 +98,25 @@ class Convert(unittest.TestCase):
         items = rows(self.rows, "measurement_item")
         replay = [json.loads(i["event_json"]) for i in items if i["run_id"] == m["run_id"]]
         self.assertEqual([len(e["call_log"]) for e in replay], [4, 4])
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
         old = {}
         for t in ("timing", "timing_call"):
             with (FIXTURE / "rows" / t / f"1__{m['run_id']}.csv").open(newline="") as fh:
                 old[t] = list(csv.DictReader(fh))
-        src = history_model.sources({t: f"'{record.store_file(self.rows, t)}'" for t in record.SCHEMA})
-        for t, key in (("timing", ("query_id",)), ("timing_call", ("query_id", "seq"))):
-            r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({src[t]}) x"],
-                               capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr[:500])
-            now = {tuple(x[k] for k in key): x for x in csv.DictReader(io.StringIO(r.stdout))}
+        item_names = {"query_id": "qid", "bytes": "query_bytes", "stable": "rows_stable", "error": "error_line",
+                      "engine": "ran_on"}
+        for t, table, key, named in (("timing", "measurement_item", ("query_id",), item_names),
+                                     ("timing_call", "replay_call", ("query_id", "seq"), {"query_id": "qid"})):
+            now = {tuple(x[named.get(k, k)] for k in key): x for x in rows(self.rows, table)}
             for o in old[t]:
                 n = now[tuple(o[k] for k in key)]
                 for c, v in o.items():
-                    if c != "key" and v != n[c]:
-                        self.assertEqual(float(v), float(n[c]), (t, c))
+                    if c in ("key", "workflow_run_id", "target"):
+                        continue
+                    got = n[named.get(c, c)]
+                    if c in ("started_at", "ended_at") and v:
+                        self.assertEqual(got[:23], v.replace("Z", "")[:23].replace(" ", "T"), (t, c))
+                    elif v != got:
+                        self.assertEqual(float(v), float(got), (t, c))
 
     def test_a_decision_s_questions_become_its_comparison_and_read_back_the_same(self):
         """The old decision_question rows are gone; each decision names a
