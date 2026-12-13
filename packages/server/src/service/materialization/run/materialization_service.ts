@@ -77,7 +77,11 @@ import {
    withFailedRunManifest,
 } from "./build_failure_class";
 import { autoExtractOrders } from "./extract_auto_orders";
-import { extractBuilder, type StoredRead } from "./extract_build";
+import {
+   extractBuilder,
+   type ExtractNode,
+   type StoredRead,
+} from "./extract_build";
 import type { MechanismBuilder } from "./run_walk";
 import type {
    InstructedBuildOptions,
@@ -148,6 +152,7 @@ import { TableClaims } from "./table_claims";
 import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
 import { readRunHistory } from "../../versions/run_history";
+import { withSessionScope } from "../../sessions/scope";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
 export interface RunBuildOptions {
@@ -684,7 +689,15 @@ export class MaterializationService {
                   );
                },
             }).run(...args),
-         buildOneSource: (options) => buildSource(options),
+         // A build's statements go in its database's `build` lane. The build's
+         // own signal stays the build's: its cleanup (a staging table's
+         // DROP, the swap) must still run after a cancel, which a scope
+         // signal would refuse.
+         buildOneSource: (options) =>
+            withSessionScope(
+               { lane: "build", path: "build", reservations: new Map() },
+               () => buildSource(options),
+            ),
          dropManifestEntries: (...args) =>
             this.reclaimer.dropManifestEntries(...args),
          commitManifest: (...args) => this.committer.commit(...args),
@@ -2091,7 +2104,7 @@ export class MaterializationService {
       stored: StoredSoFar,
    ): MechanismBuilder {
       const { environment } = target;
-      return extractBuilder(derived.extracts, {
+      const builder = extractBuilder(derived.extracts, {
          environment,
          managedSchemas: async (connection) =>
             new Set(
@@ -2126,6 +2139,18 @@ export class MaterializationService {
             context: runQueryContext(run),
          },
       });
+      // An extract's reads of its origin go in the `build` lane: each node's
+      // build in a scope of its own (AsyncLocalStorage, so it is the async
+      // build that carries it), its reservations its own, as builds are
+      // serial.
+      return {
+         ...builder,
+         build: (node: ExtractNode) =>
+            withSessionScope(
+               { lane: "build", path: "extract", reservations: new Map() },
+               () => builder.build(node),
+            ),
+      };
    }
 
    /**

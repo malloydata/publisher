@@ -124,44 +124,48 @@ describe("a boot that cannot use publisher.db", () => {
       writeDamagedStore();
       const before = fs.readFileSync(db);
       const warn = spyOn(logger, "warn");
+      try {
+         const booted = await boot("recreate");
 
-      const booted = await boot("recreate");
-
-      expect(booted.initError).toBeNull();
-      expect(booted.isInitialized).toBe(true);
-      const [moved] = fs.readdirSync(path.join(root, UNUSABLE_DIR));
-      const dir = path.join(root, UNUSABLE_DIR, moved);
-      expect(
-         fs.readFileSync(path.join(dir, "publisher.db")).equals(before),
-      ).toBe(true);
-      expect(
-         fs.readFileSync(
-            path.join(dir, "publisher_data", "env1", "kept"),
-            "utf8",
-         ),
-      ).toBe("x");
-      // The new store is a real one, and the old package tree did not come back.
-      expect(fs.readFileSync(db).equals(before)).toBe(false);
-      expect(
-         fs.existsSync(path.join(root, "publisher_data", "env1", "kept")),
-      ).toBe(false);
-      expect(
-         await harness.collectCounter(RECREATIONS, { reason: "unreadable" }),
-      ).toBe(1);
-      expect(
-         await harness.collectCounter(RECREATIONS, { reason: "too_new" }),
-      ).toBe(0);
-      expect(warn).toHaveBeenCalledWith(
-         expect.stringMatching(
-            /^publisher\.db cannot be used: DuckDB cannot read it .*not a valid DuckDB database file.*\. Recreating it: set aside in .*, starting on an empty store\.$/s,
-         ),
-         expect.objectContaining({
-            code: "store_recreated",
-            reason: "unreadable",
-            setAside: dir,
-         }),
-      );
-      warn.mockRestore();
+         expect(booted.initError).toBeNull();
+         expect(booted.isInitialized).toBe(true);
+         const [moved] = fs.readdirSync(path.join(root, UNUSABLE_DIR));
+         const dir = path.join(root, UNUSABLE_DIR, moved);
+         expect(
+            fs.readFileSync(path.join(dir, "publisher.db")).equals(before),
+         ).toBe(true);
+         expect(
+            fs.readFileSync(
+               path.join(dir, "publisher_data", "env1", "kept"),
+               "utf8",
+            ),
+         ).toBe("x");
+         // The new store is a real one, and the old package tree did not come back.
+         // Closed first: on Windows nothing else may open a file DuckDB holds.
+         await closeStore();
+         expect(fs.readFileSync(db).equals(before)).toBe(false);
+         expect(
+            fs.existsSync(path.join(root, "publisher_data", "env1", "kept")),
+         ).toBe(false);
+         expect(
+            await harness.collectCounter(RECREATIONS, { reason: "unreadable" }),
+         ).toBe(1);
+         expect(
+            await harness.collectCounter(RECREATIONS, { reason: "too_new" }),
+         ).toBe(0);
+         expect(warn).toHaveBeenCalledWith(
+            expect.stringMatching(
+               /^publisher\.db cannot be used: DuckDB cannot read it .*not a valid DuckDB database file.*\. Recreating it: set aside in .*, starting on an empty store\.$/s,
+            ),
+            expect.objectContaining({
+               code: "store_recreated",
+               reason: "unreadable",
+               setAside: dir,
+            }),
+         );
+      } finally {
+         warn.mockRestore();
+      }
    });
 
    it("with recreate, sets aside a store a newer release migrated past what this one reads", async () => {
@@ -206,6 +210,7 @@ describe("a boot that cannot use publisher.db", () => {
       expect(fs.existsSync(path.join(root, "publisher_data", "env1"))).toBe(
          false,
       );
+      await closeStore();
       expect(fs.readFileSync(db).equals(damaged)).toBe(false);
       expect(fs.readdirSync(path.join(root, UNUSABLE_DIR))).toEqual([
          path.basename(dir),

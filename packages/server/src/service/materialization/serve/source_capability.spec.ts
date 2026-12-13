@@ -12,7 +12,9 @@ import {
 import { EnvironmentPooledPostgresConnection } from "../../connection";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { heldCatalogIO, type HeldSessionSource } from "./collation/catalog_io";
+import { Client as PgClient } from "pg";
+import { sharedCatalogIO } from "./collation/catalog_io";
+import { sessionBroker } from "../../sessions/instance";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { recordExtractBoundConnection } from "../../connection_type";
 import {
@@ -306,43 +308,55 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
    }
 
    /**
-    * `pooled`'s pool, counting the sessions it opens and the collation
-    * statements sent over them.
+    * The sessions `pg` logs in (every one Publisher's broker opens is a
+    * `pg.Client`), and the collation statements sent over them, until
+    * `restore()`.
     */
-   async function countedPool(pooled: EnvironmentPooledPostgresConnection) {
-      type Client = { query: (...a: unknown[]) => unknown };
-      const pool = await (
-         pooled as unknown as {
-            getPool(): Promise<{
-               on(e: string, f: (client: Client) => void): void;
-               totalCount: number;
-            }>;
-         }
-      ).getPool();
+   function countedPool(_pooled: EnvironmentPooledPostgresConnection) {
       const sessions = { count: 0 };
       const probes = { count: 0 };
-      pool.on("connect", () => sessions.count++);
-      pool.on("acquire", (client) => {
-         const query = client.query.bind(client);
-         client.query = (...a: unknown[]) => {
-            if (typeof a[0] === "string" && a[0].includes("pg_collation")) {
-               probes.count++;
-            }
-            return query(...a);
-         };
-      });
-      return { pool, sessions, probes };
+      const proto = PgClient.prototype as unknown as {
+         connect: (...a: unknown[]) => unknown;
+         query: (...a: unknown[]) => unknown;
+      };
+      const connect = proto.connect;
+      const query = proto.query;
+      proto.connect = function (this: unknown, ...a: unknown[]) {
+         sessions.count++;
+         return connect.apply(this, a);
+      };
+      proto.query = function (this: unknown, ...a: unknown[]) {
+         if (typeof a[0] === "string" && a[0].includes("pg_collation")) {
+            probes.count++;
+         }
+         return query.apply(this, a);
+      };
+      const restore = () => {
+         proto.connect = connect;
+         proto.query = query;
+      };
+      return { sessions, probes, restore };
    }
+
+   /** Sessions the broker holds open on the spec's database now. */
+   const openOn = (name: string) =>
+      sessionBroker()
+         .status()
+         .find((d) => d.connections.some((c) => c.connection === name))?.open ??
+      0;
 
    it("reads a load's models over one session, each statement once", async () => {
       const pooled = new EnvironmentPooledPostgresConnection({
          name: "pg",
          connectionString: url!,
       });
+      let restoreCount = () => {};
       try {
          const conn = pooled as unknown as Connection;
          const models = await packageOver(conn, 4);
-         const { sessions, probes } = await countedPool(pooled);
+         const counted = countedPool(pooled);
+         restoreCount = counted.restore;
+         const { sessions, probes } = counted;
          // One model alone: the statements every model of the package sends.
          const alone = new CapabilityReadRound();
          await readStringCapabilities({
@@ -367,8 +381,9 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
          );
          // A `bytea` is read alone after its batch fails: expected, not reported.
          expect(round.end()).toEqual([]);
-         // Unshared, these four models opened 156 sessions.
-         expect(sessions.count).toBe(1);
+         // Unshared, these four models opened 156 sessions. The broker
+         // reuses the session the one model's round opened: at most one more.
+         expect(sessions.count).toBeLessThanOrEqual(1);
          // Four models send what one does: each source is probed once.
          expect(probes.count).toBe(oneModel);
          for (const c of caps) {
@@ -384,6 +399,7 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
             );
          }
       } finally {
+         restoreCount();
          await pooled.runSQL("DROP TABLE IF EXISTS cap_pkg").catch(() => {});
          await pooled.close();
       }
@@ -552,33 +568,31 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
       await pg.runSQL("DROP TABLE IF EXISTS cap_pkg").catch(() => {});
    });
 
-   it("survives the database ending its held session, and fails the rest", async () => {
+   it("survives the database ending a session between statements", async () => {
       const pooled = new EnvironmentPooledPostgresConnection({
-         name: "pg",
+         name: "pg_ended",
          connectionString: url!,
       });
       const uncaught: unknown[] = [];
       const listen = (err: unknown) => uncaught.push(err);
       process.on("uncaughtException", listen);
       try {
-         const { pool } = await countedPool(pooled);
-         const io = heldCatalogIO(pooled as unknown as Connection, true);
+         const io = sharedCatalogIO(pooled as unknown as Connection);
          const [held] = await io.rows(
             "SELECT row_to_json(t) AS row FROM (SELECT pg_backend_pid() AS pid) t",
          );
-         // Idle between statements, as while a model compiles, when ended.
+         // Idle in the pool, as while a model compiles, when ended.
          await pg.runSQL(
             `SELECT row_to_json(t) AS row FROM (SELECT pg_terminate_backend(${Number(held.pid)}) AS k) t`,
          );
          await new Promise((r) => setTimeout(r, 300));
          expect(uncaught).toEqual([]);
-         // Not reconnected: the rest of the round fails at once.
-         const next = await io
-            .rows("SELECT row_to_json(t) AS row FROM (SELECT 2 AS x) t")
-            .catch((err: { code?: string }) => err);
-         expect((next as { code?: string }).code).toBe("57P01");
-         // Its slot is back in the pool before the round ends.
-         expect(pool.totalCount).toBe(0);
+         // The ended session is never lent again: the next statement gets
+         // another.
+         const [next] = await io.rows(
+            "SELECT row_to_json(t) AS row FROM (SELECT pg_backend_pid() AS pid, 2 AS again) t",
+         );
+         expect(Number(next.pid)).not.toBe(Number(held.pid));
          io.release();
       } finally {
          process.off("uncaughtException", listen);
@@ -586,81 +600,77 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
       }
    });
 
-   it("gives its session back once idle, and opens one for the next statement", async () => {
+   it("reuses one session across a round's statements, and closes it once idle", async () => {
+      const { restore: restoreSettings } = installSettings({
+         env: { PUBLISHER_SESSIONS_IDLE_MS: "300" },
+      });
+      // Another setup makes another group: no session an earlier case left
+      // idle serves it.
       const pooled = new EnvironmentPooledPostgresConnection({
-         name: "pg",
+         name: "pg_idle",
          connectionString: url!,
+         setupSQL: "SET search_path = public",
       });
+      const { sessions, restore } = countedPool(pooled);
+      const io = sharedCatalogIO(pooled as unknown as Connection);
       try {
-         const { pool, sessions } = await countedPool(pooled);
-         const io = heldCatalogIO(pooled as unknown as Connection, true);
-         const one = "SELECT row_to_json(t) AS row FROM (SELECT 1 AS x) t";
-         await io.rows(one);
-         expect(pool.totalCount).toBe(1);
-         await new Promise((r) => setTimeout(r, 1_300));
-         expect(pool.totalCount).toBe(0);
-         const [row] = await io.rows(
-            "SELECT row_to_json(t) AS row FROM (SELECT 2 AS x) t",
-         );
-         expect(row.x).toBe(2);
-         expect(sessions.count).toBe(2);
-         io.release();
+         for (let i = 0; i < 5; i++) {
+            await io.rows(
+               `SELECT row_to_json(t) AS row FROM (SELECT ${i} AS x) t`,
+            );
+         }
+         expect(sessions.count).toBe(1);
+         expect(openOn("pg_idle")).toBe(1);
+         // Closed once idle: polled, since the idle timer starts only after
+         // the session's reset, however long that takes.
+         const until = Date.now() + 5_000;
+         while (openOn("pg_idle") !== 0 && Date.now() < until) {
+            await new Promise((r) => setTimeout(r, 50));
+         }
+         expect(openOn("pg_idle")).toBe(0);
       } finally {
-         await pooled.close();
-      }
-   });
-
-   // A held session takes one of the pool's few slots. A query waiting for
-   // a slot gets it once the session has been held for its slice: when the
-   // slice ends if the session is idle, as here, or at the next statement
-   // boundary after that.
-   it("gives its session to a waiting query once its slice is held, not a second later when idle", async () => {
-      const { restore } = installSettings({
-         env: { PUBLISHER_POSTGRES_POOL_MAX: "1" },
-      });
-      const pooled = new EnvironmentPooledPostgresConnection({
-         name: "pg",
-         connectionString: url!,
-      });
-      try {
-         // Publisher's pooled connection lends a session as the reads ask.
-         const lends: HeldSessionSource = pooled;
-         expect(typeof lends.heldSession).toBe("function");
-         const io = heldCatalogIO(pooled as unknown as Connection, true);
-         const opened = Date.now();
-         await io.rows("SELECT row_to_json(t) AS row FROM (SELECT 1 AS x) t");
-         // The pool's one slot is held: this query waits for it.
-         let answeredAt = 0;
-         const query = pooled.runSQL("SELECT 1 AS y").then(() => {
-            answeredAt = Date.now();
-         });
-         await new Promise((r) => setTimeout(r, 100));
-         expect(answeredAt).toBe(0);
-         await io.rows("SELECT row_to_json(t) AS row FROM (SELECT 2 AS x) t");
-         await query;
-         // When the session's quarter-second slice ends (idle by then), plus
-         // a statement; not after the 1 s idle give-back.
-         expect(answeredAt - opened).toBeLessThan(600);
          io.release();
-      } finally {
-         await pooled.close();
          restore();
+         await pooled.close();
+         restoreSettings();
       }
    });
 
-   // A round that keeps sending statements past its slice, with a query
-   // waiting: the session goes to the query at the first statement boundary
-   // after the slice, not when the round ends.
-   it("gives its session to a waiting query at a statement boundary once its slice is used", async () => {
-      const { restore } = installSettings({
-         env: { PUBLISHER_POSTGRES_POOL_MAX: "1" },
-      });
+   it("leaves no session state from one statement to the next", async () => {
       const pooled = new EnvironmentPooledPostgresConnection({
-         name: "pg",
+         name: "pg_state",
          connectionString: url!,
       });
       try {
-         const io = heldCatalogIO(pooled as unknown as Connection, true);
+         const io = sharedCatalogIO(pooled as unknown as Connection);
+         await io.rows(
+            "SELECT row_to_json(t) AS row FROM (SELECT set_config('search_path', 'nowhere', false) AS s) t",
+         );
+         const [after] = await io.rows(
+            "SELECT row_to_json(t) AS row FROM (SELECT current_setting('search_path') AS s, current_setting('transaction_read_only') AS ro, current_setting('application_name') AS app) t",
+         );
+         expect(after.s).not.toBe("nowhere");
+         // A catalog read's session is read-only, and names its lane and path.
+         expect(after.ro).toBe("on");
+         expect(after.app).toBe("malloy-publisher/metadata/collation");
+         io.release();
+      } finally {
+         await pooled.close();
+      }
+   });
+
+   // At a cap of one, a query waiting for the database's one session gets
+   // it between a round's statements: no round holds a session across them.
+   it("lets a waiting query in between a round's statements at a cap of one", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "1" },
+      });
+      const pooled = new EnvironmentPooledPostgresConnection({
+         name: "pg_one",
+         connectionString: url!,
+      });
+      try {
+         const io = sharedCatalogIO(pooled as unknown as Connection);
          const slow = (i: number) =>
             `SELECT row_to_json(t) AS row FROM (SELECT ${i} AS x, pg_sleep(0.05) AS s) t`;
          await io.rows(slow(0));
@@ -668,12 +678,10 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
          const query = pooled.runSQL("SELECT 1 AS y").then(() => {
             answeredAt = Date.now();
          });
-         // About 0.6 s of statements, back to back: never idle.
          for (let i = 1; i <= 12; i++) await io.rows(slow(i));
          const roundEnded = Date.now();
          await query;
          io.release();
-         // Answered mid-round, once the quarter-second slice was used up.
          expect(answeredAt).toBeGreaterThan(0);
          expect(answeredAt).toBeLessThan(roundEnded);
       } finally {
@@ -682,23 +690,21 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
       }
    });
 
-   // Two rounds on a pool of one, each the other's waiter (three packages
-   // loading at once on one connection). Handing the session to a waiter
-   // after every statement made each round reopen it for the next one: a
-   // session per statement again, what holding one was for.
-   it("keeps one session per round while two rounds wait on each other", async () => {
-      const { restore } = installSettings({
-         env: { PUBLISHER_POSTGRES_POOL_MAX: "1" },
+   // Two rounds on a cap of one: each statement takes the one session in
+   // turn, and the broker reuses it, so the two log in once between them.
+   it("keeps two rounds at a cap of one on one session", async () => {
+      const { restore: restoreSettings } = installSettings({
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "1" },
       });
       const pooled = new EnvironmentPooledPostgresConnection({
-         name: "pg",
+         name: "pg_rounds",
          connectionString: url!,
       });
+      const { sessions, restore } = countedPool(pooled);
       try {
-         const { sessions } = await countedPool(pooled);
          const statements = 20;
          const round = async (tag: string) => {
-            const io = heldCatalogIO(pooled as unknown as Connection, true);
+            const io = sharedCatalogIO(pooled as unknown as Connection);
             for (let i = 0; i < statements; i++) {
                await io.rows(
                   `SELECT row_to_json(t) AS row FROM (SELECT '${tag}${i}' AS x) t`,
@@ -707,11 +713,11 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
             io.release();
          };
          await Promise.all([round("a"), round("b")]);
-         // Per round about one, never one per statement (40 before).
-         expect(sessions.count).toBeLessThanOrEqual(4);
+         expect(sessions.count).toBeLessThanOrEqual(1);
       } finally {
-         await pooled.close();
          restore();
+         await pooled.close();
+         restoreSettings();
       }
    });
 });
