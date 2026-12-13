@@ -141,6 +141,64 @@ class Flips(unittest.TestCase):
         self.assertFalse(dr.failed_run({"verdict": None, "judge_reason": "golden_ambiguous"}))
 
 
+class Unstable(unittest.TestCase):
+    """A question right on some tries and not others is a failure with a
+    finding: which half is flaky, worked out from the stored answers."""
+    ROWS = [{"customer_id": 395, "full_name": "Aria Mensah", "total_sales": 7736.590000000001}]
+
+    def tries(self, *xs):
+        return [{"run": f"r{i}", "outcome": o, "rows": rows, "answer_text": text, "final_query": "run: x"}
+                for i, (o, rows, text) in enumerate(xs)]
+
+    def test_different_answers_make_the_answer_flaky(self):
+        half, why = dr.unstable_half(self.tries(
+            ("pass", self.ROWS, "Aria Mensah leads with $7,736.59."),
+            ("fail", [{"full_name": "Mila Costa", "total_sales": 16235.55}], "Mila Costa leads with $16,235.55.")))
+        self.assertEqual(half, "answer")
+        self.assertIn("different", why)
+        self.assertEqual((dr.UNSTABLE_CODE[half], dr.UNSTABLE_OWNER[half]), ("UNSTABLE-ANSWER", "model"))
+
+    def test_the_same_answer_with_different_verdicts_makes_the_judge_flaky(self):
+        half, why = dr.unstable_half(self.tries(
+            ("pass", self.ROWS, "Aria Mensah leads with $7,736.59."),
+            ("near", [dict(self.ROWS[0])], "Our best customer is Aria Mensah: $7,736.59.")))
+        self.assertEqual(half, "judge")
+        self.assertEqual((dr.UNSTABLE_CODE[half], dr.UNSTABLE_OWNER[half]), ("UNSTABLE-JUDGE", "dataset"))
+
+    def test_when_the_script_cannot_tell_it_says_so(self):
+        # Half the figures shared: neither the same answer nor plainly another.
+        half, why = dr.unstable_half(self.tries(("pass", None, "It is 7."), ("fail", None, "It is 7 or 8.")))
+        self.assertEqual(half, "unknown")
+        self.assertIn("could not tell", why)
+        self.assertEqual(dr.UNSTABLE_CODE[half], "UNSTABLE-UNSORTED")
+        # Nothing stored to compare: cannot tell either.
+        self.assertEqual(dr.unstable_half(self.tries(("pass", None, ""), ("fail", None, "")))[0], "unknown")
+
+    def test_an_answerer_slip_is_evidence_the_answer_is_flaky(self):
+        tries = self.tries(("pass", None, "It is 7."), ("fail", None, "It is 7 or 8."))
+        self.assertEqual(dr.unstable_half(tries, ["answerer_slip"])[0], "answer")
+        self.assertEqual(dr.unstable_half(tries, ["model_ambiguous"])[0], "answer")
+        # The stored answers say the same answer, the classifier says another: it cannot tell.
+        same = self.tries(("pass", self.ROWS, "$7,736.59"), ("fail", self.ROWS, "$7,736.59"))
+        self.assertEqual(dr.unstable_half(same)[0], "judge")
+        self.assertEqual(dr.unstable_half(same, ["answerer_slip"])[0], "unknown")
+        # A slip is no longer the agent's skills to ignore: the model's documentation is looked at first.
+        self.assertEqual(dr.flip_owner("answerer_slip"), "model")
+
+    def test_a_try_with_no_verdict_is_not_a_try(self):
+        self.assertTrue(dr.unstable_tries(["pass", "near"]))
+        self.assertTrue(dr.unstable_tries(["pass", "fail", None]))
+        self.assertFalse(dr.unstable_tries(["pass", None]))   # a run that broke is a one-off, not unstable
+        self.assertFalse(dr.unstable_tries(["fail", "fail"]))
+        self.assertFalse(dr.unstable_tries(["pass", "pass"]))
+
+    def test_each_code_is_a_quality_code_of_the_skill(self):
+        for half in dr.UNSTABLE_HALVES:
+            self.assertEqual(dr.CODES.get(dr.UNSTABLE_CODE[half]), "quality", half)
+            self.assertIn(dr.UNSTABLE_OWNER[half], dr.OWNERS_BY_KIND["quality"])
+            self.assertIn(dr.UNSTABLE_COMPONENT[half], dr.COMPONENTS)
+
+
 class TableMiss(unittest.TestCase):
     ROLLUP = {"kind": "rollup", "source": "orders", "grain": ["region"], "measures": ["n"]}
     ROW = {"qid": "q", "shape": {"sourceName": "orders", "groupedBy": ["region"], "measures": ["n"]}}

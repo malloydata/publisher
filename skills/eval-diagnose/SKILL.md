@@ -15,10 +15,10 @@ attempt or an environment failure: those are the harness's or operations'.
 **Which cases.** `diagnose.py` selects them:
 
 - A fail (`no_match`) on a working (`dev`) case.
-- With `--both-arms`, a case that was `near_match` in one run of a pair and
-  did not pass the other (`near_match` or `no_match`): the model fails to tell
-  apart two readings the question does. Never diagnose a `near_match` the
-  other run passed.
+- With `--both-arms`, a case that did not pass one run of a pair: a
+  `near_match` in both runs (the model fails to tell apart two readings the
+  question does), or a run that did not pass where the other did (the
+  question is unstable, below).
 - A passing case where a required entity never reached the agent: diagnose it
   for the retrieval miss alone, and record that the answer was right. "It worked
   anyway" is not a reason to leave the gap: the agent rebuilt the model's measure
@@ -256,6 +256,27 @@ what sent the agent the wrong way, and quote it.
 
 A false doc is a wrong definition even when the field computes correctly. Probe
 the claim before writing the issue.
+
+### A question unstable across tries
+
+A question right on some tries of one model and not on others is a failure,
+never noise: a semantic model is meant to give one reliable answer. `R check`
+writes a finding for each working question its two runs disagree on, with one
+of these codes, from the stored answers (`diagnose_rules.unstable_half`). A
+try whose run broke (an error, the turn limit, contamination) has no verdict
+and is not a try.
+
+| Code | When | Owner |
+|---|---|---|
+| `UNSTABLE-ANSWER` | the tries gave different answers: other numbers, another measure, another reading of the question. Usually a term the model leaves undefined, or two fields that can both answer | model; package-skill when the rule spans sources |
+| `UNSTABLE-JUDGE` | the tries gave the same answer and the verdicts differ: the rubric does not say what counts | dataset: a golden repair, or a judge rule. For an ambiguous question the rubric expects each reading, labelled, or a stated caveat |
+| `UNSTABLE-UNSORTED` | the script could not tell whether the answers differ | model, until you diagnose both runs and say which half |
+
+The script compares each right try with each other try. Two answers are
+different when their result cells, or the figures their prose quotes, share
+under half their values; the same when the cells match and so do the
+figures. Anything between, it cannot tell, and says so. The flip classifier's
+`answerer_slip` or `model_ambiguous` counts as different answers.
 
 ### performance (a query replay, not an answer)
 

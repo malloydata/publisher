@@ -983,27 +983,29 @@ class BothArms(unittest.TestCase):
     """--both-arms reads the other run of the same model too."""
 
     def test_widen(self):
-        cases = {q: {"qid": q, "split": "holdout" if q == "h" else "dev"} for q in ("a", "b", "n", "m", "h", "p")}
+        cases = {q: {"qid": q, "split": "holdout" if q == "h" else "dev"} for q in ("a", "b", "n", "m", "h", "p", "r")}
         theirs = {"a": {"verdict": "no_match"}, "b": {"verdict": "match"}, "n": {"verdict": "near_match"},
-                  "m": {"verdict": "match"}, "h": {"verdict": "no_match"}, "p": {"verdict": "match"}}
+                  "m": {"verdict": "match"}, "h": {"verdict": "no_match"}, "p": {"verdict": "match"},
+                  "r": {"verdict": "near_match"}}
         excluded = {"near_match, not in --verdicts": ["n", "m"]}
         failed, passed, retr, other = diagnose.both_arms(
-            ["x"], ["a", "b", "h", "p"], ["p"], excluded, cases, theirs, {"no_match"})
-        self.assertEqual(failed, ["x", "n"])       # near_match in both runs
-        self.assertEqual(other, ["a"])             # failed only there; holdout never
+            ["x"], ["a", "b", "h", "p", "r"], ["p"], excluded, cases, theirs, {"no_match"})
+        self.assertEqual(failed, ["x", "n", "m"])  # near_match in both runs; near here and right there
+        self.assertEqual(other, ["a", "r"])        # not right only there; holdout never
         self.assertEqual(passed, ["b", "h", "p"])
         self.assertEqual(retr, ["p"])
-        self.assertEqual(excluded, {"near_match, not in --verdicts": ["m"]})
+        self.assertEqual(excluded, {})
 
-    def test_a_near_match_the_other_run_failed_is_diagnosed(self):
-        # The second paid run: top customer by spend was near_match in run a and no_match in run b. It was
-        # in neither list, so it was never diagnosed. Only a near match the other run passed is noise.
+    def test_a_question_unstable_between_the_runs_is_diagnosed(self):
+        # The second paid run: top customer by spend was near_match in run a and no_match in run b, and best
+        # customers was match in one run and near_match in the other. Both are failures: a question right
+        # on some tries and not on others is unstable, never noise.
         cases = {q: {"qid": q, "split": "dev"} for q in ("k", "m")}
         theirs = {"k": {"verdict": "no_match"}, "m": {"verdict": "match"}}
         excluded = {"near_match, not in --verdicts": ["k", "m"]}
         failed, *_ = diagnose.both_arms([], [], [], excluded, cases, theirs, {"no_match"})
-        self.assertEqual(failed, ["k"])
-        self.assertEqual(excluded, {"near_match, not in --verdicts": ["m"]})
+        self.assertEqual(failed, ["k", "m"])
+        self.assertEqual(excluded, {})
 
     def test_only_narrows_the_other_arm(self):
         cases = {q: {"qid": q, "split": "dev"} for q in ("a", "b")}

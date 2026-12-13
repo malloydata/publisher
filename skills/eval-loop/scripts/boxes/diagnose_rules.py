@@ -294,10 +294,12 @@ def subject_of(issue: dict[str, Any]) -> str:
 
 # Why a question's verdict changed between two runs of one model, and who owns
 # each, from OWNERS. `run_failed` has no owner: a run that failed says nothing
-# about the model, the set or the skills, so it is not a finding.
+# about the model, the set or the skills, so it is not a finding. An
+# `answerer_slip` is the model's: the answer changed between tries, and a
+# semantic model is meant to make it reliable (UNSTABLE_FROM_FLIP below).
 FLIP_CLASSES = ("model_ambiguous", "question_or_rubric", "golden_wrong", "run_failed", "answerer_slip")
 FLIP_OWNER = {"model_ambiguous": "model", "question_or_rubric": "dataset", "golden_wrong": "dataset",
-              "run_failed": "", "answerer_slip": "agent-skill"}
+              "run_failed": "", "answerer_slip": "model"}
 # What differed between the two answers.
 FLIP_DIMENSIONS = ("period", "population", "measure", "grain", "tie_order", "rounding", "unit", "other")
 
@@ -327,6 +329,141 @@ def failed_run(side: dict[str, Any]) -> bool:
     if side.get("run_error") or side.get("contaminated"):
         return True
     return side.get("verdict") is None and not str(side.get("judge_reason") or "").startswith("golden_")
+
+
+# ------------------------------------------------------------------ a question unstable across tries
+
+# A question right on some tries of one model and not on others is a failure,
+# never noise: a semantic model is meant to give one reliable answer. Its
+# finding says which half is flaky, from the stored answers (unstable_half):
+#   answer   the tries gave different answers (numbers, a measure, a reading).
+#            The model's documentation first: a term it leaves undefined, or
+#            two fields that can both answer.
+#   judge    the tries gave the same answer and the verdicts differ. The golden
+#            and its rubric: a repair that says what counts.
+#   unknown  the script could not tell; the diagnoser says which.
+UNSTABLE_HALVES = ("answer", "judge", "unknown")
+# Each half's code, from eval-diagnose's tables, its owner and its component.
+UNSTABLE_CODE = {"answer": "UNSTABLE-ANSWER", "judge": "UNSTABLE-JUDGE", "unknown": "UNSTABLE-UNSORTED"}
+UNSTABLE_OWNER = {"answer": "model", "judge": "dataset", "unknown": "model"}
+UNSTABLE_COMPONENT = {"answer": "get_context/model", "judge": "dataset", "unknown": "get_context/model"}
+UNSTABLE_CAUSE = {"answer": "the answer is flaky: the tries gave different answers",
+                  "judge": "the judge is flaky: the tries gave the same answer and the verdicts differ",
+                  "unknown": "unstable, and the script could not tell whether the answers differ"}
+UNSTABLE_FIX = {"answer": "a model or package-skill edit that makes one answer the model's: define the term, "
+                          "or say which field answers",
+                "judge": "a golden repair whose rubric says what counts (for an ambiguous question, each "
+                         "reading, labelled, or a stated caveat): R repair, or a judge rule",
+                "unknown": "diagnose both runs (diagnose --both-arms) and say which half is flaky"}
+# The flip classifier read both answers: these classes say they differ.
+UNSTABLE_FROM_FLIP = ("answerer_slip", "model_ambiguous")
+# Two answers share less than this share of their values (result cells, or
+# figures quoted in the prose): different answers. All of them: the same.
+# Anything between: the script cannot tell. Chosen by judgement.
+SAME_ANSWER_SHARE = 0.5
+FIGURE = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
+
+
+def unstable_tries(outcomes: Iterable[str | None]) -> bool:
+    """Right on some tries and not on others. A try with no verdict (a run
+    that broke: an error, the turn limit, contamination) is not a try, so a
+    one-off broken run never makes a question unstable."""
+    xs = [o for o in outcomes if o is not None]
+    return 0 < xs.count("pass") < len(xs)
+
+
+def _value(x: Any) -> str:
+    if isinstance(x, bool) or x is None:
+        return str(x).lower()
+    if isinstance(x, (int, float)):
+        return f"{float(x):.2f}"
+    return " ".join(str(x).lower().split())
+
+
+def answer_values(rows: Any) -> set[str] | None:
+    """Every cell of a stored result, nested rows included, as text: a number
+    to two places, a string lowercased. None when no result was stored."""
+    if not isinstance(rows, list):
+        return None
+    out: set[str] = set()
+
+    def walk(v: Any) -> None:
+        if isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+        else:
+            out.add(_value(v))
+    walk(rows)
+    return out
+
+
+def answer_figures(text: str | None) -> set[str]:
+    """The figures an answer's prose quotes, as numbers to two places."""
+    out = set()
+    for m in FIGURE.findall(text or ""):
+        try:
+            out.add(_value(float(m.replace(",", ""))))
+        except ValueError:
+            continue
+    return out
+
+
+def _compare(a: set[str] | None, b: set[str] | None) -> str:
+    """`same`, `different` or `` (cannot tell) for two sets of values."""
+    if a is None or b is None or (not a and not b):
+        return ""
+    if a == b:
+        return "same"
+    if not a or not b:
+        return "different"
+    return "different" if len(a & b) / len(a | b) < SAME_ANSWER_SHARE else ""
+
+
+def same_answer(x: dict[str, Any], y: dict[str, Any]) -> str:
+    """Whether two stored answers are the same answer: `same`, `different`, or
+    `` when the stored data cannot tell. Different when the result cells or the
+    quoted figures share under SAME_ANSWER_SHARE; the same when the result
+    cells match and the figures do too (or neither quotes one), or, with no
+    result stored, when the figures match."""
+    rows = _compare(answer_values(x.get("rows")), answer_values(y.get("rows")))
+    fx, fy = answer_figures(x.get("answer_text")), answer_figures(y.get("answer_text"))
+    figs = _compare(fx, fy)
+    if "different" in (rows, figs):
+        return "different"
+    if rows == "same" and (figs == "same" or not (fx or fy)):
+        return "same"
+    if not rows and answer_values(x.get("rows")) is None and figs == "same":
+        return "same"
+    return ""
+
+
+def unstable_half(tries: list[dict[str, Any]], flip_classes: Iterable[str] = ()) -> tuple[str, str]:
+    """(half, why) for a question unstable across `tries`: each a stored
+    answer with its `outcome` (pass, fail or neither), `rows`, `answer_text`
+    and `run`. Every right try is compared with every other try
+    (same_answer): one pair of different answers makes the answer flaky;
+    every pair the same makes the judge flaky; else the script cannot tell.
+    The flip classifier's classes in UNSTABLE_FROM_FLIP are evidence of
+    different answers: they settle a pair the script cannot tell, and
+    against stored answers that read the same they leave it untold."""
+    right = [t for t in tries if t.get("outcome") == "pass"]
+    other = [t for t in tries if t.get("outcome") not in ("pass", None)]
+    said = {(a.get("run"), b.get("run")): same_answer(a, b) for a in right for b in other}
+    slip = sorted({c for c in flip_classes if c in UNSTABLE_FROM_FLIP})
+    differ = [p for p, v in said.items() if v == "different"]
+    if differ:
+        return "answer", f"different answers in {differ[0][0]} and {differ[0][1]} (result cells or quoted figures)"
+    if said and all(v == "same" for v in said.values()):
+        if slip:
+            return "unknown", (f"the stored answers read the same, and the flip classifier said {slip[0]}: "
+                               f"the script could not tell")
+        return "judge", "the same result cells and figures in every try, with different verdicts"
+    if slip:
+        return "answer", f"the flip classifier said {slip[0]}: the two answers differ"
+    return "unknown", "the script could not tell from the stored answers whether they differ"
 
 
 # ------------------------------------------------------------------ why a query missed a table

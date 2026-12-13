@@ -762,23 +762,26 @@ def both_arms(failed: list[str], passed: list[str], retrieval_only: list[str],
               only: str | None = None) -> tuple[list[str], list[str], list[str], list[str]]:
     """Widen `select_cases` to the other run of the same model (--both-arms).
 
-    A dev case that was near_match here and did not pass there (near_match
-    or a fail) joins the failures: a near_match no run passed is a finding;
-    one the other run passed is the judge hedging. A dev case that passed
-    here and failed there is diagnosed from that run's evidence
-    (`other_only`). Updates `excluded` in place.
+    A dev case that was near_match here joins the failures whatever the other
+    run said: no run passed it, or the question is unstable (right in one run
+    and not the other), which is a failure too (eval-diagnose, "A question
+    unstable across tries"). A dev case that passed here and did not pass
+    there (a fail in `want_verdicts`, or a near_match) is diagnosed from that
+    run's evidence (`other_only`). Updates `excluded` in place.
     Returns (failed, passed, retrieval_only, other_only).
     """
     dev = {q for q, c in cases.items() if c.get("split") == "dev"}
     key = "near_match, not in --verdicts"
     near = excluded.get(key, [])
-    both_near = [q for q in near if q in dev and (theirs.get(q) or {}).get("verdict") in ("near_match", "no_match")]
+    both_near = [q for q in near if q in dev and (theirs.get(q) or {}).get("verdict") in
+                 ("near_match", "no_match", "match")]
     if both_near:
         failed = failed + [q for q in both_near if q not in failed]
         excluded[key] = [q for q in near if q not in both_near]
         if not excluded[key]:
             del excluded[key]
-    other_only = [q for q in passed if q in dev and (theirs.get(q) or {}).get("verdict") in want_verdicts]
+    other_only = [q for q in passed if q in dev
+                  and (theirs.get(q) or {}).get("verdict") in (*want_verdicts, "near_match")]
     if only:
         want = {x.strip() for x in only.split(",")}
         other_only = [q for q in other_only if q in want]
