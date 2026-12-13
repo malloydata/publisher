@@ -185,7 +185,11 @@ A caveat ("pair with X") is retrieved, read and declined; a measure or a
 length trades against the entity's own rank. Keep a description edit to a few
 words: a longer one can push other questions' fields down, and the search check
 drops it. A declared join is invisible to
-retrieval: put the rule on the entities agents search for. Follow the
+retrieval: put the rule on the entities agents search for. A joined field
+that search returns only under its own source is not moved by any
+description: declare a dimension for it on the source people query (a
+`structure` edit). When no description edit can move a search finding, do not
+force one: say so, and the search phase ends with that reason. Follow the
 `malloy-gotchas-modeling` skill (installed for the improver).
 
 ### A speed edit (component `performance`)

@@ -50,8 +50,7 @@ A set that arrives with goldens needs each `rows` or `scalar` value in
 
     # 4. the history app, once (no --target: one model reads every target)
     python3 skills/eval-loop/scripts/history_model.py \
-      --local <work>/optimization/rows --package <work>/optimization \
-      --set <set> --new-package
+      --package <work>/optimization --set <set> --new-package
 
 Then start Claude Code in the clone and say, for example:
 

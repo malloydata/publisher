@@ -3,7 +3,7 @@
 Read `concepts.md` first.
 
 **One command.** `python3 eval.py optimize --set <set> --budget-usd <N>` runs
-this whole workflow unattended: the baseline, the judge check, diagnose, each
+this whole workflow unattended: the model reading, the baseline, the judge check, diagnose, each
 candidate with its reruns and repairs, the confirm check, `R end`, `R push`,
 and the history app when `--package` names one. It calls the conductor agent
 only for judgement: which targets and what edit (step 2), and the written
@@ -48,13 +48,20 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
 
 1. **Baseline.** `R begin --task improve-quality --target <target>`. On a
    laptop it refuses unless the model server watches the target
-   (`../reference/optimizing-locally.md`). Then read the model, once, before
-   any answer run: `R exec -- SCRIPT read_model.py ask --set <set>
-   --record <out>` (one agent call, about $1 on a small model; `R show` lists
-   what it found, `../reference/roles.md`, "Model reader"). Then check the published model:
+   (`../reference/optimizing-locally.md`). Then read the model: `R exec --
+   SCRIPT read_model.py ask --set <set> --record <out>`. It is read once per
+   run, on the model the run starts from, before the base check, and not
+   again after a kept edit: the next run reads the kept model as its base.
+   `R show` says the same. One agent call: $0.50 to $1.40 on the storefront
+   model by its tokens (the sixth paid run). The script prints what it cost,
+   counts it in the run's spend, and keeps the transcript in
+   `<out>/model-reader/`; `R show` lists what it found
+   (`../reference/roles.md`, "Model reader"). Then check the published model:
    `R measure`, `R measure`, `R check` (no `--select`). If the check is
    INVALID only because answers were voided, run `R check --recover`
-   (`../reference/measurement.md`, "Voided answers"). Otherwise find and
+   (`../reference/measurement.md`, "Voided answers"). If an answer run stops
+   after its answers were paid for, `R measure` prints the rebuild that
+   records it for free: run that, never `R measure` again first. Otherwise find and
    clear the cause (`concepts.md`, "When something is stuck") and measure
    again. Whether to stop after a second INVALID is your judgement (no
    script stops it): when you do not know the cause, `R end --status stopped
@@ -84,7 +91,13 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       (`search_fixable` in `scripts/boxes/diagnose_rules.py`): not returned,
       low rank, only under a sibling source or only in a description, for a
       field some answerer searched for. `R show` lists any other search
-      finding as "search cannot fix this", with what would. A finding stays open, and may be tried again in new words
+      finding as "search cannot fix this", with what would, and says of
+      every finding whether it is still open and which is next. A joined
+      field that search returns only under its own source (`customers`, not
+      the source people query) is not moved by a description: declare a
+      dimension for it on the source people query. When no description edit
+      can move a finding, end the phase with `--why` and say so
+      (`eval-improve`, "Four ways a doc edit backfires"). A finding stays open, and may be tried again in new words
       with no `--why`, until an edit aimed at it is kept; its questions are
       targets. The phase ends at the search loop's stop rule or when no such
       finding is open, not at the bar. Until then `R candidate --skip-search`

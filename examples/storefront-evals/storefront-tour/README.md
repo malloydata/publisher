@@ -71,11 +71,13 @@ does say which, so `top-customer-spend` does not. An improve run doubted that
 key too (2026-11-13), and it stands: on the other basis the top customer is a
 different person, and "total" rules that basis out.
 
-`best-customers` is stricter. The model does not define "best", so the key
-wants the agent to say so: ask which definition the business wants, or show who
-leads under more than one measure. Picking one measure, even a stated one, is a
-near match. The key lists who leads under each measure, including customer 395
-on spend without cancelled and returned lines.
+`best-customers` is the open one. Nobody defines "best", so the set's policy
+for an unclear question decides (`unclearPolicy` in `set.json`: answer, and
+state the assumption). An answer is right when it says which measure it took,
+or shows who leads under several, and names customers who are right under that
+measure; asking which measure the business wants is right too. A confident
+list with no measure named is wrong. The key lists who leads under each
+measure, including customer 395 on spend without cancelled and returned lines.
 
 ### Three words search does not know
 
@@ -85,7 +87,9 @@ matches words, so `get_context` does not return the field for those words.
 Each case stores the searches a careful agent would send. Sending them again
 is free: no answerer, no judge. `eval.py replay` does it (step 2 below), and
 in an improve run `R measure --search` does it with the searches the answerer
-really sent. Both report the three as missed.
+really sent. Neither finds the three cleanly. In the sixth paid run `R measure
+--search` read `top-label-items` and `avg-price-paid` as missed, and
+`transactions-2025` as shaky: its field came back, behind one it does not need.
 
 Each is fixed by a description edit alone. Finding that edit is the exercise.
 Check again after it: the question should now be found, and no other question
@@ -106,10 +110,9 @@ fixed, if you decide to fix it.
 
 ### What is expected, and not a defect
 
-- `verify` prints `ok=14  skipped=1`, then 27 "rubric figures to review" and
-  2 "other review items" on `best-customers`. Both lists are prompts to read a
-  rubric against its rows, not failures; the figures are the tolerance band
-  each rubric accepts and the wrong answers it names.
+- `verify` prints `ok=14  skipped=1`, then 1 "other review item" on
+  `best-customers`. It is a prompt to read that rubric against its rows, not a
+  failure.
 - With `--model examples/storefront`, `verify` also audits every entity id
   against the model text, and reports that `signup_date` and `retail_price`
   appear nowhere in it. They are columns the sources expose implicitly from the
@@ -215,7 +218,7 @@ then one more clusters them. A run where
 everything passed records an empty diagnosis, so step 5 still builds.
 
 ```bash
-python3 $EVAL diagnose --set $SET --label baseline-01 --verdicts no_match,near_match
+python3 $EVAL diagnose --set $SET --label baseline-01 --verdicts no_match
 ```
 
 **5. Build the report.** It refuses a run that has not been diagnosed, then
@@ -226,18 +229,21 @@ the case matrix, and the report of aggregate tables.
 python3 $EVAL package --set $SET --label baseline-01
 ```
 
-On the bundled model the paid improve runs' baseline checks scored 11 of 15 on
-both runs, and 11 and 10, with best customers a near match unless the agent
-says "best" is not modeled. Summer sales and customer
-count fail, as the section above says they should. Top customer by spend failed
-or came close in all three runs so far, and it is not one of the designed gaps:
-the package's conventions guide warns that `total_sales` includes cancelled and
-returned lines, and the agent carries that filter into a question that asks for
-total spend. That is a real finding about the guide, so the key stays strict.
-It is also partly a search miss: search does not lead from "spend" to the
-revenue measure. In the paid runs the agent answered the three `search-miss`
-questions right anyway, by another word: their miss shows in `R measure
---search`, not in the score.
+On the bundled model the sixth paid improve run (2026-12-13, on the scoring
+this skill now uses) scored 13 of 15 right on every try of its baseline check.
+Summer sales and customer count were wrong on every try, each tagged "another
+definition", as the section above says they should be. Best customers
+followed the set's policy on every try. Orders per customer was right by
+another route: one try divided by the count on the `customers` source instead
+of using `orders_per_customer`. Top customer by spend was right in that run.
+In the three paid runs before it, on the older scoring, it failed or came
+close, and it is not one of the designed gaps: the package's conventions guide
+warns that `total_sales` includes cancelled and returned lines, and the agent
+carries that filter into a question that asks for total spend. That is a real
+finding about the guide, so the key stays strict. It is also partly a search
+miss: search does not lead from "spend" to the revenue measure. In the paid
+runs the agent answered the three `search-miss` questions right anyway, by
+another word: their miss shows in `R measure --search`, not in the score.
 Answers vary between runs, so run the arm twice before reading a score.
 
 Then write the run up per `skill:eval-report`. It is your report on your run;
@@ -246,24 +252,32 @@ it does not belong in this directory.
 ## Improve the model
 
 `skill:eval-loop`'s improve-quality workflow, or `python3 $EVAL optimize --set
-$SET --budget-usd 20` unattended, makes one pass: the baseline check, the judge
-check, the free search phase (description edits checked by search, no answer
-run), one diagnose of what is still wrong, one candidate that carries the
-fixes for every failing question, and one answer check over it and the search
-edits. Estimated from the third paid run's stored costs, one pass costs about
-$14.50:
+$SET --budget-usd 20` unattended, makes one pass: the model reading, the
+baseline check, the judge check, the free search phase (description edits
+checked by search, no answer run), one diagnose of what is still wrong, one
+candidate that carries the fixes for every failing question, and one answer
+check over it and the search edits. The sixth paid run (2026-12-13) made one
+pass for about $15.43:
 
-| Step | Estimate | What it cost in the third paid run, in the old order |
-|---|---|---|
-| baseline check (two runs) | $5.74 | $5.74 |
-| judge check | about $1.00; nothing when a run of this set with the same judge stored one | $2.69 |
-| search phase | $0 | $0, then $5.60 for an answer check of the search edit alone |
-| diagnose, one call | about $1.30 | $1.29, in two calls |
-| one candidate's answer check, with its reruns | about $6.50 | $13.42, two candidates |
-| total | about $14.50 | $28.73 |
+| Step | What it cost in the sixth paid run |
+|---|---|
+| model reading, one agent call | $0.50 to $1.40 by its tokens; the script did not report it then, and does now |
+| baseline check (two runs) | $6.50: $3.19 for the run whose judge cost was recorded, about the same for the other |
+| judge check | $0.92; nothing when a run of this set with the same judge stored one |
+| search phase, one description edit | $0 |
+| diagnose, one call, two questions | $0.66 |
+| the golden agent writing again the routes of the questions a field-changing edit aims at | not paid in that run: the step is newer. About $1, an estimate |
+| one candidate's answer check (two runs) | $5.58 |
+| its reruns, which `R decide` ran itself | $0.77 |
+| total | about $15.43, with $1.00 booked for the model reading |
 
-A second round, when questions are still wrong, is one more diagnose and one
-more answer check: about $8.
+A second round, when questions are still wrong, is one more diagnose, one
+more routes step when the edit changes fields, and one more answer check:
+about $8.
+
+Each `R measure` of an edit appends lines to this set's `routes.jsonl`, one
+per question and model version. Commit them with the edit they were written
+for (`skills/eval-loop/workflows/improve-quality.md`, step 2.4).
 
 R stores its rows under `~/.malloy-eval/storefront-tour/storefront-tour-truth/rows`,
 in the copy of the truth package "Run it" made, never in this repository. `R

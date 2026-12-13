@@ -174,7 +174,8 @@ STORED_CODES: tuple[str, ...] = (*sorted(CODES), OTHER)
 EVIDENCE = {
     "V1": {"name": "model_read", "words": "An agent reads the model",
            "how": "It reads all of it, with the compiler and search at hand. A script only checks what the agent "
-                  "claims (that two fields share an expression, that an example fails to compile).",
+                  "claims (that two fields share an expression, that an example fails to compile, that two "
+                  "queries return different numbers).",
            "catches": "Conflicting descriptions, two definitions of one thing, a default that is not stated, a "
                       "wrong route left reachable, an example that does not compile",
            "cost": "One agent call. Before any paid step."},

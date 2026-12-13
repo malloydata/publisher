@@ -23,7 +23,7 @@ not need it.
 | Diagnoser | `diagnose.py`, one per failed answer | sonnet (`--model`) | apply eval-diagnose to one case; reply per `## Per case` | eval-diagnose `SKILL.md` and `reference/output-contract.md`; for a speed finding, eval-loop `reference/query-performance.md` |
 | Cluster agent | `diagnose.py cluster` | opus (`--cluster-model`), no MCP | apply Step 5; reply per `## Per run, clustering` | eval-diagnose Step 5 and `reference/output-contract.md` |
 | Improver | `improve.py`, one per group of failures | opus (`--model`) | apply eval-improve to one group; never repeat a dropped edit | eval-improve `SKILL.md` and `reference/output-contract.md`; for latency, eval-loop `reference/latency-concepts.md` and `reference/query-performance.md` |
-| Model reader | `read_model.py ask`, once before the base check | opus (`--model`), 30 turns | follow the malloy-review skill over every model file; report only `read_model.REQUEST`'s codes, each with a claim a script checks | the malloy-review skill, `reference/framework.md`, malloy-queries |
+| Model reader | `read_model.py ask`, once per run before the base check (`eval.py optimize` runs it too) | opus (`--model`), 30 turns; Read, Grep, Glob, `get_context` and `compile_model`, and no other tool | follow the malloy-review skill over every model file; report only `read_model.REQUEST`'s codes, each with a claim a script checks | the malloy-review skill, `reference/framework.md`, malloy-queries |
 | Transcript reviewer | `review_transcripts.py` | opus (`--model`) | follow skill:eval-transcript-review; the rubric is pasted in | eval-transcript-review `SKILL.md` |
 | Scorer, by hand | the conductor, through skill:eval-answer | the session's | nothing | eval-answer `SKILL.md` and `reference/ledger-schema*.md` |
 | Importer | the conductor, through skill:eval-import | the session's | nothing | eval-import `SKILL.md` and `reference/case-format.md` |
@@ -64,9 +64,11 @@ of edit. Each role reads only the sections named here. The page names three role
 - **Review agent**: signs off a change to a golden's fixed part, when a person has turned it on for the set
   (`[signoff]` in eval.toml). No script starts it yet.
 - **Model reader**: reads the whole model before an answer run, with the compiler and search at hand, using
-  the malloy-review skill. `read_model.py ask` starts it, checks each claim it makes (a shared expression
-  is in the model text; an example fails to compile) and stores what holds as Findings of the model
-  version, which `R show` lists.
+  the malloy-review skill. It holds no shell and no query tool. `read_model.py ask` starts it, checks each
+  claim it makes (a shared expression is in the model text; an example fails to compile; two queries it
+  names return different numbers, which the script runs) and stores what holds as Findings of the model
+  version, which `R show` lists. It prints what the call cost and keeps that and the transcript in
+  `<out>/model-reader/`. When it runs is in `workflows/improve-quality.md`, step 1.
 
 | Role | Sections of `reference/framework.md` |
 | --- | --- |

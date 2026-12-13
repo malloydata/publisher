@@ -5,9 +5,10 @@
 The seven steps to take before the first question of a run.
 
 1. **One git repository holds the model and the set.** The package lives at
-   `<repo>/<package>/` and the set beside it at `<repo>/evals/<set>/`
-   (`skill:eval-import`, "Where the set goes"; `examples/storefront-evals/` is
-   a worked one). Git is the checkpoint, so a model edit and the golden that
+   `<repo>/<package>/` and the set beside it, in a folder of its own such as
+   `<repo>/evals/<set>/` (`skill:eval-import`, "Where the set goes"). A
+   worked one: the package `examples/storefront/` and its set
+   `examples/storefront-evals/storefront-tour/`. Git is the checkpoint, so a model edit and the golden that
    depends on it move in one commit. The set sits beside the package, not
    inside it: a package version's `contentHash` covers every file in it, a
    published version's files are readable by anyone who can read the package,
@@ -34,7 +35,7 @@ The seven steps to take before the first question of a run.
    environment failure, not a model failure. What every runner refuses, and
    when the server is ready, is `pinning-a-run.md`.
 4. **Load the set**: import it (`skill:eval-import`) or reuse an existing
-   `evals/<set>/`. `eval.py check --set <set>` names every gap before anything
+   set folder. `eval.py check --set <set>` names every gap before anything
    starts. Keep one live copy of a set, versioned by `datasetVersion` in
    `set.json`.
    - **Audit the set's entity ids before the first run.** `verify_goldens.py`
