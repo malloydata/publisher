@@ -110,7 +110,7 @@ export function useQueryResult(
    spec: QueryRequestSpec,
    { enabled = true }: { enabled?: boolean } = {},
 ) {
-   const { apiClients } = useServer();
+   const { apiClients, server } = useServer();
    const key = queryResultKey(spec);
    return useQueryWithApiError({
       queryKey: key,
@@ -125,7 +125,10 @@ export function useQueryResult(
       // filter pick. The last result stays up until the new one lands, and
       // `isPlaceholderData` says it is the previous answer.
       placeholderData: (previous, previousQuery) =>
-         previousQuery && onlyGivensDiffer(previousQuery.queryKey, key)
+         // The previous key carries the server the wrapper appended, so this
+         // one is compared with it appended too.
+         previousQuery &&
+         onlyGivensDiffer(previousQuery.queryKey, [...key, server])
             ? keepPreviousData(previous)
             : undefined,
       ...CHART_RESULT_QUERY_OPTIONS,
@@ -140,10 +143,15 @@ const GIVENS_AT = 8;
  * worth showing while the new one runs: a tile switched to another view, or a
  * query changed for any other reason, showed the old view's rows under the
  * new title. The wrapper appends the server; that has to match too.
+ *
+ * The keys must be the same length. A hidden-file run's key ends in a marker a
+ * plain run's lacks, so a key that only matched the shorter one's prefix would
+ * show a hidden file's rows as the answer to a plain request.
  */
 export function onlyGivensDiffer(previous: QueryKey, next: QueryKey): boolean {
-   return previous.every(
-      (part, i) => i === GIVENS_AT || i >= next.length || part === next[i],
+   return (
+      previous.length === next.length &&
+      previous.every((part, i) => i === GIVENS_AT || part === next[i])
    );
 }
 

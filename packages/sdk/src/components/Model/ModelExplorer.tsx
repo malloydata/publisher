@@ -146,6 +146,7 @@ export function ModelExplorer({
       modelPath,
       versionId,
       documentName: modelPath,
+      includeHiddenFilesAndSources,
    });
    const requestGivens = useMemo(
       () => givensToRequest(controls.applied, controls.declaredTypes),
@@ -254,6 +255,10 @@ export function ModelExplorer({
                {Array.isArray(effectiveData.sourceInfos) &&
                   effectiveData.sourceInfos.length > 0 && (
                      <SourcesExplorer
+                        // A new model or access mode is a new explorer: a run
+                        // started under the old one, and its result, must not
+                        // land in the new one. Remounting drops both.
+                        key={`${resourceUri}|${includeHiddenFilesAndSources ? "off-surface" : ""}`}
                         sourceAndPaths={effectiveData.sourceInfos.map(
                            (source) => {
                               const sourceInfo = JSON.parse(source);

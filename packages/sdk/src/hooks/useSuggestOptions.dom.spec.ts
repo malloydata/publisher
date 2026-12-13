@@ -108,6 +108,8 @@ it("sends and keys nothing when no version was given", async () => {
 
    await waitFor(() => expect(executeQueryModel).toHaveBeenCalled());
    expect(executeQueryModel.mock.calls[0][3].versionId).toBeUndefined();
+   // No hidden-file flag either: a plain page sends what it always did.
+   expect(executeQueryModel.mock.calls[0][4]).toBeUndefined();
    // `useQueries` goes through the context client rather than
    // `useQueryWithApiError`, so this key carries no trailing server.
    // The trailing null is the givens slot: none carried, none keyed.
@@ -126,6 +128,33 @@ it("keeps two versions' option lists apart", async () => {
 
    await waitFor(() => expect(executeQueryModel).toHaveBeenCalledTimes(2));
    expect(new Set(cacheKeys("givenSuggest")).size).toBe(2);
+});
+
+it("sends the hidden-file flag for a hidden file's page, and keys it apart", async () => {
+   renderHook(
+      () =>
+         useSuggestOptions(
+            "env",
+            "pkg",
+            "index.malloy",
+            SPECS,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            true,
+         ),
+      { wrapper: serverWrapper },
+   );
+
+   await waitFor(() => expect(executeQueryModel).toHaveBeenCalled());
+   // Without it the server refuses the file and the picker has no options.
+   expect(executeQueryModel.mock.calls[0][4]).toBe(true);
+   expect(cacheKeys("givenSuggest")[0]).toBe(
+      '["givenSuggest","env","pkg",null,"index.malloy","REGION",' +
+         'null,"orders","region",null,"off-surface"]',
+   );
 });
 
 it("sends only the givens the suggest names, and keys on them", async () => {
