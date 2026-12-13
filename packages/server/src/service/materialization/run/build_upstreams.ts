@@ -845,10 +845,7 @@ export function packageRelativeRun(
    ): Record<string, T> =>
       Object.fromEntries(Object.entries(record).map(([k, v]) => [k, map(v)]));
    return {
-      entries: each(run.entries, (e) => ({
-         ...e,
-         ...(typeof e.error === "string" ? { error: rel(e.error) } : {}),
-      })),
+      entries: run.entries,
       failures: each(run.failures, (f) => ({ ...f, reason: rel(f.reason) })),
       refused: each(run.refused, (r) =>
          typeof r.message === "string" ? { ...r, message: rel(r.message) } : r,

@@ -26,7 +26,6 @@ import { components } from "../../../api";
 import { logger } from "../../../logger";
 import {
    FreshnessManifest,
-   isLegacyFailedEntry,
    ManifestEntry,
    entryDestination,
 } from "../domain/types";
@@ -436,18 +435,6 @@ export function splitManifestEntries(
    const tableNameManifest: FreshnessManifest = {};
    const extractEntries: Record<string, ManifestEntry> = {};
    for (const [sourceEntityId, entry] of Object.entries(entries)) {
-      // An older manifest can record a failed source with the name of a table
-      // never created; binding it would serve the prior generation as fresh.
-      // Removable together with `ManifestEntry.error`.
-      if (isLegacyFailedEntry(entry)) {
-         if (!quiet) {
-            logger.warn("Manifest entry records a failed source; skipping", {
-               sourceName: source,
-               sourceEntityId,
-            });
-         }
-         continue;
-      }
       const physicalTableName = entry?.physicalTableName;
       if (!physicalTableName) {
          if (!quiet) {

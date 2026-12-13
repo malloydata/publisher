@@ -130,7 +130,7 @@ describe("a later stage's filter on a window function an earlier stage computes"
    const served = new Map<string, Answer>();
 
    beforeAll(async () => {
-      restore = withSwitch("on");
+      restore = withSwitch();
       await freshLoadPool();
       const loaded = await loadFixture({ "m.malloy": MODEL });
       const answer = async (c: Case, run: LoadedFixture["run"]) => {

@@ -1174,17 +1174,10 @@ export async function applyDeltaScript(
 export interface IncrementalLineage {
    /**
     * Logical (unquoted) physical table name, as the manifest records it. With
-    * `connectionName` and `storageDestinationName`, the table this boundary
-    * belongs to.
+    * `connectionName`, the table this boundary belongs to.
     */
    physicalTableName: string;
    connectionName: string;
-   /**
-    * The storage destination the table lives in, absent when it lives in
-    * `connectionName`'s own warehouse. Compared, because a table in a
-    * destination is another table at the same name and content address.
-    */
-   storageDestinationName?: string;
    /**
     * The source's CONTENT address (a fingerprint of the build SQL, not the
     * caller-assigned `BuildInstruction.sourceEntityId`). Compared, not keyed on,
@@ -1265,7 +1258,6 @@ export type RecordedBoundary = Pick<
    | "derivedStrategy"
    | "physicalTableName"
    | "connectionName"
-   | "storageDestinationName"
 > & {
    /**
     * The keys of a caller-returned wire entry this release does not know,
@@ -1303,22 +1295,6 @@ export function ledgerLineageMismatch(
             `either this table was renamed between runs, or another source ` +
             `shares this source's content address and advanced the boundary ` +
             `against its own table`,
-      };
-   }
-   // A different STORE is a different table, so this is also `table_renamed`.
-   // A table in a destination keeps both name and content address, so
-   // nothing else here can tell.
-   if (
-      (entry.storageDestinationName ?? undefined) !==
-      (lineage.storageDestinationName ?? undefined)
-   ) {
-      return {
-         reasonCode: "table_renamed",
-         reason:
-            `the recorded boundary belongs to a table in ` +
-            `${entry.storageDestinationName ? `storage destination "${entry.storageDestinationName}"` : "the source warehouse"}` +
-            `, while this refresh writes to ` +
-            `${lineage.storageDestinationName ? `storage destination "${lineage.storageDestinationName}"` : "the source warehouse"}`,
       };
    }
    const changed = (reason: string) =>

@@ -7,8 +7,9 @@ import {
    ExtractCatalogUnreadableError,
    ExtractRefinementRefusedError,
    ExtractTimezoneRefusedError,
-   ExtractUnavailableError,
+   extractUnavailable,
 } from "../errors";
+import { extractUnavailableFinding } from "./inputs/binding_check";
 import { resetMaterializationTelemetryForTesting } from "../materialization_metrics";
 import {
    type MetricsHarness,
@@ -18,6 +19,7 @@ import { ModelServing } from "./model_serving";
 
 const METRIC = "publisher_extract_refusals_total";
 const declaredBy = { modelPath: "m.malloy", target: "duckdb.orders" };
+const where = { environment: "e", package: "p" };
 
 /** A ModelServing whose query fails with `error` as it starts. */
 function failingWith(error: Error): ModelServing {
@@ -42,19 +44,33 @@ describe("a query an extract refuses at serve time", () => {
    const ROWS: [string, Error][] = [
       [
          "awaiting_build",
-         new ExtractUnavailableError(
+         extractUnavailable(
             "EXTRACT_AWAITING_BUILD",
             "duckdb.orders",
-            {
-               modelPath: "m.malloy",
-            },
+            { modelPath: "m.malloy" },
+            extractUnavailableFinding(
+               "EXTRACT_AWAITING_BUILD",
+               "duckdb.orders",
+               undefined,
+               where,
+               new Date(),
+            ),
          ),
       ],
       [
          "refused",
-         new ExtractUnavailableError("EXTRACT_REFUSED", "duckdb.orders", {
-            modelPath: "m.malloy",
-         }),
+         extractUnavailable(
+            "EXTRACT_REFUSED",
+            "duckdb.orders",
+            { modelPath: "m.malloy" },
+            extractUnavailableFinding(
+               "EXTRACT_REFUSED",
+               "duckdb.orders",
+               "extract-type-unmapped",
+               where,
+               new Date(),
+            ),
+         ),
       ],
       ["refinement", new ExtractRefinementRefusedError("x", declaredBy)],
       ["timezone", new ExtractTimezoneRefusedError(declaredBy, "d_month")],

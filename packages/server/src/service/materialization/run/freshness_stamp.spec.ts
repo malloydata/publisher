@@ -539,27 +539,3 @@ describe("stampDataAsOf", () => {
       expect(stamped.A.dataAsOf).toBe("1970-01-01T00:00:00.000Z");
    });
 });
-
-describe("a failed build's error entry", () => {
-   // It describes no table, so it carries no anchor; a binder skips it.
-   const failed = entry("A", { error: "the build failed" });
-   const index = declaredFreshnessIndex(
-      planOf({ a: { address: "A", freshness: { window: "1h" } } }),
-   );
-
-   it("is not stamped by a standalone run", () => {
-      const stamped = stampDeclaredFreshness(
-         { A: failed },
-         index,
-         new Set(),
-         STARTED,
-      );
-      expect(stamped.A.dataAsOf).toBeUndefined();
-      expect(stamped.A.freshnessWindowSeconds).toBeUndefined();
-   });
-
-   it("is not stamped by a host's run", () => {
-      const stamped = stampDataAsOf({ A: failed }, index, new Set(), STARTED);
-      expect(stamped.A.dataAsOf).toBeUndefined();
-   });
-});

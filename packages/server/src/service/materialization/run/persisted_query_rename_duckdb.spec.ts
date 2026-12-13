@@ -25,10 +25,8 @@ import { KEPT_TABLES_KEY } from "./reclaimer";
 /**
  * A persisted named query's table reads as the query (`<pkg>__<file>__<query>
  * __p<8 hex>`), as a persisted view's reads with no `_view`. A table an
- * earlier release built under `…__<query>_query__p<8 hex>` keeps serving
- * until the next auto-run, which builds the new name once and gives the old
- * table back by the one rename rule: dropped only after the new table is
- * served, never before.
+ * earlier release built under `…__<query>_query__p<8 hex>` keeps that name:
+ * since 0.25.0 it is no longer moved.
  */
 
 const ENV = "e1";
@@ -147,7 +145,7 @@ describe("a persisted named query's table name", () => {
       };
    }
 
-   it("reads as the query, and the table an earlier release named `_query` is dropped only once the new one serves", async () => {
+   it("reads as the query, and a table an earlier release named `_query` keeps that name", async () => {
       const first = await build();
       expect(first.status).toBe("MANIFEST_FILE_READY");
       const [address, entry] = Object.entries(first.manifest!.entries!)[0];
@@ -170,68 +168,15 @@ describe("a persisted named query's table name", () => {
       await rebind();
       expect(await top()).toEqual({ who: "legacy", stored: true });
 
-      // At the drop, the new table is built and is what the package serves.
-      const reclaimer = service.reclaimer as unknown as {
-         dropManifestEntries: (...a: unknown[]) => Promise<unknown>;
-      };
-      const drop = reclaimer.dropManifestEntries.bind(reclaimer);
-      const atDrop: {
-         tables: string[];
-         answer: { who: string; stored: boolean };
-      }[] = [];
-      reclaimer.dropManifestEntries = async (...a: unknown[]) => {
-         atDrop.push({ tables: await tables(), answer: await top() });
-         return drop(...a);
-      };
-
+      // Since 0.25.0 it is not moved to the query's name: the next run
+      // carries it under the name it has, and nothing is dropped.
       const second = await build();
       expect(second.status).toBe("MANIFEST_FILE_READY");
       expect(
          Object.values(second.manifest!.entries!)[0].physicalTableName,
-      ).toBe(fresh);
-      expect(atDrop).toHaveLength(1);
-      expect(atDrop[0].tables).toEqual(expect.arrayContaining([legacy, fresh]));
-      expect(atDrop[0].answer).toEqual({ who: "fresh", stored: true });
-      expect(await tables()).toContain(fresh);
-      expect(await tables()).not.toContain(legacy);
+      ).toBe(legacy);
+      expect(await tables()).toEqual([legacy]);
       expect(second.metadata?.[KEPT_TABLES_KEY]).toBeUndefined();
-      expect(await top()).toEqual({ who: "fresh", stored: true });
-
-      // Once: the next run carries the table and offers nothing.
-      atDrop.length = 0;
-      const third = await build();
-      expect(Object.values(third.manifest!.entries!)[0].physicalTableName).toBe(
-         fresh,
-      );
-      expect(atDrop).toEqual([]);
-   });
-
-   it("keeps the `_query` table while the run that would replace it has not committed", async () => {
-      const first = await build();
-      const [address, entry] = Object.entries(first.manifest!.entries!)[0];
-      const legacy = entry.physicalTableName.replace(
-         /__p([0-9a-f]{8})$/,
-         "_query__p$1",
-      );
-      await sql(`ALTER TABLE ${entry.physicalTableName} RENAME TO ${legacy}`);
-      await repo.updateMaterialization(first.id, {
-         manifest: {
-            ...first.manifest!,
-            entries: { [address]: { ...entry, physicalTableName: legacy } },
-         } as never,
-      });
-      await rebind();
-      // The new table's build fails: the run commits nothing.
-      const collaborators = service.collaborators as unknown as {
-         buildOneSource: (...a: unknown[]) => Promise<unknown>;
-      };
-      collaborators.buildOneSource = async () => {
-         throw new Error("the warehouse is down");
-      };
-      const second = await build();
-      expect(second.status).toBe("FAILED");
-      expect(await tables()).toContain(legacy);
-      expect(await tables()).not.toContain(entry.physicalTableName);
    });
 
    it("builds a query, a view and a source whose names read alike into tables of their own", async () => {
