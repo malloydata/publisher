@@ -52,7 +52,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     new answers at its cost cap (default that, with
                     measure_rules.cost_cap's margin) and then stores nothing
   R candidate --targets q1,q2 | --option O  --title "..." [--what "..."]
-              [--edit-kind describe|structure|define|curate|index] [--attested-by "..."]
+              [--edit-kind describe|structure|define|curate|index] [--attested-by "..." ...]
               [--target-ok QIDS] [--max-tries N] [--why "..."] [--skip-search "..."]
                     a gate it would refuse (no judge check, too many mixed
                     verdicts, past 3 candidates, a flagged target) opens with
@@ -60,9 +60,10 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     phase is open a describe, index or curate edit is a
                     search candidate; --skip-search says why search cannot
                     see this one (it changes only a guide or a convention),
-                    and it needs --why too. A define or structure edit is
-                    an answer candidate by its kind: R measure sends it the
-                    searches already sent, free, before its answer run
+                    and it needs --why too. A define edit is an answer
+                    candidate by its kind. R measure sends an edit that
+                    changed the model's fields the searches already sent,
+                    free, before its answer run
   R decide [--no-auto]
                     quality: the keep rule, by eval.py accept: kept, dropped
                     or undecided (with a reason; more_runs asks for reruns).
@@ -1908,6 +1909,8 @@ def show_report(a, st: State) -> dict:
         r = read_result(a.out / "accept" / f"{c['id']}_{int(c.get('rounds') or 0)}.json") if c.get("kind") == "quality" else {}
         sc = r.get("score") or {}
         rep["candidates"].append({"id": c["id"], "status": c.get("last"), "targets": c.get("targets") or [],
+                                  "edit": edit_words(c), "edit_kind": c.get("edit_kind") or "",
+                                  "attested_source": c.get("attested_source") or "",
                                   "check": c.get("check"), "gained": sc.get("gained"), "lost": sc.get("lost"),
                                   "net": sc.get("net"), "held_for_repair": r.get("heldForRepair") or [],
                                   "failed_rules": sorted(k for k, v in (r.get("rules") or {}).items()
@@ -1921,6 +1924,13 @@ def show_report(a, st: State) -> dict:
         # The free search check of the edit before its answer run (reach_check), and a reason it went past.
         c["reach"] = st.cands()[k].get("reach")
         c["reach_why"] = st.cands()[k].get("reach_why") or ""
+        # Its own tries, as soon as a run of its check exists, in the base's words (question_lines): why a
+        # target failed is read here before deciding. A kept edit's are the base's; a dropped one's stay.
+        c["tries_check"], c["tries"] = None, []
+        if st.cands()[k].get("kind", "quality") == "quality" and c["status"] != "kept":
+            num, labels = candidate_runs(st, int(k), st.cands()[k])
+            if labels:
+                c["tries_check"], c["tries"] = num, question_lines(a, st, labels)
     rep["flagged"] = flagged_edits(st)
     rep["search"] = search_show(a, st, splits)
     ph = loop_phase(a, st)
@@ -1942,8 +1952,9 @@ def box_diagnose_words(a, scorecard_id: str) -> str:
 def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     """The search loop for R show: where it stands, each working question's status on its current
     Scorecard, and that Scorecard's findings over working questions (a held-out one is counted), each
-    with where it stands: still open (and which is next), aimed at by an edit kept at search, or one a
-    search edit cannot fix."""
+    with where it stands: still open, with how many questions are left, what moves it and which is next;
+    or one a search edit cannot fix. A finding on the latest check is never "closed": the ones an edit
+    kept at search closed are listed after, each with the edit (closed_search_findings)."""
     acc = search_account(a, st)
     if acc is None:
         return []
@@ -1973,15 +1984,18 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
         heldf = len(f.items) - len(work)
         cannot = diagnose_rules.search_fixable(f.cause, f.items)
         by_edit = sorted(cid for cid, aims in kept if aims & set(work))
+        left = len(set(work))
         where = (f"search cannot fix this: {cannot}" if cannot else
-                 ("still open, the next to aim an edit at" if f.id == still[0] else "still open") if f.id in still else
-                 f"not open: an edit kept at search aimed at it ({', '.join(by_edit)})" if by_edit else
-                 "not open: it names no working question")
+                 (f"still open, {left} question{'s' if left != 1 else ''} left"
+                  + (f" after {', '.join(by_edit)}, kept at search, aimed at it" if by_edit else "")
+                  + ("; the next to aim an edit at" if f.id == still[0] else "")
+                  + f": {diagnose_rules.SEARCH_EDIT_WORDS.get(f.cause, 'an edit search can test')}")
+                 if f.id in still else "not open: it names no working question")
         out.append(f"  {f.id}: {f.cause}: {f.need} ({f.code or 'no code'}, owner {f.owner}"
                    + (f", {f.failure_group}" if f.failure_group else "") + "): "
                    f"{', '.join(work) or 'no working question'}" + (f" and {heldf} held out" if heldf else "")
                    + f"; {where}")
-    return out
+    return out + closed_search_findings(a, st, acc)
 
 
 def waiting_for(st: State, steps: list[str], phase: str = "") -> list[str]:
@@ -2067,7 +2081,8 @@ def cmd_show(a) -> int:
                        + f" owner {i['owner']}: {', '.join(i['working']) or 'no working question'}"
                        + (f" and {i['held_out']} held out" if i["held_out"] else ""))
     for c in rep["candidates"]:
-        out.append(f"{c['id']}: {c['status']}, targets {', '.join(c['targets'])}"
+        out.append(f"{c['id']}: {c['status']}" + (f", {c['edit']}" if c.get("edit") else "")
+                   + f", targets {', '.join(c['targets'])}"
                    + (f"; gained {len(c['gained'] or [])}, lost {len(c['lost'] or [])}, net {c['net']:+d}"
                       if c["net"] is not None else "")
                    + (f"; search check {c['search']}" if c.get("search") else "")
@@ -2079,6 +2094,11 @@ def cmd_show(a) -> int:
                    + "".join(f"; held for repair {q}: {repair_words(st, q)}" for q in c["held_for_repair"])
                    + (f"; can be decided again ({'; '.join(c['reopen'])}): R candidate --reopen {c['id']}"
                       if c["reopen"] else ""))
+        if c.get("tries"):
+            out.append(f"  each working question on check {c['tries_check']}, with {c['id']}'s edit served ("
+                       f"{c['status']}): its reading, then each try (outcome and a wrong answer's tag, route check, "
+                       f"search):")
+            out += [f"    {x}" for x in c["tries"]]
     out += [f"flagged for a person: {x}" for x in rep.get("flagged") or []]
     out += rep["search"]
     ph = rep["phase"]
@@ -2563,6 +2583,7 @@ def stored_answers(rows_dir: pathlib.Path, run_id: str) -> list[dict]:
     return [{"run_id": run_id, "qid": v["qid"], "split": v.get("split") or "", "verdict": v.get("verdict"),
              "outcome": v.get("outcome"), "try_outcome": v.get("try_outcome"), "wrong_tag": v.get("wrong_tag"),
              "route_check": (v.get("route") or {}).get("check"),
+             "route_note": (v.get("route") or {}).get("note") or "",
              "search": (v.get("search") or {}).get("retrieval"),
              "passed": {"pass": True, "fail": False}.get(v.get("outcome")) if v.get("counts", True) else None,
              "doubted": score_rules.golden_doubted({**(v.get("judge") or {}), "judge_doubt": v.get("judge_doubt")}),
@@ -3293,14 +3314,26 @@ def flagged_edits(st: State) -> list[str]:
     return out
 
 
+def edit_words(c: dict) -> str:
+    """A quality candidate's kind of edit and its attested source, as `R show` and `R end` name them for
+    a person to confirm (paid run 7, item 8): 'a define edit, attested by: ...', or that a define edit
+    names none and is flagged. Empty for a candidate that states no kind (a latency one)."""
+    kind = c.get("edit_kind") or ""
+    if not kind:
+        return ""
+    src = (c.get("attested_source") or "").strip()
+    return (f"a {kind} edit" + (f", attested by: {src}" if src else "")
+            + (f", {propose_rules.UNATTESTED_WORDS.lower()}" if propose_rules.unattested(kind, src) else ""))
+
+
 def end_words(st: State, task: str, status: str, reason: str, standing: str = "",
               after: str = "R push, then R publish-recording, then your reply") -> str:
     """What `R end` says: how the step ended, where the model stands (standing_words),
     what its candidates came to, and what to do next."""
     by: dict[str, list[str]] = {}
     for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
-        by.setdefault(c.get("last") or "open", []).append(c["id"])
-    came = "; ".join(f"{k} {len(v)} ({', '.join(v)})" for k, v in by.items()) or "no candidate"
+        by.setdefault(c.get("last") or "open", []).append(c["id"] + (f": {edit_words(c)}" if edit_words(c) else ""))
+    came = "; ".join(f"{k} {len(v)} ({'; '.join(v)})" for k, v in by.items()) or "no candidate"
     kept_pr = [c for c in st.cands().values() if c.get("last") == "kept" and c.get("pr_url")]
     pr = "" if not by.get("kept") or kept_pr else (
         " A kept edit has no pull request recorded: open one and run R pr --url <url>, or report where the edits are.")
@@ -4697,19 +4730,43 @@ def search_account(a, st: State, new: tuple | None = None) -> dict | None:
 
 
 def open_search_findings(a, st: State, acc: dict) -> list:
-    """The findings of the search loop's current Scorecard a search edit can
-    act on (diagnose_rules.search_fixable) and that name a working question no
-    kept edit was aimed at. One whose edits were all dropped stays open: a
-    new wording is tried again for free."""
+    """The findings of the search loop's current Scorecard, the latest search check of the model in use,
+    that a search edit can act on (diagnose_rules.search_fixable) and that name a working question. A
+    finding is closed only when that check no longer raises it for any question: an edit that aimed at
+    one of its questions and was kept does not close it for the others (paid run 7, item 4). The first
+    is the next to aim an edit at: one a description can move before one it cannot
+    (diagnose_rules.search_edit_order), else as Diagnose listed them, largest first."""
     from boxes import diagnose_rules, store as box_store
     store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
     splits = case_splits(a.set_dir)
-    aimed = {q for s in acc["steps"] if s["result"] == "kept" for q in s["aims"]}
     out = []
     for f in store.findings(acc["current_scorecard_id"]):
         work = {i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS}
-        if not diagnose_rules.search_fixable(f.cause, f.items) and work and not work & aimed:
+        if not diagnose_rules.search_fixable(f.cause, f.items) and work:
             out.append(f)
+    return sorted(out, key=lambda f: diagnose_rules.search_edit_order(f.cause))
+
+
+def closed_search_findings(a, st: State, acc: dict) -> list[str]:
+    """A line for each finding an edit kept at search closed: the search check before that edit raised
+    it for a working question, and the check with the edit raises it for none. What closed it is the
+    edit named; nothing else closes a finding."""
+    from boxes import store as box_store
+    store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
+    splits = case_splits(a.set_dir)
+
+    def raised(scorecard_id: str) -> dict[tuple, list[str]]:
+        return {(f.cause, f.need): work for f in store.findings(scorecard_id)
+                for work in [sorted({i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS})] if work}
+    out, before = [], raised(acc["base_scorecard_id"])
+    for s in acc["steps"]:
+        if s["result"] != "kept":
+            continue
+        after = raised(s["candidate_scorecard_id"])
+        out += [f"  closed by {s['candidate_id']}, kept at search: {cause}: {need}: {', '.join(qs)}: the search check "
+                f"with that edit raises it for no question" for (cause, need), qs in before.items()
+                if (cause, need) not in after]
+        before = after
     return out
 
 
@@ -7055,7 +7112,17 @@ def standing_report(a, st: State, labels: list[str], n: int) -> dict:
 
 
 # How a try's route check reads in R show (score_rules.ROUTE_CHECKS, by name).
-ROUTE_SHORT = {"expected": "expected", "other": "other", "forbidden": "a forbidden field", "unchecked": "not checked"}
+ROUTE_SHORT = {"expected": "expected", "other": "other", "forbidden": "a forbidden field", "unchecked": "not checked",
+               "no_route": "none"}
+
+
+def route_words(r: dict) -> str:
+    """One try's route check in R show: 'route expected', or, for a question the model lacks a
+    definition for, the check's own note, which names the term ('no route to check: the model lacks
+    summer'): nothing was compared, so it never reads as a route taken or missed."""
+    if r.get("route_check") == "no_route":
+        return r.get("route_note") or score_rules.ROUTE_CHECKS["no_route"]
+    return f"route {ROUTE_SHORT.get(r.get('route_check') or '', 'not checked')}"
 
 
 def question_lines(a, st: State, labels: list[str]) -> list[str]:
@@ -7072,28 +7139,42 @@ def question_lines(a, st: State, labels: list[str]) -> list[str]:
             if splits.get(r["qid"], "") in WORKING_SPLITS:
                 tries.setdefault(r["qid"], []).append(r)
     same: dict[str, list[str]] = {}
-    plain = 0
+    plain: list[str] = []
     for q, rows in sorted(tries.items()):
         reading = compare_rules.series_reading(r.get("try_outcome") for r in rows)
         if reading == "steady_right" and all(r.get("try_outcome") == "right" and r.get("route_check") == "expected"
                                              and r.get("search") == "complete" for r in rows):
-            plain += 1
+            plain.append(q)
             continue
 
         def one(r: dict) -> str:
             tag = score_rules.WRONG_TAGS.get(r.get("wrong_tag") or "")
             found = score_rules.ANSWER_SEARCH_WORDS.get(r.get("search") or "", {}).get("label") or "not checked"
             return (words.get(r.get("try_outcome") or "", "no verdict") + (f": {tag.lower()}" if tag else "")
-                    + f" (route {ROUTE_SHORT.get(r.get('route_check') or '', 'not checked')}, search {found})")
+                    + f" ({route_words(r)}, search {found})")
         said = compare_rules.SERIES_READINGS[reading]["words"].lower() if reading else compare_rules.NO_READING_WORDS
         each = [one(r) for r in rows]
         same.setdefault(f"{said}. " + (f"every try ({len(each)}): {each[0]}" if len(set(each)) == 1 and len(each) > 1
                                        else "; ".join(f"try {i}: {x}" for i, x in enumerate(each, 1))), []).append(q)
     out = [f"{', '.join(qs)}: {text}" for text, qs in same.items()]
     if plain:
-        out.append(f"{plain} more working question(s): steady right, by the expected route, search found, on "
-                   f"every try")
+        out.append(f"{len(plain)} more working question(s): steady right, by the expected route, search found, on "
+                   f"every try: {', '.join(plain)}")
     return out
+
+
+def candidate_runs(st: State, n: int, c: dict) -> tuple[int | None, list[str]]:
+    """(the check, its runs so far) of a candidate's own answer check, with its reruns on the candidate:
+    the finished check, else the one half measured. (None, []) before any run of it."""
+    ck = (st.get("checks") or {}).get(str(c.get("check") or ""))
+    p = st.get("pending") or {}
+    if ck:
+        num, labels = int(c["check"]), [*(ck.get("a") or []), *(ck.get("b") or [])]
+    elif p.get("role") == "candidate" and p.get("cand") == n and (p.get("a") or p.get("b")):
+        num, labels = int(p["n"]), [r["label"] for r in [*(p.get("a") or []), *(p.get("b") or [])]]
+    else:
+        return None, []
+    return num, labels + list((c.get("reruns") or {}).get("candidate") or [])
 
 
 def stale_route_lines(a, st: State, labels: list[str]) -> list[str]:
@@ -7361,10 +7442,10 @@ def cmd_candidate(a) -> int:
         if not st.get("baseline_check"):
             raise Refused("there is no VALID baseline check.", "R measure, R measure, R check on the published model")
         signoff_guard(a, st)
-        edit_kind, attested, kind_gates0 = stated_kind(a)
+        edit_kind, attested, kind_gates0, attested_how = stated_kind(a)
         gates += kind_gates0
     else:
-        edit_kind = attested = ""
+        edit_kind = attested = attested_how = ""
         if not a.option:
             raise Refused("a latency candidate names the simulated option it writes.", "--option <option>")
         if getattr(a, "baseline_replay", None):
@@ -7404,9 +7485,9 @@ def cmd_candidate(a) -> int:
     skip = (getattr(a, "skip_search", "") or "").strip()
     if skip and kind != "quality":
         raise Refused("--skip-search is for a quality candidate.", "drop --skip-search")
-    # An answer candidate: its test is the answer check. A define or structure edit is one by its kind
-    # (propose_rules.ANSWER_KINDS: R measure sends it the searches already sent, free, before its answer
-    # run); any other is one when --skip-search says search cannot see it. Only the search phase asks.
+    # An answer candidate: its test is the answer check. A define edit is one by its kind
+    # (propose_rules.ANSWER_KINDS); any other is one when --skip-search says search cannot see it. Only
+    # the search phase asks: after it every candidate is an answer candidate.
     answers = bool(skip) or edit_kind in propose_rules.ANSWER_KINDS
     if kind == "quality":
         ph = loop_phase(a, st)
@@ -7541,6 +7622,7 @@ def cmd_candidate(a) -> int:
     print(f"# candidate {cid} open; notes in {a.out / 'notes' / (cid + '.md')}", file=sys.stderr)
     if edit_kind:
         print(f"# {cid} is a {edit_kind} edit" + (f", attested by: {attested}" if attested else "")
+              + (f" ({attested_how})" if attested_how else "")
               + (f". {propose_rules.UNATTESTED_WORDS}: R show and R end name it"
                  if propose_rules.unattested(edit_kind, attested) else "") + ". "
               + edit_kind_next(edit_kind), file=sys.stderr)
@@ -7560,10 +7642,13 @@ def cmd_candidate(a) -> int:
     return 0
 
 
-def stated_kind(a) -> tuple[str, str, list[str]]:
+def stated_kind(a) -> tuple[str, str, list[str], str]:
     """A quality candidate's kind of edit and, for a kind that adds business
     meaning, its attested source, as `R candidate` was told
-    (propose_rules.edit_kind, attested_source), and the gates it went past.
+    (propose_rules.edit_kind, attested_sources), the gates it went past, and
+    how each source was read: `--attested-by` may be given more than once, and
+    each value is a convention id of the set or a person or a document, said
+    back so a mistyped id is seen.
     Every edit states its kind: with none it is refused. A define edit names
     its attested source or is flagged (PR1): with no `--attested-by` it asks
     for `--why`, and is stored with no source and the gate
@@ -7578,8 +7663,10 @@ def stated_kind(a) -> tuple[str, str, list[str]]:
         conventions = json.loads((a.set_dir / "set.json").read_text()).get("conventions") or []
     except (OSError, ValueError, AttributeError):
         conventions = []
-    said = " ".join((getattr(a, "attested_by", "") or "").split())
-    src, why = propose_rules.attested_source(name, said, conventions)
+    given = getattr(a, "attested_by", None) or []
+    given = [given] if isinstance(given, str) else list(given)
+    said = "; ".join(v for v in (" ".join(str(x).split()) for x in given) if v)
+    src, why, how = propose_rules.attested_sources(name, given, conventions)
     named = ('--attested-by "<a convention id of the set (set.json), or the person or the document that '
              'says so>"')
     if why and said:
@@ -7590,8 +7677,8 @@ def stated_kind(a) -> tuple[str, str, list[str]]:
         past_gate(a, propose_rules.UNATTESTED_GATE,
                   why + ". With a reason it goes ahead flagged: a person confirms the definition before "
                         "anyone relies on it.", named)
-        return name, "", [propose_rules.UNATTESTED_GATE]
-    return name, src, []
+        return name, "", [propose_rules.UNATTESTED_GATE], ""
+    return name, src, [], propose_rules.attested_how(how)
 
 
 def edit_kind_next(kind: str) -> str:
@@ -7704,7 +7791,9 @@ def kind_checks_line(c: dict, kind: str, when: str, diff: str | None, got: list[
         gate = CHECK_REFUSAL[name]
         if name == "search_reaches":
             reach = c.get("reach")
-            if reach is None:
+            if c.get("search"):
+                said = f"decided by the search rule at its search check ({c['search'].get('result')})"
+            elif reach is None:
                 said = "runs next, once the routes of this edit are written"
             elif not reach.get("ran"):
                 said = f"not run: {reach.get('why')}"
@@ -8120,7 +8209,11 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
     whichever path made it: (the targets kept, the gates gone past). A target
     in no open finding owned by the model or a package skill (nor, for a
     search candidate, in an open search finding) is left out, as
-    a doubted one is, unless --target-ok keeps it with --why. A leak of a
+    a doubted one is, unless --target-ok keeps it with --why. An unstable
+    question has a finding of its own (unstable_findings): it is a target
+    when that finding is the model's (the answer is the flaky half), and is
+    left out like any other when it is the set's (the judge is). The rule
+    that kept or left out each target is printed (target_rule_lines). A leak of a
     working golden or a repeat of a dropped edit needs --why; a leak of a
     held-out golden, or a read of one by the candidate's author, cannot be
     passed. The edit is the diff of the model's files from the base as it
@@ -8157,18 +8250,35 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
             print(f"# {q}: its finding {u['finding']} says {u['cause']}, so the fix is likely the golden's: "
                   f"{u['fix']}. An edit to the model may not change it.", file=sys.stderr)
     kept, gates = list(targets), []
+    # The rule that kept each target, for the line printed below (paid run 7, item 6: the script opened a
+    # candidate on a question whose only cluster was the answering skill's, and did not say why).
+    rule = {q: "an open finding the model or a package skill owns" for q in targets} if findings is not None else {}
     for r in got:
         if not r["passable"]:
             raise Refused(r["said"], r["fix"] if r["check"] != "golden_read" else f"{r['fix']}; {FRESH_SESSION}")
-        if r["check"] == "not_actionable" and r.get("qid") in unstable:
+        u = unstable.get(r.get("qid")) if r["check"] == "not_actionable" else None
+        if u and u["owner"] in propose_rules.ACTIONABLE_OWNERS:
+            rule[r["qid"]] = (f"unstable, right on {u['right']} of {u['tries']} tries: its own finding {u['finding']} "
+                              f"is the model's, though no diagnose finding of it is")
             continue
         if r["check"] == "not_actionable" and r["qid"] not in ok:
-            print(f"# {r['qid']} is left out of the targets: {r['said']} Keep it with --target-ok {r['qid']} "
+            print(f"# {r['qid']} is left out of the targets: {r['said']}"
+                  + (f" It is unstable, and its finding {u['finding']} is the set's ({u['cause']})." if u else "")
+                  + f" Keep it with --target-ok {r['qid']} "
                   f"--why \"<what a model doc would change for the agent>\".", file=sys.stderr)
             kept.remove(r["qid"])
+            rule.pop(r["qid"], None)
             continue
         past_gate(a, r["check"], r["said"], r["fix"])
         gates.append(r["check"])
+        if r["check"] == "not_actionable":
+            rule[r["qid"]] = "in no finding the model or a package skill owns, kept with --target-ok and your reason"
+    if rule and kept:
+        by: dict[str, list[str]] = {}
+        for q in kept:
+            by.setdefault(rule.get(q, "an open finding the model or a package skill owns"), []).append(q)
+        print("# targets, and the rule that kept each: " + "; ".join(f"{', '.join(qs)} ({why})" for why, qs in by.items()),
+              file=sys.stderr)
     if not kept:
         raise Refused("every target was left out (see above), so the candidate targets nothing.",
                       "name questions of a model or package-skill finding in --targets; or keep one with "
@@ -11758,9 +11868,10 @@ def parser() -> argparse.ArgumentParser:
     cd.add_argument("--edit-kind", default="", metavar="KIND",
                     help="quality: the kind of edit, one of " + ", ".join(
                         k["name"] for k in propose_rules.KINDS_OF_EDIT.values()) + " (reference/framework.md)")
-    cd.add_argument("--attested-by", default="", metavar="SOURCE",
+    cd.add_argument("--attested-by", action="append", default=[], metavar="SOURCE",
                     help="a define edit: who or what says the business means it: a convention id of the set, "
-                         "or the person or document")
+                         "or the person or document. Give it once for each source; R candidate says back "
+                         "which matched a convention and which it took as a person or a document")
     cd.add_argument("--base-tree", default=None, help=argparse.SUPPRESS)
     cd.add_argument("--max-tries", type=int, default=MAX_TRIES,
                     help=f"past {MAX_TRIES} needs --why")

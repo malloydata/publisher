@@ -590,6 +590,64 @@ class ImproveQualityTest(Base):
             self.assertIn(f"# run {side} without the 1 key(s) repaired and not reviewed (q1): passed 8 of 9",
                           self.err)
 
+    def test_r_show_lists_an_open_candidates_tries_and_a_dropped_ones_stay_readable(self):
+        """Paid run 7, item 3: after a candidate's check, R show still printed only the base's tries, so why a
+        target failed could not be read before deciding. It now prints the candidate's own tries, in the
+        base's words, as soon as a run of its check exists, and keeps a dropped candidate's."""
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        head = f"each working question on check 2, with {wf}_c1's edit served (open): its reading, then each try"
+        self.assertNotIn(head, self.R("show")[1])
+        self.fake.verdicts[f"q-{wf}-2a"] = {**self.fake.default, "q1": "no_match"}
+        self.R("measure")
+        # After run a alone: the one try it has.
+        shown = self.R("show")[1]
+        self.assertIn(head, shown)
+        self.assertIn("    q1: steady wrong. try 1: wrong (route ", shown)
+        self.R("measure")
+        self.R("check")
+        shown = self.R("show")[1]
+        self.assertIn("    q1: right on some tries. try 1: wrong (route ", shown)
+        self.assertIn("; try 2: right (route ", shown)
+        self.assertEqual(json.loads(self.R("show", "--json")[1])["candidates"][0]["tries_check"], 2)
+        # The base's own lines are still there, and name the steady questions instead of counting them.
+        self.assertIn("each working question on check 1: its reading, then each try", shown)
+        self.fake.accept_rc = 1
+        self.fake.accept_rules = {"no held-out question broke": {"ok": False, "detail": "q3 in x"}}
+        self.R("decide")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
+        shown = self.R("show")[1]
+        self.assertIn(f"each working question on check 2, with {wf}_c1's edit served (dropped)", shown)
+        self.assertIn("    q1: right on some tries. try 1: wrong (route ", shown)
+
+    def test_a_question_the_model_has_no_definition_for_reads_no_route_to_check(self):
+        """Paid run 7, item 5: a wrong June to August answer read "route expected" because the routes line held
+        a hand-built route beside the missing definition. Such a question has no route: R show names the term."""
+        self.assertEqual(record.route_words({"route_check": "no_route",
+                                             "route_note": "no route to check: the model lacks summer"}),
+                         "no route to check: the model lacks summer")
+        self.assertEqual(record.route_words({"route_check": "no_route"}),
+                         "no route to check: the model lacks a definition the question rests on")
+        self.assertEqual(record.route_words({"route_check": "expected"}), "route expected")
+        self.assertEqual(record.route_words({}), "route not checked")
+        self.assertEqual(set(record.ROUTE_SHORT), set(record.score_rules.ROUTE_CHECKS))
+        # Stored and read back through a run whose routes say the model lacks the term.
+        (self.set / "routes.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "model": "c0ffee", "goldenSha": "", "state": "nothing_to_find" if q == "q1" else "reproduces",
+             "missing": [{"term": "summer", "why": "no season field"}] if q == "q1" else [],
+             "routes": [] if q == "q1" else [{"query": "run: x", "reading": 0, "source": "s", "view": "",
+                                              "joins": [], "fields": ["total"], "needs": ["measure:s:total"],
+                                              "state": "reproduces", "note": ""}]}) + "\n" for q in QIDS))
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.verdicts[f"q-{wf}-1a"] = self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q1": "no_match"}
+        self.R("measure"), self.R("measure"), self.R("check")
+        got = {x["qid"]: (x["route_check"], x["route_note"]) for x in record.stored_answers(self.out, f"q-{wf}-1a")}
+        self.assertEqual(got["q1"], ("no_route", "no route to check: the model lacks summer"))
+        self.assertIn("q1: steady wrong. every try (2): wrong (no route to check: the model lacks summer, search "
+                      "nothing to find)", self.R("show")[1])
+
     def test_rejected_stores_rule_names_only(self):
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")
@@ -1367,6 +1425,44 @@ class CandidateChecksTest(ModelRepoBase):
         row = next(r for r in self.rows("opt_candidate__") if r["n"] == "2")
         self.assertEqual((row["gates"], row["why"]), ("not_actionable", why))
 
+    def test_r_candidate_says_which_rule_kept_each_target(self):
+        """Paid run 7, item 6: R candidate opened a candidate on a question whose only cluster was the
+        answering skill's, without a word. The rule was that the question was unstable. It now says so, and
+        an unstable question whose judge is the flaky half is left out like any other the model does not own."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        # q1: different answers on the two tries (the answer is flaky). q4: the same answer, verdicts differ.
+        self.fake.verdicts[f"q-{wf}-1a"] = dict(self.fake.default)
+        self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q1": "no_match", "q4": "no_match"}
+        self.fake.answers[f"q-{wf}-1b"] = {"q1": "It is 12 for q1, counting the delivered ones only."}
+        self.fake.classes["q1"] = "answerer_slip"
+        self.fake.classes["q4"] = "question_or_rubric"
+        self.R("measure"), self.R("measure"), self.R("check")
+        run = self.work / "runs" / f"q-{wf}-1a"
+        with (run / "findings.jsonl").open("a") as f:
+            for e in ({"kind": "issue", "issue_id": "x:skill", "qids": ["q1", "q4"], "owner": "agent-skill",
+                       "component": "construction", "primary_code": "NEVER-ASKED", "diagnosis": "d"},
+                      {"kind": "issue", "issue_id": "x:model", "qids": ["q2"], "owner": "model",
+                       "component": "get_context/model", "primary_code": "MISSING", "diagnosis": "d"}):
+                f.write(json.dumps(e) + "\n")
+                f.write(json.dumps({"kind": "issue_status", "issue_id": e["issue_id"], "status": "open"}) + "\n")
+        halves = {r["qids"]: r["owner"] for r in self.rows("opt_finding__") if r["code"].startswith("UNSTABLE-")}
+        self.assertEqual(halves, {"q1": "model", "q4": "dataset"})
+        self.R("candidate", "--targets", "q1,q2,q4", "--title", "t")
+        self.assertEqual(self.state()["candidates"]["1"]["targets"], ["q1", "q2"])
+        self.assertIn("# targets, and the rule that kept each: q1 (unstable, right on 1 of 2 tries: its own finding fd-",
+                      self.err)
+        self.assertIn("is the model's, though no diagnose finding of it is); q2 (an open finding the model or a "
+                      "package skill owns)", self.err)
+        self.assertIn("q4 is left out of the targets: q4 is in no open finding owned by model or package-skill",
+                      self.err)
+        self.assertIn("It is unstable, and its finding fd-", self.err)
+        self.assertIn("is the set's (the judge is flaky", self.err)
+        self.R("reject", "--reason", "other")
+        self.R("candidate", "--targets", "q4", "--title", "t", "--target-ok", "q4", "--why", "the doc settles it")
+        self.assertIn("q4 (in no finding the model or a package skill owns, kept with --target-ok and your reason)",
+                      self.err)
+
     def test_an_edit_already_rejected_needs_a_reason(self):
         import attempts
         self.baseline()
@@ -1496,6 +1592,37 @@ class EditKindTest(ModelRepoBase):
                          ("define", "the set's convention summer: as-received/questions.md, 2026-09-21", ""))
         self.assertEqual(self.state()["candidates"]["1"]["attested_source"], row["attested_source"])
         self.assertNotIn("flagged for a person", self.R("show")[1])
+
+    def test_several_attested_sources_are_each_read_and_said_back(self):
+        """Paid run 7, item 8 and part 2: two conventions went in as one string, the script did not say
+        whether it matched them, and R show and R end named neither the kind nor the source."""
+        conv = json.loads((self.set / "set.json").read_text())
+        conv["conventions"].append({"id": "customer", "term": "customer", "means": "someone we delivered to",
+                                    "source": {"by": "the business", "when": "2026-09-21"}, "questions": ["q2"]})
+        (self.set / "set.json").write_text(json.dumps(conv))
+        self.baseline()
+        # One flag for each source; a value that is only convention ids, joined by commas, is read as each.
+        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define",
+               "--attested-by", "summer, customer", "--attested-by", "the finance handbook, section 3")
+        (row,) = self.rows("opt_candidate__")
+        self.assertEqual(row["attested_source"], "the set's convention summer: as-received/questions.md, 2026-09-21; "
+                         "the set's convention customer: the business, 2026-09-21; the finance handbook, section 3")
+        self.assertIn("matched to the set's conventions: summer, customer; taken as a person or a document, not a "
+                      'convention of the set: "the finance handbook, section 3"', self.err)
+        cid = row["candidate_id"]
+        # R show and R end name the kind and the source, for a person to confirm.
+        self.assertIn(f"{cid}: open, a define edit, attested by: the set's convention summer: "
+                      f"as-received/questions.md, 2026-09-21; the set's convention customer", self.R("show")[1])
+        self.assertIn(f"open 1 ({cid}: a define edit, attested by: the set's convention summer",
+                      record.end_words(record.State.load(self.out), "improve-quality", "completed", ""))
+        self.R("reject", "--reason", "other")
+        # A mistyped id is not silently a convention: it is said back as words.
+        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define", "--attested-by", "summers, customer")
+        self.assertIn('taken as a person or a document, not a convention of the set: "summers, customer"', self.err)
+        # A describe edit says its kind too.
+        self.R("reject", "--reason", "other")
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.assertIn(": open, a describe edit, targets q1", self.R("show")[1])
 
     def test_a_define_edit_only_in_a_guide_asks_for_a_reason(self):
         self.baseline()
@@ -1890,7 +2017,7 @@ class RerunTest(Base):
         self.R("end")
         self.assertIn("# improve-quality ended done (no transcript to audit, so nobody checked the held-out "
                       f"goldens). Where the model stands, check 1 (2 tries): 10 of 10 right on every try (10 steady right). "
-                      f"Candidates: dropped 1 ({wf}_c1). Next: R push", self.err)
+                      f"Candidates: dropped 1 ({wf}_c1: a describe edit). Next: R push", self.err)
         # No history package holds this set's rows, so the command names the package to build into.
         self.assertIn("R publish-recording --package <an editable copy of the history package>", self.err)
 
@@ -2232,8 +2359,10 @@ class SearchFirstTest(Base):
         self.baseline()
         self.R("measure", "--search")
         wf = self.state()["workflow"]
+        # A flag never skips it: the script reads that a structure edit changes the model's fields.
         self.R("candidate", "--targets", "q3", "--title", "build the season", "--edit-kind", "structure",
-               "--target-ok", "q3", "--why", "the season is asked for and not built")
+               "--skip-search", "its test is the answer", "--target-ok", "q3",
+               "--why", "the season is asked for and not built")
         run_baseline.mcp_call = lambda url, tool, args, timeout=None: search_response([self.TOTAL], args)
         self.served = "new"
         paid = len(self.answer_runs())
@@ -2359,9 +2488,18 @@ class SearchFirstTest(Base):
         sc = self.state()["candidates"]["2"]["search"]["scorecard"]
         self.assertIn(f"search status of each working question on {sc}: found (6): q4, q5, q6, q7, q8, q9; "
                       f"shaky (3): q0, q1, q2; missed (1): q3", shown)
-        self.assertIn("(2, 1 still open; ", shown)
-        self.assertIn(f"q0, q1, q2; not open: an edit kept at search aimed at it ({wf}_c2)", shown)
-        self.assertIn("q3; still open, the next to aim an edit at", shown)
+        # Paid run 7, item 4: a finding the latest search check still raises is open, whatever edit aimed at
+        # its questions. c2 closed "not returned" for the region and left it ranked low: that one is still
+        # open, with how many questions are left. What an edit closed is listed with the edit.
+        self.assertIn("(2, 2 still open; ", shown)
+        self.assertIn(f"first hit not needed: dimension:s:region (LOW-RANK, owner model, X1): q0, q1, q2; still "
+                      f"open, 3 questions left after {wf}_c2, kept at search, aimed at it: a description can move "
+                      f"it", shown)
+        self.assertNotIn("not open: an edit kept at search aimed at it", shown)
+        self.assertIn(f"closed by {wf}_c2, kept at search: not returned: dimension:s:region: q0, q1, q2: the "
+                      f"search check with that edit raises it for no question", shown)
+        # The next to aim at is one a description can move, a field not returned before one ranked low.
+        self.assertIn("q3; still open, 1 question left; the next to aim an edit at: a description can move it", shown)
         cmd = re.search(r"(python3 \S+box\.py diagnose --record \S+ --scorecard \S+) prints the evidence", shown)
         self.assertTrue(cmd, shown)
         self.assertIn(f"--record {self.out} ", cmd[1])
@@ -2376,7 +2514,7 @@ class SearchFirstTest(Base):
                          f'search findings open>", R measure, R check, R decide', waits[1])
         # Nor does an edit search cannot test go first, unless the conductor says why.
         said = self.refused("candidate", "--targets", "q3", "--title", "x", "--skip-search", "built wrong")
-        self.assertIn("the search phase is open: 1 search finding(s)", said)
+        self.assertIn("the search phase is open: 2 search finding(s)", said)
         self.assertIn('--why "<the reason>"', said)
         # A second wording aimed at the city's finding: no --why, and kept for free.
         self.served = "good"
@@ -2505,8 +2643,12 @@ class SearchFirstTest(Base):
         # A field named only in a description is not found (SC2), and no answerer asked for its kind.
         self.assertIn("never asked: dimension:s:home_city", shown)
         self.assertIn("search cannot fix this: never asked is a cause only an answer run tests", shown)
-        # So the search phase is over, and an answer candidate needs no --why to pass it.
-        self.assertEqual(self.phase()["phase"], "answer")
+        # So it does not hold the search phase open. What does is the region, which the kept edit left
+        # ranked low for its three questions (paid run 7, item 4).
+        ph = self.phase()
+        self.assertEqual((ph["phase"], len(ph["open"])), ("search", 1))
+        self.assertIn("first hit not needed: dimension:s:region", shown)
+        self.assertIn("q0, q1, q2; still open, 3 questions left after", shown)
 
     def test_an_edit_a_confirm_check_of_several_dropped_is_confirmed_again_on_its_own(self):
         self.baseline()
@@ -2725,7 +2867,7 @@ class SearchFirstTest(Base):
         self.assertEqual(self.state()["candidates"]["3"]["last"], "kept")
         self.assertTrue(self.first_next().startswith(f"the repair agent for each golden {wf}_c3's decision held for "
                                                      f"repair (q6): start it if R decide did not"))
-        self.assertIn(f"{wf}_c3: kept, targets q4, q5; gained 2, lost 0, net +2; search check skipped; held for "
+        self.assertIn(f"{wf}_c3: kept, a describe edit, targets q4, q5; gained 2, lost 0, net +2; search check skipped; held for "
                       f"repair q6: waiting for the repair agent", self.R("show")[1])
         self.R("repair", "--qid", "q6", "--hold", "--reason", "the evidence picks no reading of the question, so a "
                "person decides")
@@ -2915,7 +3057,7 @@ class SearchFirstTest(Base):
         # The answer check would end the search phase with the city's finding open: it asks why, and names it.
         paid = len(self.answer_runs())
         said = self.refused("measure")
-        self.assertIn(f"the answer check of the kept edits ({wf}_c1) ends the search phase, and 1 search "
+        self.assertIn(f"the answer check of the kept edits ({wf}_c1) ends the search phase, and 2 search "
                       f"finding(s) search can test are open", said)
         self.assertIn("not returned", said)
         self.assertIn('try them first: R candidate aimed at one, edit, R measure --search; or, with a strong reason to go '

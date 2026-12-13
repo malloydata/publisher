@@ -382,8 +382,8 @@ def candidates(run: Run, why_gate: list[str]) -> None:
                 continue
             run.say(f"the conductor stopped: {got.get('why') or 'no edit to try'}")
             break
-        # A define or structure edit is an answer candidate by its kind (propose_rules.ANSWER_KINDS): in the
-        # search phase it is held like an edit the conductor marked as one search cannot test.
+        # A define edit is an answer candidate by its kind (propose_rules.ANSWER_KINDS): in the search
+        # phase it is held like an edit the conductor marked as one search cannot test.
         by_kind = str(got.get("kind") or "") in propose_rules.ANSWER_KINDS
         if phase == "search" and (got.get("search", True) is False or by_kind):
             got.setdefault("why_no_search", f"a {got.get('kind')} edit is decided by its answer check")

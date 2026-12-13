@@ -90,6 +90,13 @@ class Codes(unittest.TestCase):
         self.assertIn("no answerer searched for it as its kind of field", why)
         self.assertIn("what would: an answer-phase edit", why)
         self.assertIn("never asked", dr.search_fixable("never asked", searched))
+        # Paid run 7, item 9: the finding named as next is one a description can move. A field search returns
+        # only under another source is not, and the words say what would move it.
+        order = sorted(["only under a sibling source", "first hit not needed", "not returned"], key=dr.search_edit_order)
+        self.assertEqual(order, ["not returned", "first hit not needed", "only under a sibling source"])
+        self.assertIn("a description does not move it", dr.SEARCH_EDIT_WORDS["only under a sibling source"])
+        self.assertIn("--edit-kind structure", dr.SEARCH_EDIT_WORDS["only under a sibling source"])
+        self.assertTrue(set(dr.SEARCH_EDIT_WORDS) <= set(dr.SEARCH_TESTABLE_CAUSES))
 
 
 class Groups(unittest.TestCase):

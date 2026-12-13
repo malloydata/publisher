@@ -84,8 +84,8 @@ def search_phase(*, open_loop: bool, next_step: str, next_why: str, open_finding
       open_loop      the search loop still stands on its base: no answer check covered its kept edits
       next_step      the loop's next (boxes/search_loop.account): go_on while its stop rule does not hold
       next_why       its words
-      open_findings  search findings a search edit can act on (diagnose_rules.search_fixable) that no kept
-                     edit was aimed at
+      open_findings  search findings a search edit can act on (diagnose_rules.search_fixable) that the
+                     latest search check still raises for a working question
       ended          why the conductor ended the search phase itself ("" when it did not)
       reconfirm      edits reopened after a check dropped them with others, waiting for their own check"""
     if reconfirm:

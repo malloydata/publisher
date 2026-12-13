@@ -30,7 +30,9 @@ Both live in the model repo, so one git commit checkpoints or rolls back either.
    and make no edit if your probe does not reproduce it. A finding from
    eval-transcript-review (`REVIEW-...`) is always `unknown`. A cluster whose `standing` is
    `contributing` or `unfalsified` (eval-diagnose Step 5) is not a root cause:
-   `improve.py` skips it, and `R candidate` refuses a target only it holds.
+   `improve.py` skips it, and `R candidate` leaves out a target only it holds,
+   unless `--target-ok <qid> --why "..."` (the eval-loop skill's
+   `workflows/improve-quality.md`, step 2.1, has the one rule).
 2. **Never accept your own edit.** You propose and verify; the acceptance check
    (the eval-loop skill) keeps or drops it. Writing the query you already know
    proves the fix is possible, not that the next blind agent will find it.

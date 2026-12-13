@@ -109,6 +109,27 @@ SEARCH_UNFIXABLE_WORDS = {
 }
 
 
+# What moves an open search finding, by its cause, in the order the next finding to aim an edit at is
+# chosen: one a description can move comes first. A field search returns only under another source is
+# not moved by any description: it needs a dimension declared on the source people query, which is a
+# structure edit (paid run 7, item 9: the finding named as next was one a description could not move).
+SEARCH_EDIT_WORDS = {
+    "not returned": "a description can move it: the words people search with in the field's #(doc), or "
+                    "#(index) when a value names it",
+    "first hit not needed": "a description can move it: the field's #(doc) in the words people search with, "
+                            "so it comes first",
+    "only under a sibling source": "a description does not move it: search returns the field only under "
+                                   "another source. What would: a dimension declared for it on the source "
+                                   "people query (--edit-kind structure)",
+}
+
+
+def search_edit_order(cause: str | None) -> int:
+    """Where a search finding stands in the order to aim an edit at (SEARCH_EDIT_WORDS)."""
+    order = list(SEARCH_EDIT_WORDS)
+    return order.index(cause) if cause in order else len(order)
+
+
 def search_fixable(cause: str | None, items: Iterable[dict[str, Any]]) -> str:
     """"" when a search edit can act on a search finding with this cause and
     these items (each with the `searches` Diagnose names); else why it cannot,

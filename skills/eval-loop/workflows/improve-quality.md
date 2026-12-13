@@ -92,20 +92,22 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       low rank, only under a sibling source or only in a description, for a
       field some answerer searched for. `R show` lists any other search
       finding as "search cannot fix this", with what would, and says of
-      every finding whether it is still open and which is next. A joined
+      every finding how many questions it still covers, what moves it and
+      which is next: one a description can move comes before one it cannot. A joined
       field that search returns only under its own source (`customers`, not
       the source people query) is not moved by a description: declare a
       dimension for it on the source people query. When no description edit
       can move a finding, end the phase with `--why` and say so
       (`eval-improve`, "Four ways a doc edit backfires"). A finding stays open, and may be tried again in new words
-      with no `--why`, until an edit aimed at it is kept; its questions are
+      with no `--why`, until the latest search check raises it for no
+      question. A kept edit that aimed at one of its questions does not close
+      it for the others: `R show` lists what each kept edit closed. Its questions are
       targets. The phase ends at the search loop's stop rule or when no such
       finding is open, not at the bar. Until then an answer candidate is
       refused; `--why "<reason>"` ends the phase early, stored. A `define`
-      or `structure` edit is an answer candidate by its kind. Any other
-      kind is a search candidate while the phase is open, unless
-      `--skip-search "<why>"` says search cannot see it (it changes only a
-      guide or a convention).
+      edit is an answer candidate by its kind. Any other kind is a search
+      candidate while the phase is open, unless `--skip-search "<why>"` says
+      search cannot see it (it changes only a guide or a convention).
    2. Answer: diagnose once, then the edits that need an answer run (a
       missing definition, a convention, the agent's skills), stacked on the
       edits kept at search. An edit that changed the model's fields still
@@ -155,11 +157,15 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         An ambiguous question's golden expects each reading, labelled, or a
         caveat that says it is ambiguous; widen a rigid one the same way.
         Never reword the question.
-      - A question owned by `agent-skill` or `retrieval`: target it when
-        you can say what a model doc would change for the agent, such as a
-        term the model leaves undefined (`R candidate` leaves it out unless
-        `--target-ok <qid> --why "<what the doc would change>"`); otherwise
-        report it with diagnose's evidence.
+      - Which question may be a target, the one rule. It is in an open
+        finding that `model` or `package-skill` owns as the root cause (a
+        `contributing` or `unfalsified` cluster is not one), or it is
+        unstable and the answer is the flaky half, which is a finding of
+        its own. `R candidate` leaves out any other, such as one only
+        `agent-skill` or `retrieval` owns or one whose judge is the flaky
+        half, unless `--target-ok <qid> --why "<what a model doc would
+        change for the agent>"`. It prints which rule kept each target.
+        Report a question you leave out with diagnose's evidence.
       - Stable failures, largest cluster first. Never repeat a dropped
         candidate unless you can say what differs (with `improve.py`,
         `--repeat-ok <issue> --why "<what differs>"`). A question a kept

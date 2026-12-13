@@ -140,9 +140,11 @@ FIELD_CHANGING_KINDS = ("structure", "define", "curate")
 REACHED_STATUSES = ("ready", "shaky")
 # How the stop begins, so a caller with nobody to give a reason can tell it from another refusal.
 UNREACHED_WORDS = "the searches answerers already sent do not return a field the edit's new route needs"
-# The kinds whose edit is an answer candidate by what it is: its test is the answer check, after this
-# free check, never the search rule (EDIT_CHECKS names the check for them).
-ANSWER_KINDS = ("structure", "define")
+# The kind whose edit is an answer candidate by what it is: a define edit adds business meaning, so its
+# test is the answer check, after this free check, never the search rule. A structure edit opened
+# while the search phase is open stays a search candidate (a dimension declared so that search finds a
+# joined field is decided by the search rule, free); opened after it, it gets this check too.
+ANSWER_KINDS = ("define",)
 
 
 # ------------------------------------------------------------------ the kind of an edit
@@ -187,6 +189,46 @@ def attested_source(kind: str, said: str | None, conventions: Any = ()) -> tuple
     if len(text) < MIN_SOURCE_CHARS:
         return "", (f"{text!r} names neither a convention of the set nor a person or a document")
     return text, None
+
+
+def attested_sources(kind: str, said: Iterable[str] | str | None, conventions: Any = ()
+                     ) -> tuple[str, str | None, list[tuple[str, str]]]:
+    """(the attested sources kept with the edit, joined by "; ", None, how
+    each value was read), or ("", why there is none, []). `said` is every
+    source the edit names (`--attested-by` may be given more than once). Each
+    value is read by `attested_source`: one that is a convention id of the
+    set is `convention`; a value whose comma-separated parts are all
+    convention ids is each of those conventions; anything else is taken as
+    `words`, a person or a document. One value that names nobody refuses the
+    lot. The caller prints how each was read, so a mistyped id is seen."""
+    values = [said] if isinstance(said, str) else list(said or [])
+    values = [v for v in (" ".join(str(x).split()) for x in values) if v]
+    ids = {c.get("id") for c in conventions or () if isinstance(c, dict)}
+    out: list[str] = []
+    how: list[tuple[str, str]] = []
+    for v in values:
+        parts = [p.strip() for p in v.split(",") if p.strip()]
+        each = parts if len(parts) > 1 and all(p in ids for p in parts) else [v]
+        for x in each:
+            src, why = attested_source(kind, x, conventions)
+            if why:
+                return "", why, []
+            out += [src] if src not in out else []
+            how.append((x, "convention" if x in ids else "words"))
+    if not out:
+        return attested_source(kind, "", conventions) + ([],)
+    return "; ".join(out), None, how
+
+
+def attested_how(how: Iterable[tuple[str, str]]) -> str:
+    """How each attested source an edit named was read, in words (`attested_sources`)."""
+    how = list(how)
+    ids = [v for v, k in how if k == "convention"]
+    words = [v for v, k in how if k == "words"]
+    return "; ".join(x for x in (
+        f"matched to the set's conventions: {', '.join(ids)}" if ids else "",
+        "taken as a person or a document, not a convention of the set: " + ", ".join(f'"{w}"' for w in words)
+        if words else "") if x)
 
 
 def unattested(kind: str | None, source: str | None) -> bool:
