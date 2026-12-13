@@ -1032,21 +1032,16 @@ export class InstructedBuild {
 
          // An inlined join_one must match at most one row: checked on
          // the source's own connection before anything is written.
-         // Auto-run skips one whose joined table provably did not change
-         // since it last passed (inline_uniqueness.ts).
+         // Every run checks the relation the build reads: a joined stored
+         // side's table when the build reads it (storedJoinOf), host-driven
+         // runs included. Auto-run also skips one whose joined table
+         // provably did not change since it last passed (inline_uniqueness.ts).
          await assertInlinedJoinsUnique(
             compiled.tables[persistSource.sourceID]?.materialize,
             connection,
             orchestrated ? undefined : run.uniqueness,
-            orchestrated || !run.uniqueness
-               ? undefined
-               : (check) =>
-                    storedJoinOf(
-                       run,
-                       persistSource,
-                       graphConnectionName,
-                       check,
-                    ),
+            (check) =>
+               storedJoinOf(run, persistSource, graphConnectionName, check),
             keyCollationReader(graphConnectionName, connection),
          );
 

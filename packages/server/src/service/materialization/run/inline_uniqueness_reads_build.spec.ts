@@ -1,0 +1,130 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The inlined join_one uniqueness check reads the relation the build reads
+ * (docs/inputs.md, Appendix D, I10): a build over a joined `#(materialize)`
+ * side reads that side's table, so its check, on a host-driven run as on an
+ * auto-run, counts that table's keys, never the origin beside it.
+ */
+
+import type { Connection as MalloyConnection } from "@malloydata/malloy";
+import { afterEach, describe, expect, it } from "bun:test";
+import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
+import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
+import { planAddresses } from "../plan/addressing";
+import { compilePackageBuildPlan } from "../plan/build_plan_compile";
+import type { BuildInstruction, ManifestEntry } from "../domain/types";
+import { InstructedBuild } from "./instructed_build";
+import { type BuildEnvironment } from "./build_upstreams";
+import { buildSource } from "./source_build";
+
+const packages = tempBuildPlanPackages();
+afterEach(async () => {
+   await packages.cleanup();
+});
+
+const MODEL = `source: regions_raw is duckdb.table('regions_src')
+#(materialize)
+source: regions is regions_raw extend {
+  primary_key: code
+}
+#(materialize) inline=["regions"]
+source: orders is duckdb.table('orders_src') extend {
+  join_one: regions with region
+}
+`;
+
+const SEED = [
+   "CREATE OR REPLACE TABLE regions_src AS SELECT * FROM (VALUES ('east', 'East'), ('west', 'West')) AS t(code, label)",
+   "CREATE OR REPLACE TABLE orders_src AS SELECT * FROM (VALUES (1, 'east', 10.0), (2, 'west', 20.0)) AS t(id, region, amount)",
+];
+
+/** `regions` built by a host's run; then `orders`, by another, over it. */
+async function hostDriven() {
+   const pkg = await packages.create(MODEL);
+   const duckdb = (await pkg.getMalloyConnection(
+      "duckdb",
+   )) as unknown as MalloyConnection;
+   for (const sql of SEED) await duckdb.runSQL(sql);
+   const compiled = await compilePackageBuildPlan(pkg);
+   const planned = planAddresses(compiled);
+   const byName = new Map(
+      Object.entries(sourcesIn(compiled)).map(([id, s]) => [s.name, id]),
+   );
+   const orders = compiled.tables[byName.get("orders")!]?.materialize;
+   expect(orders?.joinedStored?.map((j) => j.sourceName)).toEqual(["regions"]);
+   const environment = {
+      getApiConnection: () => ({ name: "duckdb", type: "duckdb" }),
+      getEnvironmentName: () => "env",
+      getEnvironmentPath: () => pkg.getPackagePath(),
+   } as unknown as BuildEnvironment;
+   const build = new InstructedBuild({
+      buildOneSource: (options) => buildSource(options),
+      tableNotOwned: async () => undefined,
+   });
+   // A host's instruction names the source: an orchestrated build.
+   const instruction = (name: string): BuildInstruction =>
+      ({
+         sourceID: byName.get(name),
+         sourceEntityId: planned[byName.get(name)!],
+         materializedTableId: `mt-${name}`,
+         physicalTableName: `${name}_t`,
+         realization: "COPY",
+      }) as BuildInstruction;
+   const run = (name: string, seedEntries: Record<string, ManifestEntry>) =>
+      build.run({
+         compiled,
+         environment,
+         instructions: [instruction(name)],
+         seedEntries,
+         signal: new AbortController().signal,
+         priorRefusals: [],
+         hostInstructed: true,
+      });
+   const regions = await run("regions", {});
+   expect(regions.failures).toEqual({});
+   return {
+      duckdb,
+      buildOrders: () => run("orders", regions.entries),
+   };
+}
+
+describe("a host-driven build's inlined join_one check over a joined stored side", () => {
+   it(
+      "refuses a key the stored side holds twice, though the origin holds it once",
+      async () => {
+         const s = await hostDriven();
+         await s.duckdb.runSQL("INSERT INTO regions_t VALUES ('east', 'Dup')");
+         // Its one build failed, so the run fails, naming why.
+         const refused = await s.buildOrders().then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(String((refused as Error)?.message)).toContain(
+            "it inlines the join_one 'regions', but the joined source holds a 'code' value more than once",
+         );
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "builds when only the origin holds a key twice, since the build reads the stored side",
+      async () => {
+         const s = await hostDriven();
+         await s.duckdb.runSQL(
+            "INSERT INTO regions_src VALUES ('east', 'Dup')",
+         );
+         const result = await s.buildOrders();
+         expect(result.failures).toEqual({});
+         expect(
+            (
+               await s.duckdb.runSQL(
+                  "SELECT count(*)::INTEGER AS n FROM orders_t",
+               )
+            ).rows,
+         ).toEqual([{ n: 2 }]);
+      },
+      { timeout: 60000 },
+   );
+});

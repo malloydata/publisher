@@ -534,7 +534,9 @@ export async function assertInlinedJoinsUnique(
             check.pairLevel,
          );
       }
-      const stored = ledger && storedJoin ? await storedJoin(check) : undefined;
+      // The relation the build reads, ledger or not: a check over the
+      // origin beside a build over the stored table would judge other rows.
+      const stored = storedJoin ? await storedJoin(check) : undefined;
       // Read every build, never skipped with the check: a collation is a
       // property of a column, not of rows a pass describes.
       await assertKeyCollations(

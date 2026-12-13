@@ -603,7 +603,8 @@ function emitKeyTypeProbe(plan: MaterializePlan): string[] {
  * it has one: the copy leaves out the terms the build leaves out (a given's,
  * a rolling window's upper bound), so the check counts the rows the table
  * stores. Over the author's source it would count only the rows those terms
- * keep, and pass while the table holds a key twice.
+ * keep, and pass while the table holds a key twice. A joined side the copy
+ * re-roots is read from the copy too.
  */
 function checkImport(
    check: InlineUniquenessCheck,
@@ -614,9 +615,17 @@ function checkImport(
 ): string {
    const joined = parseSourceID(check.joinedSourceID);
    const own = check.pairLevel === 0 && check.joinedSourceID === plan.sourceID;
-   const path = own
-      ? (buildCopyPaths.get(plan.sourceID) ?? importPath)
-      : ((joined && importPathForFile?.(joined.url)) ?? importPath);
+   // A joined stored side the build copy re-roots on its build source
+   // (`joinedStored`): the check reads it from that copy, so compiled over
+   // the build's manifest it reads the table the build reads, never the
+   // origin beside it.
+   const rerooted = plan.joinedStored?.some(
+      (side) => side.sourceID === check.joinedSourceID,
+   );
+   const path =
+      own || rerooted
+         ? (buildCopyPaths.get(plan.sourceID) ?? importPath)
+         : ((joined && importPathForFile?.(joined.url)) ?? importPath);
    return `import { ${identifier(checkAlias(check))} is ${identifier(joined?.name ?? check.join)} } from ${stringLiteral(path)}`;
 }
 
