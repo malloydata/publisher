@@ -1119,6 +1119,13 @@ then the model file's `## freshness.window`, then `publisher.json`'s
 `materialization.freshness.window`. The plan entry carries the resolved window, and none when no
 layer sets one; an extract with no window anywhere is never late.
 
+> **Planned (freshness design v1).** An extract's window is its tag's, else the package default:
+> the model file's layer is no longer read. In windows mode the window is also the cadence: the
+> extract is refreshed before it passes. A stored table built on an extract needs a window at least
+> as long as the extract's, or the load fails, and it is skipped when the extract's copy has not
+> changed. A `freshness.fallback=` on `#(extract)` keeps failing the load. None of the new rules is
+> built; see [freshness §3](freshness.md#3-planned-freshness-design-v1).
+
 The max is the plan entry's own too, beside the window rather than in `extract`: v0
 `PersistSourcePlan.freshnessMaxSeconds`, v1 `BuildPlanEntry.freshness.maxSeconds` (v1 nests it
 in the `freshness` object, as it does `windowSeconds`). It is the declaration's `freshness.max=` in
