@@ -443,3 +443,84 @@ describe("a stored answer whose fallback refuses live", () => {
       ).toBe(true);
    });
 });
+
+/**
+ * A persisted view, a persisted named query and a rollup cover a query
+ * their leg declined only for want of a table (`*_not_built`, `*_stale`,
+ * naming it): under `refuse` the live answer that would stand in for them is
+ * refused, never run on the warehouse.
+ */
+describe("a refusing rollup, persisted view or persisted query with no table", () => {
+   const ADDR = "addr_cover";
+   const coverIs = (built: boolean) =>
+      new Map([[ADDR, { sourceName: "cover", sourceIDs: ["cover@m"], built }]]);
+   const liveAfter = (
+      kind: "rollup" | "view" | "query",
+      code: string,
+   ): Answer => ({
+      leg: "live",
+      considered: [
+         kind === "rollup"
+            ? {
+                 kind,
+                 outcome: "skipped",
+                 code,
+                 members: { cover: { code, tableIds: [ADDR] } },
+              }
+            : { kind, outcome: "skipped", code, tableIds: [ADDR] },
+      ] as never,
+      databaseRead: new Set(),
+   });
+   const snapshotOf = (built: boolean, entries: FreshnessManifest = {}) =>
+      makeSnapshot(
+         [],
+         entries,
+         undefined,
+         undefined,
+         undefined,
+         undefined,
+         coverIs(built),
+      );
+
+   for (const kind of ["rollup", "view", "query"] as const) {
+      it(`refuses the ${kind}'s query before its first build, load-table-unbuilt`, async () => {
+         const refused = await refusalOf(
+            undefined,
+            liveAfter(kind, `${kind}_not_built`),
+            pin(snapshotOf(false), NOW),
+         );
+         expect(refused?.finding.code).toBe("load-table-unbuilt");
+         expect(refused?.sourceName).toBe("cover");
+      });
+
+      it(`refuses the ${kind}'s query past its bound, load-table-expired`, async () => {
+         const refused = await refusalOf(
+            undefined,
+            liveAfter(kind, `${kind}_stale`),
+            pin(
+               snapshotOf(true, {
+                  [ADDR]: {
+                     tableName: "t_cover",
+                     dataAsOf: ago(9000),
+                     freshnessWindowSeconds: 3600,
+                     freshnessFallback: "refuse",
+                  },
+               }),
+               NOW,
+            ),
+         );
+         expect(refused?.finding.code).toBe("load-table-expired");
+      });
+   }
+
+   it("leaves a live fallback's covering table alone: the query answers live", async () => {
+      const pinned = pin(makeSnapshot([], {}), NOW);
+      expect(
+         await refusalOf(
+            undefined,
+            liveAfter("view", "view_not_built"),
+            pinned,
+         ),
+      ).toBeUndefined();
+   });
+});

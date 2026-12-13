@@ -1468,6 +1468,11 @@ export class RollupVariantServe {
          sourceEntityId !== undefined &&
          Object.hasOwn(pinned.snapshot.entries, sourceEntityId) &&
          !Object.hasOwn(pinned.compilerManifest.entries, sourceEntityId);
+      const plannedId =
+         sourceEntityId ??
+         (sourceID !== undefined
+            ? this.host.catalog()?.planned.get(sourceID)?.sourceEntityId
+            : undefined);
       const expiredId = staleDatabase
          ? sourceEntityId
          : lookup?.state === "expired"
@@ -1481,7 +1486,11 @@ export class RollupVariantServe {
               // query it would have answered is refused (model_serving.ts).
               { tableIds: [expiredId] },
            )
-         : new LegDecline("rollup_not_built", "the rollup has no fresh table");
+         : new LegDecline("rollup_not_built", "the rollup has no fresh table", {
+              // Its planned table: a `refuse` fallback refuses the query it
+              // covers rather than let the base answer live (model_serving.ts).
+              ...(plannedId !== undefined ? { tableIds: [plannedId] } : {}),
+           });
    }
 
    /** The rollup's planned table at the pin. */

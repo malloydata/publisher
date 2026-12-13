@@ -2343,6 +2343,9 @@ const COVERING_DECLINES = new Set([
    "rollup_stale",
    "view_stale",
    "query_stale",
+   "rollup_not_built",
+   "view_not_built",
+   "query_not_built",
 ]);
 
 /**

@@ -637,3 +637,53 @@ source: plain is ${ROWS}
       expect(answered.compactResult).toBeDefined();
    });
 });
+
+describe('freshness.fallback="refuse" on a rollup, persisted view and named query before their first build (inputs PR 2b, I8)', () => {
+   const MODEL = `${HEAD}
+source: orders is ${ROWS} extend {
+   #(rollup) grain=["category"] freshness.window="1h" freshness.fallback="refuse"
+   measure: total is amount.sum()
+
+   #(materialize) freshness.window="1h" freshness.fallback="refuse"
+   view: by_cat is { group_by: category; aggregate: total }
+}
+
+#(materialize) freshness.window="1h" freshness.fallback="refuse"
+query: q1 is orders -> { group_by: category; aggregate: total }
+`;
+   const outcome = async (pkg: Package, query: string) =>
+      pkg
+         .getModel("model.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         )
+         .then(
+            () => "answered",
+            (e: unknown) =>
+               e instanceof SourceRefusedError ? e.finding.code : String(e),
+         );
+
+   it("refuses each covered query with load-table-unbuilt, never live, and answers a query none covers", async () => {
+      const pkg = await load(MODEL);
+      expect(
+         await outcome(
+            pkg,
+            "run: orders -> { group_by: category; aggregate: total }",
+         ),
+      ).toBe("load-table-unbuilt");
+      expect(await outcome(pkg, "run: orders -> by_cat")).toBe(
+         "load-table-unbuilt",
+      );
+      expect(await outcome(pkg, "run: q1")).toBe("load-table-unbuilt");
+      // Grouped by a dimension outside the rollup's grain, and no view or
+      // query called: none covers it, and the base answers live.
+      expect(
+         await outcome(
+            pkg,
+            "run: orders -> { group_by: amount; aggregate: total }",
+         ),
+      ).toBe("answered");
+   });
+});

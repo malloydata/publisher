@@ -347,7 +347,9 @@ export class PersistedViewServe {
       }
       const table = this.tableOf(plan, args.pinned, args.buildManifest);
       if (!table.built) {
-         throw new LegDecline("view_not_built");
+         throw new LegDecline("view_not_built", undefined, {
+            ...(table.tableId ? { tableIds: [table.tableId] } : {}),
+         });
       }
       if (table.stale || (!table.virtualMap && !table.databaseTable)) {
          throw new LegDecline("view_stale", undefined, {
