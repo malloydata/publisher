@@ -133,8 +133,8 @@ export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
  * statement reader reads it as before: BigQuery a backslash-escaped string
  * with its line breaks escaped, Snowflake and Databricks a quote-doubled
  * string with its backslashes doubled, and Postgres, DuckDB and a dialect
- * Publisher does not register a quote-doubled string. MySQL is not written
- * here: the warehouse statements write it (`warehouse_sql.ts`).
+ * Publisher does not register a quote-doubled string. MySQL takes
+ * {@link mysqlString}, which reads the same whatever the session's sql_mode.
  *
  * On SQL Server a value holding a line break is an expression, not a
  * literal; where the SQL takes a constant only (an `EXEC` argument), use
@@ -143,11 +143,7 @@ export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
 export function sqlString(value: string, dialect: string): string {
    const known = registeredDialect(dialect);
    // MALLOY-GAP(unfiled): Dialect.sqlLiteralString for every registered dialect, in a form Publisher's bounded statement reader reads the same way
-   if (known === MYSQL_SQL) {
-      throw new Error(
-         "quoting.sqlString does not write this dialect's literal; use warehouse_sql.sqlString",
-      );
-   }
+   if (known === MYSQL_SQL) return mysqlString(value);
    if (known === TRINO_SQL || known === PRESTO_SQL || known === SQLSERVER_SQL) {
       return getDialect(known).sqlLiteralString(value);
    }
@@ -162,6 +158,23 @@ export function sqlString(value: string, dialect: string): string {
       return doubledQuoteString(value.replace(/\\/g, "\\\\"));
    }
    return doubledQuoteString(value);
+}
+
+/**
+ * A MySQL string that reads the same whatever the session's sql_mode. MySQL
+ * reads `\` as an escape unless NO_BACKSLASH_ESCAPES is set, so no one
+ * spelling of a backslash in a literal is right in both modes: `'a\\b'` is
+ * `a\b` in one and `a\\b` in the other, and a probe written that way misses
+ * the table it is looking for. A value holding one is therefore written as
+ * `CONCAT('a', CHAR(92 USING utf8mb4), 'b')`, an expression, whose pieces hold
+ * no backslash; any other value is a plain literal with its quotes doubled,
+ * which both modes read alike. Where the SQL takes a literal only (a table
+ * comment), refuse a value holding a backslash.
+ */
+function mysqlString(value: string): string {
+   if (!value.includes("\\")) return doubledQuoteString(value);
+   const pieces = value.split("\\").map(doubledQuoteString);
+   return `CONCAT(${pieces.join(", CHAR(92 USING utf8mb4), ")})`;
 }
 
 /** Malloy's own dialects, for SQL that only ever runs on one of them. */
