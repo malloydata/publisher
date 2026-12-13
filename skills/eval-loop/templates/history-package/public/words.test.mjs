@@ -324,7 +324,7 @@ test('a candidate dropped on the score says what it gained and lost', () => {
     'Not kept: the working questions did not pass more often with it: it gained 2, lost 4, net -2.')
 })
 test('the gates a candidate went past read as words', () => {
-  assert.equal(gateWords('max_tries,doubted_target'), 'More than 3 candidates in one workflow run; a target whose golden the judge doubted in the baseline check')
+  assert.equal(gateWords('max_tries,doubted_target'), 'More than 3 candidates that cost an answer check in one workflow run; a target whose golden the judge doubted in the baseline check')
   assert.equal(gateWords(''), 'A gate')
 })
 test('a list cut to its newest rows says so, with the total', () => {
