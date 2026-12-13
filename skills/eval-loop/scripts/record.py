@@ -43,8 +43,10 @@ into <out> and prints one JSON line per CSV, to load into storage.
   R judge-check [--run LABEL] [--sample 10] [--repeat 3] [--again] [--max-cost-usd X]
                     judge a sample of a quality run's answers again and store
                     how often a sure verdict changed; once per set version.
-                    It stops judging new answers at its cost cap (default
-                    measure_rules.calls_cap) and then stores nothing
+                    It prints what it expects to spend (each judgement at
+                    what the run's judge spent per answer) and stops judging
+                    new answers at its cost cap (default that, with
+                    measure_rules.cost_cap's margin) and then stores nothing
   R candidate --targets q1,q2 | --option O  --title "..." [--what "..."]
               [--target-ok QIDS] [--max-tries N] [--why "..."] [--skip-search "..."]
                     a gate it would refuse (no judge check, too many mixed
@@ -7537,6 +7539,10 @@ def cmd_judge_check(a) -> int:
         print(f"# set version {str(sha)[:12]} already has a judge check ({done[0].get('run_id')}); "
               f"--again to run another.", file=sys.stderr)
         return 0
+    import check_judge
+    expected, _ = check_judge.estimate(run, len(check_judge.sample_answers(run, a.sample or EVERY_ANSWER)),
+                                       a.repeat)
+    budget_refusal(a, st, expected, "the judge check")
     report = run / "judge_check.json"
     rc, _ = call(["SCRIPT", "check_judge.py", "--set", str(a.set_dir), "--from-run", str(run),
                   "--sample", str(a.sample or EVERY_ANSWER), "--repeat", str(a.repeat), "--out", str(report),

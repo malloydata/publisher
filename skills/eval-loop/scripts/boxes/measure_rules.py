@@ -73,7 +73,17 @@ def calls_cap(calls: int) -> float:
     check's judgements, a diagnosis's agents. Each call is priced as one answer
     before any run measured it (DEFAULT_ANSWER_USD), with cost_cap's margin and
     floor. A judge call or a diagnosing agent has cost less than that so far."""
-    return cost_cap(calls, DEFAULT_ANSWER_USD)
+    return paid_calls(calls)[1]
+
+
+def paid_calls(calls: int, per_call_usd: float | None = None) -> tuple[float, float]:
+    """(expected dollars, cost cap) for `calls` paid calls that are not an
+    answer run (a judge check's judgements, a diagnosis's agents), each priced
+    at `per_call_usd`: what a run measured one like it cost, else
+    DEFAULT_ANSWER_USD. The cap is cost_cap's, so it has its margin and floor.
+    The command prints both before it spends."""
+    per = per_call_usd if per_call_usd and per_call_usd > 0 else DEFAULT_ANSWER_USD
+    return round(calls * per, 2), cost_cap(calls, per)
 
 
 # Seconds one get_context call of a search check may take. Chosen by

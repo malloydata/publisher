@@ -60,6 +60,11 @@ version, before the first quality candidate) judges a run's answers again,
   included. Not an answer the script scored by code, nor one the `mustNotUse`
   veto decided. `--sample N` caps how many; `R judge-check` passes every
   answer.
+- **What it costs.** Every answer judged `--repeat` times costs about
+  `--repeat` times what the run's judge spent, more than an answer run.
+  It prints that estimate and its cost cap before it spends
+  (`measure_rules.paid_calls`); `R judge-check` refuses when the estimate
+  passes the run's budget. `eval.py diagnose` prints its own the same way.
 - **What it compares.** Each new judgement is one raw vote, with no veto and
   no second votes, compared with the run's first raw vote by outcome: pass,
   fail or neither (`score_rules.outcome`). `match` against `near_match` is a

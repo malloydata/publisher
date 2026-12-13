@@ -6,7 +6,9 @@
 one refresh could skip every fixture, and the gate printed `0/0 fixtures
 reproduce` and exited 0 having never called the judge. Reproduced by review;
 the `--repeat < 1` guard exists to stop the same failure by another road."""
+import json
 import pathlib
+import tempfile
 import sys
 import unittest
 
@@ -184,10 +186,16 @@ class JudgeSample(unittest.TestCase):
                       f"so 1 answer(s) were not judged again: {left}. Fix: R judge-check --again with a larger "
                       f"--max-cost-usd", said.getvalue())
 
-    def test_its_default_cap_is_measure_rules(self):
+    def test_it_prices_each_judgement_at_what_the_runs_judge_spent_per_answer(self):
         from boxes import measure_rules
-        self.assertEqual(cj.default_cap(4, 3), measure_rules.calls_cap(12))
         self.assertEqual(measure_rules.calls_cap(12), 4.5)
+        run = pathlib.Path(tempfile.mkdtemp())
+        (run / "events.jsonl").write_text("")
+        self.assertEqual(cj.estimate(run, 4, 3), (3.0, measure_rules.calls_cap(12)))
+        # The paid run: its judge spent $1.34 on 15 answers; 15 answers judged 3 times.
+        (run / "events.jsonl").write_text("".join(json.dumps({"kind": "score", "judge_cost_usd": 1.34 / 15}) + "\n"
+                                                  for _ in range(15)))
+        self.assertEqual(cj.estimate(run, 15, 3), (4.02, 6.03))
 
     def test_nothing_judged_fails(self):
         rc, r, _ = self.check([None] * 4)

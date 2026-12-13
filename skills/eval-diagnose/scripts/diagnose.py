@@ -252,11 +252,14 @@ dropped.
 """
 
 
-def default_cap(questions: int) -> float:
-    """The cost cap when none is given: Measure's (measure_rules.calls_cap),
-    one call per question to diagnose and one for the grouping agent."""
+def estimate(questions: int, events: list[dict[str, Any]]) -> tuple[float, float]:
+    """(expected dollars, default cost cap): one agent per question to
+    diagnose and one for the grouping agent, each priced at what one answer of
+    the run cost (measure_rules.paid_calls)."""
     from boxes import measure_rules
-    return measure_rules.calls_cap(questions + 1)
+    costs = [float(e.get("cost_usd") or 0) for e in events if e.get("kind") == "attempt"]
+    costs = [x for x in costs if x > 0]
+    return measure_rules.paid_calls(questions + 1, sum(costs) / len(costs) if costs else None)
 
 
 def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
@@ -1056,7 +1059,10 @@ def main(argv: list[str] | None = None) -> int:
     issues: list[dict[str, Any]] = []
     # The cost cap: no agent starts once the agents have cost it (an agent
     # already running finishes), as run_baseline's --max-cost-usd stops answerers.
-    cap = a.max_cost_usd if a.max_cost_usd is not None else default_cap(len(to_diagnose))
+    expected, default = estimate(len(to_diagnose), events)
+    cap = a.max_cost_usd if a.max_cost_usd is not None else default
+    print(f"  {len(to_diagnose) + 1} agent call(s): expected about ${expected:.2f} at what one answer of this "
+          f"run cost; cost cap ${cap:g}")
     spent, not_started, gate = [0.0], [], threading.Lock()
 
     def one(q: str) -> dict[str, Any] | None:

@@ -22,7 +22,7 @@ HOMES = {
                   "REPAIR_DERIVATIONS_MANUAL", "REPAIR_DERIVATIONS_AUTOMATIC"],
     "pin_rules": ["CONFIRMATIONS", "STALL_WINDOW_S", "PROBE_PAUSE_S", "index_reading", "stale_refusal",
                   "unscorable_reason", "PIN_KEYS", "served_pins", "write_pins", "set_audit"],
-    "measure_rules": ["MAX_TURNS", "ANSWER_TIMEOUT_S", "ABORT_AFTER_IN_A_ROW", "CAP_FLOOR_USD", "cost_cap", "calls_cap",
+    "measure_rules": ["MAX_TURNS", "ANSWER_TIMEOUT_S", "ABORT_AFTER_IN_A_ROW", "CAP_FLOOR_USD", "cost_cap", "calls_cap", "paid_calls",
                       "NO_SEARCH_TARGETS",
                       "SEARCH_TIMEOUT_S", "QUERY_TIMEOUT_S", "ROWS_KEPT", "repeats", "weighted_percentile",
                       "typical_ms", "VOID_KINDS", "TURN_CAP_ERROR", "void_kind", "void_kind_of_score",

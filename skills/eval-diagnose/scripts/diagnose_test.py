@@ -753,9 +753,13 @@ class CostCap(unittest.TestCase):
                       "grouped. Fix: eval.py diagnose again with a larger --max-cost-usd; a question already "
                       "diagnosed is read back, not paid for again", said.getvalue())
 
-    def test_its_default_cap_is_measure_rules(self):
+    def test_it_prices_its_agents_at_what_one_answer_of_the_run_cost(self):
         from boxes import measure_rules
-        self.assertEqual(diagnose.default_cap(3), measure_rules.calls_cap(4))
+        # No measured cost: Measure's default price.
+        self.assertEqual(diagnose.estimate(3, []), measure_rules.paid_calls(4))
+        self.assertEqual(diagnose.estimate(3, []), (1.0, measure_rules.calls_cap(4)))
+        paid = [{"kind": "attempt", "cost_usd": 0.2}, {"kind": "attempt", "cost_usd": 0.4}, {"kind": "score"}]
+        self.assertEqual(diagnose.estimate(3, paid), (1.2, measure_rules.cost_cap(4, 0.3)))
 
 
 class VocabularyAndSetDenial(unittest.TestCase):

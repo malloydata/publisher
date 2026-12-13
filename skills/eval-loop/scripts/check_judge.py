@@ -119,9 +119,20 @@ def first_vote(e: dict) -> str | None:
     return votes[0] if votes else None
 
 
-def default_cap(answers: int, repeat: int) -> float:
-    """The judge check's cost cap when none is given: Measure's (measure_rules.calls_cap)."""
-    return measure_rules.calls_cap(answers * repeat)
+def judge_cost_per_answer(run: pathlib.Path) -> float | None:
+    """What the run's judge spent on one answer, from its score events; None
+    when it recorded no judge cost."""
+    spent = [float(e.get("judge_cost_usd") or 0) for e in read_jsonl(run / "events.jsonl")
+             if e.get("kind") == "score"]
+    spent = [x for x in spent if x > 0]
+    return sum(spent) / len(spent) if spent else None
+
+
+def estimate(run: pathlib.Path, answers: int, repeat: int) -> tuple[float, float]:
+    """(expected dollars, default cost cap) of judging `answers` answers
+    `repeat` times: each judgement priced at what the run's judge spent on one
+    answer (measure_rules.paid_calls)."""
+    return measure_rules.paid_calls(answers * repeat, judge_cost_per_answer(run))
 
 
 def sample_answers(run: pathlib.Path, n: int) -> list[dict]:
@@ -203,7 +214,10 @@ def judge_sample(a: argparse.Namespace) -> int:
     want = {x.strip() for x in a.only.split(",")} if a.only else None
     todo = [s for s in sample_answers(run, a.sample)
             if cases.get(s["qid"]) and (want is None or s["qid"] in want)]
-    cap = a.max_cost_usd if a.max_cost_usd is not None else default_cap(len(todo), a.repeat)
+    expected, default = estimate(run, len(todo), a.repeat)
+    cap = a.max_cost_usd if a.max_cost_usd is not None else default
+    print(f"judge check: {len(todo)} answer(s), {a.repeat} judgement(s) each; expected about ${expected:.2f} "
+          f"at what this run's judge spent per answer; cost cap ${cap:g}", file=sys.stderr)
     not_judged: list[str] = []
     for s in todo:
         c = cases[s["qid"]]
