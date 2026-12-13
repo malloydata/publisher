@@ -1,8 +1,10 @@
 # Database sessions: one budget per database, and pressure that backs off
 
-> **Status: partly built, all in review.** The Postgres broker is built in #2461, SQL Server on it in
-> #2468, and the package-load deadline in #2473; none has merged. Each section says which of its
-> parts are **built** (in one of those PRs) and which are **decided** but not built yet. The page
+> **Status: partly built.** The Postgres broker is built and merged in #2461. SQL Server on it is in
+> review in #2468, and the package-load deadline in #2473. Each section says which of its parts are
+> **built** (merged in #2461, or in review in the PR named) and which are **decided** but not built
+> yet. Where this page and #2461 differ, #2461 is what shipped and this page's text is superseded by
+> it; [connections.md](connections.md#sizing-the-session-budget) describes the broker as built. The page
 > says how Publisher opens, shares, limits and gives back the sessions it holds against a customer
 > database, and how it behaves when that database is under pressure. Where Publisher runs behind a
 > host that places, rolls out and scales servers, it says what Publisher does and what it asks of
@@ -115,7 +117,7 @@ Other drivers:
 
 ## 3. One pool per database
 
-**Built (#2461), in review.** The broker (`service/sessions/broker.ts`) keeps one pool per database
+**Built (#2461).** The broker (`service/sessions/broker.ts`) keeps one pool per database
 for the whole process, keyed by host, port and database name. For an SSH-proxied connection the key
 is the remote host, port and database behind the tunnel, never the local endpoint, so a tunnel and a
 direct connection to one database share a cap. Within it, sessions are grouped by what makes one
@@ -129,10 +131,12 @@ Two caps apply. `sessions.perDatabase` (default 5) is the most sessions this ser
 database. `sessions.total` (default 64) is the most it opens across all databases. A login that
 would cross either waits. `postgres.poolMax` is a deprecated alias of `sessions.perDatabase`.
 
-**A per-connection limit.** A connection's config may carry an optional `sessionLimit`, which
-overrides `sessions.perDatabase` for that connection's database. When several connections name one
-database, the strictest wins: the database's cap is the lowest `sessionLimit` among them, or
-`sessions.perDatabase` when none sets one. The field is additive to the API. A connection test does
+**A per-connection limit.** A connection's config may carry an optional `sessionLimit`, which can
+only lower its database's cap, never raise it. When several connections name one database, the
+strictest wins: the database's cap is `min(sessions.perDatabase, the lowest sessionLimit among
+them)`. To raise a database's cap, raise `sessions.perDatabase` (and `sessions.total`, and any lower
+`sessionLimit`). The cap in force, `capEffective`, is `min(sessions.perDatabase, sessions.total,
+sessionLimit)`, lowered further while the breaker is open (§5, §10). The field is additive to the API. A connection test does
 not apply `sessionLimit`: testing a connection never lowers its database's cap.
 
 **A connection test logs in fresh.** It takes a session group of its own, so it is never lent an
@@ -159,8 +163,10 @@ that is being reset rather than logging in again.
 **A session that set a custom setting is closed, not pooled.** A statement that sets a custom
 (dotted) setting, by `set_config(...)` or `SET app.tenant = ...`, leaves its name behind past
 `DISCARD ALL`, so the next caller would read `''` where a fresh session reads null. The broker sees
-such a setting in the statement's text, through quotes and comments, and closes the session when it
-comes back. A setting set inside a function the statement calls is not seen.
+such a setting in the statement's text (`statementTextOf`), through quotes and comments, and closes
+the session when it comes back. It fails closed: a statement whose SQL it cannot read (a query
+object with no readable text) marks its session to be closed too. A setting set inside a function
+the statement calls is not seen.
 
 **Fixed timings, not settings.** The driver's connect times out after 30 s (connect to ready, with
 keep-alive on). A whole login, setup included, is abandoned after 35 s. The reset, the setup and
@@ -209,9 +215,21 @@ busy, at its next return, so a failover or a credential rotation is picked up.
     holds two sessions, its attach and its own statement, so it needs a cap of at least 4; below
     that its attach is refused at once with `sessions-cap-too-small` (§5). The build's statements
     under its reservation never take the `metadata` floor's slot, and are not held to
-    `sessions.statementsPerDatabase` (§5).
+    `sessions.statementsPerDatabase` (§5). A build's own statement takes a session its reservation
+    already counted, so it is not counted against the `build` lane's ceiling (it still counts
+    against the cap and the floors): at a cap of 6 a second build's attach is admitted while the
+    first build's statement runs. A federated build's attach that waited is refused with
+    `sessions-cap-too-small` if the cap fell below 4 meanwhile (a new `sessionLimit`), as a new one
+    is at arrival.
   - **An attach whose connection lists several hosts** (`host=a,b`) reserves its session on every
-    listed host's database, so no host's cap is exceeded whichever one libpq reaches.
+    listed host's database, so no host's cap is exceeded whichever one libpq reaches. The attach's
+    connection string is read as libpq reads it: a URI's query parameters (`port`, `host`,
+    `hostaddr`, `dbname`) decide which databases it reserves on, an empty host position
+    (`a:5432,:6543`) is a host of its own, paired with its port by position, and a string with no
+    `dbname` keeps the client's resolved database (its `PGDATABASE` default) before the user name.
+  - **Reservations are given back** once the DuckDB connection's native calls settle (its
+    disconnect waits for them), not when its wrapper closes. An environment whose construction
+    fails releases its connections, so its members do not keep a database's cap lowered.
 - a DuckLake catalog whose metadata lives in Postgres (a connection's, the catalog read attach, a
   storage destination's), and its catalog-format preflight: DuckDB's pool for it is capped at 2
   with `wait`. At 1, a DuckLake transaction that reads its catalog again waits on itself. These
@@ -234,7 +252,7 @@ matters more under it.
 
 ## 4. Login rate
 
-**Built (#2461), in review.** Logins to one database go through a token bucket: 5 new sessions a
+**Built (#2461).** Logins to one database go through a token bucket: 5 new sessions a
 second, with a burst of 5 (`sessions.loginsPerSecond`, `sessions.loginBurst`). A caller that finds
 no idle session and no token waits in the queue. A login that fails still spends its token, so a
 database refusing logins is not retried faster than the rate. This bounds churn even when the cap
@@ -248,7 +266,7 @@ out, the host's control plane does it, by how it rolls out.
 
 ## 5. Admission: lanes, statements, queue, refusal
 
-**Built (#2461), in review.** Every statement is admitted before it gets a session. The whole lane
+**Built (#2461).** Every statement is admitted before it gets a session. The whole lane
 rule lives in `service/sessions/lanes.ts`.
 
 **Lanes.** Each lane has a floor and a ceiling. The floor is held for that lane: other lanes may not
@@ -283,8 +301,8 @@ extract attach reserves 1 at every cap. A federated build (its attach and its ow
 from a cap of 4.
 
 **The one exception: a build borrows the top of the `query` floor.** Where the floors and the
-long-lived attaches leave a build no room (a cap of 3; a cap of 4 or 5 beside a long-lived attach;
-a federated build's own statement at a cap of 4), a running build borrows the top slot of the
+long-lived attaches leave a build no room (a cap of 3 or 4; a cap of 5 with a long-lived attach),
+a running build borrows the top slot of the
 `query` floor, at any cap. Nothing is pre-empted: the build keeps its session until it ends, and a
 query that arrives meanwhile waits for it. Direct queries keep at least one slot of their floor
 whenever the floor is more than one. A build's own statements under its reservation never take the
@@ -294,8 +312,9 @@ not fully held.
 **Strictly first in, first out.** Each lane serves its waiters in the order they arrived.
 
 **Reservations draw from a lane.** A long-lived DuckDB attach reserves its 1 from the `query` lane;
-a build or extract attach its 1 from the `build` lane. A build reservation that would exceed the
-lane's ceiling waits, then answers `503` like any other borrower. (The DuckLake advisory lock is to
+a build or extract attach its 1 from the `build` lane. The `build` ceiling counts builds (their
+reservations), not a build's own statement under its reservation. A build reservation that would
+exceed the lane's ceiling waits, then answers `503` like any other borrower. (The DuckLake advisory lock is to
 reserve from `metadata`; that is decided, not built, §3.)
 
 **Long-lived attaches and the cap.** A long-lived attach may take only the `query` sessions above
@@ -379,7 +398,7 @@ what attaches reserve. It is on by default; `sessions.breaker` turns it off.
 
 ## 6. Per-session protection and timeouts
 
-**Built (#2461), in review**, except the result caps. Each session gets limits by lane, set when it
+**Built (#2461)**, except the result caps. Each session gets limits by lane, set when it
 is lent and reset when it comes back (§3):
 
 - `statement_timeout`, per lane (below);
@@ -398,7 +417,9 @@ field, is capped at Postgres's limit, 2147483647 ms.
   the database cancels first and the caller gets its classified error: 270 s at 300 s. Under 60 s
   it is half. It is at least 1 s and no more than the timeout itself; 0 stays 0 (no timeout). A
   statement the database cancels for its timeout (`57014`) answers `504`, as a query timeout does,
-  and its session is destroyed.
+  and its session is destroyed. Only Postgres's own `57014` does, read from the error's code, raw
+  SQL statements included: an error that only quotes the phrase (an undefined column named for it)
+  keeps its own answer.
 - **A request's own timeout.** A query request may carry `timeoutMs` (the REST query body and MCP
   `execute_query`). Its statement timeout follows the same rule. It is capped by
   `query.maxTimeoutMs`, which defaults to `query.timeoutMs`; 0 means no cap. A request over the cap
@@ -423,6 +444,14 @@ disconnect, a load's deadline, §12), the broker sends the database a cancel req
 statement (over TLS when the session uses TLS) and destroys the session. The `Promise.race`
 timeouts that only stopped waiting (`upstream_schema_read.ts`, `database_column_read.ts`,
 `target_container_read.ts`, `db_utils.ts`) became statement deadlines.
+
+**A container read that takes no cancel holds its slot, bounded.** A read in
+`readTargetContainers` that cannot be cancelled (a BigQuery dataset's `getMetadata`) and is answered
+unread at its timeout keeps its concurrency slot while it runs on, so no more than
+`CONTAINER_READ_CONCURRENCY` reads run at once. It holds the slot only while reads are still to
+start, and for at most twice the read's timeout from its start; one still unsettled then is let go
+with a warning naming the connection and the time elapsed. The batch answers once every reading is
+known, without waiting for a late read to settle.
 
 **Result caps. Decided, not built.** A row cap and a byte cap per result, reusing the existing
 `query.maxRows` and `query.maxResponseBytes`; there are no new keys. A statement over either is
@@ -458,7 +487,7 @@ The cheapest session is the one never opened. Three changes cut statements:
 
 ## 8. Retries that do not amplify
 
-**Built (#2461), in review**, except the retry budget:
+**Built (#2461)**, except the retry budget:
 
 - Backoff is exponential with full jitter (#2081, on main).
 - A caller retries by waiting in the queue for a session, not by logging in again. A refused read's
@@ -476,7 +505,7 @@ it is needed.
 
 ## 9. External poolers and sizing
 
-**Built (#2461), in review**, except the DuckLake refusal. A connection may sit behind a pooler
+**Built (#2461)**, except the DuckLake refusal. A connection may sit behind a pooler
 (PgBouncer in transaction mode, a cloud proxy). Detection is not reliable: PgBouncer passes
 `DISCARD ALL` through and does not identify itself. So the connection declares it, in one
 connection field, `pooler: "none" | "transaction"` (default `"none"`). `"transaction"` both declares
@@ -507,7 +536,7 @@ and let it hold the connections. #2461 adds this guidance to [connections.md](co
 
 ## 10. Observability
 
-**Built (#2461), in review.** Metrics, labelled by connection (the first connection to reach the
+**Built (#2461).** Metrics, labelled by connection (the first connection to reach the
 database, never the host) and lane:
 
 - `publisher_db_sessions_open`, `publisher_db_sessions_in_use`, `publisher_db_sessions_waiting`;
@@ -524,8 +553,8 @@ reaches it as `{environment, connection}`: two environments' `warehouse` connect
 databases are two entries, each naming its environment, and two connections to one database are one
 entry listing both. Each entry carries sessions open, in use and waiting, the cap, `capEffective`,
 the breaker's state, and any `sessions-cap-too-small` findings, each with its environment.
-`capEffective` is the cap in force now: the database's cap, lowered by `sessions.total` when that is
-lower, and by the breaker while it holds the cap down. No credentials appear. The metrics carry no
+`capEffective` is the cap in force now: `min(sessions.perDatabase, sessions.total, the lowest
+sessionLimit)`, lowered further by the breaker while it holds the cap down. No credentials appear. The metrics carry no
 environment label; their `connection` label stays the first connection that reached the database.
 Statements in flight are not a separate metric. Alert guidance:
 logins per second well above the steady rate; a breaker open; exhaustions above zero for a
@@ -537,7 +566,7 @@ The broker's caps and lanes apply to every driver; what it can do with a session
 
 | Driver | Under this design | State |
 | --- | --- | --- |
-| Postgres | everything above | Built (#2461), in review |
+| Postgres | everything above | Built (#2461) |
 | SQL Server | below | Built (#2468), in review |
 | Snowflake | the pool's `max` comes from the cap; `min` 0, so an idle server holds no session | Decided |
 | MySQL, Databricks | the single session is wrapped with lanes and a reset between uses | Decided; later |
@@ -629,7 +658,7 @@ entry carries the code `package-load-timeout`. A cancelled reload keeps serving 
 
 ## 13. The session budget spec
 
-**Built (#2461), in review.** The `postgres_session_budget` spec pinned the logins main measured,
+**Built (#2461).** The `postgres_session_budget` spec pinned the logins main measured,
 ceilings that only went down. Its numbers are now invariants against the cap, still counted from
 Postgres's own log:
 
@@ -652,7 +681,7 @@ queries once (10). A federated-build step is still to add.
 
 Few, large PRs, in order:
 
-1. **The broker core, for Postgres. Built (#2461), in review:** one pool per database with reuse
+1. **The broker core, for Postgres. Built (#2461), merged:** one pool per database with reuse
    and reset, the per-database key (SSH tunnels included), `sessionLimit`, and the connection field
    `pooler: "transaction"`, which is reuse's escape hatch (§3, §9); the reservations for every
    DuckDB `TYPE postgres` attach and the cap on DuckLake's (§3); the login token bucket (§4);
@@ -680,7 +709,8 @@ Inputs PR 1 (#2452) has merged. The fewer-statements changes (§7) land with the
 
 ## 15. Decided, and open
 
-Each item is **built** (in review in the PR named) or **decided** (not built yet).
+Each item is **built** (merged in #2461, or in review in the PR named) or **decided** (not built
+yet).
 
 Decided:
 
@@ -691,7 +721,8 @@ Decided:
    `TYPE postgres` attach, connection tests and edits count against the cap; an unnamed default
    Postgres connection goes through the broker. A connection test logs in fresh, in a session group
    of its own, under the cap, and its session is closed after the test. A session on which a
-   statement set a custom (dotted) setting is closed, not pooled.
+   statement set a custom (dotted) setting is closed, not pooled, as is one whose statement's SQL
+   cannot be read (failing closed).
 2. **Built (#2461).** A token bucket on logins per database: 5 a second, burst 5. A failed login
    spends a token. A transaction-mode pooler skips it.
 3. **Built (#2461).** Admission by lane (`query`, `metadata`, `build`, each with a floor and
@@ -712,13 +743,14 @@ Decided:
    read-only transaction with `SET LOCAL` timeouts. The sizing rule in §9.
 8. **Built (#2461).** Metrics per database and lane, with no environment label, and a `databases`
    block in status: every configured database from when its environment loads, before first use;
-   its `connections` as `{environment, connection}`; and `capEffective`, which folds in
-   `sessions.total` and the breaker.
+   its `connections` as `{environment, connection}`; and `capEffective`,
+   `min(sessions.perDatabase, sessions.total, sessionLimit)`, lowered further by the breaker.
 9. **Built for SQL Server (#2468); decided for the rest.** The other drivers as §11 says. MySQL and
    Databricks come later.
 10. **Built (#2461).** The session budget spec as invariants against the cap.
-11. **Built (#2461).** A per-connection `sessionLimit`, optional, overrides `sessions.perDatabase`
-    for that connection's database; when connections share a database the lowest wins. Additive
+11. **Built (#2461).** A per-connection `sessionLimit`, optional, can only lower
+    `sessions.perDatabase` for that connection's database, never raise it; when connections share a
+    database the lowest wins. Additive
     to the API. A connection test does not apply it.
 12. **Built (#2461).** Settings: `sessions.perDatabase` (5), `sessions.total` (64),
     `sessions.waitMs` (10000) and `sessions.queueMax` (100). `postgres.poolMax` becomes a
@@ -846,7 +878,7 @@ Connection fields, all optional and additive to the API:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `sessionLimit` | none | overrides `sessions.perDatabase` for this connection's database; the lowest among connections that share one wins; not applied by a connection test |
+| `sessionLimit` | none | lowers, never raises, `sessions.perDatabase` for this connection's database; the lowest among connections that share one wins; not applied by a connection test |
 | `pooler` | `"none"` | `"transaction"` declares a transaction-mode pooler and turns off session reuse, session-state features and the connection's per-session setup (with a warning); ignored, with a warning, for SQL Server |
 | `buildStatementTimeoutMs` | none | replaces `sessions.buildStatementTimeoutMs` for this connection, higher or lower |
 
