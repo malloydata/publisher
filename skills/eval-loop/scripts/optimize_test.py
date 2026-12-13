@@ -260,7 +260,7 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
         # No answer run until the bar: the held edit and the dropped one cost nothing.
         self.assertEqual(len(set(self.answer_runs_at[:3])), 1)
         self.assertIn("the search phase ended (search finds every working item; the gain reached the bar", self.err)
-        self.assertIn("confirm check 2: the kept edits together hold the keep rule", self.err)
+        self.assertIn("confirm check 2: the kept edits together are kept on every question", self.err)
         self.assertEqual((c2["last"], st["confirmed"]), ("kept", [f"{wf}_c2"]))
         # Diagnose ran again, on the answer check's runs, before the answer phase.
         diagnosed = [w[w.index("--run") + 1] for w in self.fake.calls if w[:2] == ["EVAL", "diagnose"]]
