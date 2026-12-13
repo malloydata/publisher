@@ -123,9 +123,13 @@ open finding: to be removed, or kept with a stated reason. Paths are under
 4. **Run: extracts build in a pass of their own** after the stored tables
    (`materialization/run/materialization_service.ts:1468,2084,2100`), and in auto mode only an
    extract chooses its generation (`materialization/run/extract_auto_orders.ts:4-8`).
-5. **Manifest: freshness is stamped on every entry but an extract's**
-   (`materialization/run/freshness_stamp.ts:192-198`), so an extract's entry has `dataAsOf` and no
-   window, fallback or max ([extracts](extracts.md#manifest-entries)).
+5. **Removed (0.25.0): freshness was stamped on every entry but an extract's.** A standalone run
+   stamps every kind's entry by one rule (`materialization/run/freshness_stamp.ts`,
+   `declaredFreshnessIndex` with the package's extracts): the declared window, the fallback (an
+   extract's `refuse`, fixed) and the declared max; an extract keeps the `dataAsOf` its build read
+   at. The bound is the declaration's for every kind, and a host's `freshnessMaxSeconds` only
+   tightens it (`domain/freshness.ts` `effectiveFreshnessMax`), an extract's included. The echo
+   check (`readEchoedGeneration`) ignores the freshness fields.
 6. **Binding: extract entries are bound into a map of their own**
    (`materialization/binding_lifecycle.ts:1225-1226`).
 7. **Status: extracts report in `extracts[]`, not in `serveVerdicts`**

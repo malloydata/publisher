@@ -1196,8 +1196,12 @@ version's included, as it does `ledger`.
 | `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta starts from the boundary its generation recorded in its snapshot's tag): Publisher's own rendering, echoed unchanged and never parsed by a host |
 | `extract.upstreams` | with a chained extract, or one over a stored source | each upstream read: an extract generation (`kind` `extract`) or a stored table (`kind` `stored`) |
 
-The entry carries no freshness values (Publisher enforces only the declaration's
-`freshness.max`), no fallback, and no `neverLive` (Publisher derives it from the compiled model).
+A standalone run stamps the entry by the one freshness rule every kind's entry follows: its
+declared window as `freshnessWindowSeconds`, `freshnessFallback` `refuse`, fixed, and its declared
+max as `freshnessMaxSeconds`. The declaration owns the bound: a `freshnessMaxSeconds` a host sends
+only tightens it, and a looser one is clamped to the declaration's. Reading a generation's echo
+ignores these fields. The entry carries no `neverLive` (Publisher derives it from the resolved
+fallback).
 A manifest names at most one generation per target, and a version's manifest may name a generation
 built for another version with the same `address`. An entry Publisher cannot accept (an `address`
 that is not this version's, an entry with no `snapshot`, a full generation's name that is not

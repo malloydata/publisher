@@ -456,6 +456,40 @@ describe("a standalone run's carry-forward", () => {
    });
 });
 
+describe("an extract's entry, stamped by the one rule (divergence 5)", () => {
+   it("carries its window, its fixed refuse fallback and its declared max, and keeps its own dataAsOf", () => {
+      const index = declaredFreshnessIndex(planOf({}), [
+         {
+            sourceEntityId: "X",
+            freshnessWindow: "1h",
+            freshnessMaxSeconds: 7200,
+         },
+      ]);
+      const built = {
+         ...entry("X"),
+         extract: {
+            target: "lake.x",
+            address: "X",
+            generation: 1,
+            snapshot: 1,
+         },
+         dataAsOf: "2026-11-15T00:00:00.000Z",
+      } as ManifestEntry;
+      const stamped = stampDeclaredFreshness(
+         { X: built },
+         index,
+         new Set(),
+         STARTED,
+      );
+      expect(stamped.X).toEqual({
+         ...built,
+         freshnessWindowSeconds: 3600,
+         freshnessFallback: "refuse",
+         freshnessMaxSeconds: 7200,
+      });
+   });
+});
+
 describe("stampDataAsOf", () => {
    it("stamps a host's run's database entries with their anchor and nothing else", () => {
       const index = declaredFreshnessIndex(

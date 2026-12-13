@@ -16527,11 +16527,15 @@ components:
         which an extract's entry always carries and from which its age is
         measured. A host echoes `dataAsOf` with `extract`, unchanged, on
         every manifest it binds, an external one included: it is required on
-        an extract's entry. The entry carries no fallback and no `neverLive` (Publisher
-        derives it from the compiled model), and no freshness values:
-        Publisher enforces only the declaration's
-        (v0 `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `BuildPlanEntry.freshness.maxSeconds`).
+        an extract's entry. A standalone run stamps it by the one freshness
+        rule every kind's entry follows: its declared window, its fallback,
+        `refuse`, fixed, and its declared max (v0
+        `PersistSourcePlan.freshnessMaxSeconds`, v1
+        `BuildPlanEntry.freshness.maxSeconds`). The declaration owns the
+        bound: a max a host sends only tightens it, and a looser one is
+        clamped to the declaration's. A generation's echo is read without
+        its freshness fields. The entry carries no `neverLive` (Publisher
+        derives it from the resolved fallback).
 
 
         A manifest with no entries (v0 `{"entries": {}}`, v1 an external

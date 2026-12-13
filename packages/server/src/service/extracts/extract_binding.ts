@@ -256,6 +256,8 @@ type ApiConnection = components["schemas"]["Connection"];
 export function extractFreshnessFacts(
    declaration: Pick<ExtractDeclaration, "freshnessWindow" | "freshnessMax">,
    dataAsOf: string | undefined,
+   /** The host's `freshnessMaxSeconds` on the bound entry: tightens only. */
+   hostMaxSeconds?: number,
 ): {
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
@@ -269,7 +271,7 @@ export function extractFreshnessFacts(
       declaration.freshnessMax !== undefined
          ? freshnessWindowSeconds(declaration.freshnessMax)
          : undefined;
-   const max = effectiveFreshnessMax(declared, undefined, window);
+   const max = effectiveFreshnessMax(declared, hostMaxSeconds, window);
    return {
       ...(dataAsOf !== undefined ? { dataAsOf } : {}),
       ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
@@ -1101,6 +1103,12 @@ export interface ExtractManifestEntry {
    /** The name this release still accepts for `destination` on input. */
    storageDestinationName?: string;
    dataAsOf?: string;
+   /**
+    * A host's tightening of the extract's freshness bound, in seconds: it
+    * may only tighten the declaration's `freshness.max`, never loosen it
+    * (domain/freshness.ts, `effectiveFreshnessMax`).
+    */
+   freshnessMaxSeconds?: number;
    extract?: {
       target?: string;
       address?: string;
@@ -1555,7 +1563,11 @@ export class ExtractBoundConnection implements Connection {
          }
          const served = state.served;
          const asOf = dateOf(served.dataAsOf)!.getTime();
-         const facts = extractFreshnessFacts(declaration, served.dataAsOf);
+         const facts = extractFreshnessFacts(
+            declaration,
+            served.dataAsOf,
+            this.hostMaxOf(target.declared, served.generation),
+         );
          const expired = freshnessOf(facts, new Date(now)) === "expired";
          const bound = freshnessBoundSeconds(facts);
          const lagging =
@@ -1584,6 +1596,25 @@ export class ExtractBoundConnection implements Connection {
                  : {}),
          };
       });
+   }
+
+   /**
+    * The `freshnessMaxSeconds` a host sent on the bound manifest entry of
+    * `target`'s `generation`, if any: a tightening of the declaration's
+    * bound, never a loosening (`effectiveFreshnessMax` clamps it).
+    */
+   private hostMaxOf(target: string, generation: number): number | undefined {
+      const max = this.args
+         .manifestEntries()
+         .find(
+            (e) =>
+               typeof e.extract?.target === "string" &&
+               e.extract.target.toLowerCase() === target.toLowerCase() &&
+               e.extract.generation === generation,
+         )?.freshnessMaxSeconds;
+      return typeof max === "number" && Number.isSafeInteger(max) && max > 0
+         ? max
+         : undefined;
    }
 
    /** The schemas the managed connection may read, lower case, the extract schema never among them. */
@@ -2185,7 +2216,11 @@ export class ExtractBoundConnection implements Connection {
          // to, so its readers are refused (docs/inputs.md, §5).
          if (
             freshnessOf(
-               extractFreshnessFacts(target.declaration, state.served.dataAsOf),
+               extractFreshnessFacts(
+                  target.declaration,
+                  state.served.dataAsOf,
+                  this.hostMaxOf(target.declared, state.served.generation),
+               ),
                new Date(),
             ) === "expired"
          ) {

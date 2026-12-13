@@ -1080,7 +1080,10 @@ async function buildAll(
    }
    // Every table was built by this run, so none is carried with an anchor of
    // its own.
-   const declared = declaredFreshnessIndex(pkg.getBuildPlan());
+   const declared = declaredFreshnessIndex(
+      pkg.getBuildPlan(),
+      pkg.getExtractPlan?.(),
+   );
    const stamp = (entries: Record<string, Record<string, unknown>>) =>
       Object.assign(
          entries,

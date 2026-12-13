@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A standalone run's freshness facts: the declared `freshness.window` and
- * `freshness.fallback` of each table's sources, stamped on the entries of the
+ * A standalone run's freshness facts: the declared `freshness.window`,
+ * `freshness.fallback` and `freshness.max` of each table's sources, every
+ * kind's (an extract's included: materialization architecture, divergence
+ * 5), stamped on the entries of the
  * manifest it commits, with the instant the table's data is as of, so the
  * serve path ages the table exactly as it ages one a host's manifest
  * describes (domain/freshness.ts).
@@ -27,6 +29,8 @@ import {
    type DeclaredFreshnessFacts,
 } from "../domain/freshness";
 import type { BuildPlan, ManifestEntry } from "../domain/types";
+import type { PlannedExtract } from "../domain/extract_generation";
+import { EXTRACT_FALLBACK } from "../domain/never_live";
 
 /** What stamping a run's entries reads from its build plan. */
 interface DeclaredFreshnessIndex {
@@ -43,8 +47,17 @@ interface DeclaredFreshnessIndex {
  */
 export function declaredFreshnessIndex(
    plan: Pick<BuildPlan, "sources" | "graphs"> | null | undefined,
+   /**
+    * The package's extracts: each stamped by the same rule, its fallback
+    * `refuse`, fixed (divergence 5).
+    */
+   extracts?: readonly Pick<
+      PlannedExtract,
+      "sourceEntityId" | "freshnessWindow" | "freshnessMaxSeconds"
+   >[],
 ): DeclaredFreshnessIndex {
    const declared = new Map<string, (DeclaredFreshness | null)[]>();
+   const maxOf = new Map<string, number>();
    const addressOf = new Map<string, string>();
    for (const [sourceID, source] of Object.entries(plan?.sources ?? {})) {
       addressOf.set(sourceID, source.sourceEntityId);
@@ -52,6 +65,28 @@ export function declaredFreshnessIndex(
       // Every source votes, one with no declaration as no fallback means.
       list.push((source.freshness ?? null) as DeclaredFreshness | null);
       declared.set(source.sourceEntityId, list);
+      // The bound, the declaration's own: the narrowest of the table's.
+      const max = source.freshnessMaxSeconds;
+      if (max !== undefined) {
+         const at = maxOf.get(source.sourceEntityId);
+         maxOf.set(
+            source.sourceEntityId,
+            at === undefined ? max : Math.min(at, max),
+         );
+      }
+   }
+   for (const x of extracts ?? []) {
+      declared.set(x.sourceEntityId, [
+         {
+            ...(x.freshnessWindow !== undefined
+               ? { window: x.freshnessWindow }
+               : {}),
+            fallback: EXTRACT_FALLBACK,
+         },
+      ]);
+      if (x.freshnessMaxSeconds !== undefined) {
+         maxOf.set(x.sourceEntityId, x.freshnessMaxSeconds);
+      }
    }
    const upstreams = new Map<string, Set<string>>();
    for (const graph of plan?.graphs ?? []) {
@@ -74,9 +109,15 @@ export function declaredFreshnessIndex(
    return {
       factsAt(sourceEntityId) {
          if (!facts.has(sourceEntityId)) {
+            const fromDeclared = declaredFreshnessFacts(
+               declared.get(sourceEntityId) ?? [],
+            );
+            const max = maxOf.get(sourceEntityId);
             facts.set(
                sourceEntityId,
-               declaredFreshnessFacts(declared.get(sourceEntityId) ?? []),
+               max === undefined
+                  ? fromDeclared
+                  : { ...(fromDeclared ?? {}), freshnessMaxSeconds: max },
             );
          }
          return facts.get(sourceEntityId);
@@ -117,6 +158,7 @@ function withoutFreshness(entry: ManifestEntry): ManifestEntry {
       dataAsOf: _dataAsOf,
       freshnessWindowSeconds: _window,
       freshnessFallback: _fallback,
+      freshnessMaxSeconds: _max,
       ...rest
    } = entry;
    return rest;
@@ -189,14 +231,13 @@ export function stampDeclaredFreshness(
    const anchorOf = anchorsOf(entries, index, carried, runStartedAt, readFrom);
    const stamped: Record<string, ManifestEntry> = {};
    for (const [address, entry] of Object.entries(entries)) {
-      // An extract's entry carries the `dataAsOf` its build read its rows
-      // at, which its age is measured from, and no freshness facts:
-      // Publisher enforces only its declaration's `freshness.max`.
-      if (entry.extract !== undefined) {
-         stamped[address] = entry;
-         continue;
-      }
-      const dataAsOf = anchorOf(address);
+      // Every kind is stamped by the one rule: its declared window,
+      // fallback and max. An extract's entry keeps the `dataAsOf` its build
+      // read its rows at, which its age is measured from; its fallback is
+      // `refuse`, fixed, and its max the declaration's (a host may tighten
+      // it on the manifest it binds, never loosen it).
+      const dataAsOf =
+         entry.extract !== undefined ? entry.dataAsOf : anchorOf(address);
       stamped[address] = {
          ...withoutFreshness(entry),
          ...(dataAsOf !== undefined ? { dataAsOf } : {}),

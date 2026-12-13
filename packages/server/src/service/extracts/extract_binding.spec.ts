@@ -935,6 +935,48 @@ query: defaulted_extract is pg.table('main.src_orders') -> { select: id }
       ).toEqual([{ id: 5 }]);
    });
 
+   it("takes a host's freshnessMaxSeconds only as a tightening of the declared bound (divergence 5)", async () => {
+      const dir = writePackage("hostmax", {
+         "h.malloy": `#(extract) into="credible.tight" freshness.window="2h"
+query: tight_extract is pg.table('main.src_orders') -> { select: id }
+#(extract) into="credible.loose" freshness.window="2h" freshness.max="4h"
+query: loose_extract is pg.table('main.src_orders') -> { select: id }
+`,
+      });
+      const binder = binderFor("hostmax", dir);
+      const manifest = manifestOf(binder);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const [tight, loose] = ["tight", "loose"].map(
+         (t) => [...bound.addresses].find((p) => p.startsWith(`${t}__x`))!,
+      );
+      // Three hours old: within the 4h bound each declares (2 x 2h, and 4h).
+      const old = new Date(Date.now() - 3 * 3600_000).toISOString();
+      await generation(tight, 1, `SELECT 1 AS id`);
+      await generation(loose, 1, `SELECT 1 AS id`);
+      manifest.push(
+         // A host tightens tight's bound to 1h: it is past it.
+         {
+            ...entryOf("credible.tight", tight, 1, old),
+            freshnessMaxSeconds: 3600,
+         },
+         // A host's looser 10h is clamped to the declared 4h: it serves.
+         {
+            ...entryOf("credible.loose", loose, 1, old),
+            freshnessMaxSeconds: 36_000,
+         },
+      );
+      expect(
+         errorReason(
+            await failureOf(
+               bound.runSQL(`SELECT * FROM credible.extracts.${tight}`),
+            ),
+         ),
+      ).toBe("SOURCE_REFUSED");
+      expect(
+         (await bound.runSQL(`SELECT * FROM credible.extracts.${loose}`)).rows,
+      ).toEqual([{ id: 1 }]);
+   });
+
    it("#22: reports every finding of an extract on /status, one per column it cannot copy, its first as finding", async () => {
       await origin.runSQL(
          "CREATE OR REPLACE TABLE src_two_maps AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags, MAP {'c': 'd'} AS attrs",

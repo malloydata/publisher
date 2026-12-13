@@ -382,7 +382,12 @@ async function storedReadFor(
    // oldest table that build read; a carried table keeps its own.
    const anchors = stampDeclaredFreshness(
       built.entries,
-      declaredFreshnessIndex(target.pkg.getBuildPlan()),
+      // The plan and the extracts: every kind is stamped by the one rule
+      // (divergence 5).
+      declaredFreshnessIndex(
+         target.pkg.getBuildPlan(),
+         target.pkg.getExtractPlan?.(),
+      ),
       new Set(Object.keys(derived.carried)),
       new Date(run.startedAt),
       built.readFrom,
@@ -2353,7 +2358,12 @@ export class MaterializationService {
       // stamps the manifest it distributes; a host's run leaves the window
       // and fallback to the host. Either stamps each database entry's
       // `dataAsOf`, which an extract over the table reads its age from.
-      const freshnessIndex = declaredFreshnessIndex(pkg.getBuildPlan());
+      // The plan and the extracts: an extract's entry is stamped by the
+      // same rule as every other kind's (divergence 5).
+      const freshnessIndex = declaredFreshnessIndex(
+         pkg.getBuildPlan(),
+         pkg.getExtractPlan?.(),
+      );
       const committedEntries = (
          orchestrated ? stampDataAsOf : stampDeclaredFreshness
       )(
