@@ -24,11 +24,18 @@
  * error is retried: a failure that outlasts them (an offline build, say) is
  * logged and skipped, never aborting the others or the build.
  * Where CI_DUCKDB_EXTENSION_MIRROR is set (Credible's runners set it to a mirror
- * of DuckDB's two repositories inside their own network), each extension is
- * installed from `<mirror>/core` or `<mirror>/community` first, once, and from
- * the CDN as before if that fails. DuckDB checks an extension's signature when it loads it,
- * whichever repository it came from, and the runtime's plain INSTALL no-ops
- * against an extension the mirror installed.
+ * of DuckDB's two repositories inside their own network) and the bake is the
+ * Docker image's (DUCKDB_BAKE_STRICT=1), an extension the CDN did not serve
+ * within its attempts is installed from `<mirror>/core` or
+ * `<mirror>/community` instead, once. Any other bake (a test job's) installs
+ * from the CDN only, the repository every spec's and tool's INSTALL names. The CDN comes first because DuckDB 2.0
+ * records where an extension came from and refuses a later plain INSTALL from
+ * another repository ("the extension is already installed but the origin is
+ * different"), which every INSTALL in the server and its specs is: an
+ * extension baked from the mirror would refuse them all.
+ * installAndLoadExtension tolerates that refusal and LOADs the baked copy, so
+ * a mirror fallback still serves. DuckDB checks an extension's signature when
+ * it loads it, whichever repository it came from.
  * With DUCKDB_BAKE_STRICT=1, which the Docker image's stage sets, the script
  * still tries every extension but exits non-zero if any failed: that stage's
  * output is cached across builds, so a skipped extension would not come back
@@ -47,7 +54,10 @@ const MIRROR = (process.env.CI_DUCKDB_EXTENSION_MIRROR ?? "").replace(
    /\/+$/,
    "",
 );
-const USE_MIRROR = /^https?:\/\/[^\s']+$/.test(MIRROR);
+// Only the Docker image's stage (STRICT) falls back to the mirror: a copy from
+// the mirror refuses every later plain INSTALL (see the header), which the
+// server tolerates but a spec's or a tool's own INSTALL does not.
+const USE_MIRROR = STRICT && /^https?:\/\/[^\s']+$/.test(MIRROR);
 
 // Every extension the connection layer (packages/server/src/service/connection.ts)
 // and storage manager INSTALL/LOAD at runtime, for cloud attach, the per-package
@@ -86,33 +96,36 @@ async function main() {
             ? `FORCE INSTALL '${name}' FROM community;`
             : `INSTALL ${name};`;
          let fromMirror = false;
-         if (USE_MIRROR) {
-            const repository = `${MIRROR}/${community ? "community" : "core"}`;
+         // A copy an earlier bake took from the mirror is replaced from the CDN.
+         let statement = install;
+         for (let attempt = 1; ; attempt++) {
             try {
+               await connection.run(`${statement} LOAD ${name};`);
+               break;
+            } catch (err) {
+               const message = err instanceof Error ? err.message : String(err);
+               if (/origin is different/i.test(message) && !community) {
+                  statement = `FORCE INSTALL ${name};`;
+               }
+               if (attempt < ATTEMPTS) {
+                  console.warn(
+                     `DuckDB extension "${name}" attempt ${attempt}/${ATTEMPTS} failed, retrying: ${message}`,
+                  );
+                  await new Promise((r) =>
+                     setTimeout(r, attempt * ATTEMPT_DELAY_MS),
+                  );
+                  continue;
+               }
+               if (!USE_MIRROR) throw err;
+               console.warn(
+                  `DuckDB extension "${name}" not installed from the CDN, falling back to the mirror: ${message}`,
+               );
+               const repository = `${MIRROR}/${community ? "community" : "core"}`;
                await connection.run(
                   `${community ? "FORCE " : ""}INSTALL '${name}' FROM '${repository}'; LOAD ${name};`,
                );
                fromMirror = true;
-            } catch (err) {
-               const message = err instanceof Error ? err.message : String(err);
-               console.warn(
-                  `DuckDB extension "${name}" not installed from the mirror, falling back to the CDN: ${message}`,
-               );
-            }
-         }
-         for (let attempt = 1; !fromMirror; attempt++) {
-            try {
-               await connection.run(`${install} LOAD ${name};`);
                break;
-            } catch (err) {
-               if (attempt >= ATTEMPTS) throw err;
-               const message = err instanceof Error ? err.message : String(err);
-               console.warn(
-                  `DuckDB extension "${name}" attempt ${attempt}/${ATTEMPTS} failed, retrying: ${message}`,
-               );
-               await new Promise((r) =>
-                  setTimeout(r, attempt * ATTEMPT_DELAY_MS),
-               );
             }
          }
 

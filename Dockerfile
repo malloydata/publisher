@@ -40,7 +40,7 @@ RUN echo "apt refresh: ${APT_REFRESH:-not set}" && \
 # the oven/bun base), the user the server runs as, because DuckDB resolves
 # ~/.duckdb from HOME. Installed as root with HOME pointed there, then handed to
 # that user in the same layer, so the chown adds no copy of the files.
-ARG DUCKDB_VERSION=1.5.5
+ARG DUCKDB_VERSION=2.0.1
 RUN DUCKDB_VERSION=${DUCKDB_VERSION} HOME=/home/bun bash -c "curl -L https://install.duckdb.org | bash" && \
     ln -s /home/bun/.duckdb/cli/${DUCKDB_VERSION}/duckdb /usr/local/bin/duckdb && \
     HOME=/home/bun duckdb -c "INSTALL snowflake FROM community; LOAD snowflake; SELECT snowflake_version();" || \
@@ -388,7 +388,7 @@ RUN --mount=type=bind,from=adbc-driver,source=/out,target=/tmp/adbc \
 # must not change what the driver does until an operator asks it to.
 
 # Runtime config
-ARG DUCKDB_VERSION=1.5.5
+ARG DUCKDB_VERSION=2.0.1
 ENV NODE_ENV=production
 # Nobody starts an agent session inside the container, so the .mcp.json the
 # server writes into its working directory could never be read. The git-working-

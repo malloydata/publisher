@@ -19,7 +19,6 @@ import {
    ducklakeMetadataCatalog,
 } from "./dialects/ducklake";
 import { capPostgresAttachPool } from "./postgres_conninfo";
-import { withRolledBackTransaction } from "../test_helpers/rolled_back_transaction";
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
@@ -90,26 +89,19 @@ describe.skipIf(!url)("a DuckLake catalog in Postgres, capped", () => {
          await duck.runSQL(
             "CREATE TABLE lake.t AS SELECT range AS i FROM range(10)",
          );
-         await withRolledBackTransaction(
-            (sql) => duck.runSQL(sql),
-            async () => {
-               await duck.runSQL(
-                  "INSERT INTO lake.t SELECT range FROM range(5)",
-               );
-               await duck.runSQL(
-                  `SELECT * FROM postgres_query('${ducklakeMetadataCatalog("lake")}', 'SELECT count(*) FROM ducklake_snapshot')`,
-               );
-            },
-            { commit: true },
+         await duck.runSQL("BEGIN TRANSACTION");
+         await duck.runSQL("INSERT INTO lake.t SELECT range FROM range(5)");
+         await duck.runSQL(
+            `SELECT * FROM postgres_query('${ducklakeMetadataCatalog("lake")}', 'SELECT count(*) FROM ducklake_snapshot')`,
          );
+         await duck.runSQL("COMMIT");
          return "committed";
       } catch (error) {
          return error instanceof Error ? error.message : String(error);
       } finally {
-         // Detach before afterAll drops the database (the transaction the
-         // wait at 1 left open is rolled back by withRolledBackTransaction):
-         // a DuckDB transaction left open over a Postgres session the server
-         // then terminates aborts the process when it is rolled back.
+         // Detach before afterAll drops the database. DuckDB 2.0 rolls back a
+         // transaction the wait at 1 left open as the connection closes,
+         // cleanly even once Postgres has terminated its session.
          await duck.runSQL("DETACH lake").catch(() => undefined);
          await duck.close();
       }

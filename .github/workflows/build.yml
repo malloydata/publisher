@@ -505,10 +505,12 @@ jobs:
             || { echo "✗ DuckDB CLI version != baked version"; exit 1; }
 
           # 2. Each core extension must LOAD with no network (--network none).
-          #    INSTALL is a no-op when already baked; LOAD proves it's usable.
+          #    LOAD only: DuckDB 2.0 refuses a plain INSTALL over an extension
+          #    baked from the CI mirror ("the origin is different"), which the
+          #    server's installAndLoadExtension tolerates before its LOAD.
           for ext in httpfs aws azure postgres ducklake excel; do
             docker run --rm --network none --entrypoint duckdb \
-              malloy-publisher:smoke-test -c "INSTALL $ext; LOAD $ext;" \
+              malloy-publisher:smoke-test -c "LOAD $ext;" \
               || { echo "✗ core extension '$ext' failed to load offline"; exit 1; }
             echo "✓ $ext loads offline"
           done

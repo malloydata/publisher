@@ -63,12 +63,11 @@
  * subquery's value: only the aggregates cross. Nothing reads
  * `ducklake_snapshot_changes`, which holds every change of every table.
  *
- * Written against catalog format 1.0, the one the pinned engine's `ducklake`
- * extension writes (DuckDB 1.5.5, extension d8a1881e) and the range
- * `ducklake_version.ts` admits, and checked against 1.1, which only renames
- * an inlined row's snapshot columns (`begin_snapshot`, `end_snapshot` to
- * `_ducklake_begin_snapshot`, `_ducklake_end_snapshot`): the catalog's
- * recorded format picks the names.
+ * Reads both catalog formats `ducklake_version.ts` admits: 1.0, which DuckDB
+ * 1.5's `ducklake` wrote and 2.0's attaches as it is, and 1.1, which DuckDB
+ * 2.0's creates and which only renames an inlined row's snapshot columns
+ * (`begin_snapshot`, `end_snapshot` to `_ducklake_begin_snapshot`,
+ * `_ducklake_end_snapshot`): the catalog's recorded format picks the names.
  */
 
 import { errorCodeOf } from "../../../error_code";

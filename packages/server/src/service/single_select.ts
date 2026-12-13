@@ -44,6 +44,7 @@ function parserInstance(): Promise<DuckDBInstance> {
    if (!parser) {
       parser = DuckDBInstance.create(":memory:", {
          threads: "1",
+         async_threads: "1",
          // It parses, and holds nothing: a small cap, counted in the memory
          // budget's sum (duckdb_instance_caps.ts) like every held instance.
          memory_limit: PARSER_MEMORY_LIMIT,

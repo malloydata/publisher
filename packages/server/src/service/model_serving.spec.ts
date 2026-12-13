@@ -452,14 +452,17 @@ describe("the query pipeline over a fake leg list", () => {
          () =>
             new DuckLakeCatalogUnavailableError("credible", {
                cause: new Error(
-                  'Binder Error: Catalog "credible" does not exist!',
+                  'Catalog Error: Table with name "credible.main.t" does not exist because schema "credible.main" does not exist.',
                ),
             }),
          true,
       ],
       [
          "a bare missing-catalog binder error keeps a binding with no fallback failing",
-         () => new Error('Binder Error: Catalog "credible" does not exist!'),
+         () =>
+            new Error(
+               'Catalog Error: Table with name "credible.main.t" does not exist because schema "credible.main" does not exist.',
+            ),
          false,
       ],
    ] as const) {
@@ -508,7 +511,7 @@ describe("the query pipeline over a fake leg list", () => {
             expect(done.run.result).toBe(result);
             expect(servedFromOf(done.answer)).toBe("live_fallback");
          } else {
-            await expect(ran).rejects.toThrow(/Catalog "credible"/);
+            await expect(ran).rejects.toThrow(/schema "credible\.main"/);
          }
       });
    }

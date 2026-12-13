@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { logger } from "../logger";
 import { streamSqlWithBudget } from "../stream_helpers";
 import { handleOf, spyOnHandle } from "../test_helpers/duckdb_fatal_fake";
 import {
@@ -264,40 +263,43 @@ describe("a stream that ends before its result is read to the end", () => {
       }
    }
 
-   /** The stream ended with the result interrupted and read to its end, before the next statement. */
-   async function expectDrainedBeforeNextStatement(
+   /** The stream ended with its statement interrupted and its result closed, before the next statement. */
+   async function expectClosedBeforeNextStatement(
       events: string[],
    ): Promise<void> {
       const before = events.length;
       await connection.runSQL("SELECT 1 AS one", ALL);
       expect(events.slice(0, before)).toContain("interrupt");
-      expect(events[before - 1]).toBe("fetch:end");
+      expect(events.indexOf("interrupt")).toBeLessThan(events.indexOf("close"));
+      expect(events[before - 1]).toBe("close");
       expect(events[before]).toBe("run");
    }
 
-   it("a stream returned early interrupts its handle and reads its result to the end before the next statement on that connection runs", async () => {
+   it("a stream returned early interrupts its handle and closes its result before the next statement on that connection runs", async () => {
       const probe = spyOnHandle(connection);
       try {
          await readOneRow();
-         await expectDrainedBeforeNextStatement(probe.events);
+         await expectClosedBeforeNextStatement(probe.events);
+         // Closed, not read to the end.
+         expect(probe.events).not.toContain("fetch:end");
       } finally {
          probe.restore();
       }
    });
 
-   it("a stream read to its end neither interrupts nor fetches again", async () => {
+   it("a stream read to its end does not interrupt, and closes its result", async () => {
       const probe = spyOnHandle(connection);
       try {
          expect(await drain(connection, "SELECT * FROM t")).toBe(ROWS);
          expect(probe.events).not.toContain("interrupt");
          expect(probe.events.filter((e) => e === "fetch:end")).toHaveLength(1);
-         expect(probe.events.at(-1)).toBe("fetch:end");
+         expect(probe.events.slice(-2)).toEqual(["fetch:end", "close"]);
       } finally {
          probe.restore();
       }
    });
 
-   it("a stream cut by rowLimit, or by its abortSignal, drains the same way", async () => {
+   it("a stream cut by rowLimit, or by its abortSignal, closes the same way", async () => {
       const limited = spyOnHandle(connection);
       try {
          expect(await drain(connection, "SELECT * FROM t")).toBe(ROWS);
@@ -307,7 +309,7 @@ describe("a stream that ends before its result is read to the end", () => {
          })) {
             // read to the cap
          }
-         await expectDrainedBeforeNextStatement(limited.events);
+         await expectClosedBeforeNextStatement(limited.events);
       } finally {
          limited.restore();
       }
@@ -321,53 +323,26 @@ describe("a stream that ends before its result is read to the end", () => {
          })) {
             ac.abort();
          }
-         await expectDrainedBeforeNextStatement(aborted.events);
+         await expectClosedBeforeNextStatement(aborted.events);
       } finally {
          aborted.restore();
       }
    });
 
-   it("a drain that is still producing after 1024 fetches stops and logs duckdb_stream_drain_incomplete once, without DuckDB's text", async () => {
+   it("a stream whose pull fails is closed, not interrupted", async () => {
       const native = handleOf(connection);
       const stream = native.stream;
-      let fetches = 0;
-      native.stream = async () => ({
-         async *yieldRowObjectJson() {
-            yield [{ a: 1 }];
-            yield [{ a: 2 }];
-         },
-         async fetchChunk() {
-            fetches++;
-            return { rowCount: 1 };
-         },
-      });
-      const warn = spyOn(logger, "warn");
-      try {
-         await readOneRow();
-         expect(fetches).toBe(1024);
-         const drained = (warn.mock.calls as unknown[][])
-            .map(([, meta]) => meta as { code?: string } | undefined)
-            .filter((meta) => meta?.code === "duckdb_stream_drain_incomplete");
-         expect(drained).toHaveLength(1);
-         expect(Object.keys(drained[0]!).sort()).toEqual(["code", "instance"]);
-      } finally {
-         native.stream = stream;
-         warn.mockRestore();
-      }
-   });
-
-   it("a stream whose pull fails is not drained", async () => {
-      const native = handleOf(connection);
-      const stream = native.stream;
-      let fetches = 0;
+      let closes = 0;
       native.stream = async () => ({
          async *yieldRowObjectJson() {
             yield [{ a: 1 }];
             throw new Error("INTERNAL Error: pull failed");
          },
          async fetchChunk() {
-            fetches++;
             return null;
+         },
+         closeSync() {
+            closes++;
          },
       });
       const probe = spyOnHandle(connection);
@@ -375,7 +350,7 @@ describe("a stream that ends before its result is read to the end", () => {
          await expect(drain(connection, "SELECT * FROM t")).rejects.toThrow(
             /^INTERNAL Error/,
          );
-         expect(fetches).toBe(0);
+         expect(closes).toBe(1);
          expect(probe.events).not.toContain("interrupt");
       } finally {
          probe.restore();
@@ -383,21 +358,21 @@ describe("a stream that ends before its result is read to the end", () => {
       }
    });
 
-   it("a fetch that throws during the drain ends it, and return() resolves", async () => {
+   it("a close that throws (a result a failed fetch already closed) still ends the stream, and return() resolves", async () => {
       const native = handleOf(connection);
       const stream = native.stream;
-      let fetches = 0;
       native.stream = async () => ({
          async *yieldRowObjectJson() {
             yield [{ a: 1 }];
             yield [{ a: 2 }];
          },
          async fetchChunk() {
-            fetches++;
-            throw new Error("INTERRUPT Error: Interrupted!");
+            return null;
+         },
+         closeSync() {
+            throw new Error("Invalid Input Error: result already closed");
          },
       });
-      const warn = spyOn(logger, "warn");
       try {
          const rows = connection
             .runSQLStream("SELECT * FROM t", ALL)
@@ -407,12 +382,8 @@ describe("a stream that ends before its result is read to the end", () => {
             done: true,
             value: undefined,
          });
-         // The one failed fetch ended the drain; it did not retry.
-         expect(fetches).toBe(1);
-         expect(warn).not.toHaveBeenCalled();
       } finally {
          native.stream = stream;
-         warn.mockRestore();
       }
       // The gate was released: the connection runs its next statement.
       expect(await drain(connection, "SELECT * FROM t")).toBe(ROWS);

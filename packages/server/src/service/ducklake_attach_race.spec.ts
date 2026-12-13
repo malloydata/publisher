@@ -20,7 +20,11 @@ import {
    loseCatalog,
    stubDuckLake,
 } from "../test_helpers/ducklake_fake";
-import { kill, killBySibling } from "../test_helpers/duckdb_fatal_fake";
+import {
+   kill,
+   killBySibling,
+   strandInstance,
+} from "../test_helpers/duckdb_fatal_fake";
 import {
    ConnectionSetupCrashedError,
    DuckDBInstanceUnrecoverableError,
@@ -227,13 +231,21 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          env.malloyConfig.connections.lookupConnection(
             "credible",
          ) as Promise<DuckDBConnection>;
+      /** The shared instance `connection` is on, with a probe stranded on it so its death abandons it. */
+      const strand = (connection: DuckDBConnection) =>
+         strandInstance(
+            DuckDBConnection.activeDBs[
+               (connection as unknown as { shareKey: string }).shareKey
+            ],
+         );
       const killer = (connection: DuckDBConnection) => async () => {
+         await strand(connection);
          await kill(connection);
          await new Promise<void>((resolve) => setImmediate(resolve));
       };
       const env = build();
       try {
-         // Each instance attached its catalog, so each death is abandoned; four stay below the cap and are replaced.
+         // Each instance has a stranded probe, so each death is abandoned; four stay below the cap and are replaced.
          for (let death = 1; death <= 4; death++) {
             await killer(await lookup(env))();
          }
@@ -242,6 +254,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
 
          // The fifth dies inside the lookup's own catalog check, by a sibling's statement: that lookup is refused, not retried onto a fresh instance.
          const victim = await lookup(env);
+         await strand(victim);
          dying = async () => {
             await killBySibling(victim);
             await new Promise<void>((resolve) => setImmediate(resolve));
@@ -298,7 +311,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       }
    });
 
-   it("latches a connection whose own lookup step swallows the killer: one instance is abandoned, not two, every lookup answers 424 and none builds another, and it is not listed as down", async () => {
+   it("latches a connection whose own lookup step swallows the killer: its instance is closed, every lookup answers 424 and none builds another, and it is not listed as down", async () => {
       const seen: DuckDBConnection[] = [];
       const proto = DuckDBConnection.prototype as unknown as {
          runRawSQL(sql: string): Promise<unknown>;
@@ -330,8 +343,8 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          await expect(lookup()).rejects.toBeInstanceOf(
             ConnectionSetupCrashedError,
          );
-         // The abandon still counts; the crash is the connection's configuration, so a restart would not free it and nothing lists it.
-         expect(abandonedDuckDBInstanceCount() - abandonedBefore).toBe(1);
+         // The dead instance is closed, not abandoned; the crash is the connection's configuration, so a restart would not free it and nothing lists it.
+         expect(abandonedDuckDBInstanceCount() - abandonedBefore).toBe(0);
          expect(heldDownConnections()).toEqual([]);
 
          const wrappers = new Set(seen).size;
@@ -341,7 +354,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
             );
          }
          expect(new Set(seen).size).toBe(wrappers);
-         expect(abandonedDuckDBInstanceCount() - abandonedBefore).toBe(1);
+         expect(abandonedDuckDBInstanceCount() - abandonedBefore).toBe(0);
          const codes = (error.mock.calls as unknown[][]).map(
             ([, fields]) => (fields as { code?: string } | undefined)?.code,
          );
@@ -463,7 +476,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
                (error: unknown) => error,
             );
          expect(misbound).not.toBeInstanceOf(DuckLakeCatalogUnavailableError);
-         expect(String(misbound)).toContain('Catalog "wrong_catalog"');
+         expect(String(misbound)).toContain('schema "wrong_catalog.main"');
 
          // The catalog itself gone: confirmed, typed, and the next lookup
          // checks again (and reopens).
@@ -1179,7 +1192,7 @@ describe("a stream on a DuckLake destination", () => {
          stream.restore();
          stateOf(connection).attached.delete("credible");
          const binder = new Error(
-            'Binder Error: Catalog "credible" does not exist!',
+            'Catalog Error: Table with name "credible.main.t" does not exist because schema "credible.main" does not exist.',
          );
          stubStreams([{ rows: [{ x: 1 }], error: binder }]);
          const checksBefore = stateOf(connection).catalogChecks;

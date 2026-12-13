@@ -8,7 +8,11 @@
 // so the fresh connection a probe opens answers the invalidated text too.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { expect } from "bun:test";
-import { instanceOfHandle } from "../service/duckdb_hard_close";
+import {
+   type DuckDBActiveInstance,
+   instanceOfHandle,
+   withFreshDuckDBConnection,
+} from "../service/duckdb_hard_close";
 import { rawSQL } from "./ducklake_fake";
 
 export const INTERNAL_ERROR =
@@ -22,6 +26,27 @@ export type FatalFakeHandle = {
    stream?(sql: string): Promise<unknown>;
 };
 
+/**
+ * Strand a fresh connection of the hard close's on `activeDB`: its disconnect
+ * fails, so the instance's native state is unknown and its death abandons it
+ * at once, as a death of an instance that attached a catalog did before
+ * DuckDB 2.0. Returns the connection's real disconnect, for a spec whose
+ * invalidation was not real.
+ */
+export async function strandInstance(
+   activeDB: DuckDBActiveInstance,
+): Promise<() => void> {
+   let real!: () => void;
+   await withFreshDuckDBConnection(activeDB, async (fresh) => {
+      const native = fresh as unknown as { disconnectSync(): void };
+      real = native.disconnectSync.bind(native);
+      native.disconnectSync = () => {
+         throw new Error("disconnect failed");
+      };
+   });
+   return real;
+}
+
 /** `connection`'s native handle. */
 export const handleOf = (connection: DuckDBConnection): FatalFakeHandle =>
    (connection as unknown as { connection: FatalFakeHandle }).connection;
@@ -29,14 +54,18 @@ export const handleOf = (connection: DuckDBConnection): FatalFakeHandle =>
 /**
  * Record what `connection`'s native handle is asked for, in order: `run`,
  * `interrupt`, and each `fetchChunk` of the streaming results it opens
- * (`fetch`, or `fetch:end` once a fetch comes back empty). `onFetch` runs
- * before and after each fetch. `restore()` puts the handle back.
+ * (`fetch`, or `fetch:end` once a fetch comes back empty) and their
+ * `closeSync` (`close`). `onFetch` runs before and after each fetch, and
+ * before each close. `restore()` puts the handle back.
  */
 export function spyOnHandle(
    connection: DuckDBConnection,
    onFetch?: () => void,
 ): { events: string[]; fetches: number; restore: () => void } {
-   type Result = { fetchChunk(): Promise<{ rowCount: number } | null> };
+   type Result = {
+      fetchChunk(): Promise<{ rowCount: number } | null>;
+      closeSync(): void;
+   };
    const native = handleOf(connection) as unknown as {
       run(sql: string): Promise<unknown>;
       interrupt(): void;
@@ -68,6 +97,12 @@ export function spyOnHandle(
             !chunk || chunk.rowCount === 0 ? "fetch:end" : "fetch",
          );
          return chunk;
+      };
+      const closeSync = result.closeSync.bind(result);
+      result.closeSync = () => {
+         onFetch?.();
+         probe.events.push("close");
+         closeSync();
       };
       return result;
    };

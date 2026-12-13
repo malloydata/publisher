@@ -12,8 +12,9 @@
  * tables, and Publisher's own reads of these run as internal statements
  * (duckdb_lockdown.ts).
  *
- * Checked against DuckDB 1.5.5's function catalog with postgres, ducklake,
- * httpfs and json loaded. Matched as words, anywhere in the text, as
+ * Checked against DuckDB 2.0.1's function catalog with postgres, ducklake,
+ * httpfs, excel, json and icu loaded, and its diff from 1.5.5's. Matched as
+ * words, anywhere in the text, as
  * the lockdown's other refused names are: none is a plausible column or table
  * name.
  */
@@ -22,17 +23,20 @@ export const INTROSPECTION_NAMES: ReadonlySet<string> = new Set([
    "database_list",
    "duckdb_secrets",
    "which_secret",
+   "duckdb_secret_type_parameters",
    "duckdb_settings",
    "duckdb_variables",
    "current_setting",
    "getvariable",
    "load_aws_credentials",
    "postgres_query",
-   "postgres_scan",
-   "postgres_scan_pushdown",
    "postgres_execute",
-   "postgres_attach",
    "postgres_configure_pool",
+   // DuckDB 2.0's postgres extension: a pinned connection of its own, and
+   // its cache of the attached database's catalog.
+   "postgres_pin_connection",
+   "postgres_close_pinned_connection",
+   "postgres_clear_cache",
    // DuckDB's own pg_catalog views over a refused function: pg_settings
    // reads duckdb_settings(), pg_database duckdb_databases(), and
    // pg_prepared_statements the connection's prepared statements (with
@@ -44,10 +48,18 @@ export const INTROSPECTION_NAMES: ReadonlySet<string> = new Set([
    "pg_prepared_statements",
    "duckdb_prepared_statements",
    // Listings of the instance's own files: the remote files its file cache
-   // holds, its spill files, and its extensions with their install paths.
+   // holds, its spill files, and its extensions with their install paths and
+   // the repositories it installs them from; and, new in DuckDB 2.0, its
+   // buffer eviction queues, its registered external resources and their
+   // types, and the grammar extensions its parser runs.
    "duckdb_external_file_cache",
    "duckdb_temporary_files",
    "duckdb_extensions",
+   "duckdb_extension_repositories",
+   "duckdb_eviction_queues",
+   "duckdb_external_resources",
+   "duckdb_external_resource_types",
+   "duckdb_grammar_extensions",
    // DuckLake's own functions, as DuckDB 1.5.5 registers them: refused as
    // words anywhere, and every other `ducklake_` name as a call
    // ({@link DUCKLAKE_FUNCTION_PREFIX}).
@@ -90,13 +102,16 @@ export const INTROSPECTION_PREFIXES: readonly string[] = [
 export const DUCKLAKE_FUNCTION_PREFIX = "ducklake_";
 
 /**
- * Names that reach DuckDB's logging and profiling, which DuckDB 1.5.5's
+ * Names that reach DuckDB's logging, profiling and live query metrics, which
  * `lock_configuration` does not cover (a locked session could otherwise log
  * other callers' query text and the signed request headers of the instance's
- * own reads, and read them back), or that run SQL taken from text the gate
- * cannot see through (`query`, `query_table`, `json_execute_serialized_sql`,
- * `import_database`). Checked against `duckdb_functions()` on 1.5.5 with
- * json, icu, excel, ducklake and httpfs loaded.
+ * own reads, and read them back, or watch every connection's metrics), that
+ * run SQL taken from text the gate cannot see through (`query`,
+ * `query_table`, `json_execute_serialized_sql`, `import_database`), or, new
+ * in DuckDB 2.0, that change the instance itself: a grammar extension
+ * changes how it parses SQL the gate has already read, and an external
+ * resource is instance-wide state. Checked against `duckdb_functions()` on
+ * 2.0.1 with json, icu, excel, ducklake, postgres and httpfs loaded.
  *
  * Refused wherever the name appears as a word (in code, a comment, a string
  * literal, at any depth): none is a plausible column or table name, so the
@@ -120,8 +135,16 @@ export const STATEMENT_REFUSED_NAMES: ReadonlySet<string> = new Set([
    "disable_profiling",
    "enable_profile",
    "disable_profile",
-   "all_profiling_output",
    "duckdb_profiling_settings",
+   "duckdb_live_query_metrics",
+   "duckdb_available_metrics",
+   "add_grammar_extension",
+   "remove_grammar_extension",
+   "create_external_resource",
+   "register_external_resource",
+   "register_external_resource_type",
+   "destroy_external_resource",
+   "deregister_external_resource",
    "query_table",
    "json_execute_serialized_sql",
    "import_database",

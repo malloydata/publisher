@@ -32,6 +32,7 @@
  * {@link makeLegs}, and its rows in `domain/leg_decline.ts`.
  */
 
+import { isDuckDBCatalogMissing } from "../../../driver_errors";
 import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
 import type { Leg as LegName } from "../domain/vocabulary";
 import type {
@@ -443,12 +444,15 @@ export function canDegradeToLive(
  * a column or the table itself missing (DuckDB's binder and catalog errors,
  * Postgres 42703 and 42P01, BigQuery's unrecognized name and not-found
  * table, Snowflake's invalid identifier and missing object). The failed-read
- * trigger of the drift handler (`reportIncompatible`).
+ * trigger of the drift handler (`reportIncompatible`). A name whose catalog
+ * is not attached is a misbinding, not drift, though DuckDB 2.0 words it as a
+ * missing table ({@link isDuckDBCatalogMissing}).
  */
 export function isStoredSchemaError(error: unknown): boolean {
    const code = String((error as { code?: unknown })?.code ?? "");
    if (code === "42703" || code === "42P01") return true;
    const message = error instanceof Error ? error.message : String(error);
+   if (isDuckDBCatalogMissing(message)) return false;
    return /Binder Error: (Referenced column|Table)|Catalog Error: Table with name .* does not exist|column "[^"]+" does not exist|relation "[^"]+" does not exist|Unrecognized name:|Not found: Table|invalid identifier|does not exist or not authorized/i.test(
       message,
    );

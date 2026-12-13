@@ -47,9 +47,11 @@ import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import {
+   DUCKDB_STORAGE_COMPATIBILITY_VERSION,
    getDuckDBBulkDeallocationFlushThreshold,
    getDuckDBMemoryLimit,
    getDuckDBThreads,
+   withAsyncThreadsCap,
 } from "../config";
 import {
    ConnectionSetupCrashedError,
@@ -91,41 +93,7 @@ import {
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
 import { recordRenderedDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
-import {
-   refuseSetupLeftTransactionOpen,
-   rollBackFailedSetup,
-} from "./duckdb_open_transaction";
 import { sqlString } from "./quoting";
-
-/** A connection's setupSQL must end every transaction it begins (duckdb_open_transaction.ts). */
-async function refuseOpenSetupTransaction(
-   connection: DuckDBConnectionInternals,
-): Promise<void> {
-   if (!hasSetupSQL(connection)) return;
-   await refuseSetupLeftTransactionOpen(connection.name, (sql) =>
-      connection.runDuckDBQuery(sql),
-   );
-}
-
-const hasSetupSQL = (connection: DuckDBConnectionInternals): boolean =>
-   (connection.normalized.setupSQL ?? "").trim() !== "";
-
-/** Run `setup`, which runs the connection's setupSQL; when it fails, roll back whatever transaction the setupSQL began before rethrowing. */
-async function rollingBackFailedSetup(
-   connection: DuckDBConnectionInternals,
-   setup: () => Promise<void>,
-): Promise<void> {
-   try {
-      await setup();
-   } catch (error) {
-      if (hasSetupSQL(connection) && connection.connection !== null) {
-         await rollBackFailedSetup(connection.name, (sql) =>
-            connection.runDuckDBQuery(sql),
-         );
-      }
-      throw error;
-   }
-}
 
 let setupCapReadFailureLogged = false;
 
@@ -564,8 +532,10 @@ export function installDuckDBInstanceSharing(): void {
          openedSecretDirectory.set(this, lockdown.secret_directory);
       }
       return {
-         ...withInstanceMemoryBounds(
-            withThreadCap(buildInstanceOptions.call(this, opts)),
+         ...withStorageCompatibility(
+            withInstanceMemoryBounds(
+               withThreadCap(buildInstanceOptions.call(this, opts)),
+            ),
          ),
          ...lockdown,
       };
@@ -662,15 +632,12 @@ export function installDuckDBInstanceSharing(): void {
          // Malloy's own split (duckdb_connection.ts, splitSetupSQL).
          const setupSQL = this.normalized.setupSQL ?? "";
          await runAsOperatorSetup(async () => {
-            await rollingBackFailedSetup(this, async () => {
-               for (const statement of setupSQL
-                  .split(";\n")
-                  .map((part) => part.trim())
-                  .filter((part) => part !== "")) {
-                  await this.runDuckDBQuery(statement);
-               }
-            });
-            await refuseOpenSetupTransaction(this);
+            for (const statement of setupSQL
+               .split(";\n")
+               .map((part) => part.trim())
+               .filter((part) => part !== "")) {
+               await this.runDuckDBQuery(statement);
+            }
             await recordSetupMemoryLimit(this);
          });
          this.connectionSetupRan = true;
@@ -678,24 +645,18 @@ export function installDuckDBInstanceSharing(): void {
       }
       // Malloy's baseline and the operator's setupSQL, before any caller
       // statement: not held to the one-statement rule (duckdb_lockdown.ts).
-      // Malloy's own rule: a shareable connection's idle re-attach runs no setupSQL, so there is nothing to check, and a transaction open then is the caller's.
+      // Malloy's own rule: a shareable connection's idle re-attach runs no setupSQL.
       // MALLOY-GAP(unfiled): a public DuckDBConnection read of whether its setup has run, in place of the private connectionSetupRan
       const reattachOnly =
          this.normalized.effectiveShareable === true &&
          this.connectionSetupRan === true;
       await runAsOperatorSetup(async () => {
-         if (reattachOnly) return setupOnce.call(this);
-         await rollingBackFailedSetup(this, () => setupOnce.call(this));
-         // Before the check, which can refuse: the native instance is locked either way, and a joiner must know it.
-         if (this.normalized.lockConfiguration === true)
+         await setupOnce.call(this);
+         // A joiner must know the native instance is locked.
+         if (!reattachOnly && this.normalized.lockConfiguration === true) {
             markInstanceLocked(this);
-         await refuseOpenSetupTransaction(this).catch((error: unknown) => {
-            // Malloy marked the setup as run; a refused one has not, so the setup after an idle() runs it, and refuses it, again.
-            // MALLOY-GAP(unfiled): a public DuckDBConnection way to have its setup run again, in place of writing the private connectionSetupRan
-            this.connectionSetupRan = false;
-            throw error;
-         });
-         await recordSetupMemoryLimit(this);
+         }
+         if (!reattachOnly) await recordSetupMemoryLimit(this);
       });
    };
 
@@ -1404,7 +1365,9 @@ function releaseInstance(activeDB: DuckDBActiveInstance): void {
 
 /**
  * `options` with `threads` set to the configured cap (PUBLISHER_DUCKDB_THREADS)
- * when the connection set none; unchanged under `off`.
+ * when the connection set none, and `async_threads` following the instance's
+ * `threads` ({@link withAsyncThreadsCap}); unchanged under `off` when the
+ * connection set no `threads`.
  */
 export function withThreadCap(
    options: Record<string, string>,
@@ -1412,6 +1375,21 @@ export function withThreadCap(
    const threads = getDuckDBThreads();
    if (options["threads"] === undefined && threads !== undefined) {
       options["threads"] = threads;
+   }
+   return withAsyncThreadsCap(options);
+}
+
+/**
+ * `options` with the storage format Publisher's files are written in
+ * ({@link DUCKDB_STORAGE_COMPATIBILITY_VERSION}), unless the connection set
+ * its own.
+ */
+export function withStorageCompatibility(
+   options: Record<string, string>,
+): Record<string, string> {
+   if (options["storage_compatibility_version"] === undefined) {
+      options["storage_compatibility_version"] =
+         DUCKDB_STORAGE_COMPATIBILITY_VERSION;
    }
    return options;
 }

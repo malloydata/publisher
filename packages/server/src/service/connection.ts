@@ -90,11 +90,7 @@ import {
    instanceSecretRenewers,
 } from "./cloud_storage_secret";
 import { connectionDialectOf, type CoreConnectionEntry } from "./dialects";
-import {
-   DUCKLAKE,
-   isDuckLakeInitRace,
-   managedSearchPathSql,
-} from "./dialects/ducklake";
+import { DUCKLAKE, managedSearchPathSql } from "./dialects/ducklake";
 import type { DestinationAttachMode } from "./dialects/types";
 import {
    applyExtensionSessionSettings,
@@ -280,12 +276,7 @@ export async function isDatabaseAttached(
 }
 
 function handleAlreadyAttachedError(error: unknown, dbName: string): void {
-   if (
-      error instanceof Error &&
-      error.message.includes("already exists") &&
-      // A DuckLake catalog create that lost a race attached nothing.
-      !isDuckLakeInitRace(error)
-   ) {
+   if (error instanceof Error && error.message.includes("already exists")) {
       logger.info(`Database ${dbName} is already attached, skipping`);
    } else {
       throw error;
@@ -1026,10 +1017,11 @@ class DuckLakeConnection extends DuckDBConnection {
    /**
     * `error`, or a {@link DuckLakeCatalogUnavailableError} when DuckDB failed
     * to resolve a name and the instance confirms this connection's catalog is
-    * gone. The error alone cannot say: a three-part path reports `Binder
-    * Error: Catalog "<catalog>" does not exist`, but a two-part one
-    * (`<catalog>.<table>`, a destination with no schema) reports `Catalog
-    * Error: Table with name … does not exist`, as a misbinding does. So any
+    * gone. The error alone cannot say: DuckDB 2.0 reports a three-part path
+    * as `Catalog Error: Table with name "<catalog>.<schema>.<table>" does not
+    * exist because schema "<catalog>.<schema>" does not exist`, and a
+    * two-part one (`<catalog>.<table>`, a destination with no schema) as
+    * `… because schema "<catalog>" does not exist`, as a misbinding does. So any
     * binder or catalog error is checked against the instance, and one whose
     * catalog is attached (a misbinding) is returned as it is. A confirmed loss
     * also drops the instance's cached check, so the next lookup checks again

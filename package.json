@@ -97,6 +97,8 @@
   },
   "resolutions": {
     "pg": "8.23.1",
+    "@duckdb/node-api": "2.0.1-r.1",
+    "@duckdb/node-bindings": "2.0.1-r.1",
     "mysql2": "3.25.0",
     "esbuild": "0.25.9",
     "@malloydata/malloy-interfaces": "^0.0.442",
@@ -116,6 +118,7 @@
     "seroval-plugins": "^1.6.3"
   },
   "patchedDependencies": {
-    "@malloydata/render@0.0.442": "patches/@malloydata%2Frender@0.0.442.patch"
+    "@malloydata/render@0.0.442": "patches/@malloydata%2Frender@0.0.442.patch",
+    "@malloydata/db-duckdb@0.0.442": "patches/@malloydata%2Fdb-duckdb@0.0.442.patch"
   }
 }

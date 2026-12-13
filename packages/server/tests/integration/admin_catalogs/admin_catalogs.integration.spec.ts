@@ -96,7 +96,7 @@ async function writtenEncrypted(
       `select table_name from ${catalog}.ducklake_inlined_data_tables where table_id = ${tableId}`,
    )) {
       const counted = await superuserQuery(
-         `select count(*)::int as n from ${catalog}."${String(row.table_name)}" where end_snapshot is null`,
+         `select count(*)::int as n from ${catalog}."${String(row.table_name)}" where _ducklake_end_snapshot is null`,
       );
       inlined += Number(counted[0]?.n ?? 0);
    }
@@ -1001,8 +1001,9 @@ describe.skipIf(!SUPERUSER)(
       });
 
       it("refuses the slower of two concurrent creates of one catalog, rather than reporting the other's catalog as its own", async () => {
-         // Both pass the existence check before either creates, so DuckLake's
-         // own create decides, and the one that loses must not attach the
+         // DuckDB 2.0's DuckLake lets the slower create open the faster one's
+         // catalog (duckdb/ducklake#1595), so the admin create serializes
+         // creates of one name: the one that loses must not attach the
          // winner's catalog and answer as if it had made it with its settings.
          const results = await Promise.allSettled(
             [true, false].map((encrypted) =>

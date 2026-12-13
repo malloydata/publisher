@@ -54,6 +54,21 @@ export function isDuckDBOutOfMemory(message: string): boolean {
 }
 
 /**
+ * Whether `message` is DuckDB 2.0's answer to a three-part name whose catalog
+ * is not attached: `Catalog Error: Table with name "c.s.t" does not exist
+ * because schema "c.s" does not exist.` A schema missing from an attached
+ * catalog is named alone (`schema "s"`), so a dotted schema says its catalog
+ * is the part missing. DuckDB 1.x worded it `Binder Error: Catalog "c" does
+ * not exist!`. A two-part name (`c.t`) cannot tell a catalog from a schema in
+ * either version.
+ */
+export function isDuckDBCatalogMissing(message: string): boolean {
+   return /does not exist because schema "[^"]+\.[^"]+" does not exist/.test(
+      message,
+   );
+}
+
+/**
  * Whether `message` is DuckDB's refusal to write an encrypted file because its
  * crypto module is read-only (httpfs is not loaded). The words are the same
  * for every encrypted write: a spill to an encrypted temp file, an encrypted

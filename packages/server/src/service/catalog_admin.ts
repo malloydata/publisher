@@ -32,7 +32,6 @@ import {
    attachDuckLakeReadWrite,
 } from "./connection";
 import {
-   isDuckLakeInitRace,
    READABLE_SCHEMA_NAME,
    RESERVED_SCHEMA_NAMES,
    SYSTEM_SCHEMAS,
@@ -44,7 +43,11 @@ import {
    tablePartitionKeys,
 } from "./dialects/ducklake_catalog";
 import { destinationOverlaps } from "./destination_overlap";
-import { applySessionResourceLimits, escapeSQL } from "./duckdb_session_setup";
+import {
+   applySessionResourceLimits,
+   escapeSQL,
+   installAndLoadExtension,
+} from "./duckdb_session_setup";
 import type { LoadedEnvironmentsReader } from "./environment_ports";
 import {
    connectionStringWithApplicationName,
@@ -290,6 +293,18 @@ const ARRIVAL_READ_MARGIN_MILLIS = 5_000;
 
 /** Postgres's advisory-lock key for a table's name, as {@link tableLockName} spells it. */
 const TABLE_LOCK_KEY = "hashtextextended($1, 0)";
+
+/** The advisory lock a create of catalog `name` holds; `:` sets it apart from every table's lock name. */
+const catalogCreateLockName = (name: string) =>
+   `create-catalog:${name.toLowerCase()}`;
+
+/** The answer to a create of a catalog that exists, or that another create is making. */
+const catalogExists = (name: string) =>
+   new CatalogAdminError(
+      409,
+      "CATALOG_EXISTS",
+      `A DuckLake catalog named '${name}' already exists.`,
+   );
 
 /** A table's name within a catalog, folded as the engine folds it: how a load's record and the table's lock name it. */
 const foldedTableName = (schema: string, table: string) =>
@@ -606,49 +621,90 @@ export class CatalogAdmin {
       }
       const schemaNames = schemas.map((s) => schemaName(s, "schemas[]"));
 
-      const owner = await this.withCatalogDatabase(async (pg) => {
-         if (await this.catalogExists(pg, name)) {
-            throw new CatalogAdminError(
-               409,
-               "CATALOG_EXISTS",
-               `A DuckLake catalog named '${name}' already exists.`,
-            );
-         }
-         return this.schemaOwner(pg, name);
-      });
-      const { session, dispose, workDir } = createIsolatedBuildSession(
-         `admin_create_${name}`,
-      );
-      try {
-         await applySessionResourceLimits(session, { tempDirectory: workDir });
-         await attachDuckLakeForCreate(
-            session,
-            name,
-            this.ducklake(name, owner, dataPath),
-            { encrypted, dataInliningRowLimit: limit },
+      await this.withCatalogCreateLock(name, async () => {
+         const owner = await this.withCatalogDatabase(async (pg) => {
+            if (await this.catalogExists(pg, name)) {
+               throw catalogExists(name);
+            }
+            return this.schemaOwner(pg, name);
+         });
+         const { session, dispose, workDir } = createIsolatedBuildSession(
+            `admin_create_${name}`,
          );
-         await setOptions(session, name, { limit, grace });
-         for (const schema of schemaNames) {
-            await session.runSQL(
-               `CREATE SCHEMA IF NOT EXISTS ${q(name)}.${q(schema)}`,
+         try {
+            await applySessionResourceLimits(session, {
+               tempDirectory: workDir,
+            });
+            await attachDuckLakeForCreate(
+               session,
+               name,
+               this.ducklake(name, owner, dataPath),
+               { encrypted, dataInliningRowLimit: limit },
             );
+            await setOptions(session, name, { limit, grace });
+            for (const schema of schemaNames) {
+               await session.runSQL(
+                  `CREATE SCHEMA IF NOT EXISTS ${q(name)}.${q(schema)}`,
+               );
+            }
+         } catch (error) {
+            throw this.redacted(error);
+         } finally {
+            await dispose();
          }
-      } catch (error) {
-         // Another create of this catalog, begun after the check above, made it
-         // first.
-         if (isDuckLakeInitRace(error)) {
-            throw new CatalogAdminError(
-               409,
-               "CATALOG_EXISTS",
-               `A DuckLake catalog named '${name}' already exists.`,
-            );
-         }
-         throw this.redacted(error);
-      } finally {
-         await dispose();
-      }
+      });
       logger.info("Created a DuckLake catalog", { catalog: name, encrypted });
       return this.getCatalog(name);
+   }
+
+   /**
+    * Run `fn`, a create of catalog `name`, holding the catalog database's
+    * advisory lock on that create, so two creates of one catalog (on one
+    * server or two) never overlap: the one that finds the lock taken answers
+    * 409, as one that finds the catalog does. DuckLake no longer fails the
+    * slower of two creates (duckdb/ducklake#1595): it opens the faster one's
+    * catalog, which this create would otherwise report, and set its options
+    * on, as its own. The lock is the connection's, so it goes with it.
+    */
+   private async withCatalogCreateLock<T>(
+      name: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      let lost = false;
+      let client: Client;
+      try {
+         client = await connectPgClient(
+            "The catalog database",
+            this.config.catalogDatabase,
+            () => {
+               lost = true;
+            },
+            this.config.lockQueryTimeoutMillis,
+         );
+      } catch (error) {
+         throw this.redacted(error);
+      }
+      try {
+         let taken: unknown;
+         try {
+            const rows = (
+               await client.query(
+                  `SELECT pg_try_advisory_lock(${TABLE_LOCK_KEY}) AS locked`,
+                  [catalogCreateLockName(name)],
+               )
+            ).rows;
+            taken = rows[0]?.locked;
+         } catch (error) {
+            lost = true;
+            throw this.redacted(error);
+         }
+         if (taken !== true) throw catalogExists(name);
+         return await fn();
+      } finally {
+         // Closing the connection releases its lock.
+         if (lost) destroyConnection(client);
+         else await client.end().catch(() => undefined);
+      }
    }
 
    async updateCatalog(
@@ -1866,11 +1922,13 @@ export class CatalogAdmin {
       ) {
          return new CatalogAdminError(409, "LOAD_CONFLICT", mapped.message);
       }
-      // A schema dropped before the load's transaction began fails at DuckDB's bind; once begun, it is the conflict above.
+      // A schema dropped before the load's transaction began fails at DuckDB's bind (DuckDB 2.0's wording, then 1.x's); once begun, it is the conflict above.
       if (
          mapped instanceof Error &&
          !(mapped instanceof CatalogAdminError) &&
-         /Schema ".*" not found in DuckLakeCatalog/.test(mapped.message)
+         /^Catalog Error: Schema with name .* does not exist|Schema ".*" not found in DuckLakeCatalog/.test(
+            mapped.message,
+         )
       ) {
          return new CatalogAdminError(
             404,
@@ -2175,7 +2233,8 @@ export class CatalogAdmin {
          createIsolatedBuildSession("admin_catalogs");
       try {
          await applySessionResourceLimits(session, { tempDirectory: workDir });
-         await session.runSQL("INSTALL postgres; LOAD postgres;");
+         // Not a bare INSTALL: DuckDB 2.0 refuses one over a copy baked from another repository.
+         await installAndLoadExtension(session, "postgres");
          const { path, secret } = await createPgAttachSecret(
             session,
             "admin_pg",

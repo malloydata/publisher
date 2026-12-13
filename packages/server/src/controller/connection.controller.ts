@@ -234,9 +234,11 @@ const BIGQUERY_IMPROPER_PATH = /^Improper table path\b/;
 /**
  * DuckDB -- the sandbox, and the Azure and DuckLake connections built on it --
  * rejects rather than resolving empty, so a missing table arrives as a thrown
- * catalog error. These two cover the three shapes it produces for an absent
- * object: a missing table, a missing schema behind a table lookup, and a missing
- * catalog on a three-part path.
+ * catalog error. DuckDB 2.0 words all three shapes of an absent object as
+ * `Catalog Error: Table with name … does not exist`: a missing table, a
+ * missing schema behind a table lookup (`… because schema "s" does not
+ * exist`), and a missing catalog on a three-part path (`… because schema
+ * "c.s" does not exist`; 1.x said `Binder Error: Catalog "c" does not exist`).
  *
  * Deliberately not `Catalog Error: .* does not exist`: DuckDB words a missing
  * EXTENSION the same way ("Table Function with name read_csv does not exist!"),
@@ -249,13 +251,11 @@ const BIGQUERY_IMPROPER_PATH = /^Improper table path\b/;
  */
 const DUCKDB_TABLE_NOT_FOUND =
    /^Catalog Error: Table with name .+ does not exist/;
-const DUCKDB_CATALOG_NOT_FOUND = /^Binder Error: Catalog .+ does not exist/;
 
 function driverErrorToPublisherError(message: string): Error {
    if (
       BIGQUERY_NOT_FOUND.test(message) ||
-      DUCKDB_TABLE_NOT_FOUND.test(message) ||
-      DUCKDB_CATALOG_NOT_FOUND.test(message)
+      DUCKDB_TABLE_NOT_FOUND.test(message)
    ) {
       return new TableNotFoundError(message);
    }

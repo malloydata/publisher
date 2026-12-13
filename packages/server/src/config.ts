@@ -468,6 +468,37 @@ export const getDuckDBThreads = (): string | undefined => {
 };
 
 /**
+ * The `storage_compatibility_version` every DuckDB instance Publisher opens
+ * writes its files in, publisher.db and each Malloy-built instance alike, so
+ * that a rollback to the Publisher release before DuckDB 2.0 (DuckDB 1.5, which reads storage
+ * versions up to v1.5) can still open them. DuckDB 2.0's own default,
+ * `latest`, writes a format 1.5 cannot read. A file a new instance ATTACHes
+ * inherits it; a DuckLake catalog kept in a DuckDB file does not, and nor
+ * does SQL that names its own `STORAGE_VERSION`.
+ */
+// TODO(duckdb-2.0): drop the pin, and adopt DuckDB's `latest`, a release after the one that moves to DuckDB 2.0.
+export const DUCKDB_STORAGE_COMPATIBILITY_VERSION = "v1.5.0";
+
+/**
+ * `options` with `async_threads` following the instance's `threads` when the
+ * connection set neither: DuckDB 2.0 starts a pool of async I/O threads per
+ * instance beside its worker pool, four per CPU by default (72 on an
+ * 18-core host, duckdb#27750), which `duckdb.threads` would otherwise not
+ * bound. Unchanged when `threads` is unset (`duckdb.threads` off).
+ */
+export function withAsyncThreadsCap(
+   options: Record<string, string>,
+): Record<string, string> {
+   if (
+      options["async_threads"] === undefined &&
+      options["threads"] !== undefined
+   ) {
+      options["async_threads"] = String(options["threads"]);
+   }
+   return options;
+}
+
+/**
  * `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION` as given; undefined for the
  * derived default, which destination_sessions.ts computes from the native
  * pool. See docs/configuration.md.

@@ -14,28 +14,33 @@ import { logger } from "../../logger";
 import { markStoreUnrecoverable } from "../../liveness";
 import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../service/duckdb_fatal";
 import {
+   DUCKDB_STORAGE_COMPATIBILITY_VERSION,
    getDuckDBBulkDeallocationFlushThreshold,
    getDuckDBMemoryLimit,
    getDuckDBTempDirectory,
    getDuckDBThreads,
+   withAsyncThreadsCap,
 } from "../../config";
 
 /**
- * The `memory_limit` / `temp_directory` / `threads` instance options, when
- * configured, each one unset leaving DuckDB's default; and the allocator's
- * flush threshold, which the session funnel sets on every other session and
- * this store, opened outside it and held open for the server's lifetime, takes
- * here (see docs/performance.md).
+ * The `memory_limit` / `temp_directory` / `threads` (and with it
+ * `async_threads`) instance options, when configured, each one unset leaving
+ * DuckDB's default; the allocator's flush threshold, which the session funnel
+ * sets on every other session and this store, opened outside it and held open
+ * for the server's lifetime, takes here (see docs/performance.md); and the
+ * storage format a rollback can still read.
  */
 function duckDBInstanceResourceOptions(): Record<string, string> {
    const options: Record<string, string> = {
       allocator_bulk_deallocation_flush_threshold:
          getDuckDBBulkDeallocationFlushThreshold(),
+      storage_compatibility_version: DUCKDB_STORAGE_COMPATIBILITY_VERSION,
    };
    const threads = getDuckDBThreads();
    if (threads !== undefined) {
       options["threads"] = threads;
    }
+   withAsyncThreadsCap(options);
    const memoryLimit = getDuckDBMemoryLimit();
    if (memoryLimit !== undefined) {
       options["memory_limit"] = memoryLimit;

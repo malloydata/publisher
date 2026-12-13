@@ -10,7 +10,7 @@ import * as path from "path";
 import request from "supertest";
 import { DuckDBInstanceUnrecoverableError } from "../errors";
 import { registerHealthEndpoints } from "../health";
-import { kill } from "../test_helpers/duckdb_fatal_fake";
+import { kill, strandInstance } from "../test_helpers/duckdb_fatal_fake";
 import { holdDownConnection } from "../test_helpers/held_down_connection";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
@@ -336,10 +336,11 @@ describe("/status unrecoverable", () => {
       const connection = (await built.malloyConfig.connections.lookupConnection(
          "lake",
       )) as DuckDBConnection;
-      await connection.runSQL("ATTACH ':memory:' AS x");
       const dead = (
          DuckDBConnection.activeDBs as Record<string, DuckDBActiveInstance>
       )[(connection as unknown as { shareKey: string }).shareKey];
+      // A probe left in an unknown state: the instance is abandoned when it dies.
+      await strandInstance(dead);
       const handle = (
          connection as unknown as {
             connection: {

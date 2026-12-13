@@ -20,6 +20,7 @@
 import { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import fs from "fs";
 import path from "path";
+import { DUCKDB_STORAGE_COMPATIBILITY_VERSION } from "../config";
 import { PUBLISHER_DATA_DIR } from "../constants";
 import { logger } from "../logger";
 import { lazyCounter } from "../telemetry";
@@ -158,7 +159,9 @@ interface Journal {
 async function withRootLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
    const lockPath = path.join(root, SET_ASIDE_LOCK);
    const acquire = async (): Promise<() => void> => {
-      const instance = await DuckDBInstance.create(lockPath);
+      const instance = await DuckDBInstance.create(lockPath, {
+         storage_compatibility_version: DUCKDB_STORAGE_COMPATIBILITY_VERSION,
+      });
       let connection: DuckDBConnection | undefined;
       try {
          connection = await instance.connect();

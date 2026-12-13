@@ -1701,7 +1701,7 @@ describe("ConnectionController getTable not-found mapping", () => {
       for (const message of [
          "Catalog Error: Table with name no_such_table does not exist!",
          'Catalog Error: Table with name "s.t" does not exist because schema "s" does not exist.',
-         'Binder Error: Catalog "a" does not exist!',
+         'Catalog Error: Table with name "a.s.t" does not exist because schema "a.s" does not exist.',
       ]) {
          const { controller } = buildTableController(
             sinon.stub().rejects(new Error(message)),

@@ -19,6 +19,7 @@ import {
    invalidateInstanceOf,
    onNativeConnect,
    spyOnHandle,
+   strandInstance,
 } from "../test_helpers/duckdb_fatal_fake";
 import { resetInstrumentsForTesting } from "../telemetry";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
@@ -44,6 +45,7 @@ import {
    ownDuckDBConnection,
    resetDuckDBDeathForTests,
    attachesCatalog,
+   duckDBInstanceCarriesCatalog,
 } from "./duckdb_hard_close";
 import {
    heldDownConnections,
@@ -135,6 +137,9 @@ describe("DuckDB hard close", () => {
       // normalized, shareKey, activeDBs). After a db-duckdb upgrade, re-audit
       // those, then update the hashes. duckdb_statement_gate.ts reproduces
       // runSQLStream's body, so a changed connection hash means re-audit it too.
+      // The connection hash is of db-duckdb as patched by
+      // patches/@malloydata%2Fdb-duckdb@*.patch (malloydata/malloy#3316's
+      // closeSync in runSQLStream); re-baseline it when that patch is dropped.
       const dist = path.dirname(require.resolve("@malloydata/db-duckdb"));
       const sha = (file: string) =>
          createHash("sha256")
@@ -149,7 +154,7 @@ describe("DuckDB hard close", () => {
          common: sha("duckdb_common.js"),
       }).toEqual({
          connection:
-            "f85490ba60b01827305a8949e2ebd407782e03ee522f7fc5d55f761ce0d26add",
+            "68c1c4bfe191ea025430775cfe8f131c6f1f1d834d66e12e40f69005b68236fd",
          common:
             "4488f85f959e1b1ac8b472ef3220f8c15a302ebf32efa36a721104d43f85fd40",
       });
@@ -701,52 +706,6 @@ describe("DuckDB instance death", () => {
       });
    });
 
-   it("an isolated session's INTERNAL error kills nothing", async () => {
-      type Options = { buildInstanceOptions(): Record<string, string> };
-      class IsolatedLike extends DuckDBConnection {}
-      const base = DuckDBConnection.prototype as unknown as Options;
-      (IsolatedLike.prototype as unknown as Options).buildInstanceOptions =
-         function (this: DuckDBConnection) {
-            return {
-               ...base.buildInstanceOptions.call(this),
-               disable_database_invalidation: "true",
-            };
-         };
-      await inTempDir(async (dir) => {
-         const connection = new IsolatedLike({
-            name: "duckdb",
-            databasePath: ":memory:",
-            workingDirectory: dir,
-            threads: 2,
-         });
-         await connection.runSQL("SELECT 1");
-         failOn(connection, INTERNAL_ERROR);
-         await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
-            /^INTERNAL Error:/,
-         );
-         expect(isInvalidatedDuckDBConnection(connection)).toBe(false);
-         await retire(connection);
-      });
-   });
-
-   it("a throwing buildInstanceOptions does not mask the original error", async () => {
-      await inTempDir(async (dir) => {
-         const connection = await openIn(dir);
-         let reads = 0;
-         (
-            connection as unknown as { buildInstanceOptions(): never }
-         ).buildInstanceOptions = () => {
-            reads++;
-            throw new Error("options exploded");
-         };
-         const releaseLater = await dieWithFatalPending(connection);
-         expect(isInvalidatedDuckDBConnection(connection)).toBe(true);
-         expect(await releaseLater()).toBeInstanceOf(Error);
-         expect(reads).toBe(1);
-         await retire(connection);
-      });
-   });
-
    it("death closes every owned wrapper on the instance, and none on a healthy one", async () => {
       await inTempDir(async (dir) => {
          const healthyDir = fs.mkdtempSync(
@@ -993,12 +952,12 @@ describe("DuckDB instance death", () => {
       });
    });
 
-   it("a stream in flight on a catalog instance is refused as retryable and held, not disconnected, when a sibling's death closes its wrapper", async () => {
+   it("a stream in flight on an instance in an unknown state is refused as retryable and held, not disconnected, when a sibling's death closes its wrapper", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
          const streaming = await openIn(dir);
          const activeDB = activeDBOf(failing);
-         await failing.runSQL("ATTACH ':memory:' AS x");
+         const freeStranded = await strandInstance(activeDB);
          const streamingProbe = failOn(streaming, "", () => false);
          const failingProbe = failOn(failing, INTERNAL_ERROR, (sql) =>
             sql.includes("SELECT 2"),
@@ -1028,12 +987,13 @@ describe("DuckDB instance death", () => {
          expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
          expect(hardCloseOutcome(streaming)).toBe("abandoned");
          expectReplacingFor(refusal, /^INTERRUPT Error:/);
-         // The death abandons the catalog instance, so neither handle disconnects.
+         // The death abandons the instance, so neither handle disconnects.
          expect(failingProbe.disconnects).toBe(0);
          expect(streamingProbe.disconnects).toBe(0);
          // No real invalidation happened, so the test can free them.
          streamingProbe.disconnect();
          failingProbe.disconnect();
+         freeStranded();
       });
    });
 
@@ -1043,7 +1003,7 @@ describe("DuckDB instance death", () => {
          await inTempDir(async (dir) => {
             const failing = await openIn(dir);
             const activeDB = activeDBOf(failing);
-            await failing.runSQL("ATTACH ':memory:' AS x");
+            const freeStranded = await strandInstance(activeDB);
             const failingProbe = failOn(failing, INTERNAL_ERROR, (sql) =>
                sql.includes("SELECT 2"),
             );
@@ -1094,7 +1054,7 @@ describe("DuckDB instance death", () => {
                      undefined,
                      activeDB.instance,
                   ),
-                  cause: "catalog",
+                  cause: "failed_disconnect",
                },
             ]);
             expect(failingProbe.disconnects).toBe(0);
@@ -1102,6 +1062,7 @@ describe("DuckDB instance death", () => {
             // No real invalidation happened, so the test can free them.
             streamingProbe.disconnect();
             failingProbe.disconnect();
+            freeStranded();
          });
       } finally {
          error.mockRestore();
@@ -1114,7 +1075,7 @@ describe("DuckDB instance death", () => {
          await inTempDir(async (dir) => {
             const failing = await openIn(dir);
             const activeDB = activeDBOf(failing);
-            await failing.runSQL("ATTACH ':memory:' AS x");
+            const freeStranded = await strandInstance(activeDB);
             const failingProbe = failOn(failing, INTERNAL_ERROR, (sql) =>
                sql.includes("SELECT 2"),
             );
@@ -1177,7 +1138,7 @@ describe("DuckDB instance death", () => {
                      undefined,
                      activeDB.instance,
                   ),
-                  cause: "catalog",
+                  cause: "failed_disconnect",
                },
             ]);
             expect(failingProbe.disconnects).toBe(0);
@@ -1185,6 +1146,7 @@ describe("DuckDB instance death", () => {
             // No real invalidation happened, so the test can free them.
             streamingProbe.disconnect();
             failingProbe.disconnect();
+            freeStranded();
          });
       } finally {
          error.mockRestore();
@@ -1257,9 +1219,10 @@ describe("DuckDB instance death", () => {
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
          await inTempDir(async (dir) => {
+            // A probe's connection that failed to disconnect.
             const catalog = await openIn(dir);
             const catalogDB = activeDBOf(catalog);
-            await catalog.runSQL("ATTACH ':memory:' AS x");
+            const freeStranded = await strandInstance(catalogDB);
             const catalogProbe = failOn(catalog, INTERNAL_ERROR, (sql) =>
                sql.includes("SELECT 2"),
             );
@@ -1268,6 +1231,7 @@ describe("DuckDB instance death", () => {
             );
             expect(await deadInstanceClosed(catalogDB)).toBe("abandoned");
             catalogProbe.disconnect();
+            freeStranded();
 
             // A disconnect that threw.
             fs.mkdirSync(path.join(dir, "second"));
@@ -1292,7 +1256,7 @@ describe("DuckDB instance death", () => {
                      undefined,
                      catalogDB.instance,
                   ),
-                  cause: "catalog",
+                  cause: "failed_disconnect",
                },
                {
                   code: "duckdb_instance_abandoned",
@@ -1331,7 +1295,8 @@ describe("DuckDB instance death", () => {
       });
    });
 
-   it("a dead instance that attached a catalog is abandoned with no transaction open, and its killer is never disconnected", async () => {
+   // DuckDB 1.5.5 never freed one; 2.0 closes it and rolls an open catalog transaction back at the disconnect (duckdb/duckdb#26869).
+   it("a dead instance that attached a catalog is closed, its killer disconnected", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
          const activeDB = activeDBOf(failing);
@@ -1343,15 +1308,14 @@ describe("DuckDB instance death", () => {
          await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
             /^INTERNAL Error:/,
          );
-         expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
-         expect(hardCloseOutcome(failing)).toBe("abandoned");
-         expect(probe.disconnects).toBe(0);
-         // No real invalidation happened, so the handle can go.
-         probe.disconnect();
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+         expect(hardCloseOutcome(failing)).toBe("disconnected");
+         expect(probe.disconnects).toBe(1);
+         expect(abandonedDuckDBInstanceCount()).toBe(0);
       });
    });
 
-   it("a dead instance that attached a catalog is abandoned with every holder: an idle sibling at once, a call in flight once it drains", async () => {
+   it("a dead instance that attached a catalog is closed with every holder: an idle sibling at once, a call in flight once it drains", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
          const queued = await openIn(dir);
@@ -1376,26 +1340,22 @@ describe("DuckDB instance death", () => {
          );
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
 
-         // The death closed every wrapper: the failing one and the idle sibling hold off, the queued one waits to drain.
+         // The death closed every wrapper: the failing one and the idle sibling disconnect, the queued one waits to drain.
          await settle();
-         expect(hardCloseOutcome(failing)).toBe("abandoned");
-         expect(hardCloseOutcome(sibling)).toBe("abandoned");
+         expect(hardCloseOutcome(failing)).toBe("disconnected");
+         expect(hardCloseOutcome(sibling)).toBe("disconnected");
          expect(hardCloseOutcome(queued)).toBe("deferred");
-         expect(abandonedDuckDBInstanceCount()).toBe(1);
 
          held.release();
          await inFlight;
-         expect(hardCloseOutcome(queued)).toBe("abandoned");
-         expect(abandonedDuckDBInstanceCount()).toBe(1);
+         expect(hardCloseOutcome(queued)).toBe("disconnected");
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+         expect(abandonedDuckDBInstanceCount()).toBe(0);
          expect(
             failingProbe.disconnects +
                queuedProbe.disconnects +
                siblingProbe.disconnects,
-         ).toBe(0);
-         // No real invalidation happened, so the test can free them.
-         for (const probe of [failingProbe, queuedProbe, siblingProbe]) {
-            probe.disconnect();
-         }
+         ).toBe(3);
       });
    });
 
@@ -1524,11 +1484,11 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       expect(lockdown.firstDuckDBWord("/* open")).toBeUndefined();
    });
 
-   it("a handle retired mid-call is held with its catalog instance when a sibling kills it", async () => {
+   it("a handle retired mid-call is held with its instance in an unknown state when a sibling kills it", async () => {
       await inTempDir(async (dir) => {
          const retired = await openIn(dir);
          const sibling = await openIn(dir);
-         await retired.runSQL("ATTACH ':memory:' AS x");
+         const freeStranded = await strandInstance(activeDBOf(retired));
          const probe = failOn(retired, "", () => false);
          const held = holdStatement(retired, () => {
             throw new Error(INVALIDATED_ERROR);
@@ -1557,6 +1517,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          expect(abandonedDuckDBInstanceCount()).toBe(1);
          // No real invalidation happened, so the handle can go.
          probe.disconnect();
+         freeStranded();
       });
    });
 
@@ -1620,10 +1581,10 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       });
    });
 
-   it("an orphaned handle on a catalog instance is never disconnected: the instance is abandoned", async () => {
+   it("an orphaned handle on an instance in an unknown state is never disconnected: the instance is abandoned", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
-         await failing.runSQL("ATTACH ':memory:' AS x");
+         const freeStranded = await strandInstance(activeDBOf(failing));
          const orphan = await orphanIn(dir);
          const failingProbe = failOn(failing, INTERNAL_ERROR);
          await orphan.collected();
@@ -1636,6 +1597,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          // No real invalidation happened, so the handles can go.
          orphan.probe.disconnect();
          failingProbe.disconnect();
+         freeStranded();
       });
    });
 
@@ -1783,7 +1745,8 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       await inTempDir(async (dir) => {
          const connection = await openIn(dir);
          handle = new WeakRef(handleOf(connection));
-         await connection.runSQL("ATTACH ':memory:' AS x");
+         // Never freed: an abandoned instance is held for good.
+         await strandInstance(activeDBOf(connection));
          failOn(connection, INTERNAL_ERROR, (sql) => sql.includes("COMMIT"));
          await expect(connection.runSQL("BEGIN; COMMIT")).rejects.toThrow();
          await retire(connection);
@@ -1793,7 +1756,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       expect(handle.deref()).toBeDefined();
    });
 
-   it("an instance opened as a catalog (a MotherDuck path) is abandoned when it dies", async () => {
+   it("an instance opened as a catalog (a MotherDuck path) is marked as carrying one, and closed when it dies", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
          const activeDB = activeDBOf(failing);
@@ -1803,13 +1766,12 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
             sql.includes("SELECT 2"),
          );
 
+         expect(duckDBInstanceCarriesCatalog(activeDB)).toBe(true);
          await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
             /^INTERNAL Error:/,
          );
-         expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
-         expect(probe.disconnects).toBe(0);
-         // No real invalidation happened, so the handle can go.
-         probe.disconnect();
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+         expect(probe.disconnects).toBe(1);
       });
    });
 
@@ -1826,15 +1788,8 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          ).rejects.toThrow();
          await (failing as unknown as { connecting: Promise<void> }).connecting;
          const activeDB = activeDBOf(failing);
-         const probe = failOn(failing, INTERNAL_ERROR, (sql) =>
-            sql.includes("SELECT 2"),
-         );
-
-         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
-            /^INTERNAL Error:/,
-         );
-         expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
-         probe.disconnect();
+         expect(duckDBInstanceCarriesCatalog(activeDB)).toBe(true);
+         await retire(failing);
       });
    });
 
@@ -1858,8 +1813,9 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
                     })()
                   : failing.runSQL(attach),
             ).rejects.toThrow(/^INTERNAL Error:/);
-            expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
-            probe.disconnect();
+            expect(duckDBInstanceCarriesCatalog(activeDB)).toBe(true);
+            expect(await deadInstanceClosed(activeDB)).toBe("closed");
+            expect(probe.disconnects).toBe(1);
          }
       });
    });
@@ -1877,14 +1833,8 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          const attached = await openIn(dir);
          const attachedDB = activeDBOf(attached);
          await streamed(attached, "ATTACH ':memory:' AS y");
-         const attachedProbe = failOn(attached, INTERNAL_ERROR, (sql) =>
-            sql.includes("SELECT 2"),
-         );
-         await expect(attached.runSQL("SELECT 2")).rejects.toThrow(
-            /^INTERNAL Error:/,
-         );
-         expect(await deadInstanceClosed(attachedDB)).toBe("abandoned");
-         attachedProbe.disconnect();
+         expect(duckDBInstanceCarriesCatalog(attachedDB)).toBe(true);
+         await retire(attached);
       });
    });
 
@@ -1959,7 +1909,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       });
    });
 
-   it("abandons an instance that attached a catalog at its death, while a statement on it still holds its drain, and keeps it down only past the cap", async () => {
+   it("abandons an instance a probe left in an unknown state at its death, while a statement on it still holds its drain, and keeps it down only past the cap", async () => {
       const dirs: string[] = [];
       const freed: Array<() => void> = [];
       const error = spyOn(logger, "error").mockImplementation(() => logger);
@@ -1971,7 +1921,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
             dirs.push(dir);
             const failing = await openIn(dir);
             const dead = activeDBOf(failing);
-            await failing.runSQL("ATTACH ':memory:' AS x");
+            freed.push(await strandInstance(dead));
             const handle = handleOf(failing);
             freed.push(handle.disconnectSync.bind(handle));
             // A second statement still pending on the wrapper: its drain waits for it.
@@ -2033,7 +1983,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
             const dir = newDir();
             const failing = await openIn(dir);
             lastSibling = await openIn(dir);
-            await failing.runSQL("ATTACH ':memory:' AS x");
+            freed.push(await strandInstance(activeDBOf(failing)));
             freed.push(
                failOn(failing, INTERNAL_ERROR, (sql) => sql.includes("COMMIT"))
                   .disconnect,
@@ -2332,7 +2282,7 @@ describe("a death is DuckDB's verdict", () => {
       }
    });
 
-   it("an instance with a catalog and an earlier stranded probe is abandoned for its catalog, the cause decided once", async () => {
+   it("an instance with a catalog and an earlier stranded probe is abandoned for the probe, the cause decided once", async () => {
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
          await inTempDir(async (dir) => {
@@ -2370,14 +2320,14 @@ describe("a death is DuckDB's verdict", () => {
                abandonLogs(error).map(
                   (meta) => (meta as { cause: string }).cause,
                ),
-            ).toEqual(["catalog"]);
+            ).toEqual(["failed_disconnect"]);
          });
       } finally {
          error.mockRestore();
       }
    });
 
-   it("a catalog instance whose probe also failed to disconnect consumes one abandon slot, once", async () => {
+   it("a catalog instance whose probe failed to disconnect consumes one abandon slot, once", async () => {
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
          await inTempDir(async (dir) => {
@@ -2395,7 +2345,7 @@ describe("a death is DuckDB's verdict", () => {
                      undefined,
                      activeDB.instance,
                   ),
-                  cause: "catalog",
+                  cause: "failed_disconnect",
                },
             ]);
          });
@@ -2588,38 +2538,6 @@ describe("a death is DuckDB's verdict", () => {
             expect(survived).toHaveLength(1);
             expect(survived[0].probeErrorCode).toBe("Error");
             expect(JSON.stringify(warn.mock.calls)).not.toContain("exploded");
-            await retire(connection);
-         });
-      } finally {
-         warn.mockRestore();
-      }
-   });
-
-   it("an instance opened with invalidation off is never probed", async () => {
-      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
-      try {
-         await inTempDir(async (dir) => {
-            const connection = await openIn(dir);
-            const activeDB = activeDBOf(connection);
-            (
-               connection as unknown as {
-                  buildInstanceOptions(): Record<string, string>;
-               }
-            ).buildInstanceOptions = () => ({
-               disable_database_invalidation: "true",
-            });
-            let connects = 0;
-            onNativeConnect(activeDB.instance, (real) => {
-               connects++;
-               return real();
-            });
-            survivableFailure(connection);
-            await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
-               /^INTERNAL Error:/,
-            );
-            expect(connects).toBe(0);
-            expect(logged(warn, "duckdb_fatal_probe")).toEqual([]);
-            expect(isDeadDuckDBInstance(activeDB)).toBe(false);
             await retire(connection);
          });
       } finally {
@@ -2894,65 +2812,38 @@ describe("a death returns the streams its holders left paused", () => {
       });
    });
 
-   it("a returned stream reads its result to the end at the death, unless its instance is abandoned", async () => {
+   it("a returned stream closes its result at the death, before the disconnect, unless its instance is abandoned", async () => {
       await inTempDir(async (dir) => {
          const plain = await openIn(dir);
          const plainDB = activeDBOf(plain);
          const disconnects = failOn(plain, "", () => false);
-         // The handle's disconnects around each fetch: a drain that outlived the close shows here only when the close wins the race, so the mid-drain abandonment test also pins it.
-         const disconnectsAtFetch: number[] = [];
-         const plainFetches = spyOnHandle(plain, () =>
-            disconnectsAtFetch.push(disconnects.disconnects),
+         // The handle's disconnects at the close: a close after the disconnect would show here.
+         const disconnectsAtClose: number[] = [];
+         const plainProbe = spyOnHandle(plain, () =>
+            disconnectsAtClose.push(disconnects.disconnects),
          );
          await pausedStream(plain);
-         const read = plainFetches.fetches;
-         disconnectsAtFetch.length = 0;
+         disconnectsAtClose.length = 0;
          await killFrom(dir);
          expect(await settlesSoon(deadInstanceClosed(plainDB))).toBe(true);
-         expect(plainFetches.fetches).toBeGreaterThan(read);
-         expect(disconnectsAtFetch.length).toBeGreaterThan(0);
-         expect(disconnectsAtFetch.every((n) => n === 0)).toBe(true);
+         expect(plainProbe.events).toContain("close");
+         expect(disconnectsAtClose.length).toBeGreaterThan(0);
+         expect(disconnectsAtClose.every((n) => n === 0)).toBe(true);
          expect(disconnects.disconnects).toBe(1);
       });
       await inTempDir(async (dir) => {
          const catalog = await openIn(dir);
          const catalogDB = activeDBOf(catalog);
-         await catalog.runSQL("ATTACH ':memory:' AS x");
+         // Held for good: an abandoned instance is never closed.
+         await strandInstance(catalogDB);
          failOn(catalog, "", () => false);
-         const catalogFetches = spyOnHandle(catalog);
+         const catalogProbe = spyOnHandle(catalog);
          await pausedStream(catalog);
-         const read = catalogFetches.fetches;
          await killFrom(dir);
          expect(await settlesSoon(deadInstanceClosed(catalogDB))).toBe(true);
          expect(await deadInstanceClosed(catalogDB)).toBe("abandoned");
-         expect(catalogFetches.fetches).toBe(read);
-      });
-   });
-
-   it("a drain stops when a sibling's death abandons its instance mid-drain", async () => {
-      await inTempDir(async (dir) => {
-         const streaming = await openIn(dir);
-         const catalogDB = activeDBOf(streaming);
-         await streaming.runSQL("ATTACH ':memory:' AS x");
-         let fetches = 0;
-         handleOf(streaming).stream = async () => ({
-            async *yieldRowObjectJson() {
-               yield [{ a: 1 }];
-               yield [{ a: 2 }];
-            },
-            async fetchChunk() {
-               fetches++;
-               // The first drain fetch is where the sibling kills the catalog instance, which abandons it.
-               if (fetches === 1) await killFrom(dir);
-               return { rowCount: 1 };
-            },
-         });
-         for await (const row of streaming.runSQLStream("SELECT 1")) {
-            void row;
-            break;
-         }
-         expect(await deadInstanceClosed(catalogDB)).toBe("abandoned");
-         expect(fetches).toBe(1);
+         // Nothing on an abandoned instance is touched natively.
+         expect(catalogProbe.events).not.toContain("close");
       });
    });
 

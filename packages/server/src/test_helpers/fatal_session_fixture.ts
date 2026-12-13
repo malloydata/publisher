@@ -3,13 +3,14 @@
 
 /**
  * Run as a child process by materialization_build_session.spec.ts and
- * loads.integration.spec.ts: a case that aborts the whole process (exit 134)
- * when an isolated session does not contain it, so it cannot run in the test
- * process. Prints one `RESULT <json>` line and exits 0.
+ * loads.integration.spec.ts: a case that would abort the whole process (exit
+ * 134, as DuckDB 1.5 did closing a dead DuckLake instance) if a close went
+ * wrong, so it cannot run in the test process. Prints one `RESULT <json>` line and exits 0.
  *
  * - no argument: a fatal DuckDB error inside a DuckLake transaction on a local
- *   catalog. The trigger is DuckDB 1.5.5's second read of a cached encrypted
- *   Parquet file (DuckDB issue 24311).
+ *   catalog. The trigger is duckdb#27726 (open on 2.0.1): with the
+ *   `projection_pullup` optimizer off, a join whose condition is a correlated
+ *   subquery raises an INTERNAL error the first time it runs.
  * - `postgres fatal <table>` | `postgres dead <table>`: the same on a table
  *   (named in full) of a Postgres-catalog DuckLake `lake`, or a session
  *   disposed with its transaction open after its metadata connection died. The
@@ -21,11 +22,12 @@
  *   looks the connection up again and reads the committed rows; `txn` fires it
  *   inside BEGIN…COMMIT (on `duckdb`, after an uncommitted write).
  * - `memlake`: the same, five times, on in-memory instances that each attached
- *   a DuckLake: the fifth death passes the abandon cap, so a new wrapper on its
- *   config is refused at open, and another catalog opens fresh. Each instance
- *   holds a ~64 MB table (about 50 MiB of buffer pool, compressed) under a
- *   512MB memory_limit, and each round records the buffer before the death and
- *   the process's RSS and threads after it, against a baseline.
+ *   a DuckLake: each dead instance is closed, a new wrapper on the last one's
+ *   config opens, and another catalog opens fresh. Each instance holds a
+ *   ~64 MB table (about 50 MiB of buffer pool, compressed) under a 512MB
+ *   memory_limit, and each round records the buffer before the death and the
+ *   process's RSS and threads after it, against a baseline; `after` is both
+ *   once every instance is closed and collected.
  * - `sibling`: the same on a plain file while a sibling wrapper on its instance
  *   runs a statement that would take minutes, which the death interrupts
  *   before it disconnects the sibling's handle; a third wrapper leaves a stream
@@ -34,9 +36,9 @@
  *   row cap, a reader that stopped): the file's replacement opens with no
  *   handle of this process still on it.
  * - `catalog-sibling`: the same on an in-memory instance that attached a
- *   DuckLake (abandoned, never freed), with a second wrapper leaving a stream on
- *   a row: the death returns it, its next pull is refused, and a full GC after
- *   the wrappers close must not abort the process.
+ *   DuckLake, with a second wrapper leaving a stream on a row: the death
+ *   returns it, its next pull is refused, the instance closes, and a full GC
+ *   after the wrappers close must not abort the process.
  * - `store [txn]`: the same invalidation on the publisher.db store; `txn` fires it
  *   inside `transaction()`, after an uncommitted write.
  * - `invalidated-text [txn]`: the trigger on a bare instance (with `txn`,
@@ -44,9 +46,9 @@
  * - `probe-connect [txn]`: the same, then a fresh native connection to the
  *   invalidated instance: what its connect and its `SELECT 1` answer, and that
  *   the process survives to print.
- * - `survives`: the trigger on a wrapper opened with invalidation off, as an
- *   isolated session is: the error answers as itself, nothing is abandoned,
- *   and the next query returns 42.
+ * - `survives`: the trigger on a wrapper opened with invalidation off, which
+ *   DuckDB survives: the error answers as itself, nothing is abandoned, and
+ *   the next query returns 42.
  *
  * Both new modes work under FATAL_FIXTURE_DIR, which the parent removes once
  * the child has exited: Windows holds DuckDB's files past a close, and an
@@ -61,8 +63,6 @@ import {
    readdirSync,
    readlinkSync,
    rmSync,
-   statSync,
-   utimesSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -126,7 +126,7 @@ async function local() {
       await session.runSQL("LOAD ducklake");
       await session.runSQL(
          `ATTACH 'ducklake:${join(dir, "catalog.ducklake")}' AS lake ` +
-            `(DATA_PATH '${data}/', ENCRYPTED true, DATA_INLINING_ROW_LIMIT 0)`,
+            `(DATA_PATH '${data}/', DATA_INLINING_ROW_LIMIT 0)`,
       );
    }
 
@@ -137,15 +137,18 @@ async function local() {
          await session.runSQL("CREATE TABLE IF NOT EXISTS lake.t(id INTEGER)");
          if ((await count(session, "lake.t")) === 0) {
             await session.runSQL("INSERT INTO lake.t VALUES (1), (2), (3)");
+            for (const sql of triggerTableSQL("lake.trig")) {
+               await session.runSQL(sql);
+            }
          }
-         await session.runSQL("SET parquet_metadata_cache = true");
+         await session.runSQL(TRIGGER_OPTIMIZERS);
          const body = async () => {
             await session.runSQL("INSERT INTO lake.t VALUES (99)");
             await session.runSQL("SELECT * FROM lake.t");
             try {
-               await session.runSQL("SELECT * FROM lake.t");
+               await session.runSQL(triggerOn("lake.trig"));
             } catch (e) {
-               out.secondReadError = message(e);
+               out.triggerError = message(e);
                if (!swallow) throw e;
             }
             if (swallow) {
@@ -210,12 +213,15 @@ async function postgresFatal(table: string) {
    const { session, dispose } = await attachPostgres();
    const out: Record<string, unknown> = {};
    try {
-      await session.runSQL("SET parquet_metadata_cache = true");
+      // Beside the parent's table, in its catalog, so the dying statement reads the lake.
+      const trigger = `${table}_trigger`;
+      for (const sql of triggerTableSQL(trigger)) await session.runSQL(sql);
+      await session.runSQL(TRIGGER_OPTIMIZERS);
       try {
          await inTransaction(session, table, async () => {
             await session.runSQL(`INSERT INTO ${table} VALUES (99, 'x')`);
             await session.runSQL(`SELECT * FROM ${table}`);
-            await session.runSQL(`SELECT * FROM ${table}`);
+            await session.runSQL(triggerOn(trigger));
          });
          out.transaction = "committed";
       } catch (e) {
@@ -243,45 +249,31 @@ async function postgresDead(table: string) {
 /** A path as DuckDB SQL reads it on every platform. */
 const sqlPath = (p: string): string => p.replace(/\\/g, "/");
 
-const PARQUET_KEY = "PRAGMA add_parquet_key('key128', '0123456789112345')";
-const ENCRYPTION = "encryption_config={footer_key: 'key128'}";
-
 type ServingKind = "duckdb" | "lake";
 
-/** Backdate the trigger's Parquet files: with no version tag, as on Windows, DuckDB reuses no metadata it cached for a file modified within 10 s. */
-function backdate(path: string): void {
-   const past = new Date(Date.now() - 60_000);
-   const files = statSync(path).isDirectory()
-      ? readdirSync(path, { recursive: true, encoding: "utf8" })
-           .map((entry) => join(path, entry))
-           .filter((file) => statSync(file).isFile())
-      : [path];
-   for (const file of files) utimesSync(file, past, past);
-}
+/**
+ * The fatal trigger, duckdb#27726 (open on DuckDB 2.0.1): with this optimizer
+ * off, {@link triggerOn} raises "INTERNAL Error: Vector::Reference used on
+ * vector of different type" on its first run, and DuckDB invalidates the
+ * instance. A locked instance refuses the SET, so a serving connection takes
+ * it in its setupSQL. The sharing spec's "the trigger still raises" case is
+ * the canary for an upstream fix.
+ */
+const TRIGGER_OPTIMIZERS = "SET disabled_optimizers = 'projection_pullup'";
 
-/** Write the encrypted Parquet file the plain trigger reads: ids 1, 2, 3. */
-async function writeEncryptedParquet(file: string): Promise<void> {
-   const instance = await DuckDBInstance.create(":memory:");
-   try {
-      const connection = await instance.connect();
-      await connection.run(PARQUET_KEY);
-      await connection.run(
-         `COPY (SELECT 1 + range AS id FROM range(3)) TO '${sqlPath(file)}' ` +
-            "(FORMAT parquet, ENCRYPTION_CONFIG {footer_key: 'key128'})",
-      );
-      connection.disconnectSync();
-   } finally {
-      instance.closeSync();
-   }
-   backdate(file);
-}
+/** The statements that make the trigger's table `t`, one row of the column types it needs. */
+const triggerTableSQL = (t: string): string[] => [
+   `CREATE TABLE IF NOT EXISTS ${t}(a INTEGER, b DOUBLE)`,
+   `INSERT INTO ${t} VALUES (1, 2)`,
+];
 
-// TODO(duckdb-2.0): duckdb#24311 is closed by #24312 (no release named); once released, trigger with pg_terminate_backend on the catalog connection mid-transaction instead.
-/** The read that raises DuckDB 1.5.5's INTERNAL error when it runs again against a cached encrypted Parquet file. */
-const triggerSQL = (kind: ServingKind, parquet: string): string =>
-   kind === "lake"
-      ? "SELECT * FROM lake.t"
-      : `SELECT * FROM read_parquet('${sqlPath(parquet)}', ${ENCRYPTION}) WHERE id > 1`;
+/** The trigger's statement over table `t`. */
+const triggerOn = (t: string): string =>
+   `SELECT y.a FROM ${t} x CROSS JOIN ${t} y FULL JOIN ${t} z ON (SELECT x.b + y.b + z.b) > 0`;
+
+/** The trigger over the serving kind's table: in the DuckLake, or in the connection's own database. */
+const triggerSQL = (kind: ServingKind): string =>
+   triggerOn(kind === "lake" ? "lake.trig" : "trig");
 
 /** The committed rows: in the DuckLake, or in the connection's own file database. */
 const rowsSQL = (kind: ServingKind): string =>
@@ -290,8 +282,7 @@ const rowsSQL = (kind: ServingKind): string =>
       : "SELECT id FROM kept ORDER BY id";
 
 /**
- * Run the trigger until it raises: it fires on a read after the cache is warm,
- * so within a few tries. Null when it never does (DuckDB fixed it), which the
+ * Run the trigger. Null when it does not raise (DuckDB fixed it), which the
  * parent's assertions report, rather than a child that exits 1.
  */
 async function fire(
@@ -300,22 +291,14 @@ async function fire(
    txn: boolean,
    write: string,
 ): Promise<Error | null> {
-   if (txn) {
-      // Publisher's own BEGIN…COMMIT script, as database_build_strategy.ts runs a swap.
-      const script = `BEGIN TRANSACTION; ${write}${sql}; ${sql}; ${sql}; COMMIT`;
-      try {
-         await runAsInternalStatement(script, () => connection.runSQL(script));
-      } catch (error) {
-         return error as Error;
-      }
-      return null;
-   }
-   for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-         await connection.runSQL(sql);
-      } catch (error) {
-         return error as Error;
-      }
+   // Publisher's own BEGIN…COMMIT script, as database_build_strategy.ts runs a swap.
+   const script = `BEGIN TRANSACTION; ${write}${sql}; COMMIT`;
+   try {
+      await (txn
+         ? runAsInternalStatement(script, () => connection.runSQL(script))
+         : connection.runSQL(sql));
+   } catch (error) {
+      return error as Error;
    }
    return null;
 }
@@ -324,32 +307,26 @@ async function fire(
 const scratchDir = (prefix: string): string =>
    mkdtempSync(join(process.env.FATAL_FIXTURE_DIR ?? tmpdir(), prefix));
 
-/** The setupSQL that attaches an encrypted local DuckLake under `dir`, whose second read of a table raises the trigger. */
+/** The setupSQL that attaches a local DuckLake under `dir` and arms the trigger. */
 async function lakeSetupSQL(dir: string, data: string): Promise<string> {
-   // A locked instance cannot fetch the extension Publisher then preloads, and its read-only crypto module refuses ENCRYPTED without force_mbedtls_unsafe.
+   // A locked instance cannot fetch the extension Publisher then preloads.
    const installer = await DuckDBInstance.create(":memory:");
    await installer.connect().then((c) => c.run("INSTALL ducklake"));
    installer.closeSync();
    return (
-      `SET force_mbedtls_unsafe = 'true'; ATTACH 'ducklake:${sqlPath(join(dir, "catalog.ducklake"))}' AS lake ` +
-      `(DATA_PATH '${sqlPath(data)}/', ENCRYPTED true, DATA_INLINING_ROW_LIMIT 0); ` +
-      "SET parquet_metadata_cache = true"
+      `ATTACH 'ducklake:${sqlPath(join(dir, "catalog.ducklake"))}' AS lake ` +
+      `(DATA_PATH '${sqlPath(data)}/', DATA_INLINING_ROW_LIMIT 0); ` +
+      TRIGGER_OPTIMIZERS
    );
 }
 
-/** An environment with one `duckdb` connection `c` whose setupSQL arms the trigger's cache, and the data it reads. */
+/** An environment with one `duckdb` connection `c` whose setupSQL arms the trigger, and the data it reads. */
 async function servingEnvironment(kind: ServingKind) {
    const dir = scratchDir("serving-");
    const data = join(dir, "data");
    mkdirSync(data);
-   const parquet = join(dir, "enc.parquet");
-   let setupSQL: string;
-   if (kind === "lake") {
-      setupSQL = await lakeSetupSQL(dir, data);
-   } else {
-      await writeEncryptedParquet(parquet);
-      setupSQL = `${PARQUET_KEY}; SET parquet_metadata_cache = true`;
-   }
+   const setupSQL =
+      kind === "lake" ? await lakeSetupSQL(dir, data) : TRIGGER_OPTIMIZERS;
    const environment = buildEnvironmentMalloyConfig(
       [{ name: "c", type: "duckdb", duckdbConnection: { setupSQL } }],
       dir,
@@ -368,8 +345,10 @@ async function servingEnvironment(kind: ServingKind) {
    const table = kind === "lake" ? "lake.t" : "kept";
    await raw(`CREATE TABLE IF NOT EXISTS ${table}(id INTEGER)`);
    await raw(`INSERT INTO ${table} VALUES (1), (2), (3)`);
-   if (kind === "lake") backdate(data);
-   return { environment, lookup, first, parquet };
+   for (const sql of triggerTableSQL(kind === "lake" ? "lake.trig" : "trig")) {
+      await raw(sql);
+   }
+   return { environment, lookup, first };
 }
 
 /** What is lost right now, as the specs read it: `process` once the store is, else `connection` while the sharing module holds any connection down, else null. */
@@ -392,8 +371,8 @@ async function committedIds(
  * looks the connection up again and reads the committed rows, or reports the
  * refusal when it cannot. With `txn` the fatal error lands inside a
  * transaction, which a plain file recovers from as without one. An instance
- * that attached a catalog is abandoned with or without one and its file stays
- * held, so each later round is a connection of its own.
+ * that is abandoned (its native state unknown) keeps its file held, so a
+ * later round is then a connection of its own.
  */
 async function serving(kind: ServingKind, txn: boolean, rounds: number) {
    const out: Record<string, unknown>[] = [];
@@ -403,13 +382,8 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
    // An uncommitted write, which a recovered round must have lost.
    const write = kind === "duckdb" ? "INSERT INTO kept VALUES (9); " : "";
    for (let round = 0; round < rounds; round++) {
-      const { lookup, parquet } = current;
-      const error = await fire(
-         connection,
-         triggerSQL(kind, parquet),
-         txn,
-         write,
-      );
+      const { lookup } = current;
+      const error = await fire(connection, triggerSQL(kind), txn, write);
       const result: Record<string, unknown> = {
          error: error && message(error),
          invalidated: isInvalidatedDuckDBConnection(connection),
@@ -481,7 +455,7 @@ async function memoryLake() {
       ).runRawSQL(sql);
    await raw("CREATE TABLE lake.t(id INTEGER)");
    await raw("INSERT INTO lake.t VALUES (1), (2), (3)");
-   backdate(data);
+   for (const sql of triggerTableSQL("lake.trig")) await raw(sql);
    return { open, first };
 }
 
@@ -503,7 +477,7 @@ const pullOutcome = (stream: AsyncIterator<unknown>): Promise<string> =>
       (e: unknown) => (e as Error).name,
    );
 
-/** A real invalidation of an in-memory instance that attached a DuckLake while a second wrapper on it has a stream paused: the death returns the stream, and collecting the held handles afterwards must not abort the process. */
+/** A real invalidation of an in-memory instance that attached a DuckLake while a second wrapper on it has a stream paused: the death returns the stream, the instance closes, and collecting the handles afterwards must not abort the process. */
 async function catalogSibling() {
    const dir = scratchDir("catsib-");
    const data = join(dir, "data");
@@ -519,23 +493,27 @@ async function catalogSibling() {
    for (const statement of (await lakeSetupSQL(dir, data)).split("; ")) {
       await failing.runSQL(statement);
    }
+   const activeDB = (
+      MalloyDuckDBConnection as unknown as { activeDBs: Record<string, never> }
+   ).activeDBs[(failing as unknown as { shareKey: string }).shareKey];
    await failing.runSQL("CREATE TABLE lake.t(id INTEGER)");
    await failing.runSQL("INSERT INTO lake.t VALUES (1), (2), (3)");
-   backdate(data);
+   for (const sql of triggerTableSQL("lake.trig")) await failing.runSQL(sql);
    const reader = open();
    await reader.runSQL("SELECT 1");
    const paused = await pausedRead(reader);
-   const error = await fire(failing, triggerSQL("lake", ""), false, "");
+   const error = await fire(failing, triggerSQL("lake"), false, "");
    const pausedNext = await pullOutcome(paused);
    const result = {
       error: error && message(error),
       invalidated: isInvalidatedDuckDBConnection(reader),
       pausedNext,
+      closed: await deadInstanceClosed(activeDB),
       abandoned: abandonedDuckDBInstanceCount(),
    };
    await failing.close();
    await reader.close();
-   // The abandoned handles are held for good; a collection that touched one would abort here.
+   // A collection that touched a handle on the dead instance would abort here.
    Bun.gc(true);
    await new Promise((resolve) => setTimeout(resolve, 100));
    Bun.gc(true);
@@ -562,7 +540,7 @@ async function ballast(connection: MalloyDuckDBConnection): Promise<number> {
    return Number(rows[0].bytes);
 }
 
-/** Five real deaths of in-memory catalog instances, each abandoned; the fifth passes the cap and holds its config down. */
+/** Five real deaths of in-memory catalog instances, each closed; the last config reopens, and the process's threads and memory come back once they are collected. */
 async function memoryLakes() {
    const rounds: Record<string, unknown>[] = [];
    let last!: Awaited<ReturnType<typeof memoryLake>>["open"];
@@ -570,7 +548,7 @@ async function memoryLakes() {
    for (let death = 1; death <= 5; death++) {
       const { open, first } = await memoryLake();
       const buffer = await ballast(first);
-      const error = await fire(first, triggerSQL("lake", ""), false, "");
+      const error = await fire(first, triggerSQL("lake"), false, "");
       rounds.push({
          error: error && message(error),
          invalidated: isInvalidatedDuckDBConnection(first),
@@ -583,19 +561,23 @@ async function memoryLakes() {
       });
       last = open;
    }
-   const refused = last();
-   const refusal = await refused.runSQL("SELECT 1").then(
+   const reopened = last();
+   const refusal = await reopened.runSQL("SELECT 1").then(
       () => null,
       (e: unknown) => (e as Error).name,
    );
-   await refused.close();
+   await reopened.close();
    // Another catalog is another connection.
    const { first: fresh } = await memoryLake();
    const rows = await committedIds(fresh, "lake");
    await fresh.close();
+   Bun.gc(true);
+   await new Promise((resolve) => setTimeout(resolve, 1000));
+   Bun.gc(true);
    return {
       rounds,
       baseline,
+      after: { rss: process.memoryUsage().rss, threads: threadCount() },
       refusal,
       rows,
       abandoned: abandonedDuckDBInstanceCount(),
@@ -626,8 +608,6 @@ function openHandlesOn(file: string): number | null {
 /** A real invalidation of a plain file instance while a sibling wrapper on it runs a statement that would take minutes: the death interrupts it, closes the instance, and the file reopens with its rows. */
 async function sibling() {
    const dir = scratchDir("sibling-");
-   const parquet = join(dir, "enc.parquet");
-   await writeEncryptedParquet(parquet);
    // Plain wrappers with equal options share one instance; an environment's would rerun a setupSQL SET the locked instance refuses.
    const open = () =>
       new MalloyDuckDBConnection({
@@ -635,9 +615,9 @@ async function sibling() {
          databasePath: join(dir, "f.duckdb"),
       });
    const failing = open();
-   await failing.runSQL(PARQUET_KEY);
-   await failing.runSQL("SET parquet_metadata_cache = true");
+   await failing.runSQL(TRIGGER_OPTIMIZERS);
    await failing.runSQL("CREATE TABLE kept AS SELECT * FROM range(1, 4) t(id)");
+   for (const sql of triggerTableSQL("trig")) await failing.runSQL(sql);
    const activeDB = (
       MalloyDuckDBConnection as unknown as { activeDBs: Record<string, never> }
    ).activeDBs[(failing as unknown as { shareKey: string }).shareKey];
@@ -657,7 +637,7 @@ async function sibling() {
       );
    // So the statement is running natively when the trigger kills the instance; if the death misses it, it outlasts the child's timeout.
    await new Promise((resolve) => setTimeout(resolve, 200));
-   const error = await fire(failing, triggerSQL("duckdb", parquet), false, "");
+   const error = await fire(failing, triggerSQL("duckdb"), false, "");
    const siblingResult = await long;
    const closed = await deadInstanceClosed(activeDB);
    const pausedNext = await pullOutcome(paused);
@@ -683,17 +663,15 @@ async function sibling() {
 /** Streams read short on a plain file instance, then its real invalidation: the replacement opens the file with none still held, and reads the committed rows. */
 async function cutStream() {
    const dir = scratchDir("cut-");
-   const parquet = join(dir, "enc.parquet");
-   await writeEncryptedParquet(parquet);
    const open = () =>
       new MalloyDuckDBConnection({
          name: "c",
          databasePath: join(dir, "f.duckdb"),
       });
    const failing = open();
-   await failing.runSQL(PARQUET_KEY);
-   await failing.runSQL("SET parquet_metadata_cache = true");
+   await failing.runSQL(TRIGGER_OPTIMIZERS);
    await failing.runSQL("CREATE TABLE kept AS SELECT * FROM range(1, 4) t(id)");
+   for (const sql of triggerTableSQL("trig")) await failing.runSQL(sql);
    const activeDB = (
       MalloyDuckDBConnection as unknown as { activeDBs: Record<string, never> }
    ).activeDBs[(failing as unknown as { shareKey: string }).shareKey];
@@ -709,7 +687,7 @@ async function cutStream() {
       void row;
       break;
    }
-   const error = await fire(failing, triggerSQL("duckdb", parquet), false, "");
+   const error = await fire(failing, triggerSQL("duckdb"), false, "");
    const closed = await deadInstanceClosed(activeDB);
    const handlesAtReopen = openHandlesOn(join(dir, "f.duckdb"));
    const fresh = open();
@@ -731,39 +709,25 @@ async function cutStream() {
 /** The publisher.db store hit by the same invalidation: it reopens with its committed rows, and without a write a transaction had not committed. */
 async function store(txn: boolean) {
    const dir = scratchDir("store-");
-   const parquet = join(dir, "enc.parquet");
    const db = new StoreConnection(join(dir, "publisher.db"));
    await db.initialize();
-   await db.run(PARQUET_KEY);
-   await db.run(
-      `COPY (SELECT 1 + range AS id FROM range(3)) TO '${sqlPath(parquet)}' ` +
-         "(FORMAT parquet, ENCRYPTION_CONFIG {footer_key: 'key128'})",
-   );
-   backdate(parquet);
-   await db.run("SET parquet_metadata_cache = true");
+   await db.run(TRIGGER_OPTIMIZERS);
    await db.run("CREATE TABLE kept(id INTEGER)");
    await db.run("INSERT INTO kept VALUES (1), (2), (3)");
-   const sql = triggerSQL("duckdb", parquet);
-   let error: Error | undefined;
-   if (txn) {
-      // The reads are the trigger's three tries, so one transaction holds the write and the error, as a swap does.
-      error = await db
-         .transaction(async (tx) => {
-            await tx.run("INSERT INTO kept VALUES (9)");
-            for (let attempt = 0; attempt < 3; attempt++) await tx.all(sql);
-         })
-         .then(
-            () => undefined,
-            (e) => e as Error,
-         );
-   } else {
-      for (let attempt = 0; attempt < 3 && !error; attempt++) {
-         error = await db.all(sql).then(
-            () => undefined,
-            (e) => e as Error,
-         );
-      }
-   }
+   for (const statement of triggerTableSQL("trig")) await db.run(statement);
+   const sql = triggerSQL("duckdb");
+   // With `txn`, one transaction holds the write and the error, as a swap does.
+   const error = await (
+      txn
+         ? db.transaction(async (tx) => {
+              await tx.run("INSERT INTO kept VALUES (9)");
+              await tx.all(sql);
+           })
+         : db.all(sql)
+   ).then(
+      () => undefined,
+      (e) => e as Error,
+   );
    const ids = async () =>
       (await db.all<{ id: number }>("SELECT id FROM kept ORDER BY id")).map(
          (row) => Number(row.id),
@@ -783,21 +747,15 @@ async function store(txn: boolean) {
 
 /** A bare instance after the trigger's error, `txn` inside BEGIN: its first fatal error. */
 async function invalidatedInstance(txn: boolean) {
-   const dir = scratchDir("text-");
-   const parquet = join(dir, "enc.parquet");
-   await writeEncryptedParquet(parquet);
    const instance = await DuckDBInstance.create(":memory:");
    const connection = await instance.connect();
-   await connection.run(PARQUET_KEY);
-   await connection.run("SET parquet_metadata_cache = true");
+   await connection.run(TRIGGER_OPTIMIZERS);
+   for (const sql of triggerTableSQL("trig")) await connection.run(sql);
    if (txn) await connection.run("BEGIN TRANSACTION");
-   let error: unknown = null;
-   for (let attempt = 0; attempt < 3 && !error; attempt++) {
-      error = await connection.run(triggerSQL("duckdb", parquet)).then(
-         () => null,
-         (e: unknown) => e,
-      );
-   }
+   const error: unknown = await connection.run(triggerSQL("duckdb")).then(
+      () => null,
+      (e: unknown) => e,
+   );
    return { instance, connection, error: error ? message(error) : null };
 }
 
@@ -837,7 +795,7 @@ async function probeConnect(txn: boolean) {
    return { error, connect, select, disconnect };
 }
 
-/** The trigger on a wrapper opened with invalidation off, as an isolated session is: DuckDB survives it, so the error is its own and the next query runs. */
+/** The trigger on a wrapper opened with invalidation off: DuckDB survives it, as it does a catalog-side INTERNAL error, so the hard close's probe finds the instance alive, the error is its own and the next query runs. */
 async function survives() {
    type Options = { buildInstanceOptions(): Record<string, string> };
    class InvalidationOff extends MalloyDuckDBConnection {}
@@ -850,21 +808,14 @@ async function survives() {
          };
       };
    const dir = scratchDir("survives-");
-   const parquet = join(dir, "enc.parquet");
-   await writeEncryptedParquet(parquet);
    const connection = new InvalidationOff({
       name: "c",
       databasePath: ":memory:",
       workingDirectory: dir,
    });
-   await connection.runSQL(PARQUET_KEY);
-   await connection.runSQL("SET parquet_metadata_cache = true");
-   const error = await fire(
-      connection,
-      triggerSQL("duckdb", parquet),
-      false,
-      "",
-   );
+   await connection.runSQL(TRIGGER_OPTIMIZERS);
+   for (const sql of triggerTableSQL("trig")) await connection.runSQL(sql);
+   const error = await fire(connection, triggerSQL("duckdb"), false, "");
    const next = await connection.runSQL("SELECT 42 AS n").then(
       ({ rows }) => Number((rows[0] as { n: unknown }).n),
       (e: unknown) => message(e),

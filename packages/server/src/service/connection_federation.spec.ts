@@ -564,7 +564,7 @@ describe("federateSourceForPassthrough", () => {
          expect(result.sourceType).toBe("mysql");
          expect(result.handle).toMatch(FEDERATED_ALIAS);
          expect(sql).toContain(
-            "SET mysql_session_time_zone = '+00:00'; SET mysql_tinyint1_as_boolean = false; SET mysql_bit1_as_boolean = true; SET mysql_query_timeout_enabled = false;",
+            "SET mysql_session_time_zone = '+00:00'; SET mysql_tinyint1_as_boolean = false; SET mysql_bit1_as_boolean = true;",
          );
          expect(sql.at(-1)).toBe(
             `SELECT * FROM mysql_query('${result.handle}', 'SELECT @@SESSION.sql_mode AS sql_mode')`,

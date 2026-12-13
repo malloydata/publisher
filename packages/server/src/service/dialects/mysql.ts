@@ -153,11 +153,12 @@ async function federateMySQL(
          `CREATE TEMPORARY SECRET ${secret} (${options.join(", ")});`,
       );
       // The read's session, pinned: TIMESTAMP in UTC whatever the server's
-      // zone, TINYINT(1) as its integer, BIT(1) as the BOOLEAN the describe
-      // maps it to, and no time limit of the extension's own on the read
-      // (the build's cancel interrupts it).
+      // zone, TINYINT(1) as its integer, and BIT(1) as the BOOLEAN the
+      // describe maps it to. DuckDB 2.0's mysql extension sets no time limit
+      // of its own on a read (1.5's did, behind mysql_query_timeout_enabled);
+      // the build's cancel interrupts it.
       await connection.runSQL(
-         "SET mysql_session_time_zone = '+00:00'; SET mysql_tinyint1_as_boolean = false; SET mysql_bit1_as_boolean = true; SET mysql_query_timeout_enabled = false;",
+         "SET mysql_session_time_zone = '+00:00'; SET mysql_tinyint1_as_boolean = false; SET mysql_bit1_as_boolean = true;",
       );
       await connection.runSQL(
          `ATTACH '' AS ${quoteIdentifier(alias, "duckdb")} (TYPE mysql, READ_ONLY, SECRET ${secret});`,
