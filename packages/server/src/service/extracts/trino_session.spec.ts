@@ -211,6 +211,51 @@ describe("trinoPages", () => {
       expect(requests).toEqual(["POST https://coord:8443/v1/statement"]);
    });
 
+   it("asks again for a next page a gateway answered 502, 503 or 504, never for the statement itself", async () => {
+      const urls: string[] = [];
+      const answers = [
+         new Response(JSON.stringify({ nextUri: "http://coord:8080/q/1" })),
+         new Response("", { status: 503 }),
+         new Response("", { status: 502 }),
+         new Response(
+            JSON.stringify({ data: [[1]], stats: { state: "FINISHED" } }),
+         ),
+      ];
+      const fetchImpl = (async (url: string) => {
+         urls.push(url);
+         return answers.shift()!;
+      }) as unknown as typeof fetch;
+      expect(
+         (await trinoQuery(session, "SELECT 1", { fetchImpl })).rows,
+      ).toEqual([["1"]]);
+      expect(urls).toEqual([
+         "http://coord:8080/v1/statement",
+         "http://coord:8080/q/1",
+         "http://coord:8080/q/1",
+         "http://coord:8080/q/1",
+      ]);
+      // The statement's own POST is not sent twice: it may have started.
+      let posts = 0;
+      const once = (async () => {
+         posts++;
+         return new Response("", { status: 503 });
+      }) as unknown as typeof fetch;
+      await expect(
+         trinoQuery(session, "SELECT 1", { fetchImpl: once }),
+      ).rejects.toThrow("Trino answered 503");
+      expect(posts).toBe(1);
+   });
+
+   it("fails a last page whose statement did not finish, never reading it as whole", async () => {
+      const fetchImpl = (async () =>
+         new Response(
+            JSON.stringify({ data: [[1]], stats: { state: "CANCELED" } }),
+         )) as unknown as typeof fetch;
+      await expect(
+         trinoQuery(session, "SELECT 1", { fetchImpl }),
+      ).rejects.toThrow("Trino ended the statement CANCELED, not FINISHED");
+   });
+
    it("never follows a redirect", async () => {
       let redirect: RequestRedirect | undefined;
       const fetchImpl = (async (_url: string, init: RequestInit) => {

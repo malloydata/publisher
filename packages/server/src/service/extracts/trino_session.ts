@@ -165,6 +165,29 @@ interface StatementResponse {
    readonly columns?: readonly TrinoColumn[];
    readonly data?: readonly (readonly unknown[])[];
    readonly error?: { readonly message?: string; readonly errorName?: string };
+   readonly stats?: { readonly state?: string };
+}
+
+/** How many times a next page answered 502, 503 or 504 is asked again. */
+const NEXT_PAGE_RETRIES = 3;
+
+/** The wait before the `attempt`th retry of a next page: 100, 200, 400 ms. */
+const retryWait = (attempt: number) => 100 * 2 ** attempt;
+
+/** Resolves after `ms`, or rejects when `signal` aborts first. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+   return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      const timer = setTimeout(() => {
+         signal?.removeEventListener("abort", onAbort);
+         resolve();
+      }, ms);
+      const onAbort = () => {
+         clearTimeout(timer);
+         reject(signal?.reason);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+   });
 }
 
 /**
@@ -222,12 +245,16 @@ const SOCKET_CODES: Readonly<Record<string, string>> = {
  * coordinator's answer to the query.
  */
 export class TrinoUnreachableError extends Error {
+   /** The HTTP status a gateway answered with, when one answered. */
+   readonly status?: number;
+
    constructor(
       message: string,
       readonly code: string,
-      options?: { cause?: unknown },
+      options?: { cause?: unknown; status?: number },
    ) {
-      super(message, options);
+      super(message, { cause: options?.cause });
+      if (options?.status !== undefined) this.status = options.status;
    }
 
    /** A fetch's rejection, its socket code kept or mapped from Bun's. */
@@ -290,13 +317,36 @@ export async function* trinoPages(
          throw new TrinoUnreachableError(
             `Trino answered ${response.status}`,
             "ECONNRESET",
+            { status: response.status },
          );
       }
       return response;
    };
+   // Trino's protocol asks a client to retry a next page that a gateway
+   // answered 502, 503 or 504, after a short wait: the page is still there.
+   const nextPage = async (url: string): Promise<Response> => {
+      for (let attempt = 0; ; attempt++) {
+         try {
+            return await send(url, "GET");
+         } catch (error) {
+            if (
+               !(error instanceof TrinoUnreachableError) ||
+               error.status === undefined ||
+               attempt >= NEXT_PAGE_RETRIES
+            ) {
+               throw error;
+            }
+            await sleep(retryWait(attempt), options.signal);
+         }
+      }
+   };
    let next: string | undefined;
    let finished = false;
    try {
+      // An abort that lands while this POST is in flight leaves nothing to
+      // cancel by: the statement's id arrives only with its answer, which the
+      // abort discards. Trino abandons a statement no client polls
+      // (`query.client.timeout`, 5 minutes by default).
       let response = await send(
          new URL("v1/statement", session.base).href,
          "POST",
@@ -334,8 +384,19 @@ export async function* trinoPages(
             rows: body.data ?? [],
             ...(addedPrepare !== undefined ? { addedPrepare } : {}),
          };
-         if (next === undefined) break;
-         response = await send(next, "GET");
+         if (next === undefined) {
+            // The last page ends the statement only once Trino says it
+            // finished: a read that ends any other way fails, never as
+            // whole (staged_origin_read.ts counts no Trino read).
+            const state = body.stats?.state;
+            if (state !== undefined && state !== "FINISHED") {
+               throw new Error(
+                  `Trino ended the statement ${state}, not FINISHED`,
+               );
+            }
+            break;
+         }
+         response = await nextPage(next);
       }
       finished = true;
    } finally {

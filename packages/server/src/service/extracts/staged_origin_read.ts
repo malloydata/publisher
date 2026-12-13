@@ -163,12 +163,22 @@ export interface StagedOrigin {
 }
 
 /** How a staged read streams the rows of `sql` from an origin. */
-export type OriginRowStream = (
-   connection: Connection,
-   sql: string,
-   signal?: AbortSignal,
-   queryMetadata?: QueryMetadata,
-) => AsyncIterable<Record<string, unknown>>;
+export type OriginRowStream = {
+   (
+      connection: Connection,
+      sql: string,
+      signal?: AbortSignal,
+      queryMetadata?: QueryMetadata,
+   ): AsyncIterable<Record<string, unknown>>;
+   /**
+    * Whether the streamer's protocol makes every end explicit: it ends only
+    * once the origin says the statement finished, and fails otherwise. Such
+    * a read is not counted ({@link stageOriginRead}): the count's
+    * unpartitioned window would send every row to one task, which on Trino,
+    * with spill off by default, fails a large extract on its memory limit.
+    */
+   readonly endsExplicitly?: boolean;
+};
 
 /**
  * The row streamers of origin types whose Malloy connection does not stream
@@ -178,7 +188,10 @@ export type OriginRowStream = (
  * double (trino_row_stream.ts).
  */
 export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map([
-   ["trino", trinoRowStream],
+   // Trino's protocol ends a statement only by its last page (no `nextUri`)
+   // or an `error`, and trino_session.ts fails a last page that is not
+   // FINISHED.
+   ["trino", Object.assign(trinoRowStream, { endsExplicitly: true })],
 ]);
 
 /**
@@ -314,7 +327,11 @@ export async function stageOriginRead(
       sql,
       "__publisher_read",
    );
-   const counted = `${nested.with}SELECT __publisher_read.*, COUNT(*) OVER () AS ${TOTAL_COLUMN} ${nested.from}`;
+   // A streamer whose protocol makes its end explicit reads the SQL as it
+   // is; any other carries its own total, to catch a stream cut short.
+   const counted = stream.endsExplicitly
+      ? sql
+      : `${nested.with}SELECT __publisher_read.*, COUNT(*) OVER () AS ${TOTAL_COLUMN} ${nested.from}`;
    let total: unknown;
    async function* withTotal(
       rows: AsyncIterable<Record<string, unknown>>,
@@ -336,7 +353,7 @@ export async function stageOriginRead(
       signal,
    );
    // An empty read has no row to carry its total, and nothing to miss.
-   if (rows > 0 && Number(total) !== rows) {
+   if (!stream.endsExplicitly && rows > 0 && Number(total) !== rows) {
       throw new StagedReadShortError(origin.connection.name, rows, total);
    }
    return { select: stagedSelect(file, columns), rows };
