@@ -125,16 +125,23 @@ async function plan(text: string) {
          null,
       );
       const wire = packagePlan.plan;
-      // The directory differs per package. A query-shaped `#@ persist`
-      // source's build is the source itself, at its table's address
-      // (pinned below), so its address and SQL are compared there.
+      // The directory differs per package, spelled as a path and, in a
+      // sourceID, as a URL (on Windows the two differ). A query-shaped
+      // `#@ persist` source's build is the source itself, at its table's
+      // address (pinned below), so its address and SQL are compared there.
+      const unDir = (text: string) =>
+         text
+            .split(pathToFileURL(dir).href)
+            .join("<DIR>")
+            .split(dir)
+            .join("<DIR>");
       const local = (o: unknown) =>
          JSON.parse(
-            JSON.stringify(o ?? null, (k, v) =>
-               k === "sourceEntityId" || k === "sql" ? undefined : v,
-            )
-               .split(dir)
-               .join("<DIR>"),
+            unDir(
+               JSON.stringify(o ?? null, (k, v) =>
+                  k === "sourceEntityId" || k === "sql" ? undefined : v,
+               ),
+            ),
          );
       return {
          findings: packagePlan.annotationFindings
@@ -143,9 +150,7 @@ async function plan(text: string) {
          deprecated: packagePlan.annotationFindings
             .filter((f) => f.code === "deprecated-persist-keys")
             .map((f) => f.subject),
-         gate: runLoadGateText(packagePlan, { versionScoped: false })
-            .split(dir)
-            .join("<DIR>"),
+         gate: unDir(runLoadGateText(packagePlan, { versionScoped: false })),
          sources: local(
             Object.values(wire?.sources ?? {}).sort((x, y) =>
                x.name.localeCompare(y.name),
