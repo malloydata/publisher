@@ -119,6 +119,10 @@
    "result": "dropped",
    "words": "a holdout question that passed every try before failed with it"
   },
+  "lost_at_confirm": {
+   "result": "dropped",
+   "words": "kept at search but its answer check lost a question that passed before"
+  },
   "more_runs": {
    "result": "undecided",
    "words": "more tries are needed before the keep rule can say"
@@ -174,6 +178,10 @@
   "score_rises": {
    "result": "dropped",
    "words": "the working questions did not pass more often with it: net was 0 or less"
+  },
+  "search_gain_held": {
+   "result": "kept",
+   "words": "kept at search for what search gained and its answer check lost no question"
   },
   "search_undecided": {
    "result": "undecided",

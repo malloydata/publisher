@@ -6459,9 +6459,10 @@ def flip_cid(words: str | None) -> str:
 def decide_confirm(a, st: State, cf: dict) -> int:
     """The confirm check of the kept edits, decided: the score and the
     holdout rule on every question, against the baseline check (concepts.md,
-    "Confirm check"). Accept runs with --final, so what it cannot read is
-    read as it stands. A failed rule drops every kept candidate: their edits
-    stack, so no one of them can be kept alone. `cf["decided"]` is the
+    "Confirm check"), or for edits kept at search no lost question
+    (decide_rules.confirm_quality). Accept runs with --final, so what it
+    cannot read is read as it stands. A drop drops every kept candidate:
+    their edits stack, so no one of them can be kept alone. `cf["decided"]` is the
     result, kept or dropped."""
     if cf.get("verdict") != "VALID":
         raise Refused(f"the confirm check (check {cf['check']}) is {cf.get('verdict')}, so it decides nothing.",
@@ -6485,26 +6486,33 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     if rc not in (0, 1, 5) or not all("ok" in (rules_.get(k) or {}) for k in ("score rises", "holdout held")):
         raise Refused(f"eval.py accept could not check the confirm check (exit {rc}); nothing recorded.",
                       "read its message above; usually a run to measure again")
-    failed = [k for k in ("score rises", "holdout held") if rules_[k]["ok"] is False]
-    rule = {"detail": "; ".join(f"{k}: {rules_[k]['detail']}" for k in failed)}
     sc = got.get("score") or {}
     if sc.get("lost"):
         print(f"# confirm check {cf['check']}: lost against the baseline check: {', '.join(sc['lost'])}",
               file=sys.stderr)
-    if failed:
+    # Edits kept at search showed their gain there; here they show no harm (decide_rules.confirm_quality).
+    d = decide_rules.confirm_quality(rules_, sc, search_kept=bool(kept) and all(
+        (c.get("search") or {}).get("result") == "kept" for c in kept))
+    why = decide_rules.REASON_WORDS.get(d["reason"] or "", "")
+    if d["result"] == "dropped":
+        # Their edits stack, and nothing here says which one lost: every one is dropped.
         for c in kept:
-            event(a, st, c["id"], "dropped", reason=decide_rules.rule_code(failed[0]))
+            event(a, st, c["id"], "dropped", reason=d["reason"])
             c["last"] = "dropped"
             notes(a, c["id"], f"Dropped at the confirm check (check {cf['check']}): with every kept edit, "
-                              f"measured on every question against the baseline check, {rule['detail']}.")
+                              f"measured on every question against the baseline check, {why} ({d['detail']}).")
         cf["decided"] = "dropped"
-        print(f"# confirm check {cf['check']}: the kept edits together fail the keep rule ({rule['detail']}); "
+        print(f"# confirm check {cf['check']}: the kept edits together are dropped: {why} ({d['detail']}); "
               f"every kept candidate is dropped and there is nothing to put in a pull request.", file=sys.stderr)
     else:
         cf["decided"] = "kept"
-        print(f"# confirm check {cf['check']}: the kept edits together hold the keep rule on every question "
-              f"against the baseline check (gained {len(sc.get('gained') or [])}, lost {len(sc.get('lost') or [])}, "
-              f"net {sc.get('net', 0):+d}). "
+        for c in kept:
+            if d["reason"]:
+                event(a, st, c["id"], "kept", reason=d["reason"])
+                notes(a, c["id"], f"Kept at the confirm check (check {cf['check']}): {why}.")
+        print(f"# confirm check {cf['check']}: the kept edits together are kept on every question against the "
+              f"baseline check{': ' + why if why else ''} (gained {len(sc.get('gained') or [])}, lost "
+              f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}). "
               f"Report its test split as the improve result.", file=sys.stderr)
     st["confirmed"] = sorted(set(st.get("confirmed") or []) | set(cf["cids"]))
     if st.get("search"):

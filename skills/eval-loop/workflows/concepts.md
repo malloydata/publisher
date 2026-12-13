@@ -250,11 +250,13 @@ of every question, not with the kept candidate's screen.
 **Confirm check.** When a candidate was screened and one was kept, measure
 every question once more: before the pull request, or as soon as the search
 loop reaches its bar (`../reference/boxes.md`, "The search loop"): `R measure`,
-`R measure`, `R check`, `R decide`. Its guards, against the baseline check:
-net above 0, and no holdout question that passed both baseline runs failing
-both confirm runs. A failure drops every kept candidate (their edits stack).
-`R pr` refuses until it passes. Its test group is the result the pull
-request reports.
+`R measure`, `R check`, `R decide`. Against the baseline check, no holdout
+question that passed both baseline runs may fail both confirm runs. Edits
+kept at search showed their gain there, so here they must lose no question.
+Any other edit needs net above 0. The rule is `confirm_quality` in
+`scripts/boxes/decide_rules.py`. A drop drops every kept candidate: their
+edits stack, and nothing tells which one lost. `R pr` refuses until it
+passes. Its test group is the result the pull request reports.
 
 ## Recently asked
 

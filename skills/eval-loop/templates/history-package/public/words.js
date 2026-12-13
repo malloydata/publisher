@@ -2476,6 +2476,7 @@ export function searchStateWords(r) {
   if (r?.state === 'dropped') return `Dropped at the search check, for free${why ? `: ${why}` : ''}. No answer run was paid for it.`
   if (r?.state === 'waiting') return 'Passed the search check. Waiting for its answer check: it is not kept for good until the answer check keeps it.'
   if (r?.state === 'answer_checked') return 'Passed the search check, so it went on to its answer check, which decides whether it is kept.'
+  if (r?.state === 'answer_dropped') return `Passed the search check, then its answer check dropped it${r.answer_reason_words ? `: ${r.answer_reason_words}` : ''}. It is not kept.`
   return `The search check could not decide it${why ? `: ${why}` : ''}.`
 }
 /** The Quality page's Search card: the latest check of the model in use, and the answer checks saved. */

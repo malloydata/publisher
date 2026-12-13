@@ -2122,7 +2122,8 @@ SEARCH_COMPARISONS = """select c.comparison_id, c.target, c."at" as compared_at,
 # for a change the counts of the check it was compared with and the search
 # rule's decision. `state` says where the change stands: dropped at the
 # search check (no answer run was paid for it), waiting for its answer check
-# (kept at search, no answer check measured since), or answer_checked. A
+# (kept at search, no answer check measured since), answer_checked, or
+# answer_dropped (kept at search, then dropped at its answer check). A
 # search decision and an answer decision share a candidate id, so only
 # decisions with instrument `search` are read. `is_current` marks each
 # target's newest check of the model in use: a base, or a change kept at
@@ -2153,7 +2154,13 @@ SEARCH_CHECKS = """with m as (
         -- a change's answer runs come after its search check: its own, or the confirm check that names it
         exists (select 1 from paid p
                 where p.candidate_id = m.candidate_id or p.selection_params like ('%"' || m.candidate_id || '"%'))
-          as answer_checked
+          as answer_checked,
+        -- the change's newest outcome: a change kept at search may be dropped at its answer check
+        -- (in the same second, the drop came after the keep)
+        (select e.event from ({candidate_event}) e where e.candidate_id = m.candidate_id
+         order by e."at" desc, e.event = 'dropped' desc limit 1) as last_event,
+        (select e.reason from ({candidate_event}) e where e.candidate_id = m.candidate_id
+         order by e."at" desc, e.event = 'dropped' desc limit 1) as last_reason
       from m
       left join s on s.measurement_id = m.measurement_id
       left join c on c.candidate_scorecard_id = s.scorecard_id and c.workflow_run_id = m.workflow_run_id
@@ -2178,9 +2185,10 @@ SEARCH_CHECKS = """with m as (
                    coalesce(lost.lost, 0) as loop_lost
             from lb l join ({search_scorecards}) lbs on lbs.scorecard_id = l.loop_base_id
             left join lost using (run_id))
-    select x.*, {reason_words} as reason_words, bar.loop_base_found, bar.loop_base_items, bar.loop_lost,
+    select x.*, {reason_words} as reason_words, {answer_reason_words} as answer_reason_words, bar.loop_base_found, bar.loop_base_items, bar.loop_lost,
       coalesce({gain_reached}, false) as bar_reached,
       (case when x.is_base then 'base' when x.result = 'dropped' then 'dropped'
+            when x.result = 'kept' and x.last_event = 'dropped' then 'answer_dropped'
             when x.result = 'kept' and x.answer_checked then 'answer_checked'
             when x.result = 'kept' then 'waiting' else 'undecided' end) as state,
       coalesce(x.is_base or x.result = 'kept', false)
@@ -3549,7 +3557,7 @@ source: search_checks is {db}.sql(\"\"\"{search_checks}\"\"\") extend {{
       items, ready, shaky, miss, undecided, found, working_items, working_found, working_found_share, recall_exact,
       base_scorecard_id, base_working_found, base_working_items, base_ready, base_shaky, base_miss, base_undecided,
       items_gained, items_lost, items_lost_list, result, reason_code, reason_words, explanation, failed_rules,
-      decided_at, answer_checked, bar_reached, loop_base_found, loop_base_items, loop_lost
+      decided_at, answer_checked, answer_reason_words, bar_reached, loop_base_found, loop_base_items, loop_lost
     order_by: started_at, run_id
     limit: 5000
   }}
@@ -3998,8 +4006,9 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("search_scorecards", SEARCH_SCORECARDS, "scorecard verdict workload_item subject",
          held_out=", ".join(f"'{x}'" for x in HELD_OUT_SPLITS))
     part("search_comparisons", SEARCH_COMPARISONS, "comparison decision candidate_stored search_scorecards")
-    part("search_checks", SEARCH_CHECKS, "measurement_stored search_scorecards comparison decision verdict workload_item",
-         reason_words=label("x.reason_code", REASON_WORDS), held_out=", ".join(f"'{x}'" for x in HELD_OUT_SPLITS),
+    part("search_checks", SEARCH_CHECKS, "measurement_stored search_scorecards comparison decision verdict workload_item candidate_event",
+         reason_words=label("x.reason_code", REASON_WORDS),
+         answer_reason_words=label("nullif(x.last_reason, '')", REASON_WORDS), held_out=", ".join(f"'{x}'" for x in HELD_OUT_SPLITS),
          gain_reached=loop_rules.search_gain_sql("bar.loop_base_found", "bar.loop_base_items", "x.working_found",
                                                  "x.working_items", "bar.loop_lost"))
     part("search_items", SEARCH_ITEMS, "search_checks verdict measurement_item finding")

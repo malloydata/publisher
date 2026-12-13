@@ -20,6 +20,10 @@ held-out golden read, the rule, the triggers that ask for a written reason, and
 the flip trigger. With nobody there to write the reason, a trigger makes the
 result undecided, never kept.
 
+THE CONFIRM CHECK (`confirm_quality`): the kept edits together, on every
+question. Edits kept at search are kept when it loses no question; any
+other edit when the score rises.
+
 THE LATENCY KEEP RULE (the replay) is `latency_keep`: kept only when its
 aimed queries were answered by a stored table, no query got slower by more
 than the band, and every answer was checked. Nothing has to get faster.
@@ -129,6 +133,9 @@ REASONS: dict[str, tuple[str, str]] = {
     "one_change": ("dropped", "something besides the model changed between the runs"),
     "rows_held": ("dropped", "the replay returned different rows"),
     "trade": ("dropped", "the agent running the loop judged that it only traded which questions pass"),
+    # the confirm check of edits kept at search (confirm_quality)
+    "lost_at_confirm": ("dropped", "kept at search but its answer check lost a question that passed before"),
+    "search_gain_held": ("kept", "kept at search for what search gained and its answer check lost no question"),
     # quality, undecided
     "more_runs": ("undecided", "more tries are needed before the keep rule can say"),
     "targets_tried": ("undecided", "its targets had too few tries"),
@@ -236,6 +243,33 @@ def decide_quality(r: dict[str, Any], *, checks: Iterable[tuple[str, str | None]
 
 
 DEFAULT_DETAIL = {"dropped": "a rule failed", "undecided": "more runs needed"}
+
+
+def confirm_quality(rules: dict[str, dict[str, Any]], score: dict[str, Any], *,
+                    search_kept: bool) -> dict[str, Any]:
+    """The confirm check of the kept edits, decided, attended or not.
+
+    `rules` and `score` are the keep rule's result (keep_answer.keep, run with
+    --final) on every question against the baseline check. `search_kept` is
+    True when every edit it confirms was kept at its search check.
+
+    An edit kept at search already showed its gain there: search found more
+    and lost nothing. Its answer check shows no harm, so it is kept when no
+    question was lost (score lost) and the holdout held. Every other edit
+    shows its gain here: the score rises (net above 0) and the holdout held.
+    Returns {"result", "reason", "detail"}; the result is kept or dropped."""
+    lost = list(score.get("lost") or [])
+    if (rules.get("holdout held") or {}).get("ok") is False:
+        return {"result": "dropped", "reason": "holdout_held",
+                "detail": f"holdout held: {rules['holdout held'].get('detail', '')}"}
+    if search_kept:
+        if lost:
+            return {"result": "dropped", "reason": "lost_at_confirm", "detail": f"lost {', '.join(lost)}"}
+        return {"result": "kept", "reason": "search_gain_held", "detail": "lost no question"}
+    if (rules.get("score rises") or {}).get("ok") is False:
+        return {"result": "dropped", "reason": "score_rises",
+                "detail": f"score rises: {rules['score rises'].get('detail', '')}"}
+    return {"result": "kept", "reason": None, "detail": "the score rises and the holdout held"}
 
 
 def rule_code(name: str) -> str:

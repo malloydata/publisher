@@ -83,6 +83,7 @@ class FakeEval:
         self.qids = QIDS  # the set's questions: what a run of every question answers
         self.default = {q: "match" for q in QIDS}
         self.accept_rules: dict = {}  # the `rules` accept writes into its result
+        self.accept_score: dict | None = None  # its `score`, when not the default below
         self.accept_explain: dict = {}  # the `explain` triggers accept writes into its result
         self.accept_questions: list | None = None  # the `questions` it writes; None: q1 gained, q3 regressed
         self.covered: list[dict] = []  # sample_logs.py's covered.jsonl: groups the set already holds
@@ -227,7 +228,8 @@ class FakeEval:
                                            "evidence": {"baselineFailures": 2, "baselineAttempts": 2,
                                                         "candidateFailures": 0, "candidateAttempts": 2,
                                                         "rise": 0.5},
-                                           "score": {"rise": 0.25, "gained": ["q1"], "lost": ["q3"], "net": 0},
+                                           "score": self.accept_score or {"rise": 0.25, "gained": ["q1"],
+                                                                          "lost": ["q3"], "net": 0},
                                            "regressions": ["q3 (2 of 2 candidate attempts failed)"],
                                            "explain": self.accept_explain,
                                            "ruleVersion": self.rule_version or accept_py.KEEP_RULE_VERSION,
@@ -1467,8 +1469,11 @@ class SearchFirstTest(Base):
         self.assertEqual({(r["qid"], r["moved"]) for r in self.view("search_moves") if r["candidate_id"] == f"{wf}_c2"
                           and r["moved"] != "same"}, {("q0", "gained"), ("q1", "gained"), ("q2", "gained")})
 
-        # The answer check: the confirm check of the kept edits, on every question.
-        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "holdout held": {"ok": True}}
+        # The answer check: the confirm check of the kept edits, on every question. Search found more,
+        # and the answers were right before too: net 0, nothing lost. Edits kept at search are kept
+        # when their answer check loses no question; the score need not rise.
+        self.fake.accept_rules = {"score rises": {"ok": False, "detail": "net +0"}, "holdout held": {"ok": True}}
+        self.fake.accept_score = {"rise": 0, "gained": [], "lost": [], "net": 0}
         for side in "ab":
             self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"modelSha": "hash-best"}
         self.R("measure"), self.R("measure"), self.R("check")
@@ -1476,6 +1481,9 @@ class SearchFirstTest(Base):
         self.R("decide")
         st = self.state()
         self.assertEqual((st["confirm"]["decided"], st["confirmed"]), ("kept", [f"{wf}_c2", f"{wf}_c3"]))
+        self.assertIn("kept at search for what search gained and its answer check lost no question", self.err)
+        self.assertEqual({r["candidate_id"]: r["reason"] for r in self.rows("opt_candidate_event__")
+                          if r["event"] == "kept"}, {f"{wf}_c2": "search_gain_held", f"{wf}_c3": "search_gain_held"})
         self.assertIsNone(st["search"])
         self.assertEqual(st["base_labels"], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"])
         self.assertEqual({r["run_id"]: r["state"] for r in self.view("search_checks")}[f"s-{wf}-c2"], "answer_checked")
@@ -1485,6 +1493,26 @@ class SearchFirstTest(Base):
         self.assertIn("one search phase is run", self.refused("measure", "--search"))
         self.R("candidate", "--targets", "q3", "--title", "a definition")
         self.assertEqual(self.R("measure")[0], 0)
+
+    def test_a_confirm_check_that_loses_a_question_drops_every_search_edit_and_the_app_says_so(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("measure", "--search")
+        for title, targets, served in (("good", "q0,q1,q2", "good"), ("city", "q3", "best")):
+            self.R("candidate", "--targets", targets, "--title", title)
+            self.served = served
+            self.R("measure", "--search")
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": ["q3"], "net": 1}
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        st = self.state()
+        self.assertEqual((st["confirm"]["decided"], st["candidates"]["1"]["last"], st["candidates"]["2"]["last"]),
+                         ("dropped", "dropped", "dropped"))
+        self.assertIn("kept at search but its answer check lost a question that passed before (lost q3)", self.err)
+        checks = {r["run_id"]: r for r in self.view("search_checks")}
+        self.assertEqual(checks[f"s-{wf}-c1"]["state"], "answer_dropped")
+        self.assertEqual(checks[f"s-{wf}-c1"]["answer_reason_words"],
+                         record.decide_rules.REASON_WORDS["lost_at_confirm"])
 
     def test_a_candidate_search_cannot_test_waits_for_the_search_findings_or_a_reason(self):
         self.baseline()

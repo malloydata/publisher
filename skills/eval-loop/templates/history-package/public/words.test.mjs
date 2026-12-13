@@ -1661,6 +1661,8 @@ test('the search check is said from rules.json and the stored rows, and a record
   assert.equal(avoidedLine(null), null)
   assert.match(searchStateWords({ state: 'dropped', reason_words: 'search did not get better for the questions it was aimed at' }),
     /^Dropped at the search check, for free: search did not get better for the questions it was aimed at\. No answer run was paid for it\.$/)
+  assert.equal(searchStateWords({ state: 'answer_dropped', answer_reason_words: 'kept at search but its answer check lost a question that passed before' }),
+    'Passed the search check, then its answer check dropped it: kept at search but its answer check lost a question that passed before. It is not kept.')
   const waiting = searchStateWords({ state: 'waiting' })
   assert.match(waiting, /Waiting for its answer check/)
   assert.match(waiting, /not kept for good until the answer check keeps it/)

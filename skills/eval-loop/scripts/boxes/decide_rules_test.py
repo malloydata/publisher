@@ -96,6 +96,21 @@ class DecideQuality(unittest.TestCase):
         self.assertEqual(dr.rerun_plan({"a": 4, "b": 1}), [["a", "b"], ["a"], ["a"]])
         self.assertEqual(dr.rerun_plan({}), [])
 
+    def test_the_confirm_check_asks_search_kept_edits_for_no_harm_and_others_for_a_gain(self):
+        # The paid run's confirm check: net 0, nothing lost, no holdout.
+        rules = {"score rises": {"ok": False, "detail": "net +0"}, "holdout held": {"ok": True}}
+        flat = {"gained": [], "lost": [], "net": 0}
+        kept = dr.confirm_quality(rules, flat, search_kept=True)
+        self.assertEqual((kept["result"], kept["reason"]), ("kept", "search_gain_held"))
+        self.assertEqual(dr.confirm_quality(rules, flat, search_kept=False)["reason"], "score_rises")
+        lost = dr.confirm_quality(rules, {**flat, "lost": ["q3"]}, search_kept=True)
+        self.assertEqual((lost["result"], lost["reason"], lost["detail"]), ("dropped", "lost_at_confirm", "lost q3"))
+        held = {**rules, "holdout held": {"ok": False, "detail": "h1"}}
+        self.assertEqual(dr.confirm_quality(held, flat, search_kept=True)["reason"], "holdout_held")
+        self.assertEqual(dr.confirm_quality({"score rises": {"ok": True}}, {"net": 2}, search_kept=False),
+                         {"result": "kept", "reason": None, "detail": "the score rises and the holdout held"})
+        self.assertIn("lost no question", dr.words("kept", "search_gain_held"))
+
 
 class LoopRules(unittest.TestCase):
     def test_undecided_is_tried_and_not_a_drop(self):
