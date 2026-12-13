@@ -540,6 +540,33 @@ class PinKeepsTheRoutes(Base):
         self.assertEqual(pin.routes(self.set, w, values.Subject(**{**s.__dict__, "content_hash": "other"})).items, [])
 
 
+class TheFileARouteIsSentTo(Base):
+    """A package with an index.malloy answers a query only through that file."""
+    Q = "run: order_items -> { aggregate: revenue is total_sales }"
+
+    def sent_to(self, listed):
+        sent = []
+
+        def send(*a):
+            sent.append(a[3])
+            return answer([{"revenue": 10.0}], measures=["total_sales"])
+        with mock.patch.object(gr, "SEND", side_effect=send), mock.patch.object(gr, "MODEL_PATHS", listed):
+            gr.check(self.set, self.reply(rev=[self.Q]), gr.Server(self.set, "http://model"))
+        return sent
+
+    def test_the_set_s_model_file_while_the_package_serves_it(self):
+        self.assertEqual(self.sent_to(lambda *a: ["m.malloy", "report.malloy"]), ["m.malloy"])
+
+    def test_the_surface_file_once_a_curate_edit_hides_the_set_s_model_file(self):
+        self.assertEqual(self.sent_to(lambda *a: ["index.malloy", "report.malloy"]), ["index.malloy"])
+
+    def test_a_list_that_cannot_be_read_leaves_the_set_s_path(self):
+        def down(*a):
+            raise OSError("connection refused")
+        self.assertEqual(self.sent_to(down), ["m.malloy"])
+        self.assertEqual(self.sent_to(lambda *a: ["other.malloy"]), ["m.malloy"])
+
+
 class Copies(Base):
     """A route keeps what its own query gives on each published source built on its source."""
     Q = "run: order_items -> { aggregate: revenue is total_sales }"

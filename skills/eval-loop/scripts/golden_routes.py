@@ -142,7 +142,29 @@ class Server:
         return publisher_rest.package_identity(self.publisher, self.environment, self.package).get(
             "sourceContentSha")
 
+    def query_path(self) -> str:
+        """The model file a route is sent to. The set's `targetModelPath`
+        while the served package publishes that file. A package with an
+        `index.malloy` publishes only what that file exports, and only
+        through it: a query sent to any other model file answers 404. So once
+        a curate edit adds one, the routes are sent to the file the package
+        publishes. Read from the server's own list of models, once. A list
+        that cannot be read leaves the set's path."""
+        if getattr(self, "_query_path", None) is None:
+            self._query_path = self.model_path
+            try:
+                listed = (MODEL_PATHS or publisher_rest.model_paths)(self.publisher, self.environment, self.package)
+            except Exception:  # noqa: BLE001 -- a server that cannot list its models: the set's path stands
+                listed = []
+            if listed and self.model_path not in listed and SURFACE_FILE in listed:
+                self._query_path = SURFACE_FILE
+        return self._query_path
 
+
+# The file that is a package's published surface when the package has one (docs/discovery-and-access.md).
+SURFACE_FILE = "index.malloy"
+# How a package's served model files are listed: publisher_rest.model_paths, replaced in tests.
+MODEL_PATHS: Callable[..., list[str]] | None = None
 # How a query is sent: publisher_rest.timed_query, replaced in tests.
 SEND: Callable[..., dict[str, Any]] = publisher_rest.timed_query
 # The compiled model's entities by source (check_findable.compiled_entities), replaced in tests.
@@ -230,6 +252,11 @@ def need_ids(shape: dict[str, Any] | None, entities: dict[str, set[str]]) -> lis
     return out
 
 
+def route_path(server: Any) -> str:
+    """The model file a route is sent to (Server.query_path); a server object that has none keeps its `model_path`."""
+    return server.query_path() if hasattr(server, "query_path") else server.model_path
+
+
 def run_route(route: dict[str, Any], golden: dict[str, Any], server: Server,
               entities: dict[str, set[str]]) -> dict[str, Any]:
     """One route run on the served model: what it reads and its state."""
@@ -242,7 +269,7 @@ def run_route(route: dict[str, Any], golden: dict[str, Any], server: Server,
     if bad:
         return {**out, "state": "fails", "note": f"it uses {', '.join(bad)}: a route reads only what the "
                                                  f"model publishes"}
-    got = SEND(server.publisher, server.environment, server.package, server.model_path, q)
+    got = SEND(server.publisher, server.environment, server.package, route_path(server), q)
     shape = measure_rules.query_shape(got.get("path"))
     state, note = golden_rules.route_state(golden_rules.reading_value(golden, reading),
                                            got.get("rows"), got.get("error"))
@@ -293,7 +320,7 @@ def run_copies(ran: dict[str, Any], golden: dict[str, Any], server: Server, enti
     out = []
     for copy in copy_sources(ran.get("source") or "", defs, entities):
         q = golden_rules.copy_query(ran.get("query"), ran["source"], copy)
-        path = defs[copy].get("file") or server.model_path
+        path = defs[copy].get("file") or route_path(server)
         if q is None:
             out.append({"source": copy, "model_path": path, "query": "", "state": "fails",
                         "note": "the route does not start `run: <source> ->`, so it was not run on the copy"})
