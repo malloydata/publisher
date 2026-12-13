@@ -64,21 +64,26 @@ class Served:
             cwd=root, env=env, stdout=self._out, stderr=subprocess.STDOUT)
         self.wait()
 
-    def wait(self, seconds: float = 120) -> None:
+    def wait(self, seconds: float = 300) -> None:
+        """Until the server serves every package. A CI runner is slow to start it, so the wait is long and
+        the failure says what the server last answered."""
         end = time.time() + seconds
+        last = "no answer yet"
         while time.time() < end:
             if self.proc.poll() is not None:
                 raise AssertionError(f"Publisher exited: {self.log.read_text()[-2000:]}")
             try:
-                st = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/v0/status", timeout=5))
+                st = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/v0/status", timeout=30))
+                last = f"operationalState {st.get('operationalState')!r}"
                 if st.get("operationalState") == "serving":
                     if st.get("loadErrors"):
                         raise AssertionError(f"A package did not load: {json.dumps(st['loadErrors'])[:3000]}")
                     return
-            except (urllib.error.URLError, ConnectionError, TimeoutError):
-                pass
+            except (urllib.error.URLError, ConnectionError, TimeoutError, ValueError) as e:
+                last = f"{type(e).__name__}: {e}"
             time.sleep(0.5)
-        raise AssertionError(f"Publisher did not reach serving in {seconds:g}s: {self.log.read_text()[-2000:]}")
+        raise AssertionError(f"Publisher did not reach serving in {seconds:g}s (last: {last}): "
+                             f"{self.log.read_text()[-2000:]}")
 
     def rows(self, package: str, query: str, model: str = "history.malloy") -> list[dict[str, Any]]:
         body = json.dumps({"query": query, "compactJson": True}).encode()
