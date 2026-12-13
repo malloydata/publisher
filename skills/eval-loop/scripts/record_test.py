@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import shlex
+import types
 import unittest
 from unittest import mock
 
@@ -331,6 +332,9 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def R(self, *argv):
+        # Every quality candidate states its kind of edit; a test that is not about the kind opens a describe edit.
+        if argv[:1] == ("candidate",) and "--targets" in argv and "--edit-kind" not in argv:
+            argv = (*argv, "--edit-kind", "describe")
         out, err = io.StringIO(), io.StringIO()
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -1351,6 +1355,121 @@ class CandidateChecksTest(ModelRepoBase):
         self.R("candidate", "--targets", "q1", "--title", "t", "--why", "48213 is a fixed business constant")
         self.R("measure"), self.R("measure"), self.R("check")
         self.assertEqual(self.R("decide")[0], 0)
+
+
+class EditKindTest(ModelRepoBase):
+    """Every quality candidate states its kind of edit (propose_rules.KINDS_OF_EDIT), kept on its row and
+    in the state; a define edit names its attested source; a curate edit is checked on the served model
+    once it is made; and no edit goes on once the set's sign-off setting changed during the run."""
+
+    def setUp(self):
+        super().setUp()
+        import edit_checks
+        self.checks = edit_checks
+        self.compile_errors, self.query_errors = [], {}
+        hooks = (mock.patch.object(edit_checks, "COMPILE_PACKAGE", lambda *a, **k: list(self.compile_errors)),
+                 mock.patch.object(edit_checks, "COMPILE", lambda base, env, pkg, model, text, **k: (
+                     (None, self.query_errors[text]) if text in self.query_errors else ("select 1", None))))
+        # No eval.toml: a set with one would have R ask its model server on the way.
+        server = types.SimpleNamespace(publisher="http://model", environment="e", package="p", model_path="m.malloy")
+        self.signoff = {"by": "person", "turnedOnBy": ""}
+        hooks += (mock.patch.object(edit_checks, "SERVER", lambda set_dir, publisher=None: server),
+                  mock.patch.object(record, "signoff_now", lambda a: dict(self.signoff)))
+        for h in hooks:
+            h.start()
+            self.addCleanup(h.stop)
+        (self.set / "set.json").write_text(json.dumps({"conventions": [
+            {"id": "summer", "term": "summer", "means": "4 June to 12 September",
+             "source": {"document": "as-received/questions.md", "when": "2026-09-21"}, "questions": ["q1"]}]}))
+        (self.set / "workload.jsonl").write_text(
+            json.dumps({"qid": "w1", "query": "run: s -> { select: * }"}) + "\n"
+            + json.dumps({"qid": "w2", "query": "run: s -> { group_by: raw_ts }"}) + "\n")
+
+    def edit(self, text="// hidden"):
+        (self.repo / "model" / "m.malloy").write_text(f"source: s is t\n{text}\n")
+
+    def test_a_candidate_with_no_kind_is_refused(self):
+        self.baseline()
+        msg = self.refused("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "")
+        self.assertIn("every edit states its kind: describe, structure, define, curate, index", msg)
+        self.assertIn("expected one of describe", self.refused("candidate", "--targets", "q1", "--title", "t",
+                                                               "--edit-kind", "rename"))
+        self.assertEqual(self.rows("opt_candidate__"), [])
+
+    def test_the_kind_is_kept_on_the_row_and_in_the_state(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "structure")
+        (row,) = self.rows("opt_candidate__")
+        self.assertEqual((row["edit_kind"], row["attested_source"]), ("structure", ""))
+        self.assertEqual(self.state()["candidates"]["1"]["edit_kind"], "structure")
+        self.assertIn("Kind of edit: structure.", (self.out / "notes" / f"{row['candidate_id']}.md").read_text())
+
+    def test_a_define_edit_with_no_attested_source_is_refused(self):
+        self.baseline()
+        msg = self.refused("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define",
+                           "--why", "no reason goes past it")
+        self.assertIn("names no attested source. The loop cannot invent what the business means", msg)
+        self.assertIn("ask the set's owner", msg)
+        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define", "--attested-by", "summer")
+        (row,) = self.rows("opt_candidate__")
+        self.assertEqual((row["edit_kind"], row["attested_source"]),
+                         ("define", "the set's convention summer: as-received/questions.md, 2026-09-21"))
+        self.assertEqual(self.state()["candidates"]["1"]["attested_source"], row["attested_source"])
+
+    def test_a_define_edit_only_in_a_guide_asks_for_a_reason(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define",
+               "--attested-by", "the finance handbook, section 3", "--skip-search", "a guide is not searched")
+        (self.repo / "model" / "guide.md").write_text("Sales means net sales.\n")
+        msg = self.refused("measure")
+        self.assertIn("a define edit that changes no model file (model/guide.md)", msg)
+        self.assertIn("belongs in the field's description in the model", msg)
+        self.R("measure", "--why", "the rule spans every source, so it belongs in the guide")
+        self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "define_outside_model")
+        self.R("measure")  # asked once for the candidate
+
+    def test_a_curate_edit_that_breaks_the_package_is_refused(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "hide raw_ts", "--edit-kind", "curate",
+               "--skip-search", "hiding a field is not a search edit")
+        self.edit("// raw_ts is private now")
+        self.compile_errors = ["report.malloy:4: 'raw_ts' is not defined"]
+        msg = self.refused("measure", "--why", "no reason goes past it")
+        self.assertIn("the package does not compile with the curate edit: report.malloy:4: 'raw_ts' is not "
+                      "defined", msg)
+        self.compile_errors = []
+        self.R("measure")
+        self.assertIn("the package compiles, and all 2 queries of", self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["curate_check"]["failed"], 0)
+
+    def test_a_curate_edit_that_breaks_a_query_people_ran_asks_for_a_reason(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "hide raw_ts", "--edit-kind", "curate",
+               "--skip-search", "hiding a field is not a search edit")
+        self.edit("// raw_ts is private now")
+        self.query_errors = {"run: s -> { group_by: raw_ts }": "compile error: 'raw_ts' is not defined"}
+        msg = self.refused("measure")
+        self.assertIn("1 of 2 queries people ran no longer compile on the curate edit (first: w2", msg)
+        self.R("measure", "--why", "raw_ts is the unadjusted time, wrong for every report; the owner said so")
+        self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "curate_workload")
+        # With no workload to check, that is said and asks for a reason too.
+        (self.set / "workload.jsonl").unlink()
+        self.state_set(lambda st: st["candidates"]["1"].pop("kind_gates"))
+        self.assertIn("was not checked against the queries people ran", self.refused("measure"))
+
+    def state_set(self, change):
+        st = self.state()
+        change(st)
+        (self.out / "state.json").write_text(json.dumps(st))
+
+    def test_no_edit_goes_on_once_the_signoff_setting_changed(self):
+        self.baseline()
+        self.assertEqual(self.state()["signoff"], {"by": "person", "turnedOnBy": ""})
+        self.signoff = {"by": "review_agent", "turnedOnBy": "the conductor"}
+        msg = self.refused("candidate", "--targets", "q1", "--title", "t", "--why", "no reason goes past it")
+        self.assertIn("the set's [signoff] setting changed during this run (it was person; it is now "
+                      "review_agent, turned on by the conductor)", msg)
+        self.assertIn("a person changes it between runs", msg)
 
 
 class GoldenAuditTest(Base):
@@ -6321,6 +6440,27 @@ class OverrideTest(Base):
         self.assertEqual([r["passed"] for r in m], [len(QIDS)])
 
 
+    def test_an_override_sets_a_framework_outcome_with_a_reason(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "no_match", "q2": "no_match"}
+        self.R("measure")
+        run = self.rows("opt_measurement__")[0]["run_id"]
+        said = ("--reviewer", "a person", "--why", "it divided orders by customers by hand; the number is right")
+        self.R("override", "--run", run, "--qid", "q1", "--outcome", "right_other_route", *said)
+        self.assertIn("q1: right, by another route, by a person", self.err)
+        self.R("override", "--run", run, "--qid", "q2", "--outcome", "wrong", "--tag", "another_population", *said)
+        self.assertIn("q2: wrong (another population), by a person", self.err)
+        rows = {r["qid"]: (r["outcome"], r["try_outcome"], r["wrong_tag"]) for r in self.rows("opt_answer_override__")}
+        self.assertEqual(rows, {"q1": ("pass", "right_other_route", ""), "q2": ("fail", "wrong", "another_population")})
+        # A tag says how a wrong answer was wrong; a right one has none, and a reason is always needed.
+        self.assertIn("a tag says how a wrong answer was wrong", self.refused(
+            "override", "--run", run, "--qid", "q1", "--outcome", "right", "--tag", "outside_tolerance", *said))
+        self.assertIn("expected one of another_definition", self.refused(
+            "override", "--run", run, "--qid", "q1", "--outcome", "wrong", "--tag", "close", *said))
+        self.assertIn("who decided and why", self.refused(
+            "override", "--run", run, "--qid", "q1", "--outcome", "followed_policy", "--reviewer", "a person"))
+
+
 class RedactTest(Base):
     def test_redact_blanks_the_text_and_keeps_the_verdict(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
@@ -6757,6 +6897,7 @@ class SchemaTest(unittest.TestCase):
                                 ("tool_call", "error"), ("search_target", "search_text"),
                                 ("host_build_unit", "message"), ("host_build", "error"),
                                 ("decision", "explanation"), ("candidate", "why"), ("workflow", "caveat"),
+                                ("candidate", "attested_source"),
                                 ("set_audit", "skip_reason"), ("candidate_event", "reason"),
                                 ("step", "why"), ("measurement_void", "why"), ("query_run", "query"),
                                 ("query_run", "error")},

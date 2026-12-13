@@ -167,3 +167,68 @@ class KindsOfEdit(unittest.TestCase):
         names = [x["name"] for x in pr.KINDS_OF_EDIT.values()]
         self.assertEqual(names, ["describe", "structure", "define", "curate", "index"])
         self.assertEqual(pr.NEEDS_ATTESTED_SOURCE, ("define",))
+
+    def test_every_edit_states_one_of_the_kinds(self):
+        self.assertEqual(pr.edit_kind(" Define "), ("define", None))
+        self.assertIn("every edit states its kind", pr.edit_kind("")[1])
+        self.assertIn("expected one of describe", pr.edit_kind("rename")[1])
+        self.assertTrue(set(pr.EDIT_CHECKS) <= {x["name"] for x in pr.KINDS_OF_EDIT.values()})
+        self.assertTrue({c for cs in pr.EDIT_CHECKS.values() for c in cs} <= set(pr.EDIT_CHECK_WORDS))
+
+    def test_a_define_edit_names_who_says_the_business_means_it(self):
+        conventions = [{"id": "summer", "source": {"document": "as-received/questions.md", "when": "2026-09-21"}},
+                       {"id": "customer", "source": {}}]
+        self.assertEqual(pr.attested_source("describe", "", conventions), ("", None))
+        self.assertIn("names no attested source", pr.attested_source("define", "  ", conventions)[1])
+        self.assertEqual(pr.attested_source("define", "summer", conventions),
+                         ("the set's convention summer: as-received/questions.md, 2026-09-21", None))
+        # A convention that itself names nobody attests nothing; nor does a word that names nobody.
+        self.assertIn("names no source of its own", pr.attested_source("define", "customer", conventions)[1])
+        self.assertIn("names neither", pr.attested_source("define", "me", conventions)[1])
+        self.assertEqual(pr.attested_source("define", "the finance handbook, section 3", [])[1], None)
+
+
+DIFF_GUIDE = "diff --git a/skills/guide/SKILL.md b/skills/guide/SKILL.md\n@@ -1 +1,2 @@\n+Sales means net sales.\n"
+DIFF_MODEL = "diff --git a/storefront.malloy b/storefront.malloy\n@@ -1 +1,2 @@\n+#(doc) Sales means net sales.\n"
+
+
+class EditChecks(unittest.TestCase):
+    def checks(self, got):
+        return [(r["check"], r["passable"]) for r in got]
+
+    def test_a_kind_with_no_check_of_its_own_passes(self):
+        self.assertEqual(pr.edit_refusals("describe", diff=DIFF_GUIDE, compile_errors=["x"],
+                                          workload={"queries": 2, "failed": [{"qid": "a", "why": "b"}]}), [])
+
+    def test_a_definition_belongs_in_the_model_not_only_in_a_guide(self):
+        self.assertEqual(self.checks(pr.edit_refusals("define", diff=DIFF_GUIDE)), [("define_outside_model", True)])
+        self.assertEqual(pr.edit_refusals("define", diff=DIFF_MODEL + DIFF_GUIDE), [])
+        self.assertEqual(pr.edit_refusals("define", diff=""), [])
+
+    def test_a_curate_edit_must_compile_and_keep_the_workload_working(self):
+        ok = {"queries": 3, "failed": [], "missing": None}
+        self.assertEqual(pr.edit_refusals("curate", compile_errors=[], workload=ok), [])
+        got = pr.edit_refusals("curate", compile_errors=["a.malloy:3: 'cost' is not defined"], workload=ok)
+        self.assertEqual(self.checks(got), [("curate_compile", False)])
+        self.assertIn("'cost' is not defined", got[0]["said"])
+        got = pr.edit_refusals("curate", compile_errors=[], workload={
+            "queries": 3, "failed": [{"qid": "wl-1", "why": "compile error: no field raw_ts"}]})
+        self.assertEqual(self.checks(got), [("curate_workload", True)])
+        self.assertIn("1 of 3 queries people ran no longer compile", got[0]["said"])
+        # No workload to check is said, and asks for a reason: it is not a pass.
+        got = pr.edit_refusals("curate", compile_errors=[], workload={"queries": 0, "failed": [],
+                                                                       "missing": "the set keeps no workload.jsonl"})
+        self.assertEqual(self.checks(got), [("curate_workload", True)])
+
+    def test_the_signoff_setting_never_changes_during_a_run(self):
+        person, agent = {"by": "person", "turnedOnBy": ""}, {"by": "review_agent", "turnedOnBy": "ana"}
+        self.assertIsNone(pr.signoff_changed(person, dict(person)))
+        self.assertIsNone(pr.signoff_changed(None, agent))
+        said = pr.signoff_changed(person, agent)
+        self.assertIn("it was person; it is now review_agent, turned on by ana", said)
+        self.assertEqual(self.checks(pr.edit_refusals("describe", signoff=said)), [("signoff_changed", False)])
+
+    def test_every_check_of_a_kind_is_named(self):
+        got = pr.edit_refusals("curate", compile_errors=["e"], signoff="s", workload={
+            "queries": 1, "failed": [{"qid": "q", "why": "w"}]}) + pr.edit_refusals("define", diff=DIFF_GUIDE)
+        self.assertEqual({r["check"] for r in got}, set(pr.KIND_CHECKS))

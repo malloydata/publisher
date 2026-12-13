@@ -49,6 +49,12 @@ comma-joined; "other" when none); inconclusive becomes undecided with its
 reason; key_read becomes undecided with reason golden_read, and the prose it held
 (which agent read which file) is not kept: it is in the candidate's notes.
 
+Candidates and overrides. An old candidate never stated its kind of edit:
+`edit_kind` and `attested_source` stay empty, and the run's overfit note
+reads it as a kind not stated. An old override said pass or fail: its
+`try_outcome` is right or wrong, with no tag (it never said by which route,
+or how it was wrong).
+
 Answers. A verdict `wrong` or `refused_wrongly` becomes no_match. A
 `near_match` becomes no_match too, its try outcome wrong with the tag "just
 outside the tolerance" unless its stored reason names another way it was
@@ -397,6 +403,9 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
     elif table == "answer_override":
         if r.get("outcome") == "near":
             r["outcome"] = "unsure" if ctx["unsure"].get((r.get("run_id"), r.get("qid"), r.get("attempt"))) else "fail"
+        if not r.get("try_outcome") and r.get("outcome") in ("pass", "fail"):
+            # An old override said pass or fail, never by which route or how it was wrong.
+            r["try_outcome"], r["wrong_tag"] = score_rules.person_outcome(r["outcome"])[1], ""
     elif table == "case":
         r = convert_case(r)
     elif table == "golden":

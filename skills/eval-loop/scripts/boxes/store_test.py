@@ -1,4 +1,5 @@
 """Every value the record stores reads back equal."""
+import dataclasses
 import pathlib
 import tempfile
 import unittest
@@ -29,6 +30,13 @@ class RoundTrip(unittest.TestCase):
             self.assertEqual(st.measurement(m.id), m)
             self.assertEqual(st.scorecard(sc.id), sc)
             self.assertEqual(st.candidate(cand.id), cand)
+            # An edit's kind and its attested source are stored with it, and an edit stored before
+            # either existed keeps its id.
+            define = dataclasses.replace(cand, edit_kind="define", attested_source="the finance handbook")
+            st.write_candidate(define)
+            self.assertEqual(st.candidate(define.id), define)
+            self.assertNotEqual(define.id, cand.id)
+            self.assertEqual(dataclasses.replace(cand, edit_kind="").id, cand.id)
             self.assertEqual(st.comparison(c.id), c)
             self.assertEqual(st.decision(d.id), d)
             self.assertEqual(st.decision(d.id).id, d.id)

@@ -13,6 +13,15 @@ or a conductor in an agent session running `R candidate`):
   repeated_edit   the edit is not one already dropped
   golden_read        the candidate's author read no sealed golden
 
+Every edit states its kind (KINDS_OF_EDIT, `edit_kind`), and a kind brings
+its own checks, which a script runs after an agent made the edit
+(`edit_refusals`): a define edit names the attested source of the meaning it
+adds (`attested_source`), and puts it in the model's files, not only in a
+guide; a curate edit leaves the package compiling and the queries people
+ran still working; and no edit is measured once the set's sign-off setting
+changed during the run (`signoff_changed`). The script never writes or
+chooses the edit.
+
 A latency candidate names the queries it is meant to make faster
 (`latency_aims`): the ones given, each a query of the baseline replay, or
 else the ones its option's tables are forecast to answer. One that writes an
@@ -26,6 +35,7 @@ function, `golden_reads`, asked from both places.
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 from typing import Any, Callable, Iterable
 
@@ -51,13 +61,15 @@ ACTIONABLE_OWNERS = ("model", "package-skill")
 NO_EDIT_CODES = ("TABLE-NOT-BUILT", "LIVE-FALLBACK")
 WORKING_SPLITS = ("dev", None, "")
 CHECKS = ("not_working", "not_actionable", "leaked_golden", "repeated_edit", "golden_read")
+# The checks an edit's kind adds once the edit is made (edit_refusals).
+KIND_CHECKS = ("signoff_changed", "define_outside_model", "curate_compile", "curate_workload")
 
 # The kinds of edit (K1 to K5), as the framework names them (eval-loop
 # reference/framework.md). When an agent goes around a definition, prefer
 # hiding the wrong route, then saying when it is right; never rely on the
 # agent remembering. `source` says whether the edit needs an attested source
-# (a person or a document that says the business means it). Round F4 makes
-# every edit state its kind and checks it against this list; nothing reads it yet.
+# (a person or a document that says the business means it). Every quality
+# candidate states one of these names (`edit_kind`), kept with it in the record.
 KINDS_OF_EDIT = {
     "K1": {"name": "describe", "words": "Describe", "does": "Says what exists, in more or better words",
            "source": "No", "checks": "The free search check"},
@@ -78,6 +90,134 @@ KINDS_OF_EDIT = {
 }
 # The kinds that need an attested source before they are kept.
 NEEDS_ATTESTED_SOURCE = ("define",)
+# What a script checks once an agent made an edit of a kind, by name (EDIT_CHECK_WORDS).
+EDIT_CHECKS = {"define": ("in_the_model",), "curate": ("package_compiles", "workload_runs")}
+EDIT_CHECK_WORDS = {
+    "in_the_model": "a definition or a default is stated in the model's files (a field's description), "
+                    "not only in a package guide",
+    "package_compiles": "the whole package still compiles",
+    "workload_runs": "the queries people really ran still compile on the edit",
+    "signoff_unchanged": "the set's sign-off setting is as it was when the run began",
+}
+# The shortest text that can name a person or a document.
+MIN_SOURCE_CHARS = 8
+
+
+# ------------------------------------------------------------------ the kind of an edit
+
+def edit_kind(said: str | None) -> tuple[str | None, str | None]:
+    """(the KINDS_OF_EDIT name, None), or (None, why not): every edit states
+    its kind, in one of the framework's names."""
+    names = [k["name"] for k in KINDS_OF_EDIT.values()]
+    name = (said or "").strip().lower()
+    if name in names:
+        return name, None
+    if not name:
+        return None, "every edit states its kind: " + ", ".join(names)
+    return None, f"Invalid edit kind {said!r}: expected one of {', '.join(names)}"
+
+
+def attested_source(kind: str, said: str | None, conventions: Any = ()) -> tuple[str, str | None]:
+    """(the attested source kept with the edit, None), or ("", why it is
+    refused). A kind in NEEDS_ATTESTED_SOURCE adds business meaning, which the
+    loop cannot invent: it names who or what says the business means it. That
+    is one of the set's conventions, by its `id` (set.json `conventions`,
+    whose own source must say who or which document, and when), or the person
+    or the document in words. Another kind needs none; one it gives is kept."""
+    text = " ".join((said or "").split())
+    if kind not in NEEDS_ATTESTED_SOURCE:
+        return text, None
+    if not text:
+        return "", (f"a {kind} edit adds business meaning, and names no attested source. The loop cannot "
+                    f"invent what the business means: a person or a document says it")
+    for c in conventions or ():
+        if isinstance(c, dict) and c.get("id") == text:
+            src = c.get("source") if isinstance(c.get("source"), dict) else {}
+            who = src.get("by") or src.get("document")
+            if not who:
+                return "", (f"the set's convention {text!r} names no source of its own (who or which document "
+                            f"says so), so it attests nothing")
+            return f"the set's convention {text}: {who}" + (f", {src['when']}" if src.get("when") else ""), None
+    if len(text) < MIN_SOURCE_CHARS:
+        return "", (f"{text!r} names neither a convention of the set nor a person or a document")
+    return text, None
+
+
+def edit_files(diff: str | None) -> list[str]:
+    """The files a unified diff changes."""
+    return [m.group(1) for m in re.finditer(r"^diff --git a/.* b/(.*)$", diff or "", re.M)]
+
+
+def signoff_changed(pinned: dict[str, Any] | None, now: dict[str, Any] | None) -> str | None:
+    """Why the set's sign-off setting stops an edit, or None: it is not what
+    the run pinned when it began (golden_rules.signoff's reading, `by` and
+    `turnedOnBy`). Only a person changes who signs off, and never during a run."""
+    if pinned is None or now is None:
+        return None
+    was = (pinned.get("by") or "person", pinned.get("turnedOnBy") or "")
+    is_ = (now.get("by") or "person", now.get("turnedOnBy") or "")
+    if was == is_:
+        return None
+    return (f"the set's [signoff] setting changed during this run (it was {was[0]}"
+            + (f", turned on by {was[1]}" if was[1] else "") + f"; it is now {is_[0]}"
+            + (f", turned on by {is_[1]}" if is_[1] else "") + ")")
+
+
+def edit_refusals(kind: str | None, *, diff: str | None = None, compile_errors: list[str] | None = None,
+                  workload: dict[str, Any] | None = None, signoff: str | None = None) -> list[dict[str, Any]]:
+    """What a script found wrong with an edit an agent made, by its kind
+    (EDIT_CHECKS), as `refusal`s; empty when it passes. It never changes the
+    edit.
+
+    `diff` is the edit as it stands. `compile_errors` are the errors of a
+    whole-package compile on the edit (None: it was not run). `workload` is
+    {"queries": how many of the queries people ran were compiled on the edit,
+    "failed": [{"qid", "why"}], "missing": why there is no workload to check}
+    (None: not run). `signoff` is `signoff_changed`'s text.
+
+    A changed sign-off setting and a package that does not compile cannot be
+    passed. A workload query that stopped compiling, a curate edit with no
+    workload to check, and a define edit that touches no model file each ask
+    for a reason (`--why`): a person may know the query was always wrong, or
+    that the rule spans fields and belongs in a guide."""
+    out: list[dict[str, Any]] = []
+    if signoff:
+        out.append(refusal("signoff_changed", signoff + ", so no edit is measured or decided.",
+                           "put [signoff] in the set's eval.toml back as it was; a person changes it "
+                           "between runs, never an edit or the loop", passable=False))
+    checks = EDIT_CHECKS.get(kind or "", ())
+    if "in_the_model" in checks and (diff or "").strip():
+        files = edit_files(diff)
+        if files and not any(f.endswith(".malloy") for f in files):
+            out.append(refusal("define_outside_model",
+                               f"a define edit that changes no model file ({', '.join(files[:4])}): a definition or "
+                               f"a default among similar terms belongs in the field's description in the model, "
+                               f"which reaches every agent, not only in a package guide.",
+                               "state it in the field's #(doc); keep the guide for a rule that spans fields",
+                               passable=True))
+    if "package_compiles" in checks and compile_errors:
+        out.append(refusal("curate_compile",
+                           f"the package does not compile with the curate edit: {'; '.join(compile_errors[:3])}"
+                           + (f" (and {len(compile_errors) - 3} more)" if len(compile_errors) > 3 else "") + ".",
+                           "fix what still reads the field or source you removed from reach, then reload",
+                           passable=False))
+    if "workload_runs" in checks and workload is not None:
+        failed = workload.get("failed") or []
+        if failed:
+            f = failed[0]
+            out.append(refusal("curate_workload",
+                               f"{len(failed)} of {workload.get('queries')} queries people ran no longer "
+                               f"compile on the curate edit (first: {f.get('qid')}: {f.get('why')}).",
+                               "keep what those queries read in reach; or say why each was always wrong to run",
+                               passable=True))
+        elif workload.get("missing"):
+            out.append(refusal("curate_workload",
+                               f"the curate edit was not checked against the queries people ran: "
+                               f"{workload['missing']}.",
+                               "name the workload (the latency loop's workload.jsonl) with --workload, or put "
+                               "it in the set's folder; or say why hiding this breaks nobody's query",
+                               passable=True))
+    return out
 
 
 # ------------------------------------------------------------------ which findings

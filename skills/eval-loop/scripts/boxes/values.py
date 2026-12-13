@@ -293,14 +293,19 @@ class Candidate(Value):
     records one from a diff a person made; Propose is not built.
 
     `tables` are the stored tables a latency Candidate adds (a simulate
-    option's `tables`), which the simulation forecasts; empty for a diff."""
+    option's `tables`), which the simulation forecasts; empty for a diff.
+    `edit_kind` is the kind of edit a diff states (propose_rules.KINDS_OF_EDIT,
+    by name), and `attested_source` who or what says the business means what
+    a define edit adds."""
     PREFIX: ClassVar[str] = "cd"
-    LATER: ClassVar[tuple[str, ...]] = ("tables",)
+    LATER: ClassVar[tuple[str, ...]] = ("tables", "edit_kind", "attested_source")
     base_subject_id: str
     diff: str
     aims: list[str]
     title: str = ""
     tables: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    edit_kind: str = ""
+    attested_source: str = ""
 
     def parents(self) -> list[str]:
         return [self.base_subject_id]

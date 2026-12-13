@@ -240,8 +240,18 @@ def cmd_candidate(a: argparse.Namespace) -> int:
                              f"{', '.join(str(o.get('option')) for o in opts[:10])}.")
         c = score_simulation.candidate_of(option, a.subject, a.aim)
     elif a.diff:
+        # Every edit states its kind, and a define edit its attested source (boxes/propose_rules.py).
+        from boxes import propose_rules  # noqa: E402
+        kind, why = propose_rules.edit_kind(a.edit_kind)
+        if why:
+            raise SystemExit(f"Refused: {why}.\nFix: --edit-kind <"
+                             + "|".join(k["name"] for k in propose_rules.KINDS_OF_EDIT.values()) + ">.")
+        source, why = propose_rules.attested_source(kind, a.attested_by)
+        if why:
+            raise SystemExit(f"Refused: {why}.\nFix: --attested-by \"<the person or the document that says "
+                             f"so>\"; with none, ask the set's owner.")
         c = values.Candidate(base_subject_id=a.subject, diff=a.diff.read_text(), aims=sorted(a.aim or []),
-                             title=a.title or "")
+                             title=a.title or "", edit_kind=kind, attested_source=source)
     else:
         raise SystemExit("Refused: a candidate is a diff (--diff) or a simulate option (--options, --option).")
     st.write_candidate(c)
@@ -477,6 +487,8 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--option", default=None, help="the option in --options to record")
     x.add_argument("--aim", action="append", metavar="QID")
     x.add_argument("--title", default=None)
+    x.add_argument("--edit-kind", default="", help="a diff: describe, structure, define, curate or index")
+    x.add_argument("--attested-by", default="", help="a define edit: the person or document that says so")
     x = p("compare")
     x.add_argument("--base", required=True, action="append", help="repeat to pool tries (answer)")
     x.add_argument("--candidate", required=True, action="append", help="repeat to pool tries (answer)")

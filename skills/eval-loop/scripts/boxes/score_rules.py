@@ -237,6 +237,26 @@ def try_outcome(verdict: str | None, *, counts: bool = True, route: str = "unche
     return None, None
 
 
+def person_outcome(said: str | None, tag: str | None = None) -> tuple[str, str, str]:
+    """(the record's outcome, a TRY_OUTCOMES name, a WRONG_TAGS key or "") for
+    a person's correction of one try (`R override`). `said` is a TRY_OUTCOMES
+    name, or the record's own `pass` or `fail`: a pass that names no route is
+    plain right. A wrong answer may carry a tag for how; a right one never
+    does. Raises ValueError, with the fix, for anything else."""
+    names = [o["name"] for o in TRY_OUTCOMES.values()]
+    name = {"pass": "right", "fail": "wrong"}.get(said or "", said)
+    if name not in names:
+        raise ValueError(f"Invalid outcome {said!r}: expected one of {', '.join(names)} (or pass, fail). "
+                         f"Fix: --outcome right_other_route")
+    if tag and tag not in WRONG_TAGS:
+        raise ValueError(f"Invalid tag {tag!r}: expected one of {', '.join(WRONG_TAGS)}. "
+                         f"Fix: --tag another_population")
+    if tag and name in RIGHT_OUTCOMES:
+        raise ValueError(f"Invalid tag on a {name} answer: a tag says how a wrong answer was wrong. "
+                         f"Fix: drop --tag, or --outcome wrong")
+    return ("pass" if name in RIGHT_OUTCOMES else "fail"), name, tag or ""
+
+
 def tally(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
     """The counts every report shows beside its pass rate.
 

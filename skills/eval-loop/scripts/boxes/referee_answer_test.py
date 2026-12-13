@@ -195,7 +195,7 @@ class Referee(unittest.TestCase):
                      *[x for c in cands for x in ("--candidate", c)])
         diff = self.root / "edit.diff"
         diff.write_text("+ a change\n")
-        cand, _ = box("candidate", "--subject", subjects["m-base"], "--diff", str(diff))
+        cand, _ = box("candidate", "--subject", subjects["m-base"], "--diff", str(diff), "--edit-kind", "describe")
         _, said = box("decide", "--comparison", cid, "--candidate", cand)
         self.assertIn("undecided: needs a written reason of at least 20 characters before it is kept (movement: "
                       "keep; easy_lost: keep)", said)

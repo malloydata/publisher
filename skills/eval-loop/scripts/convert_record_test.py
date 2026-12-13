@@ -365,6 +365,20 @@ class NearMatch(unittest.TestCase):
         self.assertEqual((d["verdict"], d["status"], d["outcome"], d["try_outcome"], d["wrong_tag"]),
                          ("no_match", "fail", "fail", "wrong", "outside_tolerance"))
 
+    def test_an_old_override_gets_its_try_outcome_and_an_old_candidate_no_kind(self):
+        import convert_record as cr
+        ctx = {"unsure": {}, "diffs": {}}
+        o = cr.convert_row("answer_override", {"run_id": "r", "qid": "q", "attempt": "0", "outcome": "pass"}, ctx)
+        self.assertEqual((o["outcome"], o["try_outcome"], o["wrong_tag"]), ("pass", "right", ""))
+        o = cr.convert_row("answer_override", {"run_id": "r", "qid": "q", "attempt": "0", "outcome": "fail"}, ctx)
+        self.assertEqual((o["try_outcome"], o["wrong_tag"]), ("wrong", ""))
+        # One a person stated is kept as stated.
+        o = cr.convert_row("answer_override", {"outcome": "pass", "try_outcome": "right_other_route"}, ctx)
+        self.assertEqual(o["try_outcome"], "right_other_route")
+        c = cr.convert_row("candidate", {"candidate_id": "c1", "kind": "quality", "title": "t"}, ctx)
+        self.assertFalse(c.get("edit_kind") or c.get("attested_source"))
+        self.assertIn("edit_kind", record.columns("candidate"))
+
 
 if __name__ == "__main__":
     unittest.main()

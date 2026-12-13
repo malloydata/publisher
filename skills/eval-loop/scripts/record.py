@@ -316,7 +316,9 @@ CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target
                    # on the row of the candidate it confirms.
                    "search_open",
                    # A target an earlier kept edit aimed at, which the base now passes every try.
-                   "right_target")
+                   "right_target",
+                   # The checks an edit's kind adds that a reason may pass (propose_rules.edit_refusals).
+                   "define_outside_model", "curate_workload")
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
               "max_tries": f"more than {MAX_TRIES} candidates that cost an answer check in one workflow run",
@@ -327,6 +329,8 @@ GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "leaked_golden": "an edit that states a working question's answer",
               "repeated_edit": "an edit that repeats one already dropped",
               "search_first": "an edit search cannot test, before the search phase ended",
+              "define_outside_model": "a define edit that changes no model file",
+              "curate_workload": "a curate edit not shown to leave the queries people ran working",
               "search_open": "the answer check of the kept edits, while search findings were open",
               "max_repairs": f"more than {golden_rules.MAX_REPAIRS_PER_RUN} repairs in one workflow run",
               "repeat_repair": "a second repair of the same question in one workflow run",
@@ -535,7 +539,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("outcome", "varchar", ANSWER_OUTCOMES), ("reviewer", "varchar", V), ("reason", "varchar", V),
         # The answer's search group with the person's outcome
         # (score_rules.answer_search_group), read over the verdict's.
-        ("search_group", "varchar", V)]),
+        ("search_group", "varchar", V),
+        # The try's outcome as the person decided it (score_rules.TRY_OUTCOMES, by
+        # name) and, for a wrong one, how (score_rules.WRONG_TAGS): read over the verdict's.
+        ("try_outcome", "varchar", (*(o["name"] for o in score_rules.TRY_OUTCOMES.values()), "")),
+        ("wrong_tag", "varchar", (*score_rules.WRONG_TAGS, ""))]),
     # One sample of a run's answers judged again (check_judge.py --from-run),
     # once per set version and judge: how often a verdict the judge was sure of came out
     # differently, which says whether its confidence can be trusted.
@@ -660,7 +668,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("base_subject_id", "varchar", V),
         # A latency Candidate the boxes recorded: the stored tables it adds
         # (a simulate option's `tables`), as JSON. Empty for a diff.
-        ("tables_json", "varchar", V)]),
+        ("tables_json", "varchar", V),
+        # The kind of edit a quality candidate states (propose_rules.KINDS_OF_EDIT,
+        # by name), and, for a define edit, who or what says the business
+        # means it (propose_rules.attested_source). Empty for a latency one.
+        ("edit_kind", "varchar", (*(k["name"] for k in propose_rules.KINDS_OF_EDIT.values()), "")),
+        ("attested_source", "varchar", V)]),
     # `beside_confirm`: the baseline replayed beside a confirm replay on the
     # same host, which that confirm (`paired_with`) is compared with.
     "candidate_run": (("candidate_id", "run_id"), [
@@ -1221,7 +1234,7 @@ STORED_TEXT = {("candidate", "title"): 200, ("candidate", "summary"): 2000, ("st
                ("answer_override", "reason"): 500, ("build", "error"): 1000,
                ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
-               ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000,
+               ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000, ("candidate", "attested_source"): 500,
                ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
                ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000,
                ("step", "why"): 1000, ("measurement_void", "why"): 1000,
@@ -2281,6 +2294,8 @@ def begin(a) -> int:
     st["workflow_row"] = row  # `R caveat` writes it again, with its caveat
     if a.task == "improve-quality":
         first_pin(a, st)
+        # Who signs off, as the run begins: an edit is refused once it changes (signoff_guard).
+        st["signoff"] = signoff_now(a)
     if audit is not None:
         write(a.out, "set_audit", wf, [{**audit, "workflow_run_id": wf, "target": a.target, "at": now()}])
     seq = st.next_seq()
@@ -4171,6 +4186,9 @@ def cmd_measure(a) -> int:
         raise Refused(f"R measure has nothing to measure in the {st.task()} task.",
                       "R begin --task measure-quality (or measure-latency) first")
     extra = a.extra[1:] if a.extra[:1] == ["--"] else a.extra
+    open_ = st.open_candidate() if kind == "quality" else None
+    if open_ and open_[1].get("kind", "quality") == "quality" and not a.rerun and not a.confirm:
+        edit_checks(a, st, open_[1], "before it is measured")
     if getattr(a, "search", False):
         if kind != "quality" or a.select or a.quick or a.rerun or a.confirm or a.slice or a.workload or extra:
             raise Refused("--search is the free search check, alone: it answers nothing, so it takes no "
@@ -4958,14 +4976,7 @@ def confirm_gate(a, st: State, cid: str) -> None:
             f"{len(ph['open'])} search finding(s) search can test are open "
             f"({', '.join(f'{f.id} ({f.cause}: {f.need})' for f in ph['open'][:5])}).")
     past_gate(a, "search_open", said, "try them first: R candidate aimed at one, edit, R measure --search")
-    path = a.out / f"{table_name('candidate', cid)}.csv"
-    with path.open(newline="") as f:
-        rows = [{k: (v if v != "" else None) for k, v in r.items() if k != "key"} for r in csv.DictReader(f)]
-    for r in rows:
-        gates = [g for g in str(r.get("gates") or "").split(",") if g] + ["search_open"]
-        r.update(gates=",".join(g for g in CANDIDATE_GATES if g in gates),
-                 why=clip("candidate", "why", "; ".join(x for x in (r.get("why"), why_given(a)) if x)))
-    write(a.out, "candidate", cid, rows)
+    candidate_gate(a, cid, "search_open")
 
 
 def search_refusal(ph: dict) -> tuple[str, str] | None:
@@ -6700,7 +6711,10 @@ def cmd_candidate(a) -> int:
             raise Refused("a quality candidate names the questions it targets.", "--targets q1,q2")
         if not st.get("baseline_check"):
             raise Refused("there is no VALID baseline check.", "R measure, R measure, R check on the published model")
+        signoff_guard(a, st)
+        edit_kind, attested = stated_kind(a)
     else:
+        edit_kind = attested = ""
         if not a.option:
             raise Refused("a latency candidate names the simulated option it writes.", "--option <option>")
         if getattr(a, "baseline_replay", None):
@@ -6812,7 +6826,10 @@ def cmd_candidate(a) -> int:
                                      "title": clip("candidate", "title", a.title, one_line=True),
                                      "summary": clip("candidate", "summary", a.what),
                                      "gates": ",".join(g for g in CANDIDATE_GATES if g in gates),
-                                     "why": clip("candidate", "why", why_given(a)) if gates else None}])
+                                     "why": clip("candidate", "why", why_given(a)) if gates else None,
+                                     "edit_kind": edit_kind,
+                                     "attested_source": clip("candidate", "attested_source", attested,
+                                                             one_line=True) if attested else ""}])
     write(a.out, "candidate_target", cid, [{**base_row(st), "candidate_id": cid, "qid": q} for q in targets])
     event(a, st, cid, "open")
     if kind == "quality":
@@ -6830,6 +6847,7 @@ def cmd_candidate(a) -> int:
                           "option": a.option or "", "baseline": base_runs[0], "base_labels": base_runs,
                           "baseline_check": st.get("baseline_check"), "base_candidate": base_cand or "",
                           **({"skip_search": skip} if skip else {}),
+                          **({"edit_kind": edit_kind, "attested_source": attested} if edit_kind else {}),
                           **({"noise_runs": noise, "workload": (st.get("replay_workloads") or {}).get(base_runs[0]),
                               "simulation": st.get("simulation_id") or ""}
                              if kind == "latency" else {})}
@@ -6841,10 +6859,15 @@ def cmd_candidate(a) -> int:
         st.cands()[str(n)].update(base_commit=point["commit"], branch=point["branch"],
                                   base_tree=getattr(a, "base_tree", None) or snapshot_tree(a))
     notes(a, cid, f"# {a.title}\n\n{a.what or ''}" + (
+        f"\n\nKind of edit: {edit_kind}" + (f". Attested source: {attested}" if attested else "") + "."
+        if edit_kind else "") + (
         f"\n\nWent past: {'; '.join(GATE_WORDS[g] for g in gates)}. Why: {why_given(a)}" if gates else "")
           + (f"\n\nNo search check: {skip}" if skip else ""))
     st.save()
     print(f"# candidate {cid} open; notes in {a.out / 'notes' / (cid + '.md')}", file=sys.stderr)
+    if edit_kind:
+        print(f"# {cid} is a {edit_kind} edit" + (f", attested by: {attested}" if attested else "") + ". "
+              + edit_kind_next(edit_kind), file=sys.stderr)
     if skip:
         print(f"# {cid} skips the free search check: {skip}. Next: edit, then its answer check (R measure)",
               file=sys.stderr)
@@ -6856,6 +6879,118 @@ def cmd_candidate(a) -> int:
               f"question covers them too. Next: edit, reload, then R measure, R measure, R check, R decide",
               file=sys.stderr)
     return 0
+
+
+def stated_kind(a) -> tuple[str, str]:
+    """A quality candidate's kind of edit and, for a kind that adds business
+    meaning, its attested source, as `R candidate` was told
+    (propose_rules.edit_kind, attested_source). Both are refused when missing:
+    every edit states its kind, and the loop cannot invent what the business
+    means. The agent states them; nothing here reads the edit to guess."""
+    names = "|".join(k["name"] for k in propose_rules.KINDS_OF_EDIT.values())
+    name, why = propose_rules.edit_kind(getattr(a, "edit_kind", ""))
+    if why:
+        raise Refused(why + ".", f"--edit-kind <{names}> (reference/framework.md, \"The kinds of edit\")")
+    try:
+        conventions = json.loads((a.set_dir / "set.json").read_text()).get("conventions") or []
+    except (OSError, ValueError, AttributeError):
+        conventions = []
+    src, why = propose_rules.attested_source(name, getattr(a, "attested_by", ""), conventions)
+    if why:
+        raise Refused(why + ".", '--attested-by "<a convention id of the set (set.json), or the person or the '
+                      'document that says so>". With none, ask the set\'s owner and stop: say so in your reply. '
+                      "An edit that adds no business meaning is another kind")
+    return name, src
+
+
+def edit_kind_next(kind: str) -> str:
+    """What a script checks once the edit of this kind is made, in words (propose_rules.EDIT_CHECKS)."""
+    checks = propose_rules.EDIT_CHECKS.get(kind, ())
+    if not checks:
+        return "Nothing more is checked for its kind."
+    return ("Checked once the edit is served (R measure, R decide): "
+            + "; ".join(propose_rules.EDIT_CHECK_WORDS[c] for c in checks) + ".")
+
+
+def signoff_now(a) -> dict | None:
+    """Who signs off, as the set's eval.toml says now (golden_rules.signoff); None when it cannot be read."""
+    try:
+        import config
+        return golden_rules.signoff(config.load(a.set_dir).data.get("signoff"))[0]
+    except Exception:  # noqa: BLE001 -- no readable eval.toml: nothing to compare
+        return None
+
+
+def signoff_guard(a, st: State) -> None:
+    """Refuse when the set's sign-off setting is not what the run pinned when
+    it began (propose_rules.signoff_changed): only a person changes who signs
+    off, and never during a run. A run begun before the pin was kept pins it
+    now."""
+    now_ = signoff_now(a)
+    if st.get("signoff") is None:
+        st["signoff"] = now_
+        return
+    said = propose_rules.signoff_changed(st.get("signoff"), now_)
+    if said:
+        r = propose_rules.edit_refusals(None, signoff=said)[0]
+        raise Refused(r["said"], r["fix"])
+
+
+def edit_checks(a, st: State, c: dict, when: str) -> None:
+    """Propose's checks on the edit an agent made, by its kind
+    (propose_rules.edit_refusals), before it is measured and again before it
+    is decided: the sign-off setting is as the run pinned it; a define edit
+    is in the model's files; a curate edit leaves the package compiling and
+    the queries people ran compiling (edit_checks.py asks the model server).
+    The script changes nothing. A failure a reason may pass asks for `--why`
+    once for the candidate, stored on its row; the others refuse."""
+    signoff_guard(a, st)
+    kind = c.get("edit_kind") or ""
+    if c.get("kind", "quality") != "quality" or kind not in propose_rules.EDIT_CHECKS:
+        return
+    repo = model_repo(a)
+    diff = candidate_diff(a, repo, c, repo_point(repo))[0] if repo and c.get("base_commit") else None
+    errors = workload = None
+    if "package_compiles" in propose_rules.EDIT_CHECKS[kind]:
+        if not (diff or "").strip() and repo:
+            return  # nothing edited yet: nothing to check
+        import edit_checks as on_server
+        errors, workload = on_server.check(a.set_dir, getattr(a, "workload", None))
+        c["curate_check"] = {"at": now(), "when": when, "compiles": errors == [] if errors is not None else None,
+                             "queries": workload.get("queries"), "failed": len(workload.get("failed") or []),
+                             "missing": workload.get("missing")}
+        st.save()
+        if errors == [] and not workload.get("missing") and not workload.get("failed"):
+            print(f"# {c['id']} (curate): the package compiles, and all {workload['queries']} queries of "
+                  f"{workload.get('file')} compile on the edit", file=sys.stderr)
+    passed = set(c.get("kind_gates") or [])
+    for r in propose_rules.edit_refusals(kind, diff=diff, compile_errors=errors, workload=workload):
+        said = f"{c['id']}, a {kind} edit, {when}: {r['said']}"
+        if not r["passable"]:
+            raise Refused(said, r["fix"])
+        if r["check"] in passed:
+            continue
+        past_gate(a, r["check"], said, r["fix"])
+        passed.add(r["check"])
+        c["kind_gates"] = sorted(passed)
+        st.save()
+        candidate_gate(a, c["id"], r["check"])
+        notes(a, c["id"], f"Went past a check of its kind ({GATE_WORDS[r['check']]}): {r['said']} "
+                          f"Reason: {why_given(a)}")
+
+
+def candidate_gate(a, cid: str, gate: str) -> None:
+    """Write a candidate's stored row again with one more gate it went past, and the reason."""
+    path = a.out / f"{table_name('candidate', cid)}.csv"
+    if not path.is_file():
+        return
+    with path.open(newline="") as f:
+        rows = [{k: (v if v != "" else None) for k, v in r.items() if k != "key"} for r in csv.DictReader(f)]
+    for r in rows:
+        gates = [g for g in str(r.get("gates") or "").split(",") if g] + [gate]
+        r.update(gates=",".join(g for g in CANDIDATE_GATES if g in gates),
+                 why=clip("candidate", "why", "; ".join(x for x in (r.get("why"), why_given(a)) if x)))
+    write(a.out, "candidate", cid, rows)
 
 
 def base_pair(st: State) -> tuple[list[str], str]:
@@ -7285,7 +7420,7 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
     return kept, sorted(set(gates))
 
 
-def decision_checks(a, c: dict) -> None:
+def decision_checks(a, st: State, c: dict) -> None:
     """Propose's checks on the edit as it stands when R decide runs
     (propose_rules.check_candidate), because in an agent session R candidate
     ran before the edit was finished. A held-out golden in it refuses; a
@@ -7293,6 +7428,7 @@ def decision_checks(a, c: dict) -> None:
     already went past that gate with a reason for this candidate. The
     targets and their owners were checked when it was opened, and the golden
     audit ran just before this."""
+    edit_checks(a, st, c, "at decision time")
     repo = model_repo(a)
     if not repo or not c.get("base_commit"):
         return
@@ -7352,7 +7488,7 @@ def cmd_decide(a) -> int:
     targets = a.targets or ",".join(c.get("targets") or [])
     if not targets:
         raise Refused("the candidate's targets are not known here (state was rebuilt).", "R decide --targets q1,q2")
-    decision_checks(a, c)
+    decision_checks(a, st, c)
     reruns = c.get("reruns") or {}
     if not c.get("base_labels") and base_is_origin(st, n):  # state was rebuilt
         c["base_labels"] = st["origin"]["a"] + st["origin"]["b"]
@@ -9066,12 +9202,18 @@ def leave_reruns(a, st: State, run: str) -> bool:
 
 def cmd_override(a) -> int:
     """A person's correction of one answer's verdict. The judge's row stays;
-    an `answer_override` row says what the person decided and why. It
-    writes what they said and never reads or prints a golden value."""
+    an `answer_override` row says what the person decided and why. The
+    outcome is one of the framework's (score_rules.TRY_OUTCOMES: right,
+    right_other_route, followed_policy, wrong), or the record's pass or fail;
+    a wrong one may say how (`--tag`, score_rules.WRONG_TAGS). It writes what
+    they said and never reads or prints a golden value."""
     st = State.load(a.out)
     st.wf
-    if a.outcome not in ("pass", "fail"):
-        raise Refused(f"Invalid --outcome: expected pass or fail, got {a.outcome!r}.", "--outcome pass")
+    try:
+        outcome, tried, tag = score_rules.person_outcome(a.outcome, getattr(a, "tag", None))
+    except ValueError as exc:
+        said, _, fix = str(exc).partition(" Fix: ")
+        raise Refused(said, fix or "--outcome right") from exc
     if not a.reviewer or not (a.why or "").strip():
         raise Refused("an override names who decided and why.", "--reviewer <name> --why '<one line>'")
     n = int(st.get("override_n", 0)) + 1
@@ -9079,9 +9221,11 @@ def cmd_override(a) -> int:
     st.save()
     write(a.out, "answer_override", f"{st.wf}_ov{n}{resumed_tag(st)}", [{
         **base_row(st), "run_id": a.run, "qid": a.qid, "attempt": a.attempt, "at": now(),
-        "outcome": a.outcome, "reviewer": a.reviewer,
+        "outcome": outcome, "reviewer": a.reviewer, "try_outcome": tried, "wrong_tag": tag,
         "reason": clip("answer_override", "reason", a.why, one_line=True)}])
-    print(f"# {a.run} {a.qid}: {a.outcome}, by {a.reviewer}", file=sys.stderr)
+    words = next(o["words"] for o in score_rules.TRY_OUTCOMES.values() if o["name"] == tried)
+    print(f"# {a.run} {a.qid}: {words.lower()}" + (f" ({score_rules.WRONG_TAGS[tag].lower()})" if tag else "")
+          + f", by {a.reviewer}", file=sys.stderr)
     return 0
 
 
@@ -10725,6 +10869,12 @@ def parser() -> argparse.ArgumentParser:
                     help="quality: open a dropped or undecided candidate again, when the keep rule or a "
                          "key it was decided on changed since; needs --why. R decide then reuses its runs")
     cd.add_argument("--what", default="")
+    cd.add_argument("--edit-kind", default="", metavar="KIND",
+                    help="quality: the kind of edit, one of " + ", ".join(
+                        k["name"] for k in propose_rules.KINDS_OF_EDIT.values()) + " (reference/framework.md)")
+    cd.add_argument("--attested-by", default="", metavar="SOURCE",
+                    help="a define edit: who or what says the business means it: a convention id of the set, "
+                         "or the person or document")
     cd.add_argument("--base-tree", default=None, help=argparse.SUPPRESS)
     cd.add_argument("--max-tries", type=int, default=MAX_TRIES,
                     help=f"past {MAX_TRIES} needs --why")
@@ -10851,7 +11001,9 @@ def parser() -> argparse.ArgumentParser:
     ov.add_argument("--run", required=True, help="the measurement's run id")
     ov.add_argument("--qid", required=True)
     ov.add_argument("--attempt", type=int, default=0)
-    ov.add_argument("--outcome", required=True, help="pass or fail")
+    ov.add_argument("--outcome", required=True,
+                    help="right, right_other_route, followed_policy or wrong (or pass, fail)")
+    ov.add_argument("--tag", default=None, help="how a wrong answer was wrong: " + ", ".join(score_rules.WRONG_TAGS))
     ov.add_argument("--reviewer", default=None, help="who decided")
     ov.add_argument("--why", default=None, help="one line: why the verdict was wrong")
 

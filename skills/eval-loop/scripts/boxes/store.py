@@ -339,7 +339,8 @@ class Store:
         self.put("candidate", c.id, [{"candidate_id": c.id, "target": self.target,
                                       "kind": "latency" if c.tables else "quality", "title": c.title,
                                       "base_subject_id": c.base_subject_id,
-                                      "tables_json": j(c.tables) if c.tables else ""}])
+                                      "tables_json": j(c.tables) if c.tables else "",
+                                      "edit_kind": c.edit_kind, "attested_source": c.attested_source}])
         self.put("candidate_target", c.id, [{"candidate_id": c.id, "target": self.target, "qid": q}
                                             for q in c.aims])
         self.put("model_edit", c.id, [{
@@ -553,7 +554,8 @@ class Store:
         e = self.one("model_edit", "candidate diff", edit_id=cid)
         aims = [x["qid"] for x in self.rows("candidate_target", candidate_id=cid)]
         return values.Candidate(base_subject_id=r["base_subject_id"], diff=e["diff"], aims=aims, title=r["title"],
-                                tables=json.loads(r["tables_json"]) if r.get("tables_json") else [])
+                                tables=json.loads(r["tables_json"]) if r.get("tables_json") else [],
+                                edit_kind=r.get("edit_kind") or "", attested_source=r.get("attested_source") or "")
 
     def comparison(self, cid: str) -> values.Comparison:
         r = self.one("comparison", "comparison", comparison_id=cid)
