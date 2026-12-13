@@ -319,7 +319,7 @@ release tags by `generate_schema_history.ts` there.
    release leaves there (usually NULL), or the backfill must also happen where rows are written. 0016 is the
    example: a `versions.host_owned` of NULL reads as host-owned only when the row names a manifest.
 
-   Every migration runs on both catalogs, the embedded `publisher.db` and a Postgres one (`catalog.url`), so its
+   Every migration runs on both catalogs, the embedded `publisher.db` and a Postgres one (`store.backend=postgres`), so its
    SQL must be portable. A migration that only reshapes what a release left in `publisher.db` sets
    `embeddedOnly: true`: a Postgres catalog, which no earlier release wrote, records it without running it
    (0001, whose guards read table names a shared schema can hold too).

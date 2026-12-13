@@ -455,7 +455,7 @@ jobs:
           cd packages/server
           bun test --timeout 600000 ./tests/integration/postgres_session_budget
 
-      # The catalog on Postgres (catalog.url): the driver, migrations and the
+      # The catalog on Postgres (store.postgresUrl): the driver, migrations and the
       # shape check, the repositories' records, and readiness through a boot
       # during an outage and an outage while running. Each spec makes and
       # drops a database of its own.

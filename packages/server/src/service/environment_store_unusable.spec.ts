@@ -181,12 +181,13 @@ describe("a boot that cannot use publisher.db", () => {
       // publisher.db fails before the catalog is ever opened, so the URL
       // need not answer.
       const booted = await boot("recreate", {
-         PUBLISHER_CATALOG_URL: "postgres://u:p@127.0.0.1:1/catalog",
+         PUBLISHER_STORE_BACKEND: "postgres",
+         PUBLISHER_STORE_POSTGRES_URL: "postgres://u:p@127.0.0.1:1/catalog",
       });
 
       expect(booted.isInitialized).toBe(false);
       expect(booted.storeUnusable?.code).toBe("PUBLISHER_STORE_UNREADABLE");
-      expect(booted.initError).toContain("catalog.url");
+      expect(booted.initError).toContain("store.postgresUrl");
       expect(fs.readFileSync(db).equals(before)).toBe(true);
       expect(
          fs.readFileSync(
@@ -195,6 +196,26 @@ describe("a boot that cannot use publisher.db", () => {
          ),
       ).toBe("x");
       expect(fs.existsSync(path.join(root, UNUSABLE_DIR))).toBe(false);
+   });
+
+   it("a Postgres URL set alone does not move the store: store.backend stays duckdb, and the URL is ignored with a warning", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         const booted = await boot(undefined, {
+            PUBLISHER_STORE_POSTGRES_URL: "postgres://u:p@127.0.0.1:1/catalog",
+         });
+         expect(booted.isInitialized).toBe(true);
+         expect(fs.existsSync(db)).toBe(true);
+         expect(
+            (warn.mock.calls as unknown[][]).some(
+               (c) =>
+                  (c[1] as { code?: string } | undefined)?.code ===
+                  "store_postgres_url_ignored",
+            ),
+         ).toBe(true);
+      } finally {
+         warn.mockRestore();
+      }
    });
 
    it("with recreate, sets aside a store a newer release migrated past what this one reads", async () => {

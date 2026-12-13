@@ -33,7 +33,7 @@ export function setMemoryStuckProbe(probe: (() => boolean) | null): void {
    memoryStuck = probe ?? (() => false);
 }
 
-/** False while a Postgres catalog (catalog.url) cannot be reached. */
+/** False while the store's Postgres database (store.postgresUrl) cannot be reached. */
 let catalogReachable: () => boolean = () => true;
 
 /**
@@ -565,9 +565,9 @@ export function registerHealthEndpoints(
       if (!catalogReachable()) {
          res.status(503).json({
             status: "DOWN",
-            reason: "CATALOG_UNREACHABLE",
+            reason: "POSTGRES_STORE_UNREACHABLE",
             details:
-               "The Postgres catalog (catalog.url) cannot be reached; readiness passes again once it answers. The server log says why (catalog_unreachable).",
+               "The store's Postgres database (store.postgresUrl) cannot be reached; readiness passes again once it answers. The server log says why (store_unreachable).",
          });
          return;
       }

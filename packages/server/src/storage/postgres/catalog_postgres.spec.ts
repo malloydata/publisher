@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // The catalog on a real Postgres, through StorageManager as the server opens it
-// (catalog.url): migrations and the shape check, the repositories' records, a
+// (store.postgresUrl): migrations and the shape check, the repositories' records, a
 // boot during an outage and an outage while running. Opt-in: set
 // PUBLISHER_TEST_POSTGRES_URL to a superuser URL; the spec creates a database
 // of its own and drops it. A TCP proxy stands between the server and Postgres
@@ -94,7 +94,7 @@ async function until(
 describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
    const database = `catalog_spec_${Date.now()}`;
    let proxy: OnOffProxy;
-   let catalogUrl: string;
+   let postgresUrl: string;
    const managers: StorageManager[] = [];
    const dirs: string[] = [];
 
@@ -114,7 +114,7 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       const m = new StorageManager({
          type: "duckdb",
          duckdb: { path: path.join(dir, "publisher.db") },
-         catalogUrl,
+         postgresUrl,
          catalogPingMs: 100,
       });
       managers.push(m);
@@ -132,7 +132,7 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       const url = new URL(PG_URL!);
       url.host = `127.0.0.1:${proxy.port}`;
       url.pathname = `/${database}`;
-      catalogUrl = url.toString();
+      postgresUrl = url.toString();
    });
 
    afterEach(async () => {
@@ -248,7 +248,7 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
    });
 
    it("fails a statement on a session that stopped answering, closes it, and serves the next on a new one", async () => {
-      const driver = new PostgresCatalogDriver(catalogUrl, {
+      const driver = new PostgresCatalogDriver(postgresUrl, {
          maxConnections: 1,
          queryTimeoutMillis: 500,
       });
@@ -272,7 +272,7 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
    });
 
    it("survives the server dropping a session mid-transaction: the transaction fails, the process does not", async () => {
-      const driver = new PostgresCatalogDriver(catalogUrl, {
+      const driver = new PostgresCatalogDriver(postgresUrl, {
          maxConnections: 1,
       });
       let down = false;
@@ -364,7 +364,7 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       // What keeps store.onUnusable=recreate from setting publisher.db and
       // the package copies aside over a refusal they cannot repair.
       expect(isRemoteCatalogFailure(err)).toBe(true);
-      const db = new Client({ connectionString: catalogUrl });
+      const db = new Client({ connectionString: postgresUrl });
       await db.connect();
       try {
          await db.query("DELETE FROM schema_migrations WHERE version = 999");

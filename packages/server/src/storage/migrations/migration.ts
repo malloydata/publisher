@@ -28,7 +28,7 @@ export interface Migration {
    readonly compatibleWithPrior: boolean;
    /**
     * Whether it only reshapes what a release left in `publisher.db`. A
-    * Postgres catalog, which no release before catalog.url wrote, records it
+    * Postgres catalog, which no release before store.postgresUrl wrote, records it
     * without running it: its guards read table names a schema shared with
     * another application can hold too.
     */

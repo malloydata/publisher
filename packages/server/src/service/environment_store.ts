@@ -624,6 +624,24 @@ export interface EnvironmentStoreDeps extends PackageSourceClients {
    storageManager?: StorageManager;
 }
 
+/**
+ * The Postgres URL the store opens, or undefined for publisher.db: only with
+ * store.backend=postgres, so a URL set alone never moves the records (a set
+ * URL under duckdb is ignored, with a warning). Startup refuses postgres
+ * without a URL (settings/combinations.ts).
+ */
+function storePostgresUrl(): string | undefined {
+   const url = settings.get("store.postgresUrl") || undefined;
+   if (settings.get("store.backend") === "postgres") return url;
+   if (url) {
+      logger.warn(
+         "store.postgresUrl is set but store.backend is duckdb: the store stays in publisher.db. Set store.backend=postgres to use the Postgres database.",
+         { code: "store_postgres_url_ignored" },
+      );
+   }
+   return undefined;
+}
+
 export class EnvironmentStore
    implements
       EnvironmentAdmin,
@@ -728,7 +746,7 @@ export class EnvironmentStore
          duckdb: {
             path: path.join(serverRootPath, "publisher.db"),
          },
-         catalogUrl: settings.get("catalog.url") || undefined,
+         postgresUrl: storePostgresUrl(),
       };
       this.storageManager =
          deps.storageManager ?? new StorageManager(storageConfig);
@@ -1381,7 +1399,7 @@ export class EnvironmentStore
             throw new StoreUnusableError(
                reason,
                detail,
-               "The refused store is the Postgres catalog at catalog.url, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
+               "The refused store is the Postgres database at store.postgresUrl, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
             );
          }
          if (mode === "recreate" && this.storageManager.usesRemoteCatalog()) {
@@ -1390,7 +1408,7 @@ export class EnvironmentStore
             throw new StoreUnusableError(
                reason,
                detail,
-               "store.onUnusable=recreate does not set the server root aside while catalog.url is set: the Postgres catalog's records name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with catalog.url they hold only what the models rebuild) and start again.",
+               "store.onUnusable=recreate does not set the server root aside while store.postgresUrl is set: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with store.postgresUrl they hold only what the models rebuild) and start again.",
             );
          }
          if (mode !== "recreate" || !RECREATABLE.has(reason)) {
