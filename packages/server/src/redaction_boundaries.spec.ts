@@ -311,10 +311,11 @@ describe("a caller's text loses storage locations, not every link", () => {
 
 /**
  * A connection digest is hashed into every stored table's address, so its input
- * masking moves only for a password the URL parser reads (`https:///u:pw@h`):
+ * masking moves only for a special scheme's userinfo (`https:///u:pw@h`; a
+ * `ws:` after a non-word character, `/data/ws:2024:q1@v2.duckdb`, moves too):
  * each input's masked form as the digest computes it, the passes added since (a
  * bare JWT, unquoted `:` values, new names) included in the inputs to show they
- * do not apply, and look-alikes with no such password, which keep their text.
+ * do not apply, and look-alikes with no such opener, which keep their text.
  */
 describe("a digest's input masking is frozen", () => {
    const FROZEN: [string, string][] = [
@@ -351,6 +352,7 @@ describe("a digest's input masking is frozen", () => {
       ],
       ["https:///u:pw@trino.example.com", "https:///u:***@trino.example.com"],
       ["/data/rows:2024:q1@v2.duckdb", "/data/rows:2024:q1@v2.duckdb"],
+      ["/data/ws:2024:q1@v2.duckdb", "/data/ws:2024:***@v2.duckdb"],
       ["file:u:pw@h", "file:u:pw@h"],
       ["sftp:u:pw@h", "sftp:u:pw@h"],
       [

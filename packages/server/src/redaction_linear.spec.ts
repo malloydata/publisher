@@ -3,7 +3,7 @@
 
 /**
  * The redactor reads caller-controlled text, so every pass must stay linear:
- * each audience runs over 100 KB adversarial inputs within a time bound, and
+ * each audience runs over adversarial inputs (100 KB, 3 MB for one) within a time bound, and
  * no pattern in redaction.ts nests an unbounded quantifier.
  */
 

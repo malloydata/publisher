@@ -44,8 +44,7 @@
 // The scheme before a `://` has no leading `\b`/anchor on purpose: a scheme
 // abutting a word char (`x_postgres://u:pw@h`) should still redact. A special
 // scheme without `//` is anchored, or `rows:2024:q1@v2` would open at its
-// `ws:`. Over-matching is the
-// safe direction; usernames stay visible to aid debugging. Over-redacted
+// `ws:`. Over-matching is the safe direction; usernames stay visible to aid debugging. Over-redacted
 // non-secret shapes include `?password=a&sslmode=b` (loses `&sslmode=b`), a
 // passwordless `@`-username URI with a raw `@` later in its query/fragment
 // (`postgres://u@srv:5432/db?x=a@b`, tail replaced by `***`), and a special
@@ -85,8 +84,9 @@ interface UserinfoPass {
    passwordRun: RegExp;
    // The index of the `@` that ends a password starting at `from` whose run
    // ends at `stop`, or -1 when the userinfo carries no password. `lastAt()` is
-   // the last `@` in the run at or after `from`, or -1: read once per run, so
-   // an unbounded run (`https:u:p` repeated, no `/`) is not sliced per match.
+   // the last `@` in the run from its first password start, or -1: read once
+   // per run, so an unbounded run (`https:u:p,` repeated) is not sliced per
+   // match. It can precede `from`, so a pass must check `at > from`.
    passwordEnd(
       s: string,
       from: number,
