@@ -723,27 +723,27 @@ class AnswerFamily(Served):
     """answers, measurement_splits, retrieval_points and retrieval_needs, as the app reads them."""
 
     def test_an_answer_says_its_verdict_in_words(self):
-        """A needs_human answer is no near match: the judges disagreed, were not sure, or one vote left it."""
+        """A needs_human answer says why it was left for a person; an old near match converts to wrong."""
         got = [r["outcome"] for r in sorted(self.run_view("words", "answers", "by_question", "", "t"), key=lambda r: r["qid"])]
-        self.assertEqual(got, ["judges disagreed", "near match", "judges not sure", "left for a person",
+        self.assertEqual(got, ["judges disagreed", "wrong", "judges not sure", "left for a person",
                                "not counted: key judged wrong"])
 
     def test_search_counts_every_answer_with_a_verdict(self):
-        """Whether search delivered does not depend on the verdict: a near match and an unsure answer are in the
-        search totals, in groups of their own."""
+        """Whether search delivered does not depend on the verdict: an unsure answer is in the search totals,
+        in a group of its own, and an old near match is wrong."""
         (p,) = self.run_view("groups", "retrieval_points", "in_run", "workflow_run_id = 'w1'", "t")
         self.assertEqual([p[c] for c in ("found_right", "found_wrong", "found_neither", "missed_right", "missed_wrong",
                                           "missed_neither", "checked", "found", "not_checkable", "not_scored",
-                                          "entities_found", "entities_needed")], [1, 0, 1, 0, 1, 1, 4, 2, 1, 2, 6, 8])
+                                          "entities_found", "entities_needed")], [1, 0, 1, 0, 2, 0, 4, 2, 1, 2, 6, 8])
         got = {r["qid"]: r["retrieval_group"] for r in self.run_view("groups", "answers", "by_question", "", "t")}
-        self.assertEqual([got[q] for q, *_ in GROUPED], ["found_right", "missed_wrong", "missed_neither", "found_neither",
+        self.assertEqual([got[q] for q, *_ in GROUPED], ["found_right", "missed_wrong", "missed_wrong", "found_neither",
                                                          "not_checkable", "not_scored", "not_scored"])
 
     def test_each_answer_is_in_one_search_group(self):
         got = {r["qid"]: (r["retrieval_group"], r["recall"])
                for r in self.run_view("split", "answers", "by_question", "run_id = 'r_a'")}
         self.assertEqual(got, {"q1": ("found_right", 1.0), "q2": ("found_wrong", 1.0), "q3": ("missed_right", 0.5),
-                               # A near match is neither right nor wrong; whether search delivered does not
+                               # An unsure answer is neither right nor wrong; whether search delivered does not
                                # depend on the verdict, so it is in the split, in a neither group.
                                "q4": ("missed_neither", 0.0), "q5": ("not_checkable", None),
                                "q6": ("not_scored", 1.0), "q7": ("missed_wrong", 0.5), "q8": ("found_right", 1.0),
@@ -752,12 +752,12 @@ class AnswerFamily(Served):
     def test_each_try_counts_its_groups_and_only_the_model_in_use_trends(self):
         rows = {r["run_id"]: r for r in self.run_view("split", "retrieval_points", "in_run", "workflow_run_id = 'w1'")}
         p = rows["r_a"]
-        # q4's near match has a verdict, so search counts it (missed, neither), and it is not "not scored" (q6 and
+        # q4's unsure answer has a verdict, so search counts it (missed, neither), and it is not "not scored" (q6 and
         # q10 have no verdict).
         self.assertEqual([p[k] for k in ("found_right", "found_wrong", "found_neither", "missed_right", "missed_wrong",
                                          "missed_neither", "not_checkable", "near", "unsure", "not_scored", "checked",
                                          "found", "scored", "passed")],
-                         [2, 1, 0, 1, 1, 1, 2, 1, 0, 2, 6, 3, 7, 5])
+                         [2, 1, 0, 1, 1, 1, 2, 0, 1, 2, 6, 3, 7, 5])
         self.assertAlmostEqual(p["mean_recall"], 4 / 6)
         self.assertAlmostEqual(p["found_share"], 0.5)
         # A candidate's draft is never the model in use, nor a run that did not complete; the newest that is, is latest.
@@ -782,9 +782,10 @@ class AnswerFamily(Served):
         for r in got.values():
             for got_end, end in zip((r["low"], r["high"]), record.wilson(r["passed"], r["scored"])):
                 self.assertAlmostEqual(got_end, end, places=12)
-        # Try 1a of the baseline: two right, a near match (neither right nor wrong, so not scored) and one wrong.
+        # Try 1a of the baseline: two right and two wrong. Its old near match is wrong now (convert_record.py):
+        # close is wrong, so it is scored.
         (a,) = self.run_view("three_checks", "measurement_splits", "by_split", "run_id = 'q-t_2612100000-1a' and split = 'all'", "t")
-        self.assertEqual((a["passed"], a["scored"], a["questions"], a["not_scored"]), (2, 3, 4, 1))
+        self.assertEqual((a["passed"], a["scored"], a["questions"], a["not_scored"]), (2, 4, 4, 0))
 
     def test_an_answer_names_its_measurement_and_its_search_needs(self):
         wf = WF

@@ -743,8 +743,13 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
                           "input_tokens": _num(a.get("input_tokens"), int),
                           "output_tokens": _num(a.get("output_tokens"), int)}})
         outcome, counts, doubted = a.get("outcome") or "none", _bool(a.get("counts")) is not False, bool(_bool(a.get("doubted")))
+        tag = a.get("wrong_tag")
+        if outcome == "near":
+            # An old near match: wrong, with a tag (near_match_tag).
+            outcome, tag = "fail", tag or near_match_tag(a.get("judge_reason"))
         status = ANSWER_STATUS.get(outcome, score_answer.UNDECIDED)
-        tried = score_rules.try_outcome(a.get("verdict") or None, counts=counts, tag=a.get("wrong_tag"))
+        tried = (("wrong", tag) if outcome == "fail" and not a.get("verdict") else
+                 score_rules.try_outcome(a.get("verdict") or None, counts=counts, tag=tag))
         verdicts.append({
             "qid": q, "status": status,
             "score": None if status == score_answer.UNDECIDED else 1.0 if status == "pass" else 0.0,

@@ -298,9 +298,9 @@ class Voided(unittest.TestCase):
         write(self.d, "case", [{"qid": q, "revision": 1, "question": q} for q in ("q1", "q2", "q3", "q4")])
         write(self.d, "check_run", [{"workflow_run_id": wf, "check_n": n, "side": sd, "position": 0,
                                      "run_id": f"q-{wf}-{n}{sd}"} for n in (1, 2, 3) for sd in "ab"])
-        # 6 tries of 4 questions, less the voided try's 4, less the one near
-        # match in each of the 4 tries that count (a near match is neither)
-        self.assertEqual(run_sql(self.d, "question_status", "select sum(answers_scored) from {x}"), "16")
+        # 6 tries of 4 questions, less the voided try's 4. The fixture's old near
+        # matches are wrong now (convert_record.py), so every answer is scored.
+        self.assertEqual(run_sql(self.d, "question_status", "select sum(answers_scored) from {x}"), "20")
         self.assertEqual(run_sql(self.d, "measurement_totals", f"select label, voided, void_why from {{x}} "
                                                                f"where run_id = 'q-{wf}-2b'"),
                          '"with Quality change 1 · try 2 of 2 · voided",true,ran on the wrong model')

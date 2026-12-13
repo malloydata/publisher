@@ -224,8 +224,8 @@ test('what a run found is one plain sentence', async () => {
   assert.equal(runOutcome(quick), 'Its only check is unverified (one try, or part of the set), so it gives no number over time.')
   const { measuredOnce } = await import('./words.js')
   const ms = [{ kind: 'quality', check_n: 1, passed: 11, decided: 12, near: 0, unsure: 0, questions: 12 }]
-  assert.equal(measuredOnce(ms), 'one measurement, not a check of two tries, so no number over time: 11 of 12 right; the rate is 11 of 12 (92%); left out of the rate: 0 near match, 0 unsure')
-  assert.equal(runOutcome(quick, { quality: measuredOnce(ms) }), 'One measurement, not a check of two tries, so no number over time: 11 of 12 right; the rate is 11 of 12 (92%); left out of the rate: 0 near match, 0 unsure.')
+  assert.equal(measuredOnce(ms), 'one measurement, not a check of two tries, so no number over time: 11 of 12 right; the rate is 11 of 12 (92%); left out of the rate: 0 unsure')
+  assert.equal(runOutcome(quick, { quality: measuredOnce(ms) }), 'One measurement, not a check of two tries, so no number over time: 11 of 12 right; the rate is 11 of 12 (92%); left out of the rate: 0 unsure.')
   assert.equal(measuredOnce([{ kind: 'latency' }]), null)
   assert.equal(stoppedEarly({ kinds: kinds(['report', 'done']), workflows_done: 1, candidates: [] }), false)   // it rebuilt the app
   assert.equal(stoppedEarly({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, candidates: [] }), false)   // it measured first
@@ -351,8 +351,8 @@ test('the Overview tells traffic, then quality, then latency, each in one senten
   assert.equal(trafficLine({ queries: 1, runs: 1, sources: 1, asks: 12 }), 'People ran 1 different query once a day, on 1 source, and asked 12 questions.')
   assert.equal(trafficLine({}), null)
   // Score's one line, as R prints it: the count right of all asked, the rate over decided, and what was neither.
-  assert.equal(qualityNow({ answers: 22, passed: 18, scored: 20, near: 2, unsure: 0, entities_needed: 50, entities_found: 42 }), '18 of 22 right; the rate is 18 of 20 (90%); left out of the rate: 2 near match, 0 unsure. Search found 84% of what they needed.')
-  assert.equal(qualityNow({ answers: 20, passed: 18, scored: 20, entities_needed: 0 }), '18 of 20 right; the rate is 18 of 20 (90%); left out of the rate: 0 near match, 0 unsure.')
+  assert.equal(qualityNow({ answers: 22, passed: 18, scored: 20, near: 2, unsure: 0, entities_needed: 50, entities_found: 42 }), '18 of 22 right; the rate is 18 of 20 (90%); left out of the rate: 0 unsure. Search found 84% of what they needed.')
+  assert.equal(qualityNow({ answers: 20, passed: 18, scored: 20, entities_needed: 0 }), '18 of 20 right; the rate is 18 of 20 (90%); left out of the rate: 0 unsure.')
   assert.equal(qualityNow({ scored: 0 }), null)
   assert.equal(latencyNow({ p50_ms: 840, p95_ms: 3200, share_instant: 0.78 }), 'Typical query 840 ms, slowest 5% 3.20 s; 22% of runs take over 1 second.')
   assert.equal(latencyNow({ p50_ms: null }), null)
@@ -1707,23 +1707,23 @@ test('the app retypes no rule number: each comes from rules.json', async () => {
 test('the app says a measurement the way R does, and names what is neither right nor wrong', async () => {
   const { scoreLine, qualityScoreLine, measurementScoreLine, runChange } = await import('./words.js')
   // The live storefront run's first try: 8 right, 2 near matches, 2 wrong, of 12.
-  assert.equal(scoreLine({ right: 8, asked: 12, decided: 10, near: 2, unsure: 0 }), '8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 near match, 0 unsure')
-  assert.equal(scoreLine({ right: 0, asked: 1, decided: 0, near: 0, unsure: 1 }), '0 of 1 right; no answer was right or wrong, so no rate; left out of the rate: 0 near match, 1 unsure')
+  assert.equal(scoreLine({ right: 8, asked: 12, decided: 10, near: 2, unsure: 0 }), '8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 0 unsure')
+  assert.equal(scoreLine({ right: 0, asked: 1, decided: 0, near: 0, unsure: 1 }), '0 of 1 right; no answer was right or wrong, so no rate; left out of the rate: 1 unsure')
   // From its answers, as the measurement page has them: a person's override wins, as verdictKey says.
   const ans = [...Array(8)].map(() => ({ outcome: 'right' })).concat([{ outcome: 'near match' }, { outcome: 'near match' }, { outcome: 'wrong' }, { outcome: 'wrong' }])
-  assert.equal(measurementScoreLine(ans), '8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 near match, 0 unsure.')
+  assert.equal(measurementScoreLine(ans), '8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 0 unsure.')
   // A check of two tries: the headline keeps "8 of 12" on average; beside it, the rest in whole answers over the tries,
   // in R check's words. Nobody can have half a near match.
   const pt = { answers: 12, tries: 2, right_avg: 8, decided_avg: 10.5, near_avg: 1.5, unsure_avg: 0, near_total: 3, unsure_total: 0, is_latest: true }
-  assert.equal(scoreLine({ near: 3, unsure: 0 }, 0, 2), 'over its two tries, 3 near match and 0 unsure were left out of the rate')
-  assert.equal(qualityScoreLine([pt]), 'At the latest measurement, over its two tries, 3 near match and 0 unsure were left out of the rate.')
+  assert.equal(scoreLine({ near: 3, unsure: 0 }, 0, 2), 'over its two tries, 0 unsure were left out of the rate')
+  assert.equal(qualityScoreLine([pt]), 'At the latest measurement, over its two tries, 0 unsure were left out of the rate.')
   assert.equal(qualityScoreLine([{ answers: 12, right_avg: 8 }]), null)
-  assert.equal(runChange([{ ...pt, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12; over its two tries, 3 near match and 0 unsure were left out of the rate')
+  assert.equal(runChange([{ ...pt, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12; over its two tries, 0 unsure were left out of the rate')
   assert.equal(runChange([{ answers: 12, right_avg: 6, workflow_run_id: 'w' }, { ...pt, workflow_run_id: 'w' }], 'w', 'quality'),
-    'answers right 6 → 8 of 12; at the latest, over its two tries, 3 near match and 0 unsure were left out of the rate')
+    'answers right 6 → 8 of 12; at the latest, over its two tries, 0 unsure were left out of the rate')
   // A measurement of one try keeps the whole line, in whole answers already.
   const one = { answers: 12, tries: 1, right_avg: 8, decided_avg: 10, near_avg: 2, unsure_avg: 0, near_total: 2, unsure_total: 0, is_latest: true }
-  assert.equal(qualityScoreLine([one]), 'At the latest measurement: the rate is 8 of 10 (80%); left out of the rate: 2 near match, 0 unsure.')
+  assert.equal(qualityScoreLine([one]), 'At the latest measurement: the rate is 8 of 10 (80%); left out of the rate: 0 unsure.')
 })
 
 // ---- The search check ----
