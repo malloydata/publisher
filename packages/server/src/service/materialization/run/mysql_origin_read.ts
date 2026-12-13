@@ -37,6 +37,7 @@ import type { PlannedExtract } from "../domain/extract_generation";
 import { duckdbDecimal } from "../domain/native_type";
 import { subselectFor } from "../subselect";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
+import { checkColumn, lostAt } from "./origin_read_checks";
 
 /** The read, as extract_origin_read.ts's `ExtractOriginRead` takes it. */
 interface MysqlRead {
@@ -98,7 +99,7 @@ export function mysqlOriginRead(
    }
    const q = (name: string) => quoteIdentifier(name, MYSQL.type);
    // By position: a check named after its column could meet another's.
-   const checkOf = (i: number) => `__publisher_zero_date_${i}`;
+   const checkOf = (i: number) => checkColumn("zero_date", i);
    const dated = described.filter(mayHoldZeroDate);
    const columns = described.map((c) => {
       const column = `__o.${q(c.name)}`;
@@ -113,8 +114,6 @@ export function mysqlOriginRead(
       `CASE WHEN @@SESSION.sql_mode LIKE '%NO_BACKSLASH_ESCAPES%' THEN 0 ELSE 1 END AS ${q(ESCAPES_CHECK)}`,
    ];
    const label = planned.label ?? planned.queryName;
-   const flagged = (v: unknown) =>
-      v !== null && v !== undefined && Number(v) === 0;
    return {
       wrap: (sql) => {
          const nested = subselectFor(MYSQL.type)(sql, "__o");
@@ -124,12 +123,12 @@ export function mysqlOriginRead(
       },
       checks: [...dated.map((_, i) => checkOf(i)), ESCAPES_CHECK],
       findings: (row) => {
-         if (flagged(row[ESCAPES_CHECK])) {
+         if (lostAt(row[ESCAPES_CHECK])) {
             throw new ExtractBuildRefusedError(
                `its read's session on ${planned.originConnection} reads \\ in a string literal as itself (sql_mode NO_BACKSLASH_ESCAPES), where the extract's SQL escapes with it: clear NO_BACKSLASH_ESCAPES from the server's global sql_mode`,
             );
          }
-         const zero = dated.find((_, i) => flagged(row[checkOf(i)]));
+         const zero = dated.find((_, i) => lostAt(row[checkOf(i)]));
          if (zero) {
             throw new ExtractBuildRefusedError(
                `${label}.${zero.name} holds a zero date on ${planned.originConnection}, a value MySQL allows outside its date range and no DuckDB date holds: clear it at the origin, or leave ${zero.name} out of the query`,

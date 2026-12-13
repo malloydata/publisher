@@ -30,14 +30,16 @@ import { identifier } from "../../malloy_text";
 import { duckdbLiteral, quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type { PlannedExtract } from "../domain/extract_generation";
-import { extractTargetFormOf } from "../domain/extract_generation";
 import { subselectFor } from "../subselect";
+import {
+   BIGINT_MAX,
+   BIGINT_MIN,
+   checkColumn,
+   lostAt,
+   precisionLost,
+} from "./origin_read_checks";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
-
-/** BIGINT's range. */
-const BIGINT_MAX = "9223372036854775807";
-const BIGINT_MIN = "-9223372036854775808";
 
 /** The DuckDB types that can hold an infinite value. */
 const INFINITE = new Set([
@@ -127,9 +129,9 @@ function loses(
    }
 }
 
-/** The `i`th check column, and its witness, named by position. */
-const checkOf = (i: number) => `__publisher_precision_${i}`;
-const witnessOf = (i: number) => `__publisher_witness_${i}`;
+/** The `i`th check column, and its witness. */
+const checkOf = (i: number) => checkColumn("precision", i);
+const witnessOf = (i: number) => checkColumn("witness", i);
 
 /**
  * `planned`'s read from a DuckDB origin whose columns are `described` at
@@ -197,8 +199,6 @@ export function duckdbOriginRead(
          ];
       })
       .join(", ");
-   const label = planned.label ?? planned.queryName;
-   const target = extractTargetFormOf(planned);
    return {
       wrap: (sql) => {
          const nested = subselectFor(planned.originDialect)(sql, "__o");
@@ -210,41 +210,20 @@ export function duckdbOriginRead(
       ),
       findings: (row) =>
          watched.flatMap((w, i): ExtractFinding[] => {
-            if (Number(row[checkOf(i)]) !== 0 || row[checkOf(i)] === null) {
-               return [];
-            }
-            const value = row[witnessOf(i)];
+            if (!lostAt(row[checkOf(i)])) return [];
             const cast = w.top ? w.kind.cast : undefined;
             return [
-               {
-                  code: "extract-precision-lost",
-                  severity: "error",
-                  location: {
-                     file: planned.modelPath,
-                     line: planned.line,
-                     ...target,
-                     column: w.column.name,
-                  },
-                  message: `${label}.${w.column.name} holds ${String(value)} on ${planned.originConnection}, a ${w.column.originType} ${w.kind.says}`,
+               precisionLost(planned, {
+                  column: w.column.name,
+                  value: row[witnessOf(i)],
+                  what: `a ${w.column.originType} ${w.kind.says}`,
                   why: w.kind.why,
                   // No edit casts a member inside a list or a struct.
-                  fix: cast
-                     ? [
-                          {
-                             requiresConfirmation: true,
-                             note: cast.note,
-                             edits: [
-                                {
-                                   kind: "set_query_column",
-                                   ...target,
-                                   column: w.column.name,
-                                   expression: `${castHead(identifier(w.column.name))}::${cast.type}`,
-                                },
-                             ],
-                          },
-                       ]
-                     : [],
-               },
+                  fix: cast && {
+                     note: cast.note,
+                     expression: `${castHead(identifier(w.column.name))}::${cast.type}`,
+                  },
+               }),
             ];
          }),
    };

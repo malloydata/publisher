@@ -27,10 +27,8 @@ import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import type { components } from "../../../api";
 import { DATABRICKS } from "../../dialects/databricks";
 import { quoteIdentifier } from "../../quoting";
-import {
-   extractTargetFormOf,
-   type PlannedExtract,
-} from "../domain/extract_generation";
+import type { PlannedExtract } from "../domain/extract_generation";
+import { checkColumn, lostAt, precisionLost } from "./origin_read_checks";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -131,9 +129,9 @@ function outOfRange(
    return undefined;
 }
 
-/** The `i`th range check column, and its witness, named by position. */
-const checkOf = (i: number) => `__publisher_range_${i}`;
-const witnessOf = (i: number) => `__publisher_witness_${i}`;
+/** The `i`th range check column, and its witness. */
+const checkOf = (i: number) => checkColumn("range", i);
+const witnessOf = (i: number) => checkColumn("witness", i);
 
 /** Each column holding a date or timestamp, with its range check. */
 function rangeChecks(
@@ -209,8 +207,6 @@ export function databricksOriginRead(
       );
    }
    const watched = rangeChecks(described);
-   const label = planned.label ?? planned.queryName;
-   const target = extractTargetFormOf(planned);
    return {
       wrap: (sql) => databricksExactSelect(sql, described),
       checks: watched.map((_, i) => checkOf(i)),
@@ -218,24 +214,17 @@ export function databricksOriginRead(
          watched.map((_, i) => [checkOf(i), witnessOf(i)]),
       ),
       findings: (row) =>
-         watched.flatMap((c, i): ExtractFinding[] =>
-            row[checkOf(i)] === null || Number(row[checkOf(i)]) !== 0
-               ? []
-               : [
-                    {
-                       code: "extract-precision-lost",
-                       severity: "error",
-                       location: {
-                          file: planned.modelPath,
-                          line: planned.line,
-                          ...target,
-                          column: c.name,
-                       },
-                       message: `${label}.${c.name} holds ${String(row[witnessOf(i)])} on ${planned.originConnection}, a ${c.originType} outside years 1 to 9999; the extract stores dates and timestamps from year 1 to 9999`,
+         watched.flatMap((c, i) =>
+            lostAt(row[checkOf(i)])
+               ? [
+                    precisionLost(planned, {
+                       column: c.name,
+                       value: row[witnessOf(i)],
+                       what: `a ${c.originType} outside years 1 to 9999; the extract stores dates and timestamps from year 1 to 9999`,
                        why: "an extract must hold every value exactly, and a build reads dates and timestamps from year 1 to 9999",
-                       fix: [],
-                    },
-                 ],
+                    }),
+                 ]
+               : [],
          ),
    };
 }

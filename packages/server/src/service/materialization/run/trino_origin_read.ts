@@ -29,11 +29,9 @@ import { parseTrinoType, type TrinoType } from "../../extracts/trino_type";
 import { TRINO } from "../../dialects/trino";
 import { identifier } from "../../malloy_text";
 import { quoteIdentifier } from "../../quoting";
-import {
-   extractTargetFormOf,
-   type PlannedExtract,
-} from "../domain/extract_generation";
+import type { PlannedExtract } from "../domain/extract_generation";
 import { fromSubselect } from "../subselect";
+import { checkColumn, lostAt, precisionLost } from "./origin_read_checks";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -202,8 +200,8 @@ export function trinoOriginRead(
       if (!holds(c.type, finer)) continue;
       const i = checks.length;
       checks.push({
-         check: fresh(`__publisher_sub_us_${i}`),
-         witness: fresh(`__publisher_sub_us_value_${i}`),
+         check: fresh(checkColumn("sub_us", i)),
+         witness: fresh(checkColumn("sub_us_value", i)),
          column: c,
       });
    }
@@ -233,8 +231,6 @@ export function trinoOriginRead(
          `CASE WHEN ${past} THEN ${pastMicrosecondsValue(x, column.type, v)} END AS ${q(witness)}`,
       ];
    });
-   const label = planned.label ?? planned.queryName;
-   const target = extractTargetFormOf(planned);
    return {
       wrap: (sql) =>
          `SELECT ${[...projected, ...checked].join(", ")} ${fromSubselect(sql, "__o")}`,
@@ -243,46 +239,21 @@ export function trinoOriginRead(
       findings: (row) =>
          checks
             // A check's least value is NULL when no row was read.
-            .filter(({ check }) => {
-               const value = row[check];
-               return (
-                  value !== null && value !== undefined && Number(value) === 0
-               );
-            })
-            .map(({ witness, column }): ExtractFinding => {
-               const top = column.type.kind === "named";
-               const micro =
-                  column.type.kind === "named"
-                     ? column.type.name.replace(/^(timestamp|time)/, "$1(6)")
-                     : "";
-               return {
-                  code: "extract-precision-lost",
-                  severity: "error",
-                  location: {
-                     file: planned.modelPath,
-                     line: planned.line,
-                     ...target,
-                     column: column.name,
-                  },
-                  message: `${label}.${column.name} holds ${String(row[witness])} on ${planned.originConnection}, a ${column.originType} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
+            .filter(({ check }) => lostAt(row[check]))
+            .map(({ witness, column }) =>
+               precisionLost(planned, {
+                  column: column.name,
+                  value: row[witness],
+                  what: `a ${column.originType} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
                   why: "an extract must hold every value exactly, and its timestamps hold microseconds",
-                  fix: top
-                     ? [
-                          {
-                             requiresConfirmation: true,
+                  fix:
+                     column.type.kind === "named"
+                        ? {
                              note: "rounds to the microsecond at the origin",
-                             edits: [
-                                {
-                                   kind: "set_query_column",
-                                   ...target,
-                                   column: column.name,
-                                   expression: `${castHead(identifier(column.name))}::"${micro}"`,
-                                },
-                             ],
-                          },
-                       ]
-                     : [],
-               };
-            }),
+                             expression: `${castHead(identifier(column.name))}::"${column.type.name.replace(/^(timestamp|time)/, "$1(6)")}"`,
+                          }
+                        : undefined,
+               }),
+            ),
    };
 }

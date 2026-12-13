@@ -25,7 +25,6 @@ import type {
    ExtractColumn,
    PlannedExtract,
 } from "../domain/extract_generation";
-import { extractTargetFormOf } from "../domain/extract_generation";
 import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { subselectFor } from "../subselect";
 import { resultRows } from "./build_read_cost";
@@ -38,6 +37,7 @@ import {
    ExtractBuildRefusedError,
 } from "./extract_build_errors";
 import { sqlserverOriginRead } from "./sqlserver_origin_read";
+import { checkColumn, lostAt, precisionLost } from "./origin_read_checks";
 import { trinoOriginRead } from "./trino_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
@@ -164,7 +164,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
    if (watched.length === 0) return plainRead();
    // By position: an identifier is cut at 63 bytes, so a check named after
    // its column could be cut, or meet another's.
-   const checkOf = (i: number) => `__publisher_nan_${i}`;
+   const checkOf = (i: number) => checkColumn("nan", i);
    const q = (name: string) => quoteIdentifier(name, POSTGRES.type);
    // Whether a NaN value may not be held: true unless its type is proven a
    // float at bottom (a float4 or float8, a domain over one followed to its
@@ -192,29 +192,22 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
          .map((c, i) => `${nanCheck(c)} AS ${q(checkOf(i))}`)
          .join(", ")} ${nested.from}`;
    };
-   const label = planned.label ?? planned.queryName;
    return {
       wrap,
       checks: watched.map((_, i) => checkOf(i)),
       findings: (row) =>
          watched
             // min() of an empty read is NULL: no row, no NaN.
-            .filter((_, i) => {
-               const v = row[checkOf(i)];
-               return v !== null && v !== undefined && Number(v) === 0;
-            })
-            .map((c) => ({
-               code: "extract-precision-lost",
-               severity: "error",
-               location: {
-                  file: planned.modelPath,
-                  line: planned.line,
-                  ...extractTargetFormOf(planned),
-               },
-               message: `${label}.${c.name} holds NaN on ${planned.originConnection}, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`,
-               why: "an extract must hold every value exactly, and a DECIMAL holds no NaN",
-               fix: [],
-            })),
+            .filter((_, i) => lostAt(row[checkOf(i)]))
+            .map((c) =>
+               precisionLost(planned, {
+                  column: c.name,
+                  value: "NaN",
+                  what: "a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
+                  why: "an extract must hold every value exactly, and a DECIMAL holds no NaN",
+                  locateColumn: false,
+               }),
+            ),
    };
 }
 
