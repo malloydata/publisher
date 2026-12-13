@@ -276,6 +276,26 @@ class OneHome(unittest.TestCase):
                          (dr.LATENCY_BAND, dr.MIN_DELTA_MS))
         self.assertEqual(set(got["outcomes"]), set(dr.OUTCOMES))
 
+    def test_the_app_looks_a_series_reading_up_and_the_table_is_the_rule(self):
+        """The app holds no copy of compare_rules.series_reading: it looks a question's reading up by the
+        outcomes its tries had. That is the rule only while the reading depends on which outcomes occurred and
+        not on their order or count, so every sequence of up to four tries is held to the table."""
+        import itertools
+        from boxes import compare_rules, score_rules
+        f = dr.app_rules()["framework"]
+        names = [o["name"] for o in score_rules.TRY_OUTCOMES.values()]
+        for n in range(1, 5):
+            for xs in itertools.product(names, repeat=n):
+                self.assertEqual(f["series_of"]["+".join(sorted(set(xs)))], compare_rules.series_reading(xs), xs)
+        self.assertEqual(set(f["series_of"].values()), set(compare_rules.SERIES_READINGS))
+        # Every label the answer page shows has its words here, from its home.
+        self.assertEqual(f["awaiting_signoff"], compare_rules.AWAITING_SIGNOFF)
+        self.assertEqual(f["route_checks"], score_rules.ROUTE_CHECKS)
+        self.assertEqual(set(f["answer_search"]), {"complete", "short", "nothing_to_find", "not_checkable",
+                                                   "stale_routes"})
+        self.assertEqual(f["answer_search"]["nothing_to_find"], score_rules.SEARCH_STATUS_WORDS["nothing_to_find"])
+        self.assertEqual(f["rests_on"], score_rules.RESTS_ON_WORDS)
+
     def test_the_app_says_the_search_rule_in_its_homes_words(self):
         from boxes import decide, loop_rules, score_rules, search_loop
         got = dr.app_rules()

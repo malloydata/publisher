@@ -518,6 +518,33 @@ SEARCH_STATUS_WORDS = {
     "undecided": {"label": "not judged", "words": "the search failed, or nobody has written how to answer the "
                                                   "question on this model, so search could not be judged"},
 }
+# What search did for one answer, as its page says it (AP1): the verdict's
+# `retrieval` (complete, short, nothing_to_find, not_checkable), or
+# `stale_routes` when SC3 set it. Nothing to find and stale routes are said as
+# such, never as a miss.
+ANSWER_SEARCH_WORDS = {
+    "complete": {"label": "found", "words": "search returned every field of one way to answer it, on that way's "
+                                            "source"},
+    "short": {"label": "missed", "words": "for every way to answer it, search did not return a field it needs on "
+                                          "its source"},
+    "nothing_to_find": SEARCH_STATUS_WORDS["nothing_to_find"],
+    "not_checkable": {"label": "not checked", "words": "nobody has written how to answer the question on this "
+                                                       "model version, or its searches were not recorded, so what "
+                                                       "search returned was not checked"},
+    "stale_routes": {"label": "found, and the routes are stale",
+                     "words": "the answer is right and search returned every field its final query read, so search "
+                              "found what it needed. The routes written for this model version say it missed: they "
+                              "are stale, which is a finding against the set and never a search miss"},
+}
+# What the answer page says of each thing a right answer rests on (AP1, AP2):
+# a definition by where it comes from (golden_rules.DEFINITION_SOURCES, by
+# name), and a term the routes say the model lacks (`missing`).
+RESTS_ON_WORDS = {
+    "model": "The model defines it",
+    "attested": "Definition from the question list",
+    "nobody": "Nobody defines this term",
+    "missing": "The model does not define this term",
+}
 SEARCH_OUTCOME = {"pass": "right", "fail": "wrong", "neither": "neither"}
 
 

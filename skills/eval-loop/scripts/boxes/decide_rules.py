@@ -576,6 +576,7 @@ def _search_rules() -> dict[str, Any]:
 
 def _framework_words() -> dict[str, Any]:
     """The framework's lists in the words a reader sees (reference/framework.md), each from its box's home."""
+    import itertools
     from boxes import compare_rules, diagnose_rules, golden_rules, propose_rules, score_rules
     named = lambda d: {v["name"]: v["words"] for v in d.values()}  # noqa: E731
     return {"authorities": named(golden_rules.AUTHORITIES),
@@ -587,6 +588,18 @@ def _framework_words() -> dict[str, Any]:
             "series": {k: v["words"] for k, v in compare_rules.SERIES_READINGS.items()},
             "series_failures": [k for k, v in compare_rules.SERIES_READINGS.items() if v["failure"]],
             "overfit": dict(compare_rules.OVERFIT_WORDS),
+            "awaiting_signoff": compare_rules.AWAITING_SIGNOFF,
+            # The reading of a question's tries, by the outcomes they had (their names sorted, joined by "+"):
+            # compare_rules.series_reading for every set of outcomes, so the app looks a reading up and holds
+            # no copy of the rule. The reading depends only on which outcomes occurred (a test holds that).
+            "series_of": {"+".join(sorted(c)): compare_rules.series_reading(c)
+                          for n in range(1, len(score_rules.TRY_OUTCOMES) + 1)
+                          for c in itertools.combinations([o["name"] for o in score_rules.TRY_OUTCOMES.values()], n)},
+            "route_checks": dict(score_rules.ROUTE_CHECKS),
+            "route_states": dict(golden_rules.ROUTE_STATES),
+            "route_state_order": list(golden_rules.ROUTE_STATE_ORDER),
+            "answer_search": {k: dict(v) for k, v in score_rules.ANSWER_SEARCH_WORDS.items()},
+            "rests_on": dict(score_rules.RESTS_ON_WORDS),
             "failure_groups": {k: diagnose_rules.FAILURE_GROUPS[k]["words"] for k in diagnose_rules.GROUP_ORDER},
             "kinds_of_edit": named(propose_rules.KINDS_OF_EDIT)}
 

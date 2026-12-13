@@ -17,6 +17,28 @@
   "run_failed": "a run failed"
  },
  "framework": {
+  "answer_search": {
+   "complete": {
+    "label": "found",
+    "words": "search returned every field of one way to answer it, on that way's source"
+   },
+   "not_checkable": {
+    "label": "not checked",
+    "words": "nobody has written how to answer the question on this model version, or its searches were not recorded, so what search returned was not checked"
+   },
+   "nothing_to_find": {
+    "label": "nothing to find",
+    "words": "the model does not define a term the question rests on, so there is no field for search to return"
+   },
+   "short": {
+    "label": "missed",
+    "words": "for every way to answer it, search did not return a field it needs on its source"
+   },
+   "stale_routes": {
+    "label": "found, and the routes are stale",
+    "words": "the answer is right and search returned every field its final query read, so search found what it needed. The routes written for this model version say it missed: they are stale, which is a finding against the set and never a search miss"
+   }
+  },
   "authorities": {
    "attested_value": "An attested value",
    "business_definition": "A business definition that is not in the model",
@@ -24,6 +46,7 @@
    "model_definition": "The model's definition",
    "nobody": "Nobody"
   },
+  "awaiting_signoff": "awaiting sign-off: its golden's fixed part changed since the run began",
   "default_unclear_policy": "answer_and_state",
   "failure_groups": {
    "X1": "Search did not return a field that exists",
@@ -54,11 +77,33 @@
    "not_checked": "not checked for overfit",
    "overfit": "overfit: a sibling question failed at the final check"
   },
+  "rests_on": {
+   "attested": "Definition from the question list",
+   "missing": "The model does not define this term",
+   "model": "The model defines it",
+   "nobody": "Nobody defines this term"
+  },
   "right_outcomes": [
    "right",
    "right_other_route",
    "followed_policy"
   ],
+  "route_checks": {
+   "expected": "the final query read a route's fields on that route's source",
+   "forbidden": "the final query used a field the golden says must not be used",
+   "other": "the final query read no route's fields on its source",
+   "unchecked": "no route to compare with: the golden has no routes for this model version, or the final query's fields are unknown"
+  },
+  "route_state_order": [
+   "reproduces",
+   "differs",
+   "fails"
+  ],
+  "route_states": {
+   "differs": "It runs on this model version and gives another value",
+   "fails": "It does not compile or run on this model version",
+   "reproduces": "It runs on this model version and gives the reading's value"
+  },
   "series": {
    "changing_routes": "Right every time by changing routes",
    "some_tries": "Right on some tries",
@@ -70,6 +115,23 @@
    "some_tries",
    "steady_wrong"
   ],
+  "series_of": {
+   "followed_policy": "steady_right",
+   "followed_policy+right": "steady_right",
+   "followed_policy+right+right_other_route": "changing_routes",
+   "followed_policy+right+right_other_route+wrong": "some_tries",
+   "followed_policy+right+wrong": "some_tries",
+   "followed_policy+right_other_route": "changing_routes",
+   "followed_policy+right_other_route+wrong": "some_tries",
+   "followed_policy+wrong": "some_tries",
+   "right": "steady_right",
+   "right+right_other_route": "changing_routes",
+   "right+right_other_route+wrong": "some_tries",
+   "right+wrong": "some_tries",
+   "right_other_route": "steady_other_route",
+   "right_other_route+wrong": "some_tries",
+   "wrong": "steady_wrong"
+  },
   "signers": {
    "person": "A person",
    "review_agent": "A review agent that a person turned on"
@@ -93,6 +155,8 @@
   }
  },
  "gates": {
+  "curate_workload": "a curate edit not shown to leave the queries people ran working",
+  "define_outside_model": "a define edit that changes no model file",
   "doubted_target": "a target whose golden the judge doubted in the baseline check",
   "judge_mixed": "more than 10% of answers got mixed verdicts in the judge check",
   "leaked_golden": "an edit that states a working question's answer",
