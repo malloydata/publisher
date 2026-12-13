@@ -135,6 +135,11 @@ describe("a check read the database turned away", () => {
             "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
             "load-table-missing",
          ],
+         // Snowflake, a table's own: never read as the connection's.
+         [
+            "SQL compilation error:\nTable 'SALES_DB.FINANCE.ORDERS' does not exist or not authorized.",
+            "load-table-missing",
+         ],
          // SQL Server: as connection.controller.spec.ts:2825 records it.
          [
             "Error fetching schema for table dbo.t: 229: The SELECT permission was denied",
@@ -170,6 +175,14 @@ describe("a check read the database turned away", () => {
          "Access denied for user 'root'@'192.168.215.1' (using password: YES)",
          "Login failed for user 'sa'.",
          'password authentication failed for user "reader"',
+         // The connection as a whole: its database gone or not granted, its
+         // role or warehouse not there, refuses no input either.
+         'database "analytics" does not exist',
+         "permission denied for database analytics",
+         "Role 'ANALYST' specified in the connect string does not exist or not authorized.",
+         "The requested database does not exist or not authorized.",
+         "The requested warehouse does not exist or not authorized.",
+         "PERMISSION_DENIED: User does not have CAN_USE on warehouse abc123.",
       ]) {
          expect(unreadForNow({ error })).toEqual({
             incomplete: ["structure"],

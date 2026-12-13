@@ -37,7 +37,7 @@ import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { redactSecrets } from "../../redaction";
 import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
 import {
-   isLoginFailure,
+   isConnectionLevelFailure,
    isPostgresSchemaUnread,
    isTableNotFound,
 } from "../../relation_errors";
@@ -362,7 +362,7 @@ export function affirmativeUnreadCode(
 ): "load-table-missing" | "load-table-unreadable" | undefined {
    if (!error) return undefined;
    // A login refused says nothing of the table: every input would refuse.
-   if (isLoginFailure(error)) return undefined;
+   if (isConnectionLevelFailure(error)) return undefined;
    if (
       isTableNotFound(error) ||
       isPostgresSchemaUnread(error) ||
