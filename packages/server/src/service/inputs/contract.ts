@@ -500,6 +500,14 @@ export function decodeContract(raw: unknown): VersionContract {
       if (x.origin !== "declared" && x.origin !== "inferred") {
          fail(`inputs[${i}].origin is not a known origin`);
       }
+      // As a capture writes it: a virtual() handle's type is declared, a
+      // table's and a .sql() output's inferred. Another origin would send
+      // the input to the other check.
+      if ((x.kind === "virtual") !== (x.origin === "declared")) {
+         fail(
+            `inputs[${i}].origin is ${String(x.origin)}, which a ${String(x.kind)} input never is`,
+         );
+      }
       if (
          !Array.isArray(x.columns) ||
          !x.columns.every(

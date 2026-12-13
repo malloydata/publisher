@@ -70,3 +70,16 @@ describe("a contract's inputs", () => {
       );
    });
 });
+
+describe("an input's origin", () => {
+   it("is declared for a virtual() handle and inferred for a table or .sql()", () => {
+      expect(() =>
+         decodeContract(
+            contract(virtual([{ name: "id", type: "number" }], "inferred")),
+         ),
+      ).toThrow(/origin/);
+      expect(() => decodeContract(contract(table("a", "declared")))).toThrow(
+         /origin/,
+      );
+   });
+});
