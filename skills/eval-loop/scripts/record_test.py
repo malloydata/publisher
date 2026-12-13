@@ -4960,6 +4960,9 @@ class ResumeTest(Base):
         self.assertEqual(after["step"], before["step"])
         self.assertEqual(after["baseline_check"], 1)
         self.assertEqual(after["candidates"]["1"]["last"], "open")
+        # The edit's kind is a column of the candidate's row, so a resumed run still names it.
+        self.assertEqual(after["candidates"]["1"]["edit_kind"], "describe")
+        self.assertIn(": open, a describe edit, targets q1", self.R("show")[1])
         self.assertEqual(after["pending"]["n"], 2)
         self.assertEqual([r["label"] for r in after["pending"]["a"]], [r["label"] for r in before["pending"]["a"]])
         # Run b, the check and the decision go on from rebuilt state.

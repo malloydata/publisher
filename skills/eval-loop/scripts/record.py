@@ -2815,8 +2815,17 @@ def resume(a) -> int:
         if n is None:
             continue
         targets = [t["qid"] for t in R["candidate_target"] if t.get("candidate_id") == r["candidate_id"]]
+        gates = [g for g in str(r.get("gates") or "").split(",") if g]
         st.cands()[str(n)] = {"id": r["candidate_id"], "last": "open", "kind": r.get("kind") or "",
-                              **({"targets": sorted(targets)} if targets else {})}
+                              **({"targets": sorted(targets)} if targets else {}),
+                              # The edit's kind and source, and the checks of its kind it went past: R show
+                              # and R end name them, and a check passed with a reason is not asked again.
+                              **({"edit_kind": r["edit_kind"], "attested_source": r.get("attested_source") or ""}
+                                 if r.get("edit_kind") else {}),
+                              **({"kind_gates": sorted(g for g in gates if g in propose_rules.KIND_CHECKS)}
+                                 if any(g in propose_rules.KIND_CHECKS for g in gates) else {}),
+                              **({"unattested_why": r.get("why") or ""}
+                                 if propose_rules.unattested(r.get("edit_kind"), r.get("attested_source")) else {})}
     events: dict[str, dict[str, dict]] = {}  # candidate id -> event -> its newest row
     for r in sorted(R["candidate_event"], key=lambda r: r.get("at") or ""):
         n = cand_n(r["candidate_id"])
