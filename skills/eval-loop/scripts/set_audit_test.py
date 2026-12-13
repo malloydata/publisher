@@ -197,6 +197,17 @@ class OneGroup(unittest.TestCase):
         self.assertEqual((g["check"], g["what"], g["fix"]), ("coverage", "pattern max: 1 question",
                                                              "add 1 question on pattern max"))
 
+    def test_a_question_with_no_group_is_a_gap_that_stops_a_run(self):
+        # The owner's ruling S1: every question names its group; one with none
+        # is never silently a working question.
+        from boxes.collect_rules import stopping_gaps
+        cases = self.one()
+        del cases[0]["split"]
+        [g] = A.audit(cases)["gaps"]
+        self.assertEqual((g["check"], g["what"], g["fix"]),
+                         ("tagged", "1 question(s) have no `split`: q0", "give each dev, holdout or test"))
+        self.assertEqual(stopping_gaps([g], growing=True), [g])
+
     def test_a_family_is_not_needed_in_one_group(self):
         self.assertEqual([g for g in A.audit(self.one())["gaps"] if g["check"] == "tagged"], [])
 

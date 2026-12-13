@@ -270,7 +270,13 @@ def check_tagged(cases: list[dict], need_family: bool = True) -> list[dict]:
     no_patterns = [c["qid"] for c in cases if needs_patterns(c)
                    and not (isinstance(c.get("patterns"), list) and c["patterns"])]
     no_family = [c["qid"] for c in cases if need_family and not family_of(c)]
+    # Every question names its group: one with none is never a working
+    # question by default, and growing the set does not fix it.
+    no_split = [c["qid"] for c in cases if not c.get("split")]
     out = []
+    if no_split:
+        out.append(_gap("tagged", f"{len(no_split)} question(s) have no `split`: {', '.join(no_split[:5])}"
+                        + (" and more" if len(no_split) > 5 else ""), "give each dev, holdout or test"))
     if no_patterns:
         out.append(_gap("tagged", f"{len(no_patterns)} question(s) have no `patterns`: {', '.join(no_patterns[:5])}"
                         + (" and more" if len(no_patterns) > 5 else ""),
@@ -287,7 +293,7 @@ def check_groups(counts: dict[str, int]) -> list[dict]:
     if not n:
         return [_gap("groups", "no question is measured", "import questions (skill:eval-import)")]
     t = tier(n)
-    other = [s for s in counts if s not in GROUPS]
+    other = [s for s in counts if s not in GROUPS and s != "none"]  # no split: check_tagged
     out = [_gap("groups", f"{counts[s]} question(s) have split `{s}`", "give each dev, holdout or test")
            for s in other]
     three = bool(counts.get("test"))
