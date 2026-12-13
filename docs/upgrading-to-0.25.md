@@ -245,6 +245,10 @@ the parent by delta only when it defines the watermark as the parent does.
 - **The memory governor** (#2482): `publisher_memory_native_bytes` (RSS less the JS heap in use),
   `publisher_memory_pressure_source{source}` (the larger of native and heap at the latest sample,
   while back-pressure holds) and `publisher_memory_stuck` (see [below](#the-memory-governor)).
+- **A cancelled reload** (#2473): `publisher_package_reloads_total{outcome}` gains the value
+  `cancelled`, for a reload its client went away from (the previous model keeps serving). Such a
+  reload used to count as `failed`; one that runs out of time still does. A dashboard or alert that reads `failed` as every reload that did
+  not succeed adds `cancelled`.
 
 ### Query cancellation metric
 

@@ -226,6 +226,10 @@ Some work is not cancelled, and is only no longer waited on, or still waited on:
 - **Work a failed load does to keep what serves safe** runs to the end before the load answers: reading
   the upstream tables a refresh found changed, and a published version reclaiming what a deleted
   predecessor of the same id owed.
+- **A statement on a database other than Postgres** (DuckDB, BigQuery, Snowflake and the rest) is not
+  cancelled: it runs to its end on the database. The load still answers promptly, because a schema
+  read the worker sent ends with the worker, which is terminated, and a main-thread phase stops being
+  waited on at its next phase check, so the answer can overshoot the deadline by that one step.
 - **A changed upstream withdrawn before the cancel stays withdrawn.** A reload that has already found an
   upstream table changed, and stopped serving the stored tables built from it, keeps that withdrawal
   when it is cancelled before it installs its models. The old models keep serving, answering those
