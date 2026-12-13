@@ -25,6 +25,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
+import { spelledNative } from "./native_type";
 import { isFailedRead, type UnreadReason } from "./types";
 
 /** One table's columns as its warehouse's catalog names their types. */
@@ -238,18 +239,6 @@ export function upstreamTableKey(table: UpstreamTable): string {
 }
 
 /**
- * A native type spelled one way whatever the catalog's spacing and case:
- * `numeric(12, 4)` and `NUMERIC(12,4)` are one type.
- */
-function canonicalType(nativeType: string): string {
-   return nativeType
-      .replace(/\s+/g, " ")
-      .replace(/\s*([(),])\s*/g, "$1")
-      .trim()
-      .toUpperCase();
-}
-
-/**
  * Whether `sql` names the column `name`: as a word, case-blind, quoted or
  * not. Over-inclusive on purpose (a string literal or an alias of that name
  * counts too): a column it misses would leave a retype of it unseen.
@@ -287,7 +276,7 @@ export function upstreamSchemaFold(
             ? foldedUnread(reading.unread)
             : reading.columns
                  .filter((c) => namesColumn(sql, c.name))
-                 .map((c) => [c.name, canonicalType(c.nativeType)])
+                 .map((c) => [c.name, spelledNative(c.nativeType)])
                  .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
       ]);
    }

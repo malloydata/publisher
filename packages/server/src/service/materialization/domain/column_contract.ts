@@ -35,6 +35,7 @@ import {
 } from "./collation";
 import { columnNamed, diffColumns, namesOf } from "./column_diff";
 import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
+import { spelledNative } from "./native_type";
 
 /** The contract shape this release writes and reads. */
 const CONTRACT_VERSION = 1;
@@ -420,11 +421,7 @@ export function spelledType(
    nativeType: string,
    dialect: string | undefined,
 ): string {
-   return committedNativeType(nativeType, dialect)
-      .replace(/\s+/g, " ")
-      .replace(/\s*([(),])\s*/g, "$1")
-      .trim()
-      .toUpperCase();
+   return spelledNative(committedNativeType(nativeType, dialect));
 }
 
 /**

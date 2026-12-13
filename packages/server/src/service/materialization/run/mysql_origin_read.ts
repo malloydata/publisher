@@ -34,6 +34,7 @@ import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { MYSQL } from "../../dialects/mysql";
 import { quoteIdentifier } from "../../quoting";
 import type { PlannedExtract } from "../domain/extract_generation";
+import { duckdbDecimal } from "../domain/native_type";
 import { subselectFor } from "../subselect";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 
@@ -54,14 +55,6 @@ export const MYSQL_GROUP_CONCAT_MAX_LEN = 10_000_000;
 /** The check that the read's session parses string literals as Malloy writes them. */
 const ESCAPES_CHECK = "__publisher_escapes";
 
-/** A described column's DuckDB `DECIMAL(p,s)`, as its precision and scale. */
-function decimalOf(
-   c: ExtractDescribedColumn,
-): { p: number; s: number } | undefined {
-   const m = /^DECIMAL\((\d+),(\d+)\)$/.exec(c.duckdbType ?? "");
-   return m ? { p: Number(m[1]), s: Number(m[2]) } : undefined;
-}
-
 /**
  * How the read writes described column `c`, written `column` (quoted), so
  * the extension stores the type the describe chose (see the module comment).
@@ -71,12 +64,12 @@ export function mysqlReadExpression(
    column: string,
 ): string {
    if (c.duckdbType === "VARCHAR") return `CONVERT(${column} USING utf8mb4)`;
-   const decimal = decimalOf(c);
+   const decimal = duckdbDecimal(c.duckdbType);
    if (decimal) {
       const unsigned = /\bunsigned\b/i.test(c.originType);
-      if (decimal.s === 0 || unsigned) {
-         const widened = decimal.s === 0 ? decimal.p + 1 : decimal.p;
-         return `CAST(${column} AS DECIMAL(${widened},${decimal.s}))`;
+      const { precision: p, scale: s } = decimal;
+      if (s === 0 || unsigned) {
+         return `CAST(${column} AS DECIMAL(${s === 0 ? p + 1 : p},${s}))`;
       }
    }
    return column;

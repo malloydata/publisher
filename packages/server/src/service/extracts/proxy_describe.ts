@@ -42,6 +42,7 @@ import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { connectionConfigOf } from "../connection_type";
+import { duckdbDecimal } from "../materialization/domain/native_type";
 import type { ExtractDescribeRequest } from "./describe_request";
 import {
    type DescribeDeadline,
@@ -186,8 +187,8 @@ function mappedType(t: DuckdbType): boolean {
          return false;
       default: {
          if (t.name !== "DECIMAL") return DUCKDB_TYPES.has(t.text);
-         const m = /^DECIMAL\((\d+),(\d+)\)$/.exec(t.text);
-         return !!m && Number(m[1]) <= 38 && Number(m[2]) <= Number(m[1]);
+         const d = duckdbDecimal(t.text);
+         return !!d && d.precision <= 38 && d.scale <= d.precision;
       }
    }
 }

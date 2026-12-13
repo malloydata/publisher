@@ -115,51 +115,15 @@ function parsedType(type: string): ParsedType {
  * `information_schema` and `regtype` and DuckDB's `duckdb_columns()` and
  * `DESCRIBE` spell them. Any other spelling is not judged.
  */
-const DELTA_INTEGERS = new Set([
-   "tinyint",
-   "int1",
-   "smallint",
-   "int2",
-   "integer",
-   "int",
-   "int4",
-   "bigint",
-   "int8",
-   "hugeint",
-   "int128",
-   "utinyint",
-   "usmallint",
-   "uinteger",
-   "ubigint",
-   "uhugeint",
-]);
-const DELTA_FLOATS: Record<string, 1 | 2> = {
-   real: 1,
-   float: 1,
-   float4: 1,
-   double: 2,
-   "double precision": 2,
-   float8: 2,
-};
+const DELTA_NUMBERS =
+   /^(?:u?(?:tinyint|smallint|integer|bigint|hugeint)|int[1248]?|int128|real|float[48]?|double|double precision|(?:numeric|decimal)(?:\s*\(.*)?)$/s;
 
 /** `type` as a delta's check reads it, or `other` when it is not judged. */
 function deltaNumberType(type: string): ParsedType {
    const t = type.trim().toLowerCase();
-   if (DELTA_INTEGERS.has(t)) return { kind: "int", ...INTEGER_WIDTHS[t] };
-   const float = DELTA_FLOATS[t];
-   if (float) return { kind: "float", rank: float };
-   if (t === "numeric" || t === "decimal") {
-      return { kind: "decimal", precision: Infinity, scale: Infinity };
-   }
-   const m = /^(?:numeric|decimal)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)$/.exec(t);
-   if (m) {
-      return {
-         kind: "decimal",
-         precision: Number(m[1]),
-         scale: Number(m[2] ?? 0),
-      };
-   }
-   return { kind: "other", spelling: t };
+   return DELTA_NUMBERS.test(t)
+      ? parsedType(t)
+      : { kind: "other", spelling: t };
 }
 
 /**
