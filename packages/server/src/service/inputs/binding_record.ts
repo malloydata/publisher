@@ -24,6 +24,14 @@ import type { VersionContract } from "./contract";
 import type { InputVerdict } from "./refusal";
 
 /** One handle of a pushed binding record. */
+/**
+ * The handle prefix reserved for built tables (a stored table, rollup or
+ * extract, named `stored:<content address>`), which will become handles of
+ * the one binding store in a later release. A pushed or placed binding record
+ * may not name one.
+ */
+export const BUILT_TABLE_HANDLE_PREFIX = "stored:";
+
 export interface BindingRecordHandle {
    connectionName: string;
    handle: string;
@@ -120,6 +128,13 @@ export function parseBindingRecord(
       if (!nonEmptyString(connectionName) || !nonEmptyString(handle)) {
          return refuse(
             `has ${at} without a \`connectionName\` and \`handle\`.`,
+         );
+      }
+      // Reserved now, so built tables can later be handles of the one
+      // binding store without breaking a host that pushes records today.
+      if (handle.startsWith(BUILT_TABLE_HANDLE_PREFIX)) {
+         return refuse(
+            `names handle ${handle} in ${at}, under the prefix \`${BUILT_TABLE_HANDLE_PREFIX}\`, which is reserved for built tables.`,
          );
       }
       const key = inputKey(connectionName, handle);

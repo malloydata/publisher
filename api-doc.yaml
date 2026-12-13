@@ -6732,7 +6732,10 @@ components:
               handle:
                 type: string
                 minLength: 1
-                description: The handle as `GET …/inputs` lists it.
+                description: >-
+                  The handle as `GET …/inputs` lists it. A handle under the
+                  prefix `stored:`, reserved for built tables, is refused
+                  with 400.
               verdict:
                 type: string
                 enum: [bound, refused]

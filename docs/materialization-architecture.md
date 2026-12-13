@@ -145,7 +145,8 @@ open finding: to be removed, or kept with a stated reason. Paths are under
     and rollup bases, and not extracts; its own comment (`:100-103`) says an index reading an extract
     would then list no upstreams and never be re-embedded. Not yet confirmed by a test.
 11. **Removed (0.25.0): a rollup answered live on any store failure, whatever its fallback.** The
-    behaviour Decision 6 decided stays (a rollup falls to its base source), but it is now the
+    behaviour Decision 6 decided stays (a rollup falls to its base source, unless `refuse`),
+    because a rollup only accelerates: its base answers the same question. It is now the
     freshness rule's, not a kind test: each binding's store-failure fallback is resolved with its
     freshness (`domain/freshness.ts` `storeFailureFallbackOf`: `refuse` refuses, a rollup falls to
     its base, `live` retries live), and `serve/leg.ts` reads only that. Under `refuse` a store

@@ -23,7 +23,10 @@ import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment";
 import { parsePackageName, VersionRef } from "../identity";
 import { Package } from "../package";
-import { parseBindingRecord } from "./binding_record";
+import {
+   BUILT_TABLE_HANDLE_PREFIX,
+   parseBindingRecord,
+} from "./binding_record";
 import type { LoadFinding } from "./binding_check";
 
 const ENV_ID = "env-1";
@@ -186,6 +189,25 @@ describe("a binding record's body", () => {
          generation: 0,
          handles: [handle as never],
       });
+   });
+
+   it("refuses a handle under the prefix reserved for built tables", () => {
+      const built = {
+         connectionName: "duckdb",
+         handle: `${BUILT_TABLE_HANDLE_PREFIX}6440e1ed280c34031a7f4baa6e6de67ebc3cc582dd6174d4f4b572a9cc7e0ce4`,
+         verdict: "bound",
+         reason: "runtime-default",
+      };
+      expect(() =>
+         parseBindingRecord({ generation: 1, handles: [built] }),
+      ).toThrow(/reserved for built tables/);
+      // A table path that only looks alike is a handle like any other.
+      expect(() =>
+         parseBindingRecord({
+            generation: 1,
+            handles: [{ ...built, handle: "stored_orders" }],
+         }),
+      ).not.toThrow();
    });
 });
 
