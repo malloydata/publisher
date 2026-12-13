@@ -1457,6 +1457,23 @@ class EditKindTest(ModelRepoBase):
         self.state_set(lambda st: st["candidates"]["1"].pop("kind_gates"))
         self.assertIn("was not checked against the queries people ran", self.refused("measure"))
 
+    def test_an_edit_made_before_the_candidate_opens_is_checked_when_it_opens(self):
+        # `eval.py optimize` edits first, then opens the candidate: a failure stops it before any measurement.
+        self.baseline()
+        self.edit("// raw_ts is private now")
+        self.compile_errors = ["report.malloy:4: 'raw_ts' is not defined"]
+        argv = ("candidate", "--targets", "q1", "--title", "hide raw_ts", "--edit-kind", "curate",
+                "--skip-search", "hiding a field is not a search edit")
+        self.assertIn("a curate edit: the package does not compile with the curate edit", self.refused(*argv))
+        self.assertEqual(self.rows("opt_candidate__"), [])
+        self.compile_errors = []
+        self.query_errors = {"run: s -> { group_by: raw_ts }": "compile error: 'raw_ts' is not defined"}
+        self.assertIn("1 of 2 queries people ran no longer compile", self.refused(*argv))
+        self.R(*argv, "--why", "raw_ts is the unadjusted time; the owner says no report should read it")
+        (row,) = self.rows("opt_candidate__")
+        self.assertIn("curate_workload", row["gates"])
+        self.R("measure")  # the reason given when it opened still holds
+
     def state_set(self, change):
         st = self.state()
         change(st)
@@ -4775,12 +4792,78 @@ class RepairTest(Base):
     def setUp(self):
         super().setUp()
         cases = [{"qid": q, "question": f"q{q}", "split": "dev", "goldenRevision": 1,
-                  "golden": {"kind": "scalar", "status": "verified", "value": {"n": 1}, "rubric": "old"}}
+                  "golden": {"kind": "scalar", "status": "verified", "value": {"n": 1}, "rubric": "old",
+                             "authority": "data"}}
                  for q in "abc"]
         (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
 
     REASON = "The judge doubted the golden; the rubric contradicted it, so the rubric now matches the golden."
+    RECORD = {"truthQuery": "run: t -> { aggregate: n is count() }", "truthRows": [{"n": 2}],
+              "independent": {"saw": ["question", "tables"], "query": "run: t -> v", "rows": [{"n": 2}]}}
+
+    def set_golden(self, qid, **parts):
+        cases = self.cases()
+        cases[qid]["golden"].update(parts)
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases.values()))
+
+    def test_a_repair_records_what_changed_and_who_signs_it(self):
+        """GO8: a repair is signed by a person, or by the review agent when the set's owner turned it on."""
+        self.R(*self.repair("a", {"kind": "scalar", "value": {"n": 2}, "rubric": "old"}, self.RECORD))
+        note = self.cases()["a"]["golden"]["repair"]
+        self.assertEqual((note["act"], note["signs"]), ("value_repair", "person"))
+        # What the repair left out it keeps: the authority is still the data.
+        self.assertEqual(self.cases()["a"]["golden"]["authority"], "data")
+        self.assertIn("set aside for the rest of this run; a person signs it off (R review --accept a", self.err)
+        with mock.patch.object(record, "signoff_now", lambda a: {"by": "review_agent", "turnedOnBy": "ana"}):
+            self.R(*self.repair("b", {"kind": "scalar", "value": {"n": 1}, "rubric": "prose, as a repair may write"}))
+        self.assertEqual(self.cases()["b"]["golden"]["repair"]["signs"], "review_agent")
+        self.assertIn("the review agent signs it off, as the set's [signoff] allows", self.err)
+
+    def test_a_value_a_person_vouched_for_waits_for_a_person(self):
+        self.set_golden("a", authority="attested_value")
+        msg = self.refused(*self.repair("a", {"kind": "scalar", "value": {"n": 2}, "rubric": "old"}, self.RECORD))
+        self.assertIn("a new value where a person or a document is the authority (its authority is "
+                      "attested_value), which waits for a person", msg)
+        self.assertIn("R repair --hold", msg)
+        # Nor may a repair change who has the authority, a definition, or the policy for an unclear question.
+        for part, said in (({"authority": "model_definition"}, "a change to the authority"),
+                           ({"definitions": [{"term": "customer", "source": "nobody"}]}, "a definition the golden"),
+                           ({"unclearPolicy": "ask"}, "the policy for an unclear question")):
+            self.assertIn(said, self.refused(*self.repair("b", {"kind": "scalar", "value": {"n": 1},
+                                                                "rubric": "old", **part})))
+        self.assertEqual(self.rows("opt_golden__"), [])
+        self.assertEqual(self.cases()["a"]["golden"]["value"], {"n": 1})
+
+    def test_a_rename_the_model_made_is_applied_without_a_person(self):
+        import golden_routes
+        old = [{"term": "sales", "source": "model", "field": "measure:order_items:sales"}]
+        new = [{"term": "sales", "source": "model", "field": "measure:order_items:total_sales"}]
+        self.set_golden("a", definitions=old, mustNotUse=["dimension:order_items:raw_ts"])
+        st = self.state()
+        st["first_pin"] = {"a": "before", "b": "same"}
+        (self.out / "state.json").write_text(json.dumps(st))
+        golden = {"kind": "scalar", "value": {"n": 1}, "rubric": "old", "definitions": new}
+        argv = [x for x in self.repair("a", golden) if x != "--needs-unchanged"]
+        served = {"order_items": {"measure:total_sales", "dimension:raw_ts"}}
+        with mock.patch.object(golden_routes, "Server", lambda set_dir, publisher=None: object()), \
+                mock.patch.object(golden_routes, "compiled", lambda server: served):
+            self.R(*argv)
+        g = self.cases()["a"]["golden"]
+        self.assertEqual((g["status"], g["repair"]["changed"], g["repair"]["act"], g["repair"]["signs"]),
+                         ("verified", "rename", "rename", "nobody"))
+        self.assertEqual(g["mustNotUse"], ["dimension:order_items:raw_ts"])
+        self.assertIn("follows a rename the model made, applied without a person", self.err)
+        # It is not set aside (the run's pin follows it), and it is no repair the limits count.
+        self.assertNotIn(self.state()["first_pin"]["a"], ("before", ""))
+        self.assertEqual(self.state().get("repaired") or [], [])
+        # The same change with the old name still served is no rename: a changed definition waits for a person.
+        self.set_golden("b", definitions=old)
+        both = {"order_items": {"measure:total_sales", "measure:sales"}}
+        with mock.patch.object(golden_routes, "Server", lambda set_dir, publisher=None: object()), \
+                mock.patch.object(golden_routes, "compiled", lambda server: both):
+            self.assertIn("waits for a person", self.refused(*[x for x in self.repair("b", golden)
+                                                               if x != "--needs-unchanged"]))
 
     def repair(self, qid, golden, record=None, reason=REASON, still_wrong="none"):
         g = self.tmp / f"g_{qid}.json"
@@ -5218,6 +5301,32 @@ class ReviewTest(Base):
         self.assertEqual((got["c"]["revision"], got["c"]["decision"]), ("1", "reject"))
         self.assertEqual(self.rows("opt_case__"), [])
         self.assertNotIn('"n"', "".join(f.read_text() for f in self.out.glob("opt_review__*.csv")))
+
+    def test_the_review_agent_signs_a_repair_only_when_a_person_turned_it_on(self):
+        """GO8: the review agent may sign a repair, prose rubric or not; it never attests a value."""
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        cases[2]["golden"] = {"kind": "scalar", "status": "repaired", "value": {"n": 3}, "rubric": "prose",
+                              "repair": {"act": "repair", "changed": "rubric"}}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        self.R("begin", "--task", "review-set", "--target", TARGET)
+        said = ("--signer", "review_agent", "--reviewer", "review agent (opus)")
+        self.assertIn("does not turn the review agent on, so a person signs off",
+                      self.refused("review", "--accept", "c", *said))
+        with mock.patch.object(record, "signoff_now", lambda a: {"by": "review_agent", "turnedOnBy": "ana"}):
+            # `a` waits with no repair behind it: accepting it would attest its value.
+            msg = self.refused("review", "--accept", "a,c", *said)
+            self.assertIn("a waits for a person: accepting it is a new value where a person or a document is the "
+                          "authority, which the review agent may not sign", msg)
+            self.R("review", "--accept", "c", *said)
+        (row,) = self.rows("opt_review__")
+        self.assertEqual((row["qid"], row["decision"], row["signer"], row["act"], row["reviewer"]),
+                         ("c", "accept", "review_agent", "repair", "review agent (opus)"))
+        # A person signs anything, a prose rubric included.
+        self.R("review", "--accept", "a", "--reviewer", "pat")
+        self.assertEqual({r["qid"]: r["signer"] for r in self.rows("opt_review__")},
+                         {"c": "review_agent", "a": "person"})
+        self.assertIn("expected one of person, review_agent",
+                      self.refused("review", "--accept", "a", "--reviewer", "pat", "--signer", "robot"))
 
     def test_a_golden_that_does_not_wait_is_refused(self):
         self.R("begin", "--task", "review-set", "--target", TARGET)
@@ -6224,6 +6333,11 @@ class GoldenChangedDuringTheRunTest(Base):
         self.assertIn(f"1 set aside, awaiting sign-off (its golden changed during the run): {q}",
                       rep["standing"]["line"])
         self.assertIsNone(rep["standing"]["questions"][q]["reading"])
+        # R show names it, what changed and who signs it off: here nothing recorded the change, so a person.
+        (line,) = rep["awaiting_signoff"]
+        self.assertIn(f"{q}: awaiting sign-off: its golden's fixed part changed since the run began", line)
+        self.assertIn(f"no repair recorded what changed; a person signs it off (R review --accept {q}", line)
+        self.assertIn(line, self.R("show")[1])
         # The keep rule reads the same first pin.
         pin_file = next((self.out / "accept").glob("*_first_pin.json"))
         self.assertNotEqual(json.loads(pin_file.read_text())[q], "")

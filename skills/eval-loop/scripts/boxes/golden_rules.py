@@ -859,6 +859,93 @@ def signoff(section: Any) -> tuple[dict[str, str], str | None]:
     return {"by": said, "turnedOnBy": who}, None
 
 
+# ---------------------------------------------------------------- what a change to a golden is, and who signs it
+# A change to a golden's fixed part is one act, the one that needs the most
+# authority (GO8, FQ4). A rename the model made is applied without a person.
+# A repair, and a value repair where the data or the model is the authority,
+# is signed by a person, or by the review agent when a person turned it on
+# (may_sign). The rest wait for a person, whoever asks: the loop never
+# attests what the business means, or what a person vouched for.
+REPAIR_ACTS = {
+    "rename": "A rename the model made: the golden names the same fields by their new names",
+    "repair": REVIEW_AGENT_MAY["repair"],
+    "value_repair": REVIEW_AGENT_MAY["value_repair"],
+    "attest_value": "A new value where a person or a document is the authority",
+    "attest_definition": "A change to the authority, or to a definition the golden rests on",
+    "policy": "A change to the policy for an unclear question",
+}
+# The acts nobody signs, and the ones that always wait for a person.
+SIGNED_BY_NOBODY = ("rename",)
+WAITS_FOR_A_PERSON = ("attest_value", "attest_definition", "policy")
+# The authorities under which a new value is a repair a script can check (two
+# derivations agree); under any other, a person or a document says the value.
+DERIVED_AUTHORITIES = ("data", "model_definition")
+
+
+def repair_act(old: dict[str, Any] | None, new: dict[str, Any] | None,
+               renamed: dict[str, str] | None = None) -> str:
+    """The REPAIR_ACTS name for a golden changed from `old` to `new`.
+    `renamed` maps an old field id to its new one, for the renames a script
+    found in the served model (the old name is gone, the new one is there): a
+    name it does not hold is not a rename. A change outside the fixed part
+    (the wording, the derivation) is a plain repair."""
+    o, n = old or {}, new or {}
+    names = dict(renamed or {})
+    if o.get("unclearPolicy") != n.get("unclearPolicy"):
+        return "policy"
+    if o.get("authority") != n.get("authority"):
+        return "attest_definition"
+    was = [({**d, "field": names.get(d["field"], d["field"])} if isinstance(d, dict) and d.get("field") else d)
+           for d in o.get("definitions") or []]
+    if was != (n.get("definitions") or []):
+        return "attest_definition"
+    if any(o.get(k) != n.get(k) for k in ("value", "path")):
+        return "value_repair" if n.get("authority") in DERIVED_AUTHORITIES else "attest_value"
+    banned = [names.get(x, x) for x in o.get("mustNotUse") or []]
+    rest = all(o.get(k) == n.get(k) for k in ("kind", "mustState", "rubric")) and banned == (n.get("mustNotUse") or [])
+    moved = any(o.get(k) != n.get(k) for k in ("definitions", "mustNotUse"))
+    return "rename" if rest and moved else "repair"
+
+
+def renamed_fields(old: dict[str, Any] | None, new: dict[str, Any] | None) -> dict[str, str]:
+    """The field names a golden changed, old to new, read off the two places
+    its fixed part names a model field: `definitions[].field` and
+    `mustNotUse`, entry by entry. Candidates only: whoever calls checks each
+    against the served model before calling it a rename."""
+    o, n = old or {}, new or {}
+    out: dict[str, str] = {}
+    pairs = list(zip([d.get("field") for d in o.get("definitions") or [] if isinstance(d, dict)],
+                     [d.get("field") for d in n.get("definitions") or [] if isinstance(d, dict)]))
+    pairs += list(zip(o.get("mustNotUse") or [], n.get("mustNotUse") or []))
+    for a, b in pairs:
+        if isinstance(a, str) and isinstance(b, str) and a and b and a != b:
+            out[a] = b
+    return out
+
+
+def signs(act: str, setting: dict[str, Any] | None) -> str:
+    """Who signs an act off under the set's sign-off setting (`signoff`'s
+    reading): "nobody" for a rename, the review agent when a person turned it
+    on and it may sign the act, else a person."""
+    if act in SIGNED_BY_NOBODY:
+        return "nobody"
+    by = (setting or {}).get("by") or DEFAULT_SIGNER
+    return by if by != DEFAULT_SIGNER and may_sign(by, act) else DEFAULT_SIGNER
+
+
+def review_act(golden: dict[str, Any] | None) -> str:
+    """The act a review of this golden signs: the one its repair recorded
+    (`repair.act`); for a golden two derivations disagreed on, a value
+    repair; for any other golden that waits (no truth model checked it, the
+    repair agent held it, an old repair with no act), attesting its value,
+    which only a person does."""
+    g = golden or {}
+    act = (g.get("repair") or {}).get("act") if isinstance(g.get("repair"), dict) else None
+    if act in REPAIR_ACTS:
+        return act
+    return "value_repair" if g.get("needsReviewBecause") == "disagreed" else "attest_value"
+
+
 # ---------------------------------------------------------------- the set's shape
 # What a converted golden still lacks, kept on it as `toSupply` until the
 # golden agent or a person supplies it (eval-import convert_set.py writes it;

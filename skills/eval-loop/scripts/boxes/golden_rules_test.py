@@ -134,6 +134,51 @@ class SignOffSetting(unittest.TestCase):
         self.assertEqual((got["by"], "'robot'" in note), ("person", True))
 
 
+class RepairActs(unittest.TestCase):
+    """What a change to a golden is, and who signs it (GO8, FQ4)."""
+    OLD = {"authority": "model_definition", "kind": "scalar", "value": {"n": 11.29},
+           "definitions": [{"term": "sales", "source": "model", "field": "measure:order_items:sales"}],
+           "mustNotUse": ["dimension:order_items:raw_ts"], "rubric": {"notes": "r"}}
+
+    def test_only_names_a_script_found_renamed_make_a_rename(self):
+        new = {**self.OLD, "definitions": [{**self.OLD["definitions"][0], "field": "measure:order_items:total_sales"}]}
+        names = k.renamed_fields(self.OLD, new)
+        self.assertEqual(names, {"measure:order_items:sales": "measure:order_items:total_sales"})
+        self.assertEqual(k.repair_act(self.OLD, new, names), "rename")
+        # The model did not show the rename: a changed definition is an attestation, which waits for a person.
+        self.assertEqual(k.repair_act(self.OLD, new, {}), "attest_definition")
+        banned = {**self.OLD, "mustNotUse": ["dimension:order_items:raw_time"]}
+        self.assertEqual(k.repair_act(self.OLD, banned, k.renamed_fields(self.OLD, banned)), "rename")
+        self.assertEqual(k.repair_act(self.OLD, banned, {}), "repair")
+
+    def test_a_new_value_is_a_repair_only_where_the_data_or_the_model_decides(self):
+        self.assertEqual(k.repair_act(self.OLD, {**self.OLD, "value": {"n": 11.61}}), "value_repair")
+        for authority in ("business_definition", "attested_value", "nobody"):
+            old = {**self.OLD, "authority": authority}
+            self.assertEqual(k.repair_act(old, {**old, "value": {"n": 11.61}}), "attest_value")
+        self.assertEqual(k.repair_act(self.OLD, {**self.OLD, "authority": "data"}), "attest_definition")
+        self.assertEqual(k.repair_act(self.OLD, {**self.OLD, "unclearPolicy": "ask"}), "policy")
+        # A prose rubric, or a change outside the fixed part, is a plain repair.
+        self.assertEqual(k.repair_act(self.OLD, {**self.OLD, "rubric": "accept either reading"}), "repair")
+        self.assertEqual(k.repair_act(self.OLD, {**self.OLD, "canonicalQuery": "run: t -> v"}), "repair")
+
+    def test_who_signs_follows_the_setting(self):
+        person, agent = k.signoff({})[0], k.signoff({"by": "review_agent", "turned_on_by": "ana"})[0]
+        self.assertEqual([k.signs("rename", s) for s in (person, agent, None)], ["nobody"] * 3)
+        self.assertEqual([k.signs(a, person) for a in ("repair", "value_repair", "attest_value")], ["person"] * 3)
+        self.assertEqual([k.signs(a, agent) for a in ("repair", "value_repair")], ["review_agent"] * 2)
+        self.assertEqual([k.signs(a, agent) for a in k.WAITS_FOR_A_PERSON], ["person"] * 3)
+        self.assertTrue(set(k.WAITS_FOR_A_PERSON) <= set(k.REVIEW_AGENT_MAY_NOT))
+        self.assertEqual(set(k.REPAIR_ACTS), {*k.SIGNED_BY_NOBODY, *k.REVIEW_AGENT_MAY, *k.WAITS_FOR_A_PERSON})
+
+    def test_a_review_signs_the_act_its_repair_recorded(self):
+        self.assertEqual(k.review_act({"status": "repaired", "repair": {"act": "value_repair"}}), "value_repair")
+        self.assertEqual(k.review_act({"status": "needs_review", "needsReviewBecause": "disagreed"}), "value_repair")
+        # A golden that waits for any other reason is a value only a person vouches for.
+        self.assertEqual(k.review_act({"status": "needs_review", "needsReviewBecause": "unchecked"}), "attest_value")
+        self.assertEqual(k.review_act({"status": "repaired", "repair": {"changed": "key"}}), "attest_value")
+
+
 class FixedPart(unittest.TestCase):
     """GO4: a golden's hash covers its fixed part and nothing else."""
 

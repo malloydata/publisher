@@ -951,7 +951,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("workflow_run_id", "varchar", V), ("decision", "varchar", REVIEW_DECISIONS),
         ("reviewer", "varchar", V), ("at", "timestamp", V),
         # What the person saw: a review settles that content only (set_store.effective_status).
-        ("golden_sha", "varchar", V)]),
+        ("golden_sha", "varchar", V),
+        # Who signed: a person, or the review agent a person turned on (golden_rules.SIGNERS),
+        # and the act it signed (golden_rules.REPAIR_ACTS).
+        ("signer", "varchar", (*golden_rules.SIGNERS, "")), ("act", "varchar", (*golden_rules.REPAIR_ACTS, ""))]),
     # How often a question was asked in one log sample.
     "case_ask": (("target", "qid", "sample_id"), [
         ("target", "varchar", V), ("qid", "varchar", V), ("sample_id", "varchar", V),
@@ -1822,6 +1825,7 @@ def show_report(a, st: State) -> dict:
         # with their findings (eval-diagnose, "A question unstable across tries").
         n_now, labels_now = current_check(st)
         rep["standing"] = standing_report(a, st, labels_now, n_now)
+        rep["awaiting_signoff"] = awaiting_lines(a, st, rep["standing"]["awaiting_signoff"])
         rep["unstable"] = [unstable_row(f) for f in unstable_findings(a, st, labels_now)]
     issues: dict[str, dict] = {}
     rep["diagnose"] = base_check(st)[0] if base else None
@@ -1930,6 +1934,7 @@ def cmd_show(a) -> int:
     if rep["standing"]:
         sd = rep["standing"]
         out.append(f"where the base model stands, {standing_of(sd)}: {sd['line']}")
+        out += [f"  {x}" for x in rep.get("awaiting_signoff") or []]
         for u in rep["unstable"]:
             out.append(f"  unstable, a failure to fix: {u['qid']}: right on {u['right']} of {u['tries']} tries; "
                        f"{u['cause']} (finding {u['finding']}, owner {u['owner']}); fix: {u['fix']}")
@@ -6808,6 +6813,19 @@ def cmd_candidate(a) -> int:
         targets, checked = candidate_checks(a, st, targets, base_check(st)[1], found,
                                             searching=not skip and ph["phase"] == "search")
         gates += checked
+        # The checks of its kind on the edit made so far: `eval.py optimize` edits before it opens the
+        # candidate, so a failure stops it here, before anything is measured (edit_checks runs them again).
+        repo0 = model_repo(a)
+        base0 = (getattr(a, "base_tree", None) or repo_point(repo0)["commit"]) if repo0 else None
+        diff0 = model_diff(a, repo0, base0, None) if base0 else None
+        kind_found = None
+        if (diff0 or "").strip():
+            got0, kind_found = kind_refusals(a, edit_kind, diff0, True)
+            for r in got0:
+                if not r["passable"]:
+                    raise Refused(f"a {edit_kind} edit: {r['said']}", r["fix"])
+                past_gate(a, r["check"], f"a {edit_kind} edit: {r['said']}", r["fix"])
+                gates.append(r["check"])
     if kind == "quality" and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
         cf = st.get("confirm") or st.get("pending") or {}
         # A decided confirm check is over: nothing to say.
@@ -6848,6 +6866,10 @@ def cmd_candidate(a) -> int:
                           "baseline_check": st.get("baseline_check"), "base_candidate": base_cand or "",
                           **({"skip_search": skip} if skip else {}),
                           **({"edit_kind": edit_kind, "attested_source": attested} if edit_kind else {}),
+                          **({"kind_gates": sorted(g for g in gates if g in propose_rules.KIND_CHECKS)}
+                             if kind == "quality" and any(g in propose_rules.KIND_CHECKS for g in gates) else {}),
+                          **({"curate_check": {**kind_found, "when": "when it was opened"}}
+                             if kind == "quality" and kind_found else {}),
                           **({"noise_runs": noise, "workload": (st.get("replay_workloads") or {}).get(base_runs[0]),
                               "simulation": st.get("simulation_id") or ""}
                              if kind == "latency" else {})}
@@ -6936,35 +6958,51 @@ def signoff_guard(a, st: State) -> None:
         raise Refused(r["said"], r["fix"])
 
 
+def kind_refusals(a, kind: str, diff: str | None, has_repo: bool) -> tuple[list[dict], dict | None]:
+    """(what Propose's rules refuse about an edit of this kind as it stands,
+    what a curate edit's check on the model server found, else None):
+    propose_rules.edit_refusals, fed for a curate edit by edit_checks.py (the
+    whole package compiles; the queries people ran compile on the edit).
+    Nothing is asked of the server before there is an edit to check."""
+    if kind not in propose_rules.EDIT_CHECKS:
+        return [], None
+    errors = workload = found = None
+    if "package_compiles" in propose_rules.EDIT_CHECKS[kind] and ((diff or "").strip() or not has_repo):
+        import edit_checks as on_server
+        errors, workload = on_server.check(a.set_dir, getattr(a, "workload", None))
+        found = {"at": now(), "compiles": errors == [] if errors is not None else None,
+                 "queries": workload.get("queries"), "failed": len(workload.get("failed") or []),
+                 "missing": workload.get("missing"), "file": workload.get("file")}
+    return propose_rules.edit_refusals(kind, diff=diff, compile_errors=errors, workload=workload), found
+
+
+def curate_said(cid: str, found: dict | None) -> None:
+    if found and found["compiles"] and not found["missing"] and not found["failed"]:
+        print(f"# {cid} (curate): the package compiles, and all {found['queries']} queries of "
+              f"{found['file']} compile on the edit", file=sys.stderr)
+
+
 def edit_checks(a, st: State, c: dict, when: str) -> None:
     """Propose's checks on the edit an agent made, by its kind
-    (propose_rules.edit_refusals), before it is measured and again before it
-    is decided: the sign-off setting is as the run pinned it; a define edit
-    is in the model's files; a curate edit leaves the package compiling and
-    the queries people ran compiling (edit_checks.py asks the model server).
-    The script changes nothing. A failure a reason may pass asks for `--why`
-    once for the candidate, stored on its row; the others refuse."""
+    (kind_refusals), before it is measured and again before it is decided:
+    the sign-off setting is as the run pinned it; a define edit is in the
+    model's files; a curate edit leaves the package compiling and the queries
+    people ran compiling. The script changes nothing. A failure a reason may
+    pass asks for `--why` once for the candidate, stored on its row; the
+    others refuse."""
     signoff_guard(a, st)
     kind = c.get("edit_kind") or ""
     if c.get("kind", "quality") != "quality" or kind not in propose_rules.EDIT_CHECKS:
         return
     repo = model_repo(a)
     diff = candidate_diff(a, repo, c, repo_point(repo))[0] if repo and c.get("base_commit") else None
-    errors = workload = None
-    if "package_compiles" in propose_rules.EDIT_CHECKS[kind]:
-        if not (diff or "").strip() and repo:
-            return  # nothing edited yet: nothing to check
-        import edit_checks as on_server
-        errors, workload = on_server.check(a.set_dir, getattr(a, "workload", None))
-        c["curate_check"] = {"at": now(), "when": when, "compiles": errors == [] if errors is not None else None,
-                             "queries": workload.get("queries"), "failed": len(workload.get("failed") or []),
-                             "missing": workload.get("missing")}
+    got, found = kind_refusals(a, kind, diff, bool(repo))
+    if found:
+        c["curate_check"] = {**found, "when": when}
         st.save()
-        if errors == [] and not workload.get("missing") and not workload.get("failed"):
-            print(f"# {c['id']} (curate): the package compiles, and all {workload['queries']} queries of "
-                  f"{workload.get('file')} compile on the edit", file=sys.stderr)
+        curate_said(c["id"], found)
     passed = set(c.get("kind_gates") or [])
-    for r in propose_rules.edit_refusals(kind, diff=diff, compile_errors=errors, workload=workload):
+    for r in got:
         said = f"{c['id']}, a {kind} edit, {when}: {r['said']}"
         if not r["passable"]:
             raise Refused(said, r["fix"])
@@ -9032,16 +9070,32 @@ def cmd_review(a) -> int:
         raise Refused(f"{', '.join(twice)} named more than once.", "one decision per question")
     if (accept or reject) and not a.reviewer:
         raise Refused("a review names who decided.", "--reviewer <the person's name or email>")
+    signer = getattr(a, "signer", None) or golden_rules.DEFAULT_SIGNER
+    if signer not in golden_rules.SIGNERS:
+        raise Refused(f"Invalid --signer: expected one of {', '.join(golden_rules.SIGNERS)}, got {signer!r}.",
+                      "--signer person")
+    if signer != golden_rules.DEFAULT_SIGNER and (accept or reject):
+        # The review agent signs only when a person turned it on for this set (eval.toml [signoff]).
+        setting = signoff_now(a) or {}
+        if setting.get("by") != signer:
+            raise Refused("the set's [signoff] does not turn the review agent on, so a person signs off.",
+                          "a person runs R review --accept <qids> --reviewer <name>; or a person sets [signoff] "
+                          'by = "review_agent" and turned_on_by = "<their name>" in the set\'s eval.toml')
     target = st["target"]
     measured = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
     held = {c["qid"]: c for c in set_store.read_jsonl(a.set_dir / set_store.NOT_SELECTED)}
     wrong = [f"{q} is not a measured question of {a.set_dir}" for q in accept + reject + retire if q not in measured]
     wrong += [f"{q} is not a retired question of {a.set_dir}" for q in select if q not in held]
+    acts = {q: golden_rules.review_act((measured.get(q) or {}).get("golden")) for q in accept + reject}
     for q in accept + reject:
         status = ((measured.get(q) or {}).get("golden") or {}).get("status")
         # A review settles a golden that waits for one, or one a review rejected.
         if q in measured and status not in (*set_store.REVIEWABLE, "invalid"):
             wrong.append(f"{q} is not waiting for a review (its golden is {status or 'missing'})")
+        # What the review agent may sign is Golden's rule (may_sign): a repair, never an attestation.
+        elif q in accept and not golden_rules.may_sign(signer, acts[q]):
+            wrong.append(f"{q} waits for a person: accepting it is {golden_rules.REPAIR_ACTS[acts[q]].lower()}, "
+                         f"which the review agent may not sign")
     if wrong:
         raise Refused("; ".join(wrong) + ".", "pull the set again (pull_set.py) and name questions it lists; "
                       "the app's Keys to review page lists the goldens that wait")
@@ -9058,7 +9112,8 @@ def cmd_review(a) -> int:
          "revision": stored_revision(goldens, target, q, measured[q].get("goldenSha"))
          or int(measured[q].get("goldenRevision") or 1),
          "golden_sha": measured[q].get("goldenSha") or "",
-         "workflow_run_id": wf, "decision": d, "reviewer": a.reviewer, "at": at}
+         "workflow_run_id": wf, "decision": d, "reviewer": a.reviewer, "at": at,
+         "signer": signer, "act": acts[q]}
         for d, qids in (("accept", accept), ("reject", reject)) for q in qids])
     write(a.out, "case", batch, [
         set_store.case_row({**src[q], "caseRevision": next_revision(stored_cases, target, q,
@@ -9669,7 +9724,8 @@ def cmd_repair(a) -> int:
     if a.hold and held:
         raise Refused(f"{a.qid} is already held for a person.", "nothing to do: list it in your reply")
     done = list(st.get("repaired") or [])
-    counts = not (a.hold or a.retire)
+    # A rename is found below, once the golden is read: it is not a repair the limits count.
+    counts = not (a.hold or a.retire or (a.golden and renames_only(a, g0)))
     gates: list[str] = []
     if counts and done.count(a.qid) >= MAX_REPAIRS_PER_QUESTION:
         past_gate(a, "repeat_repair", f"{a.qid} was already repaired in this workflow run.",
@@ -9692,6 +9748,9 @@ def cmd_repair(a) -> int:
             raise Refused("--golden is the golden object alone (kind, value, rubric, canonicalQuery, ...), "
                           "with no question: the wording changes with --question.",
                           "R repair --question TEXT, with --golden FILE when the golden changes too")
+        # A repair changes what it states: who has the authority, the definitions it rests on, the
+        # policy override and what must not be used stay the old golden's when the new one leaves them out.
+        new = {**{k: g0[k] for k in REPAIR_KEEPS if k in g0 and k not in new}, **new}
     question = " ".join((a.question or "").split())
     if a.question is not None and (len(question) < 10 or question == " ".join(str(old.get("question") or "").split())):
         raise Refused("--question is the new wording, and it differs from the old.", '--question "<the new wording>"')
@@ -9717,6 +9776,20 @@ def cmd_repair(a) -> int:
                           f"({rows_disagreement(record['truthRows'], indep['rows'], cols)}), so the golden is not "
                           f"changed.", "hold it for the end-of-run report: R repair --hold, with both "
                           "derivations in --reason")
+    # What the change is, and who signs it (golden_rules.repair_act, signs; GO8). A rename the model
+    # made is applied without a person; a new value or definition a person vouches for waits for them.
+    act = golden_rules.repair_act(g0, new, model_renames(a, g0, new)) if a.golden else (
+        "repair" if a.question is not None else None)
+    if act in golden_rules.WAITS_FOR_A_PERSON:
+        raise Refused(f"this repair of {a.qid} is {golden_rules.REPAIR_ACTS[act].lower()}"
+                      + (f" (its authority is {new.get('authority') or 'not stated'})" if act == "attest_value" else "")
+                      + ", which waits for a person: the loop never attests what the business means or what a "
+                        "person vouched for. Nothing is changed.",
+                      "R repair --hold, with the evidence in --reason; the person then changes it in the set "
+                      "themselves (verify_goldens.py --attest for a value). A field the model only renamed is "
+                      "applied without a person once the model serves the new name")
+    rename = act in golden_rules.SIGNED_BY_NOBODY
+    signer = golden_rules.signs(act, signoff_now(a)) if act else None
     rubric_moved = bool(a.golden) and new.get("rubric") != g0.get("rubric")
     if rubric_moved and not (a.reading or "").strip():
         raise Refused("a rubric only widens to accept a labelled reading, and this one names none.",
@@ -9732,10 +9805,11 @@ def cmd_repair(a) -> int:
                       f"with a model edit.", "R decide or R reject it, then repair; the repair is measured "
                       "on its own")
     changed = ("held" if a.hold else "retired" if a.retire else "question" if question
-               else "key" if moved else "rubric")
+               else "key" if moved else "rename" if rename else "rubric")
     needs = repair_needs(a, old, changed)
     note = {"reason": reason, "workflowRun": wf, "changed": changed,
             **({"reading": " ".join(a.reading.split())} if rubric_moved else {}),
+            **({"act": act, "signs": signer} if act else {}),
             **({"decidedBy": "agent"} if a.decide else {}),
             **({"gates": gates, "why": why_given(a)} if gates else {})}
     target, at = st["target"], now()
@@ -9765,7 +9839,9 @@ def cmd_repair(a) -> int:
                or int(old.get("goldenRevision") or 1))
         rev = next_revision(stored_goldens, target, a.qid, was)
         golden = {k: v for k, v in new.items() if k not in ("status", "repair", "needsReviewBecause")}
-        golden.update(status="needs_review" if a.hold else "repaired",
+        # A rename keeps the golden's status: nobody reviews it.
+        golden.update(status="needs_review" if a.hold else (g0.get("status") or "repaired") if rename
+                      else "repaired",
                       repair={**note, "fromRevision": was, **({"held": True} if a.hold else {})},
                       **({"needsReviewBecause": "held"} if a.hold else {}))
         case.update(golden=golden, goldenRevision=rev)
@@ -9811,19 +9887,108 @@ def cmd_repair(a) -> int:
         rejudge_base(a, st, a.qid, k, changed, reason)
     elif changed == "question":
         reanswer_base(a, st, a.qid, k, reason)
+    elif changed == "rename":
+        repin(a, st, a.qid)
+    who = signoff_words(a.qid, signer)
     said = {"held": "held for a person: not scored until a person decides it, or lets an agent decide "
                     "(R repair --decide). The workflow run ends incomplete",
             "retired": "retired, as the agent decided at a person's request. Not measured from now on",
-            "question": "reworded, and its golden marked repaired. Scored from now on; a person reviews it "
-                        "(R review --accept or --reject)",
-            "key": "repaired (key). Scored from now on; a person reviews it (R review --accept or --reject)",
-            "rubric": "repaired (rubric). Scored from now on; a person reviews it (R review --accept or --reject)"}
+            "rename": "follows a rename the model made, applied without a person: its value, rubric and "
+                      "definitions are as they were, so it stays in every comparison of this run",
+            "question": f"reworded, and its golden marked repaired. Scored from now on, and set aside for the "
+                        f"rest of this run; {who}",
+            "key": f"repaired (key). Scored from now on, and set aside for the rest of this run; {who}",
+            "rubric": f"repaired (rubric). Scored from now on, and set aside for the rest of this run; {who}"}
     print(f"# {target}: {a.qid} {said[changed]}{' (the agent decided)' if a.decide else ''}. Load the CSV.",
           file=sys.stderr)
     if changed in ("key", "rubric", "question"):
         print(f"# {a.qid} needs: {needs_words(case.get('expectedEntities'))}"
               f"{'' if needs is not None else ' (unchanged)'}", file=sys.stderr)
     return 0
+
+
+# The parts of a golden a repair keeps when its --golden file leaves them out.
+REPAIR_KEEPS = ("authority", "definitions", "unclearPolicy", "mustNotUse")
+
+
+def model_renames(a, old: dict, new: dict) -> dict[str, str]:
+    """The renames among the field names a repair changes that the served
+    model shows (golden_rules.renamed_fields, each checked): the old id is
+    gone from the compiled model and the new one is in it. Empty when there
+    is none, or the server cannot be asked: a name nobody could check is not
+    a rename."""
+    cand = golden_rules.renamed_fields(old, new)
+    if not cand:
+        return {}
+    try:
+        import golden_routes
+        have = golden_routes.compiled(golden_routes.Server(a.set_dir))
+    except (SystemExit, OSError, ValueError):
+        return {}
+
+    def there(eid: str) -> bool:
+        kind, _, rest = eid.partition(":")
+        source, _, name = rest.partition(":")
+        return f"{kind}:{name}" in (have.get(source) or set())
+    return {o: n for o, n in cand.items() if have and not there(o) and there(n)}
+
+
+def renames_only(a, old: dict) -> bool:
+    """Whether `--golden` is only a rename the model made (repair_act), read before the repair's own checks."""
+    try:
+        new = json.loads(a.golden.read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(new, dict):
+        return False
+    new = {**{k: old[k] for k in REPAIR_KEEPS if k in old and k not in new}, **new}
+    return golden_rules.repair_act(old, new, model_renames(a, old, new)) in golden_rules.SIGNED_BY_NOBODY
+
+
+def repin(a, st: State, qid: str) -> None:
+    """Move the run's first pin of one question to its golden as it is now: a
+    change nobody needs to sign (a rename the model made) does not set the
+    question aside for the rest of the run (CO2)."""
+    from boxes import pin
+    if not st.get("first_pin"):
+        return
+    try:
+        now_ = {x["qid"]: x["golden_sha"] for x in pin.workload(a.set_dir).shas}
+    except (pin.PinRefused, OSError, ValueError):
+        return
+    if qid in now_:
+        st["first_pin"][qid] = now_[qid]
+        st.save()
+        first_pin(a, st)
+
+
+def signoff_words(qid: str, signer: str | None) -> str:
+    """Who signs a change to a golden off, and the command, in words."""
+    if signer == "review_agent":
+        return (f"the review agent signs it off, as the set's [signoff] allows (R review --accept {qid} "
+                f"--signer review_agent --reviewer <its name>), or a person does")
+    return f"a person signs it off (R review --accept {qid} --reviewer <name>, or --reject)"
+
+
+def awaiting_lines(a, st: State, aside: dict[str, str]) -> list[str]:
+    """One line for each question set aside because its golden changed during
+    the run: what changed, as its repair recorded it, and who signs it off
+    (golden_rules.review_act, signs)."""
+    import set_store
+    try:
+        goldens = {c.get("qid"): c.get("golden") or {} for c in set_store.read_cases(a.set_dir)}
+    except (OSError, ValueError):
+        goldens = {}
+    setting = signoff_now(a)
+    out = []
+    for q, why in sorted(aside.items()):
+        g = goldens.get(q) or {}
+        recorded = isinstance(g.get("repair"), dict) and g["repair"].get("act")
+        act = golden_rules.review_act(g)
+        out.append(f"{q}: {why}; " + (f"{golden_rules.REPAIR_ACTS[act].lower()}; " if recorded else
+                                      "no repair recorded what changed; ")
+                   + signoff_words(q, golden_rules.signs(act, setting) if recorded else "person"))
+    return out
 
 
 def clear_doubt(a, st: State, reason: str) -> int:
@@ -10974,6 +11139,8 @@ def parser() -> argparse.ArgumentParser:
     rv.add_argument("--retire", default=None, help="qids: questions to stop measuring")
     rv.add_argument("--select", default=None, help="qids: retired questions to measure again")
     rv.add_argument("--reviewer", default=None, help="who decided")
+    rv.add_argument("--signer", default="person", help="who signs: person (the default), or review_agent when "
+                                                       "the set's [signoff] turned it on")
 
     tg = P("target", "add a target to the list, change its loops, or remove it (no workflow run needed)")
     tw = tg.add_mutually_exclusive_group(required=True)
