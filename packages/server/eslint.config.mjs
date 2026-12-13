@@ -162,6 +162,11 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       service/extracts, which would read index.ts before it initializes).
 //       Materialization imports only the extract modules a build or a served
 //       copy reads (MZ_MAY_IMPORT_EXTRACTS).
+//   R13 controller/** and routes/** never import storage/** but its mappers
+//       (storage/mappers/**), where a record becomes its wire shape
+//       (docs/publisher-v1.md, step 3).
+//   R14 storage/** never imports api.ts but in storage/mappers/**: a record
+//       is the storage's own shape, never the API's.
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
@@ -394,6 +399,22 @@ const IMPORT_DIRECTION_RULES = [
       allowTypeImports: true,
       message:
          "plan/, serve/, domain/ and text/ read no setting: the shell reads each setting once and passes it down",
+   },
+   {
+      id: "R13",
+      from: (f) => /^(controller|routes)\//.test(f),
+      to: (m) => /^storage(\/|$)/.test(m) && !/^storage\/mappers(\/|$)/.test(m),
+      allowTypeImports: false,
+      message:
+         "a controller or route reads the storage through the domain, and a record's wire shape through storage/mappers/**",
+   },
+   {
+      id: "R14",
+      from: (f) => /^storage\//.test(f) && !/^storage\/mappers\//.test(f),
+      to: (m) => m === "api",
+      allowTypeImports: false,
+      message:
+         "a record is the storage's own shape: only storage/mappers/** turns one into the API's",
    },
 ];
 export const IMPORT_DIRECTION_ALLOWLIST = {

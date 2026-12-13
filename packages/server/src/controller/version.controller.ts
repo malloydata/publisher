@@ -7,7 +7,6 @@ import {
    MANIFEST_LOCATION_FORMS,
 } from "./manifest_location";
 import { components } from "../api";
-import { API_PREFIX } from "../constants";
 import { BadRequestError, PackageNotFoundError } from "../errors";
 import type {
    ConfigFreezeReader,
@@ -15,7 +14,7 @@ import type {
 } from "../service/environment_ports";
 import type { Package } from "../service/package";
 import type { VersionService } from "../service/versions/version_service";
-import type { Version } from "../storage/DatabaseInterface";
+import { toApiVersion } from "../storage/mappers/version";
 import { parseEnvironmentName } from "../service/identity";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 
@@ -194,31 +193,6 @@ export class VersionController {
       }
       return { versions, environment };
    }
-}
-
-function toApiVersion(
-   environmentName: string,
-   v: Version,
-   latest: string | null,
-): ApiPackageVersion {
-   return {
-      resource: `${API_PREFIX}/environments/${environmentName}/packages/${v.packageName}/versions/${encodeURIComponent(v.versionId)}`,
-      packageName: v.packageName,
-      id: v.versionId,
-      latest: v.versionId === latest,
-      archived: v.archived,
-      archivedAt: v.archivedAt?.toISOString() ?? null,
-      promotedAt: v.promotedAt?.toISOString() ?? null,
-      demotedAt: v.demotedAt?.toISOString() ?? null,
-      ...(v.description !== null ? { description: v.description } : {}),
-      ...(v.sourceLocation !== null ? { location: v.sourceLocation } : {}),
-      contentHash: v.contentHash,
-      manifestLocation: v.manifestPath,
-      gitCommitSha: v.gitCommitSha,
-      gitRef: v.gitRef,
-      createdAt: v.createdAt.toISOString(),
-      updatedAt: v.updatedAt.toISOString(),
-   };
 }
 
 /**

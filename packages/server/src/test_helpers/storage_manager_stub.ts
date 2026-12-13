@@ -42,6 +42,8 @@ export function emptyRepository(
          path: data.path,
       }),
       listPackages: async () => [],
+      ensurePackage: async () => {},
+      applyEnvironmentChange: async () => {},
       getPackageByName: async () => null,
       createPackage: async (data: Record<string, unknown>) => ({
          id: "pkg-id",

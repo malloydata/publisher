@@ -4,7 +4,7 @@
 import { logger } from "../logger";
 import type { components } from "../api";
 import { BuildInstructionsInvalidError, PackageVersionError } from "../errors";
-import { Materialization } from "../storage/DatabaseInterface";
+import { toApiRun } from "../storage/mappers/run";
 import {
    BuildInstruction,
    LedgerEntry,
@@ -23,25 +23,6 @@ import {
 type RunContext = components["schemas"]["RunContext"];
 
 const RUN_TRIGGERS = ["publish", "on_demand", "scheduler"] as const;
-
-/**
- * A run as the API answers it. The record keeps the version a run built for
- * the server's own use, but the wire Materialization has no `version` field:
- * the version goes out in `metadata.versionId`. So it is left off here, for
- * every package, with versioning on or off.
- */
-function toWire(
-   run: Materialization,
-): Omit<Materialization, "version" | "leaseOwner" | "leaseExpiresAt"> {
-   // The lease is the server's own bookkeeping, not a field of the resource.
-   const {
-      version: _version,
-      leaseOwner: _leaseOwner,
-      leaseExpiresAt: _leaseExpiresAt,
-      ...wire
-   } = run;
-   return wire;
-}
 
 export class MaterializationController {
    constructor(
@@ -62,7 +43,7 @@ export class MaterializationController {
       body: Record<string, unknown>,
    ) {
       await this.refuseBuiltin(environmentName, "starting a materialization");
-      return toWire(
+      return toApiRun(
          await this.materializationService.createMaterialization(
             environmentName,
             packageName,
@@ -637,7 +618,7 @@ export class MaterializationController {
       versionId: VersionRef = VersionRef.LATEST,
    ) {
       await this.refuseBuiltin(environmentName, "stopping a materialization");
-      return toWire(
+      return toApiRun(
          await this.materializationService.stopMaterialization(
             environmentName,
             packageName,
@@ -658,7 +639,7 @@ export class MaterializationController {
             packageName,
             options,
          )
-      ).map(toWire);
+      ).map(toApiRun);
    }
 
    async getMaterialization(
@@ -667,7 +648,7 @@ export class MaterializationController {
       materializationId: string,
       versionId: VersionRef = VersionRef.LATEST,
    ) {
-      return toWire(
+      return toApiRun(
          await this.materializationService.getMaterialization(
             environmentName,
             packageName,
