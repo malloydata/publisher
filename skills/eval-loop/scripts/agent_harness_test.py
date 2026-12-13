@@ -239,6 +239,27 @@ class TheAnswerersMcpSurface(unittest.TestCase):
         for tool in ah.BLOCKED_TOOLS:
             self.assertIn(tool, denied)
 
+    def test_a_role_that_holds_some_of_a_servers_tools_denies_the_rest_by_name(self):
+        # `--allowedTools` removes nothing and `--tools` names built-ins only, so the others are named.
+        self.assertEqual(ah.mcp_denied(("get_context", "mcp__publisher__compile_model"),
+                                       ("compile_model", "execute_query", "get_context", "execute_query",
+                                        "reload_package")),
+                         ("mcp__publisher__execute_query", "mcp__publisher__reload_package"))
+        self.assertEqual(ah.mcp_denied(("a",), ("a", "b"), server="hosted"), ("mcp__hosted__b",))
+
+    def test_a_servers_own_tool_list_is_read_and_a_silent_server_adds_nothing(self):
+        import io
+        import urllib.request
+        sse = 'event: message\ndata: {"result": {"tools": [{"name": "get_context"}, {"name": "new_tool"}]}}\n'
+        with mock.patch.object(urllib.request, "urlopen", return_value=io.BytesIO(sse.encode())):
+            self.assertEqual(ah.mcp_tool_names("http://x/mcp"), ("get_context", "new_tool"))
+        with mock.patch.object(urllib.request, "urlopen",
+                               return_value=io.BytesIO(b'{"result": {"tools": [{"name": "t"}]}}')):
+            self.assertEqual(ah.mcp_tool_names("http://x/mcp"), ("t",))
+        with mock.patch.object(urllib.request, "urlopen", side_effect=OSError("refused")):
+            self.assertEqual(ah.mcp_tool_names("http://x/mcp"), ())
+        self.assertEqual(ah.mcp_tool_names(None), ())
+
     def test_the_platform_arm_is_not_handed_publisher_deny_names(self):
         # The hosted server has its own tool names; denying Publisher's would
         # be noise there, and its surface is not ours to enumerate.

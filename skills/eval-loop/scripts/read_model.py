@@ -37,8 +37,9 @@ before the base check. After a kept edit it is not run again in that run; the
 next run reads the kept model as its base.
 
 Cost: one agent call (opus by default, at most 30 turns), before the base
-check. Nothing else is paid. The agent holds Read, Grep, Glob and the two
-Publisher tools, and no other tool exists in its session (BUILTINS, BLOCKED).
+check. Nothing else is paid. The agent holds Read, Grep, Glob and two
+Publisher tools, get_context and compile_model, and no other tool exists in
+its session (BUILTINS, MCP_TOOLS, `mcp_denied`).
 `ask` prints what the call cost and keeps it, with the session's transcript,
 in the reading's note: <record>/model-reader/<subject>.json (`cost_usd`,
 `transcript`, `workflow`), which R's spend line reads.
@@ -372,7 +373,20 @@ def reading_file(record_dir: pathlib.Path | str, subject_id: str) -> pathlib.Pat
 SPAWN: Callable[..., Any] | None = None
 # The CLI's own tools that exist in the reader's session: these and no other (`--tools`).
 BUILTINS = ("Read", "Grep", "Glob")
-TOOLS = ("mcp__publisher__get_context", "mcp__publisher__compile_model", *BUILTINS)
+# The Publisher tools it holds, by bare name. Every other tool the server offers is taken out of its
+# session by name (`mcp_denied`): paid run 7's reader was offered all thirteen and spent 4 of its 13
+# turns on `execute_query` calls that were refused.
+MCP_TOOLS = ("get_context", "compile_model")
+TOOLS = (*(f"mcp__publisher__{t}" for t in MCP_TOOLS), *BUILTINS)
+
+
+def mcp_denied(mcp_url: str | None) -> tuple[str, ...]:
+    """The Publisher tools the reader does not hold, to remove from its session: every tool this
+    server is known to offer (run_baseline.PUBLISHER_MCP_TOOLS) and every one it lists now, less
+    MCP_TOOLS. The live list covers a tool the server gained since the known list was written."""
+    import agent_harness  # noqa: E402
+    from run_baseline import PUBLISHER_MCP_TOOLS  # noqa: E402
+    return agent_harness.mcp_denied(MCP_TOOLS, [*PUBLISHER_MCP_TOOLS, *agent_harness.mcp_tool_names(mcp_url)])
 
 
 def ask(set_dir: pathlib.Path, work: pathlib.Path, model: str = "opus",
@@ -384,18 +398,21 @@ def ask(set_dir: pathlib.Path, work: pathlib.Path, model: str = "opus",
     The reader reads and reports; it edits nothing and runs nothing. `--allowedTools` only says which
     tools need no permission: it removes none. Paid run 6's reader held Bash for that reason and ran
     a command with it. So the built-ins are named (`builtins`, which is `--tools`: no other exists in
-    the session) and the edit and shell tools are blocked by name as well."""
+    the session) and the edit and shell tools are blocked by name as well. The Publisher tools are
+    not built-ins: each one the reader does not hold is blocked by name too (`mcp_denied`)."""
     import agent_harness  # noqa: E402
     from boxes import pin
     text = request(set_dir, work)
     spawn = SPAWN or agent_harness.spawn_agent
+    mcp_url = pin.server_of(set_dir).mcp_url
     keep = None
     if record_dir is not None:
         stamp = ledger.now().replace("-", "").replace(":", "")
         keep = pathlib.Path(record_dir) / "model-reader" / f"reading-{stamp}.jsonl"
     r = spawn(text, skills=[], files=agent_harness.role_files("model_reader"),
-              skills_root=agent_harness.skills_roots(), model=model, mcp_url=pin.server_of(set_dir).mcp_url,
-              tools=TOOLS, builtins=BUILTINS, blocked=(*agent_harness.NO_EDITS, *agent_harness.NO_SHELL),
+              skills_root=agent_harness.skills_roots(), model=model, mcp_url=mcp_url,
+              tools=TOOLS, builtins=BUILTINS,
+              blocked=(*agent_harness.NO_EDITS, *agent_harness.NO_SHELL, *mcp_denied(mcp_url)),
               cwd=work, turns=30, timeout=900, save_transcript=keep)
     held = agent_harness.held_tools(getattr(r, "events", None) or [])
     call = {"cost_usd": getattr(r, "cost_usd", None), "turns": getattr(r, "num_turns", None),

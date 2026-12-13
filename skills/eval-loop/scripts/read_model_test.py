@@ -163,7 +163,10 @@ class TheCall(unittest.TestCase):
                                     (rm, "QUERY", lambda url, env, pkg, path, text: {
                                         "rows": [{"n": 974 if "order_items" in text else 1000}]}),
                                     (pin, "server_of", lambda set_dir: server),
-                                    (pin, "subject", lambda s: fixtures.SUBJECT)):
+                                    (pin, "subject", lambda s: fixtures.SUBJECT),
+                                    # What the server lists now: a tool it gained since the known list.
+                                    (agent_harness, "mcp_tool_names", lambda url, timeout=10: (
+                                        "get_context", "compile_model", "execute_query", "a_tool_gained_since"))):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -197,6 +200,26 @@ class TheCall(unittest.TestCase):
         allowed = cmd[cmd.index("--allowedTools") + 1:cmd.index("--add-dir")]
         self.assertEqual(sorted(allowed), sorted(["mcp__publisher__get_context", "mcp__publisher__compile_model",
                                                   "Read", "Grep", "Glob"]))
+        # Paid run 7: the session listed all thirteen Publisher tools, and 4 of the reader's 13 turns went
+        # on execute_query calls that were refused. Every Publisher tool but its two is removed by name:
+        # the ones this server is known to offer, and one it lists now that the known list does not hold.
+        import run_baseline
+        mcp = sorted(t for t in denied if t.startswith("mcp__"))
+        self.assertEqual(mcp, sorted(f"mcp__publisher__{t}" for t in (
+            *(set(run_baseline.PUBLISHER_MCP_TOOLS) - {"get_context", "compile_model"}), "a_tool_gained_since")))
+        self.assertIn("mcp__publisher__execute_query", denied)
+        for own in ("mcp__publisher__get_context", "mcp__publisher__compile_model"):
+            self.assertNotIn(own, denied)   # deny beats allow: one of its own here would be lost
+
+    def test_every_publisher_tool_is_the_readers_or_removed(self):
+        # With a server that lists nothing, the known list alone still leaves the reader its two.
+        import run_baseline
+        with mock.patch.object(agent_harness, "mcp_tool_names", lambda url, timeout=10: ()):
+            denied = rm.mcp_denied("http://m/mcp")
+        self.assertEqual({t.split("__")[-1] for t in denied} | set(rm.MCP_TOOLS), set(run_baseline.PUBLISHER_MCP_TOOLS))
+        self.assertEqual({t.split("__")[-1] for t in denied} & set(rm.MCP_TOOLS), set())
+        self.assertEqual(sorted(t for t in rm.TOOLS if t.startswith("mcp__")),
+                         sorted(f"mcp__publisher__{t}" for t in rm.MCP_TOOLS))
 
     def test_the_cost_and_the_transcript_are_kept_in_the_reading_note_with_the_open_workflow(self):
         (self.record / "state.json").write_text(json.dumps({"workflow": "261213095612_117e4b"}))

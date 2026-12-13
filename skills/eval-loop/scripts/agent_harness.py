@@ -606,6 +606,40 @@ def held_tools(events: Iterable[dict[str, Any]]) -> list[str]:
     return []
 
 
+def mcp_tool_names(url: str | None, timeout: int = 10) -> tuple[str, ...]:
+    """The bare names of the tools an MCP server offers now (`tools/list`), or
+    () when it does not say: a caller adds them to the list it already knows,
+    so a tool the server gained since is removed too. Best effort, and free."""
+    if not url:
+        return ()
+    import urllib.request
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+    req = urllib.request.Request(url, data=body.encode(), method="POST",
+                                 headers={"Content-Type": "application/json",
+                                          "Accept": "application/json, text/event-stream"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode()
+        frames = [line[6:] for line in raw.splitlines() if line.startswith("data: ")]
+        tools = (json.loads(frames[-1] if frames else raw).get("result") or {}).get("tools") or []
+        return tuple(str(t["name"]) for t in tools if isinstance(t, dict) and t.get("name"))
+    except Exception:  # noqa: BLE001 -- a server that does not list its tools adds nothing
+        return ()
+
+
+def mcp_denied(held: Iterable[str], every: Iterable[str], server: str = "publisher") -> tuple[str, ...]:
+    """The names that leave a session only `held` of an MCP server's tools:
+    every other tool in `every` (bare names), as `mcp__<server>__<tool>`, for
+    `blocked` (`--disallowedTools`). This is the only way to take an MCP tool
+    out of a session. `--allowedTools` grants permission and removes nothing,
+    `--tools` names built-ins only, and denying the server by name removes the
+    wanted tools too, because deny beats allow. So the others are named one by
+    one: a tool the list does not know is still offered, and the caller's
+    check of what the session held (`held_tools`) is what says so."""
+    keep = {str(t).split("__")[-1] for t in held}
+    return tuple(f"mcp__{server}__{t}" for t in dict.fromkeys(str(t) for t in every) if t not in keep)
+
+
 def with_tool_notes(prompt: str, tools: Iterable[str]) -> str:
     """The prompt, with the notes its tools need (COMPILE_403_NOTE when the
     agent can call compile_model)."""
@@ -647,7 +681,9 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     unasked. `blocked` removes tools by name. `builtins` (`--tools`) names
     the CLI's own tools that exist in the session, and no other does, which
     does not go stale when the CLI gains a tool; MCP tools are not built-ins
-    and stay with `tools`. None leaves the built-ins as they were.
+    and stay with `tools`. None leaves the built-ins as they were. An MCP
+    server's tools all exist in the session unless `blocked` names them: a
+    role that holds only some passes `mcp_denied(...)` there.
     """
     # The MCP server's NAME is part of the OAuth cache key and of every tool
     # name (mcp__<server>__<tool>), so a hosted target has to say what it is.
