@@ -68,7 +68,9 @@ export async function readTargetContainers(args: {
    const distinct = new Map(
       args.containers.map((c) => [targetContainerKey(c), c]),
    );
+   let started = 0;
    const tasks = [...distinct].map(([key, target]) => async () => {
+      started++;
       const { reading, settled } = await readHolding(
          () => args.connection(target.connectionName),
          target,
@@ -76,9 +78,10 @@ export async function readTargetContainers(args: {
       );
       out[key] = reading;
       // A read answered at its timeout may run on (a BigQuery getMetadata
-      // takes no cancel): it keeps its slot until it settles, so no more
-      // than CONTAINER_READ_CONCURRENCY reads run at once.
-      await settled;
+      // takes no cancel): while reads are still to start, it keeps its slot
+      // until it settles, so no more than CONTAINER_READ_CONCURRENCY run at
+      // once. The batch itself answers once every reading is known.
+      if (started < tasks.length) await settled();
    });
    await runBounded(tasks, CONTAINER_READ_CONCURRENCY);
    return out;
@@ -116,7 +119,10 @@ async function readHolding(
    connection: () => Promise<TargetContainerConnection>,
    target: TargetContainer,
    options: ContainerReadOptions,
-): Promise<{ reading: TargetContainerReading; settled: Promise<void> }> {
+): Promise<{
+   reading: TargetContainerReading;
+   settled: () => Promise<void>;
+}> {
    const timeoutMs = options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS;
    const startedAt = performance.now();
    let read: Promise<TargetContainerReading> | undefined;
@@ -134,7 +140,7 @@ async function readHolding(
             )),
          timeoutMs,
       );
-      return { reading, settled: Promise.resolve() };
+      return { reading, settled: () => Promise.resolve() };
    } catch (err) {
       if (options.throwPoolExhausted) {
          if (err instanceof ConnectionPoolExhaustedError) throw err;
@@ -151,12 +157,8 @@ async function readHolding(
       );
       return {
          reading: { unread: true },
-         settled: settledWithin(
-            read,
-            startedAt,
-            timeoutMs,
-            target.connectionName,
-         ),
+         settled: () =>
+            settledWithin(read, startedAt, timeoutMs, target.connectionName),
       };
    }
 }

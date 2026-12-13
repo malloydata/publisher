@@ -276,24 +276,54 @@ describe("a container read answered at its timeout", () => {
    it("lets a read that never settles go at twice its timeout, and warns", async () => {
       const warn = spyOn(logger, "warn");
       try {
-         const { connection } = bigQuery({ datasets: {}, delayMs: Infinity });
-         const target = { connectionName: "bq", container: "a" };
-         const started = Date.now();
+         const { connection, reads } = bigQuery({
+            datasets: {},
+            delayMs: Infinity,
+         });
+         // Five: the fifth read waits for a slot the four hold.
+         const containers = ["a", "b", "c", "d", "e"].map((c) => ({
+            connectionName: "bq",
+            container: c,
+         }));
          const readings = await readTargetContainers({
-            containers: [target],
+            containers,
             connection: async () => connection,
             timeoutMs: 50,
          });
-         expect(Date.now() - started).toBeGreaterThanOrEqual(90);
-         expect(Date.now() - started).toBeLessThan(500);
-         expect(readings[targetContainerKey(target)]).toEqual({
-            unread: true,
-         });
+         expect(reads).toHaveLength(5);
+         for (const c of containers) {
+            expect(readings[targetContainerKey(c)]).toEqual({ unread: true });
+         }
          expect(
             warn.mock.calls.some(([message]) =>
                String(message).startsWith("Releasing a container read's slot"),
             ),
          ).toBe(true);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("answers once every reading is known, without waiting for the last reads to settle", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         const { connection } = bigQuery({ datasets: {}, delayMs: Infinity });
+         const target = { connectionName: "bq", container: "a" };
+         const readings = await readTargetContainers({
+            containers: [target],
+            connection: async () => connection,
+            timeoutMs: 50,
+         });
+         expect(readings[targetContainerKey(target)]).toEqual({
+            unread: true,
+         });
+         // Nothing was held, so nothing is let go.
+         await new Promise((r) => setTimeout(r, 150));
+         expect(
+            warn.mock.calls.some(([message]) =>
+               String(message).startsWith("Releasing a container read's slot"),
+            ),
+         ).toBe(false);
       } finally {
          warn.mockRestore();
       }
