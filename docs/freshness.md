@@ -191,6 +191,11 @@ reader.
 The check covers only tables the package builds. For a plain warehouse table or external dbt
 output, the window is how often the data is read again.
 
+**How sure the link is.** The load fails only on a certain link: a source built directly on a
+stored source. A link that exists only structurally, through a view, a named query or a rollup's
+join, is a warning with the same message. A source the plan omits or refuses is not checked, and
+nor is a package whose plan fails.
+
 **One table, one freshness.** Sources that share one table within a version must declare the same
 freshness, compared after resolution (`24h` equals `1d`). A table shared across versions takes the
 newest active version's declaration.
@@ -216,12 +221,15 @@ before it fails.
 1. A schedule together with any window in the package: the package default, or a window on any
    source, rollup or index.
 2. A stored table with a shorter window than the stored table it reads, or with a window when that
-   table has none.
+   table has none. Only a direct link fails; a link through a view, a named query or a rollup's
+   join warns (§3.4).
 3. A freshness key on a rollup, index or extension whose source has a stored table.
 4. Sources sharing one table with different freshness.
 5. `freshness.max` shorter than the table's resolved window, declared or package default.
 6. `freshness.fallback` on an extract, an ingested table or an index.
-7. `freshness.max` in the package default.
+7. Any key under `materialization` in `publisher.json` other than `scope`, `schedule`, `freshness`
+   (with `window` and `fallback`) and the deprecated `queryMetadata`, which keeps its deprecation
+   warning. `freshness.max` there gets its own message, pointing to the table's annotation.
 8. Any other key in the freshness group, `freshness.check` included.
 9. Under a schedule, `freshness.max` shorter than the longest gap between cron firings.
 
@@ -273,14 +281,14 @@ In order:
 | Rollup with no freshness of its own | takes its base's own declaration, then the model file's, then the package's | over a stored table: follows that table, and a key of its own fails the load |
 | Shared table | folds: narrowest window and bound, strictest fallback (§2.2) | sources must agree, else the load fails |
 | Extension's own `#@ freshness` | folds into its base's table | any freshness key fails the load |
-| `freshness.max` in `publisher.json` | not read, and not reported | fails the load |
-| Unknown key in `materialization.freshness` | not read, and not reported | fails the load |
+| `freshness.max` in `publisher.json` | not read, and not reported | fails the load, with a message pointing to the table's annotation |
+| Any other key under `materialization`, or in `materialization.freshness` | not read, and not reported | fails the load, after one release of warnings; `queryMetadata` stays allowed, deprecated |
 | Schedule beside a window | fails a publish; a published version loads with a warning, and the scheduler skips it | fails the load; an index window counts too |
 | Schedule beside `freshness.fallback` (no window) | fails a publish | allowed |
 | `freshness.max` shorter than the window | fails the load only against the window the same declaration gives | fails the load against the resolved window, the package default included |
 | Under a schedule, `freshness.max` shorter than the gap between firings | nothing checks it | fails the load |
 | Schedule and `scope` | a schedule requires `"scope": "version"` | no longer required |
-| Reader fresher than its input | loads; anchored at the input's age (§2.5) | fails the load |
+| Reader fresher than its input | loads; anchored at the input's age (§2.5) | fails the load on a direct link; a warning on a link through a view, a named query or a rollup's join |
 | Table built only from stored tables, inputs unchanged | rebuilt when past its window, when it declares a window and has no `dataAsOf`, when the run rebuilds an input, or on every scheduled fire | skipped |
 | `#(index)` `freshness.fallback`, `refresh` | accepted, checked, reported; Publisher acts on none of them | `fallback` fails the load; `refresh` removed |
 | `#(index)` window | reported; Publisher does not act on it | over a live source: refreshes the index; over a stored table: fails the load |

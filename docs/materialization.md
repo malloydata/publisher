@@ -1540,8 +1540,9 @@ not read and not reported.
 
 > **Planned (freshness design v1).** A schedule no longer requires `scope: version`. A schedule
 > beside any window (the package default, or a window on any source, rollup or index) fails the
-> load, not only the publish. `freshness.max` or any other unknown key in the package default fails
-> the load. Under a schedule, a table built only from the package's stored tables is skipped when
+> load, not only the publish. Any key under `materialization` other than `scope`, `schedule`,
+> `freshness` (with `window` and `fallback`) and the deprecated `queryMetadata` fails the load,
+> `freshness.max` with its own message pointing to the table's annotation. Under a schedule, a table built only from the package's stored tables is skipped when
 > none has new data. None of it is built; see [freshness §3](freshness.md#3-planned-freshness-design-v1).
 
 ## Build a materialization
