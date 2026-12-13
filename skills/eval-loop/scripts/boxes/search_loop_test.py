@@ -86,32 +86,32 @@ class Report(unittest.TestCase):
 
 
 class Phase(unittest.TestCase):
-    """The run's order: search edits, one answer check of the ones kept, then the edits that need an answer run."""
+    """The run's order: search edits, then the edits that need an answer run, stacked on the ones kept at
+    search, with one answer check over all of them."""
 
     def phase(self, **kw):
         from boxes import loop_rules
-        args = dict(open_loop=True, next_step="go_on", next_why="", open_findings=2, ended="", waiting=0)
+        args = dict(open_loop=True, next_step="go_on", next_why="", open_findings=2, ended="", reconfirm=0)
         return loop_rules.search_phase(**{**args, **kw})
 
     def test_the_search_phase_is_open_while_search_findings_are_open_and_the_loop_goes_on(self):
         self.assertEqual(self.phase(), ("search", ""))
         # Past the bar too: the bar does not end it while a finding is open.
-        self.assertEqual(self.phase(next_why="try candidate 3; the gain reached the bar", waiting=2), ("search", ""))
+        self.assertEqual(self.phase(next_why="try candidate 3; the gain reached the bar"), ("search", ""))
 
     def test_it_ends_at_the_stop_rule_no_finding_left_open_or_the_conductors_reason(self):
-        self.assertEqual(self.phase(next_step="answer_check", next_why="10 tried; bar", waiting=1),
-                         ("confirm", "10 tried; bar"))
+        # Edits kept at search do not hold the run in a paid check of their own: the answer phase is next,
+        # and its answer check covers them.
+        self.assertEqual(self.phase(next_step="answer_check", next_why="10 tried; bar"), ("answer", "10 tried; bar"))
         self.assertEqual(self.phase(next_step="stop", next_why="3 dropped in a row"), ("answer", "3 dropped in a row"))
-        self.assertEqual(self.phase(next_step="stop", next_why="3 dropped in a row", waiting=1),
-                         ("confirm", "3 dropped in a row"))
-        self.assertEqual(self.phase(open_findings=0, waiting=1),
-                         ("confirm", "no search finding search can test is left open"))
+        self.assertEqual(self.phase(open_findings=0), ("answer", "no search finding search can test is left open"))
         self.assertEqual(self.phase(ended="not worth it"), ("answer", "not worth it"))
 
-    def test_after_the_answer_check_of_the_kept_edits_the_answer_phase_follows(self):
+    def test_after_the_search_loop_closed_the_answer_phase_follows(self):
         self.assertEqual(self.phase(open_loop=False, open_findings=5)[0], "answer")
-        # Unless the conductor reopened an edit that answer check dropped with others: its own check is next.
-        self.assertEqual(self.phase(open_loop=False, waiting=1)[0], "confirm")
+        # Unless the conductor reopened an edit a check dropped with others: its own check is next.
+        self.assertEqual(self.phase(open_loop=False, reconfirm=1)[0], "confirm")
+        self.assertEqual(self.phase(reconfirm=1)[0], "confirm")
 
 
 class Bar(unittest.TestCase):

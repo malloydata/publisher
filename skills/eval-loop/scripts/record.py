@@ -1804,11 +1804,19 @@ def waiting_for(st: State, phase: str = "") -> list[str]:
         if not c.get("check"):
             return [f"{c['id']}: its check (R measure, R measure, R check)"]
         return [f"{c['id']}: R decide"]
-    if confirm_due(st) and not st.get("confirm"):
+    due = confirm_due(st)
+    if due and not st.get("confirm"):
         if phase == "search":
             # The search phase is open past the bar: more search edits first; R measure ends it.
             return [f"a search edit for an open search finding (R candidate, edit, R measure --search); or "
                     f"{END_SEARCH_EARLY}"]
+        search = [c["id"] for _, c in kept_quality(st) if c["id"] in due and c.get("selection") == "search"
+                  and not c.get("reconfirm")]
+        if phase == "answer" and search:
+            return [f"an answer-phase candidate, whose answer check covers the edits kept at search "
+                    f"({', '.join(search)}): R candidate with a target per failing question, edit, R measure, "
+                    f"R measure, R check, R decide; or, with no answer-phase edit, their answer check alone (R "
+                    f"measure, R measure, R check, R decide)"]
         return ["the confirm check of the kept edits (R measure, R measure, R check, R decide)"]
     return ["nothing: open a candidate, or R end"] if st.get("step") else ["nothing: the step is ended"]
 
@@ -2635,12 +2643,24 @@ def resume(a) -> int:
             c["check"] = int(n)
             c["selection"] = "focus" if ck.get("mark") == "focus" else "all"
             st["focus_used"] = st.get("focus_used") or c["selection"] == "focus"
+            covers = params_of(next(iter(ck["a"] + ck["b"]), "")).get("covers") or []
+            if covers and ck["verdict"] == "VALID":
+                c["covers"] = list(covers)
+    def started(ck: dict) -> datetime.datetime | None:
+        return min((t for t in (parse_at(meas.get(x, {}).get("started_at")) for x in ck["a"] + ck["b"]) if t),
+                   default=None)
+    # A confirm check names the edits it measured; so does an answer-phase candidate's check that covered the
+    # edits kept at search beneath it.
     confirms = {
-        int(n): (params_of(next(iter(ck["a"] + ck["b"]), "")).get("confirm") or [],
-                 min((t for t in (parse_at(meas.get(x, {}).get("started_at")) for x in ck["a"] + ck["b"]) if t),
-                     default=None))
+        int(n): (params_of(next(iter(ck["a"] + ck["b"]), "")).get("confirm") or [], started(ck))
         for n, ck in st["checks"].items() if ck.get("mark") == "confirm" and ck["verdict"] == "VALID"}
+    covering = {c["check"]: c for c in st.cands().values() if c.get("covers")}
+    confirms.update({n: (list(c["covers"]), started(st["checks"][str(n)])) for n, c in covering.items()})
     confirm_decided, reopened_since = rebuild_confirm_drops(st, events, confirms)
+    for n, c in covering.items():
+        dp = events.get(c["id"], {}).get("dropped")
+        if c.get("last") == "dropped" and (dp or {}).get("reason") == "lost_with_search_edits":
+            c["confirm_dropped"] = {"check": n, "with": list(c["covers"]), "lost": []}
     # The newest kept candidate is the base of the next one.
     kept = [(int(k), c) for k, c in st.cands().items() if c.get("check")
             and c.get("last") in KEPT_STATES]
@@ -2695,8 +2715,10 @@ def resume(a) -> int:
                 if d["result"] == "kept":
                     c["selection"] = "search"
                     st["search_screened"], st["base_candidate"] = True, d["candidate_id"]
-        confirmed_after = any((meas.get(x, {}).get("started_at") or "")[:19] > since for ck in st["checks"].values()
-                              if ck.get("mark") == "confirm" for x in ck["a"] + ck["b"])
+        # A check that covered the edits kept at search comes after the search phase by its making.
+        confirmed_after = bool(covering) or any(
+            (meas.get(x, {}).get("started_at") or "")[:19] > since for ck in st["checks"].values()
+            if ck.get("mark") == "confirm" for x in ck["a"] + ck["b"])
         if sc and not confirmed_after:
             items = bs.workload(sc.workload_id).items
             st["search"] = {"base": sc.id, "workload": sc.workload_id, "subject": sc.subject_id,
@@ -3277,6 +3299,18 @@ def confirm_due(st: State) -> list[str]:
     return [c["id"] for c in due] if due and due[-1].get("selection") in SCREENS else []
 
 
+def covered_edits(st: State, n: int | None) -> list[str]:
+    """The edits kept at search that open candidate `n` stands on and no
+    answer check covered yet: its check of every question covers them too,
+    so they need no check of their own. Empty for an edit reopened to be
+    confirmed again, which gets its own."""
+    if n is None or str(n) not in st.cands() or not base_is_origin(st, n):
+        return []
+    due = set(confirm_due(st))
+    return [c["id"] for k, c in kept_quality(st) if k < n and c["id"] in due and c.get("selection") == "search"
+            and not c.get("reconfirm")]
+
+
 def base_is_origin(st: State, n: int) -> bool:
     """Whether candidate `n`'s keep rule compares with the baseline check of
     every question: true for the first candidate, and for one built on a
@@ -3346,9 +3380,13 @@ def choose_selection(a, st: State, role: str, cand: int | None) -> dict:
     if confirm and requested != "all":
         raise Refused("this is the confirm check of the kept edits, and it answers every question.",
                       "R measure --select all (or no --select)")
+    # An answer-phase candidate stacked on edits kept at search: its check of
+    # every question is their answer check too (decide_covered).
+    covers = covered_edits(st, cand) if role == "candidate" and st.open_candidate() else []
+
     def every(reason: str = "") -> dict:
         params = {"requested": requested, "members": set_size, **({"reason": reason} if reason else {}),
-                  **({"confirm": confirm} if confirm else {})}
+                  **({"confirm": confirm} if confirm else {}), **({"covers": covers} if covers else {})}
         return {"selection": "all", "requested": requested, "params": params, "members": None,
                 "confirm": confirm or None}
     if requested == "all":
@@ -4258,29 +4296,47 @@ def open_search_findings(a, st: State, acc: dict) -> list:
 def loop_phase(a, st: State) -> dict:
     """The phase of an improve-quality run with a search check
     (loop_rules.search_phase), from the record: the search loop's stored
-    decisions and findings, the confirm check, and a candidate that went past
-    the search_first gate. Never stored: R begin --resume rebuilds what it
-    reads. phase "" when the run has no search check."""
+    decisions and findings, the answer check that covered its kept edits, an
+    edit reopened to be confirmed again, and a candidate that went past the
+    search_first gate. Never stored: R begin --resume rebuilds what it reads.
+    phase "" when the run has no search check. `waiting` are the edits kept
+    at search that no answer check covered yet; `reconfirm` the edits
+    reopened after a check dropped them with others."""
     from boxes import loop_rules
     sr = st.get("search") or {}
     if not sr.get("base") and not st.get("search_n"):
-        return {"phase": "", "why": "", "open": [], "waiting": [], "account": None}
+        return {"phase": "", "why": "", "open": [], "waiting": [], "reconfirm": [], "account": None}
     acc = search_account(a, st) if sr.get("base") else None
     found = open_search_findings(a, st, acc) if acc else []
     due = set(confirm_due(st))
     waiting = [c["id"] for _, c in kept_quality(st) if c["id"] in due and c.get("selection") == "search"]
+    reconfirm = [c["id"] for _, c in kept_quality(st) if c["id"] in due and c.get("reconfirm")]
     ended = "; ".join(r.get("why") or "" for r in stored_rows(a, "candidate") if r.get("workflow_run_id") == st.wf
                       and {"search_first", "search_open"} & set(str(r.get("gates") or "").split(",")))
     if not ended and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
         ended = "the answer check of the kept edits started"
     phase, why = loop_rules.search_phase(open_loop=bool(acc), next_step=(acc or {}).get("next", ""),
                                          next_why=(acc or {}).get("why", ""), open_findings=len(found),
-                                         ended=ended, waiting=len(waiting))
+                                         ended=ended, reconfirm=len(reconfirm))
     # The answer phase diagnoses the base's newest valid check once, until an edit is kept.
-    n, runs = base_check(st) if phase == "answer" and st.get("baseline_check") else (None, [])
-    undiagnosed = n if n and base_findings(a, runs) is None else None
-    return {"phase": phase, "why": why, "open": found, "waiting": waiting, "account": acc,
+    undiagnosed = undiagnosed_check(a, st) if phase == "answer" else None
+    return {"phase": phase, "why": why, "open": found, "waiting": waiting, "reconfirm": reconfirm, "account": acc,
             "diagnose": undiagnosed, "diagnose_words": diagnose_words(st, undiagnosed) if undiagnosed else ""}
+
+
+def undiagnosed_check(a, st: State) -> int | None:
+    """The newest valid check of the base model when no run of it was
+    diagnosed yet, else None: diagnosed once, it stays good until an edit is
+    kept (improve-quality.md, step 2.1)."""
+    if not st.get("baseline_check"):
+        return None
+    n, runs = base_check(st)
+    return n if base_findings(a, runs) is None else None
+
+
+def stacked_words(ids: list[str]) -> str:
+    """How an answer-phase candidate stands on the edits kept at search, in words."""
+    return f", stacked on the edits kept at search ({', '.join(ids)}), whose answer check it is too" if ids else ""
 
 
 def phase_next(ph: dict) -> str:
@@ -4289,21 +4345,23 @@ def phase_next(ph: dict) -> str:
         return (f"{len(ph['open'])} search finding(s) search can test are open "
                 f"({', '.join(f.id for f in ph['open'])}): R candidate aimed at one, edit, R measure --search")
     if ph["phase"] == "confirm":
-        return (f"the answer check of the edits kept at search ({', '.join(ph['waiting'])}): R measure, R measure, "
-                f"R check, R decide")
+        return (f"the answer check of the edits reopened to be confirmed again ({', '.join(ph['reconfirm'])}): "
+                f"R measure, R measure, R check, R decide")
     if ph["phase"] == "answer":
         return ((f"the answer phase: diagnose check {ph['diagnose']} ({ph['diagnose_words']}), then edits"
                  if ph.get("diagnose") else "the answer phase: edits")
-                + " that need an answer run (a missing definition, a convention, the agent's skills): R candidate, "
-                  "edit, R measure, R measure, R check, R decide")
+                + " that need an answer run (a missing definition, a convention, the agent's skills)"
+                + stacked_words(ph.get("waiting") or [])
+                + ": one candidate with a target per failing question, R candidate, edit, R measure, R measure, "
+                  "R check, R decide")
     return ""
 
 
 def phase_gate(a, st: State, ph: dict) -> bool:
     """A candidate search cannot test, opened while the search phase is
-    open or its kept edits wait for their answer check: refused, or past the
-    search_first gate with a reason, which is stored on its row and ends the
-    search phase."""
+    open, or while edits reopened to be confirmed again wait for their own
+    answer check: refused, or past the search_first gate with a reason,
+    which is stored on its row and ends the search phase."""
     if ph["phase"] == "search":
         said = (f"the search phase is open: {len(ph['open'])} search finding(s) search can test are open "
                 f"({', '.join(f'{f.id} ({f.cause}: {f.need})' for f in ph['open'][:5])}).")
@@ -4311,7 +4369,8 @@ def phase_gate(a, st: State, ph: dict) -> bool:
         if ph["waiting"]:
             fix += f"; or {END_SEARCH_EARLY}"
     elif ph["phase"] == "confirm":
-        said = f"the edits kept at search ({', '.join(ph['waiting'])}) wait for their answer check ({ph['why']})."
+        said = (f"the edits reopened to be confirmed again ({', '.join(ph['reconfirm'])}) wait for their own "
+                f"answer check ({ph['why']}).")
         fix = "their answer check first: R measure, R measure, R check, R decide"
     else:
         return False
@@ -4342,14 +4401,13 @@ def confirm_gate(a, st: State, cid: str) -> None:
 
 
 def search_refusal(ph: dict) -> tuple[str, str] | None:
-    """Why a new candidate for the search check is refused now: the search
-    phase ended and its kept edits wait for their answer check. (said, fix),
-    or None. In the answer phase a candidate is an answer candidate."""
+    """Why a new candidate for the search check is refused now: edits
+    reopened to be confirmed again wait for their own answer check. (said,
+    fix), or None. In the answer phase a candidate is an answer candidate."""
     if ph["phase"] != "confirm":
         return None
-    said = {"answer_check": "the search loop stopped, past its bar", "stop": "the search loop stopped"}.get(
-        ph["account"]["next"], "the search phase ended")
-    return (f"{said}: {ph['why']}.", "the answer check of the kept edits: R measure, R measure, R check, R decide")
+    return (f"{ph['why']} ({', '.join(ph['reconfirm'])}).",
+            "their answer check: R measure, R measure, R check, R decide")
 
 
 def measure_search(a, st: State) -> int:
@@ -5751,6 +5809,11 @@ def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers
         st.cands()[str(cand)]["selection"] = p.get("selection") or "all"
         if p.get("selection") == "focus":
             st["focus_used"] = True
+        covers = (p.get("params") or {}).get("covers") or []
+        if covers and verdict == "VALID":
+            # The answer check of the edits kept at search beneath it: the search loop is over.
+            st.cands()[str(cand)]["covers"] = list(covers)
+            st["search"] = None
     if role == "confirm" and p.get("cid") and verdict == "VALID":
         # A quality confirm that measured the candidate validly keeps it:
         # Decide's word is kept (decide_rules.OUTCOMES); `confirmed` is the
@@ -5999,8 +6062,12 @@ def cmd_candidate(a) -> int:
     if skip:
         print(f"# {cid} skips the free search check: {skip}. Next: edit, then its answer check (R measure)",
               file=sys.stderr)
-    elif kind == "quality" and (st.get("search") or {}).get("base"):
+    elif kind == "quality" and ph["phase"] == "search":
         print("# Next: edit, reload, then R measure --search (free); no answer run until search improves",
+              file=sys.stderr)
+    elif kind == "quality" and ph.get("waiting"):
+        print(f"# {cid} stands on the edits kept at search ({', '.join(ph['waiting'])}); its answer check of every "
+              f"question covers them too. Next: edit, reload, then R measure, R measure, R check, R decide",
               file=sys.stderr)
     return 0
 
@@ -6105,7 +6172,7 @@ def reopen_to_confirm(a, st: State, c: dict) -> int:
     event(a, st, c["id"], "reopened", reason=clip("candidate_event", "reason", why))
     notes(a, c["id"], f"Reopened to be confirmed again without {', '.join(cd['with'])}: {why}.")
     st.save()
-    print(f"# {c['id']} reopened: kept at search, not confirmed. Put its edit in the model's files (alone, or "
+    print(f"# {c['id']} reopened: kept{' at search' if c.get('selection') == 'search' else ''}, not confirmed. Put its edit in the model's files (alone, or "
           f"with the others of its half reopened too) and reload, then its own answer check: R measure, R measure, "
           f"R check, R decide (answer check {paid} of at most {a.max_tries}).", file=sys.stderr)
     return 0
@@ -6502,7 +6569,16 @@ def cmd_decide(a) -> int:
     d = decide_rules.decide_quality(r, checks=(("the baseline check", bck["verdict"]),
                                                ("the candidate's check", cck["verdict"])),
                                     flips=flips, explanation=(a.explain or "").strip() or None)
-    explain = d["explain"] if r.get("result") == "kept" else {}
+    # Edits kept at search beneath it, which its check of every question
+    # covered: kept when that check lost no question (decide_rules.confirm_quality).
+    # Nothing tells which edit lost a question, so a loss drops this one too.
+    covered = [x for _, x in kept_quality(st) if x["id"] in (c.get("covers") or [])]
+    sd = None
+    if covered and d["reason"] != "more_runs":
+        sd = decide_rules.confirm_quality(r.get("rules") or {}, r.get("score") or {}, search_kept=True)
+        if sd["result"] == "dropped" and d["result"] != "dropped":
+            d = {**d, "result": "dropped", "reason": "lost_with_search_edits", "detail": sd["detail"]}
+    explain = d["explain"] if r.get("result") == "kept" and d["reason"] != "lost_with_search_edits" else {}
     if d["reason"] == "needs_reason":
         sc = r.get("score") or {}
         # A lot of movement hands over every question gained and lost (the
@@ -6545,7 +6621,14 @@ def cmd_decide(a) -> int:
     elif d["result"] == "dropped":
         event(a, st, c["id"], "dropped", reason=d["reason"])
         c["last"] = "dropped"
-        notes(a, c["id"], f"Dropped by the keep rule: {', '.join(d['failed']) or d['reason']}.")
+        if d["reason"] == "lost_with_search_edits":
+            c["confirm_dropped"] = {"check": c["check"], "with": [x["id"] for x in covered],
+                                    "lost": list((r.get("score") or {}).get("lost") or [])}
+            notes(a, c["id"], f"Dropped: its answer check measured it on the edits kept at search "
+                              f"({', '.join(x['id'] for x in covered)}) and {sd['detail']}; nothing tells which "
+                              f"edit lost it.")
+        else:
+            notes(a, c["id"], f"Dropped by the keep rule: {', '.join(d['failed']) or d['reason']}.")
     elif d["reason"] == "more_runs":
         want = r.get("rerun")
         if want is None:
@@ -6577,13 +6660,74 @@ def cmd_decide(a) -> int:
                   f"its golden, or give the edit up (R reject).", file=sys.stderr)
         notes(a, c["id"], f"Undecided, not dropped: {decide_rules.REASON_WORDS.get(d['reason'], d['reason'])} "
                           f"({d['detail']}).")
+    if sd is not None:
+        decide_covered(a, st, c, covered, sd, r)
     st.save()
     print(f"# {c['id']}: {c['last']}", file=sys.stderr)
     if c.get("served_by_r"):
-        # The next candidate starts from the base: the kept edit, or the base again.
-        serve_model(a, st, c, "candidate" if c["last"] == "kept" else "baseline")
+        # The next candidate starts from the base: the kept edit, the edits kept at search it stood on, or the
+        # base again.
+        if c["last"] != "kept" and sd is not None and sd["result"] == "kept":
+            serve_tree(a, st, c, c.get("base_tree"), covered[-1]["id"])
+        else:
+            serve_model(a, st, c, "candidate" if c["last"] == "kept" else "baseline")
     after_decision(a, st, c, read_result(result))
     return 0
+
+
+def decide_covered(a, st: State, c: dict, covered: list[dict], sd: dict, r: dict) -> None:
+    """The edits kept at search that candidate c's answer check covered,
+    decided by the rule of their answer check (sd, decide_rules.confirm_quality):
+    kept when it lost no question, whatever became of c. Otherwise every edit
+    it measured is dropped, and the conductor finds the one at fault by
+    confirming them again in parts (reference/keep-rule.md, "Reopening a
+    decided candidate")."""
+    ids = [x["id"] for x in covered]
+    lost = list((r.get("score") or {}).get("lost") or [])
+    why = decide_rules.REASON_WORDS.get(sd["reason"] or "", "")
+    if sd["result"] == "kept":
+        for x in covered:
+            event(a, st, x["id"], "kept", reason=sd["reason"])
+            notes(a, x["id"], f"Kept: {c['id']}'s answer check (check {c['check']}) measured it beneath that edit "
+                              f"and {why}.")
+        st["confirmed"] = sorted(set(st.get("confirmed") or []) | set(ids))
+        if c.get("last") != "kept":
+            st["base_candidate"] = ids[-1]
+        print(f"# the edits kept at search ({', '.join(ids)}) lost no question on {c['id']}'s answer check: kept "
+              f"({why}).", file=sys.stderr)
+        return
+    together = ids + ([c["id"]] if c.get("confirm_dropped") else [])
+    for x in covered:
+        event(a, st, x["id"], "dropped", reason=sd["reason"])
+        x["last"] = "dropped"
+        x["confirm_dropped"] = {"check": c["check"], "with": [y for y in together if y != x["id"]], "lost": lost}
+        notes(a, x["id"], f"Dropped at {c['id']}'s answer check (check {c['check']}), which measured it beneath "
+                          f"that edit: {why} ({sd['detail']}).")
+    st["base_candidate"] = next((x["id"] for _, x in reversed(kept_quality(st))), "")
+    print(f"# {c['id']}'s answer check also measured the edits kept at search ({', '.join(ids)}): {why} "
+          f"({sd['detail']}). They are dropped" + (f", and {c['id']} with them" if c["id"] in together else "")
+          + "; put the base back and reload it.", file=sys.stderr)
+    if len(together) > 1:
+        print(f"# {confirm_split_words(st, together, lost)}", file=sys.stderr)
+
+
+def serve_tree(a, st: State, c: dict, tree: str | None, under: str) -> bool:
+    """Serve the model candidate c started from when that is the edits kept
+    at search, `under` the newest of them: the serve command is asked for it
+    as `candidate`, by its id; otherwise the recorded tree is written back."""
+    cmd = serve_command(a)
+    if cmd:
+        rc, _ = call(["sh", "-c", cmd.format(side="candidate", candidate=under, tree=tree or "")], a.env_file)
+        ok = rc == 0
+    else:
+        ok = bool(tree) and write_tree(a, tree)
+        if ok:
+            reload_target(a, st)
+    if ok:
+        c["serving"] = "baseline"
+        st.save()
+        print(f"# serving the base of {c['id']}: the edits kept at search, up to {under}", file=sys.stderr)
+    return ok
 
 
 def held_goldens(r: dict) -> list[str]:

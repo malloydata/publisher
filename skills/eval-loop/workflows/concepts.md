@@ -252,19 +252,21 @@ check's "5% with no verdict" counts against its selection's size.
 one's base model, but every later keep rule compares with the baseline check
 of every question, not with the kept candidate's screen.
 
-**Confirm check.** When a candidate was screened and one was kept, measure
-every question once more: before the pull request, or as soon as the search
-loop reaches its bar (`../reference/boxes.md`, "The search loop"): `R measure`,
-`R measure`, `R check`, `R decide`. Against the baseline check, no holdout
-question that passed both baseline runs may fail both confirm runs. Edits
-kept at search showed their gain there, so here they must lose no question.
-Any other edit needs net above 0. The rule is `confirm_quality` in
-`scripts/boxes/decide_rules.py`. A drop drops every kept candidate: their
-edits stack, and nothing tells which one lost. To find it, reopen them and
-confirm them again in parts (`../reference/keep-rule.md`, "Reopening a decided
-candidate"). A candidate kept on a
-check of every question needs none: that check is its confirm check. `R pr`
-refuses until it passes. Its test group is the result the pull request reports.
+**Confirm check.** An edit kept on `focus` or by the search check has not
+been measured on every question. The next answer-phase candidate stands on
+it, and that candidate's check of every question is its answer check too;
+with no such candidate, measure the kept edits alone before the pull
+request: `R measure`, `R measure`, `R check`, `R decide`. Against the
+baseline check, no holdout question that passed both baseline runs may fail
+both runs. Edits kept at search showed their gain there, so here they must
+lose no question. Any other edit needs net above 0. The rule is
+`confirm_quality` in `scripts/boxes/decide_rules.py`. A loss drops every edit
+the check measured: their edits stack, and nothing tells which one lost. To
+find it, reopen them and confirm them again in parts
+(`../reference/keep-rule.md`, "Reopening a decided candidate"). A candidate
+kept on a check of every question needs none: that check is its confirm
+check. `R pr` refuses until it passes. Its test group is the result the pull
+request reports.
 
 ## Recently asked
 

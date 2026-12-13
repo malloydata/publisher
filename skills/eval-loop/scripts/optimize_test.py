@@ -255,14 +255,14 @@ class SearchOptimizeBase(OptimizeBase):
 
 
 class SearchFirstOptimizeTest(SearchOptimizeBase):
-    """Unattended, in the run's three phases: the base's search check after
-    diagnose; edits search can test first, an edit dropped by search undone
-    with no answer run; the answer check of the kept ones once search
-    improved by the bar, then diagnose again; then the edits that need an
-    answer run, the one the conductor marked as not testable by search
-    among them."""
+    """Unattended, in the run's order: the base check and its free search
+    check; edits search can test first, an edit dropped by search undone
+    with no answer run; then diagnose, and the edits that need an answer run
+    (the one the conductor marked as not testable by search among them),
+    stacked on the edits kept at search, with one answer check over all of
+    them. No paid check of the search edits alone comes between."""
 
-    def test_search_edits_first_then_one_answer_check_then_the_edits_that_need_an_answer_run(self):
+    def test_search_edits_first_then_one_answer_check_over_them_and_the_answer_edit(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         st = self.state()
         wf = st["workflow"]
@@ -275,28 +275,22 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
         c1, c2, c3 = (st["candidates"][n] for n in ("1", "2", "3"))
         self.assertEqual((c1["last"], c1["search"]["result"]), ("dropped", "dropped"))
         self.assertEqual(c2["search"]["result"], "kept")
-        # No answer run until the bar: the held edit and the dropped one cost nothing.
-        self.assertEqual(len(set(self.answer_runs_at[:3])), 1)
-        self.assertIn("the search phase ended (search finds every working item; the gain reached the bar", self.err)
-        self.assertIn("confirm check 2: the kept edits together are kept on every question", self.err)
-        # Its closing line is true for this set, which has no test split.
-        self.assertIn("The set has no test group: report this check's working number, labelled", self.err)
-        self.assertNotIn("Report its test split", self.err)
-        self.assertEqual((c2["last"], st["confirmed"]), ("kept", [f"{wf}_c2"]))
-        # Diagnose ran again, on the answer check's runs, before the answer phase.
+        # No answer run until the answer phase: the held edit, the dropped one and the kept one cost nothing,
+        # and no answer check of the search edit alone ran before the answer edit.
+        self.assertEqual(len(set(self.answer_runs_at[:4])), 1)
+        self.assertEqual(list(self.work.glob(f"runs/q-{wf}-*-k")), [])
+        # Diagnose ran after the search phase, on the base check's runs; then again once an edit was kept.
         diagnosed = [w[w.index("--run") + 1] for w in self.fake.calls if w[:2] == ["EVAL", "diagnose"]]
-        self.assertEqual([pathlib.Path(r).name for r in diagnosed], [f"q-{wf}-1a", f"q-{wf}-2a-k"])
-        # The answer phase's candidate is built on the confirm-kept edit: its base reruns serve that model,
-        # the one its base runs (the confirm check's) measured, so the keep rule decides it.
-        self.assertEqual((c3["base_candidate"], c3["base_labels"]), (c2["id"], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"]))
+        self.assertEqual([pathlib.Path(r).name for r in diagnosed], [f"q-{wf}-1a", f"q-{wf}-2a"])
+        # The answer edit stands on the search edit, and its one answer check covered it: both kept.
+        self.assertEqual((c3["base_candidate"], c3["covers"]), (c2["id"], [c2["id"]]))
+        self.assertEqual((c2["last"], c3["last"], st["confirmed"]), ("kept", "kept", [f"{wf}_c2"]))
+        self.assertIn(f"the edits kept at search ({wf}_c2) lost no question on {wf}_c3's answer check", self.err)
+        # Its keep rule compared with the base check: its base reruns served the model before any edit.
         base_reruns = sorted(self.work.glob(f"runs/q-{wf}-c3r*b*/run.json"))
         self.assertTrue(base_reruns)
-        self.assertEqual({json.loads(r.read_text())["modelSha"] for r in base_reruns}, {"good"})
-        self.assertIn("on the base: the model with every kept edit", self.err)
-        self.assertNotIn("served different models", self.err)
-        self.assertEqual(c3["last"], "dropped")
+        self.assertEqual({json.loads(r.read_text())["modelSha"] for r in base_reruns}, {"baseline"})
         self.assertNotIn("R decide refused", self.err)
-        # The answer phase's candidate had no search check, and the search loop was not started again.
         self.assertNotIn("search", c3)
         self.assertIsNone(st["search"])
         self.assertEqual(st["search_n"], 1)

@@ -174,8 +174,9 @@ decision read was repaired since:
 
     R candidate --reopen <candidate> --why "<what changed, and where>"
 
-An edit that a confirm check of several edits dropped is reopened the same
-way, with no rule or golden changed: it is kept again, not confirmed, and
+An edit that a check of several edits dropped (a confirm check, or an
+answer-phase candidate's check over the edits kept at search) is reopened
+the same way, with no rule or golden changed: it is kept again, not confirmed, and
 waits for its own confirm check. Reopen one edit, or a half, to find which one
 lost the question. Each such confirm check is an answer check counted under
 `--max-tries`. An edit confirmed again on its own and dropped is not reopened.

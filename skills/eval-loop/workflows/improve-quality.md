@@ -57,7 +57,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    current model (an unstable one is not right), or no finding owned by
    `model` or `package-skill` is open.
 
-   **Three phases, in order.** `R show` names the phase and what comes next.
+   **The order.** `R show` names the phase and what comes next.
    1. Search: only edits for findings search can test (not returned, low
       rank, only under a sibling source), each checked by `R measure
       --search`. A finding stays open, and may be tried again in new words
@@ -65,9 +65,15 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       targets. The phase ends at the search loop's stop rule or when no such
       finding is open, not at the bar. Until then `R candidate --skip-search`
       is refused; `--why "<reason>"` ends the phase early, stored.
-   2. The answer check of the edits kept there (step 3); none kept, none.
-   3. Diagnose again, then the edits that need an answer run (a missing
-      definition, a convention, the agent's skills), each with its own.
+   2. Answer: diagnose once, then the edits that need an answer run (a
+      missing definition, a convention, the agent's skills), stacked on the
+      edits kept at search. No paid check of the search edits comes first:
+      the candidate's answer check covers them. They stay kept when it loses
+      no question; the candidate is judged by the keep rule against the base
+      check. When it loses a question, every edit it measured is dropped,
+      and `R decide` says how to confirm them again in parts. With no answer
+      edit wanted, the search edits get their answer check alone (step 3).
+      Still wrong after it: one more round, a diagnose and a candidate.
 
    An unattended conductor started by `optimize.py` does only the judgement
    in steps 2.1 and 2.3: it reads `R show`, chooses targets, writes the edit
@@ -78,7 +84,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       - (person-run) Read the dropped candidates for this target (the
         history's `rejected_candidates` view and `<out>/notes/`). The search
         phase reads only the free findings `R measure --search` wrote.
-        Once in the answer phase (phase 3 above), run the paid `R exec --
+        Once in the answer phase (phase 2 above), run the paid `R exec --
         EVAL diagnose --set <set> --run <base run a> --compare-run <base run
         b> --both-arms` on the newest valid check of the current base model,
         which `R show` names; it stays good until an edit is kept.
@@ -126,7 +132,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       (`../reference/pinning-a-run.md`).
    4. (person-run) **Measure:** in the search phase, `R measure --search`,
       free. Dropped: undo the edit and go back to 2.1; no answer run starts.
-      Kept: back to 2.1, until the phase ends; then step 3. In the answer
+      Kept: back to 2.1, until the phase ends; then the answer phase. In the answer
       phase: `R measure --select focus`, `R measure`, `R check`; use
       `all` (no `--select`) when you want every working answer now, for
       example an edit to a default most questions read. Note any fallback
@@ -156,8 +162,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         (`<out>/audit/<workflow>.json`), and start again from a fresh
         session.
 
-3. **Confirm check.** If a candidate was kept and any was screened (by
-   search or on `focus`), serve the copy with every kept edit and run `R measure`, `R
+3. **Confirm check.** Kept edits that no check of every question measured
+   yet (kept at search, or on `focus`) and no answer-phase candidate will
+   cover: serve the copy with every kept edit and run `R measure`, `R
    measure`, `R check`, `R decide` (its rule: `concepts.md`, "Confirm
    check"). While a search finding is still open, the first `R measure`
    here is refused unless `--why "<why the search phase ends now>"`; the

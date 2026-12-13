@@ -1572,13 +1572,17 @@ class SearchFirstTest(Base):
         self.served = "best"
         self.R("measure", "--search")
         self.assertEqual(self.state()["candidates"]["3"]["search"]["result"], "kept")
-        self.assertIn("phase: confirm (search finds every working item", self.err)
-        self.assertIn(f"Next: the answer check of the edits kept at search ({wf}_c2, {wf}_c3)", self.err)
+        # The search phase ended, and no paid check of the edits kept there is forced: the answer phase is next,
+        # and its answer check covers them. With no answer edit wanted, they get that check alone.
+        self.assertIn("phase: answer (search finds every working item", self.err)
+        self.assertIn(f"Next: the answer phase: diagnose check 1", self.err)
+        self.assertIn(f"stacked on the edits kept at search ({wf}_c2, {wf}_c3)", self.err)
         self.assertEqual(len(self.answer_runs()), paid)
-        self.assertIn("the search loop stopped, past its bar", self.refused("candidate", "--targets", "q3",
-                                                                          "--title", "x"))
-        self.assertIn("wait for their answer check", self.refused("candidate", "--targets", "q3", "--title", "x",
-                                                                  "--skip-search", "built wrong"))
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"][0]
+        self.assertIn(f"an answer-phase candidate, whose answer check covers the edits kept at search "
+                      f"({wf}_c2, {wf}_c3)", waits)
+        self.assertIn("with no answer-phase edit, their answer check alone (R measure, R measure, R check, R decide)",
+                      waits)
         decisions = {r["candidate_id"]: r["result"] for r in self.rows("opt_decision__")
                      if r.get("instrument") == "search"}
         self.assertEqual(decisions, {f"{wf}_c1": "dropped", f"{wf}_c2": "kept", f"{wf}_c3": "kept"})
@@ -1734,6 +1738,86 @@ class SearchFirstTest(Base):
         self.assertNotIn("was not diagnosed", self.err)
         self.R("reject", "--reason", "other")
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
+
+    def kept_at_search(self) -> str:
+        """The base checked, then two edits kept at search; the search phase ends when search finds every item."""
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("measure", "--search")
+        for title, targets, served in (("good", "q0,q1,q2", "good"), ("city", "q3", "best")):
+            self.R("candidate", "--targets", targets, "--title", title)
+            self.served = served
+            self.R("measure", "--search")
+        return wf
+
+    def answer_edit_checked(self, wf: str, lost=(), kept=True) -> dict:
+        """An answer-phase edit opened on the edits kept at search, its one answer check and R decide."""
+        self.R("candidate", "--targets", "q4", "--title", "a definition")
+        self.served = "c3"
+        self.fake.accept_rc = 0 if kept else 1
+        self.fake.accept_rules = {"score rises": {"ok": kept, "detail": "net +1" if kept else "net +0"},
+                                  "holdout held": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q4"] if kept else [], "lost": list(lost),
+                                  "net": (1 if kept else 0) - len(lost)}
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        return self.state()
+
+    def test_an_answer_edit_stacks_on_the_search_edits_and_one_answer_check_covers_them(self):
+        wf = self.kept_at_search()
+        paid = len(self.answer_runs())
+        self.assertEqual((self.phase()["phase"], self.phase()["waiting"]), ("answer", [f"{wf}_c1", f"{wf}_c2"]))
+        st = self.answer_edit_checked(wf)
+        # One answer check: two runs, decided once by the keep rule against the base check.
+        self.assertEqual(len(self.answer_runs()), paid + 2)
+        self.assertEqual(len([c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]]), 1)
+        self.assertEqual([st["candidates"][n]["last"] for n in "123"], ["kept", "kept", "kept"])
+        self.assertEqual(sorted(st["confirmed"]), [f"{wf}_c1", f"{wf}_c2"])
+        self.assertEqual({r["candidate_id"]: r["reason"] for r in self.rows("opt_candidate_event__")
+                          if r["event"] == "kept" and r["reason"]},
+                         {f"{wf}_c1": "search_gain_held", f"{wf}_c2": "search_gain_held"})
+        self.assertIn(f"the edits kept at search ({wf}_c1, {wf}_c2) lost no question on {wf}_c3's answer check", self.err)
+        self.assertIsNone(st["search"])
+        self.assertEqual(record.confirm_due(record.State.load(self.out)), [])
+        # Nothing waits for another check of the same model.
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertNotIn("confirm", " ".join(waits))
+        self.assertEqual(self.phase()["phase"], "answer")
+        # Resumed, the record says the same: the search edits were covered and kept.
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        st = record.State.load(self.out)
+        self.assertEqual((sorted(st.get("confirmed") or []), record.confirm_due(st), st.get("search")),
+                         ([f"{wf}_c1", f"{wf}_c2"], [], None))
+        self.assertEqual(self.phase()["phase"], "answer")
+
+    def test_a_dropped_answer_edit_still_confirms_the_search_edits_it_lost_nothing_on(self):
+        wf = self.kept_at_search()
+        st = self.answer_edit_checked(wf, kept=False)
+        self.assertEqual([st["candidates"][n]["last"] for n in "123"], ["kept", "kept", "dropped"])
+        self.assertEqual(sorted(st["confirmed"]), [f"{wf}_c1", f"{wf}_c2"])
+        self.assertEqual(record.confirm_due(record.State.load(self.out)), [])
+        # The next candidate starts from the search edits, and is compared with the base check.
+        self.assertEqual(st["base_candidate"], f"{wf}_c2")
+        self.assertEqual(record.base_check(record.State.load(self.out))[0], 1)
+
+    def test_a_combined_check_that_loses_a_question_drops_every_edit_it_measured_and_says_how_to_split(self):
+        wf = self.kept_at_search()
+        st = self.answer_edit_checked(wf, lost=["q5"])
+        self.assertEqual([st["candidates"][n]["last"] for n in "123"], ["dropped", "dropped", "dropped"])
+        reasons = {r["candidate_id"]: r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "dropped"}
+        self.assertEqual(reasons, {f"{wf}_c1": "lost_at_confirm", f"{wf}_c2": "lost_at_confirm",
+                                   f"{wf}_c3": "lost_with_search_edits"})
+        self.assertIn(f"Nothing finds which of {wf}_c1, {wf}_c2, {wf}_c3 lost q5", self.err)
+        self.assertEqual(st["base_candidate"], "")
+        # The path that finds the edit at fault: the search edits alone, reopened, get their own check.
+        self.R("candidate", "--reopen", f"{wf}_c1", "--why", "confirm the search edits without the definition")
+        self.R("candidate", "--reopen", f"{wf}_c2", "--why", "confirm the search edits without the definition")
+        self.assertEqual(self.phase()["phase"], "confirm")
+        self.assertEqual(record.confirm_due(record.State.load(self.out)), [f"{wf}_c1", f"{wf}_c2"])
+        # Resumed, the definition can still be reopened to be confirmed again.
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        self.assertEqual(record.State.load(self.out).cands()["3"]["confirm_dropped"]["with"], [f"{wf}_c1", f"{wf}_c2"])
 
     def test_a_candidate_search_cannot_test_waits_for_the_search_findings_or_a_reason(self):
         self.baseline()

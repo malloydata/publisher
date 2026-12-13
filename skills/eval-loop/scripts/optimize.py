@@ -10,17 +10,18 @@ can run:
 1. `R begin`, which takes the run's lock and seals the held-out goldens;
 2. the baseline check (R measure answers voided answers again itself), the
    repair of every golden the judge doubted, and the judge check;
-3. diagnose;
-4. the free search check of the base (`R measure --search`), then the
-   candidates in three phases: edits search can test, each checked by search
-   for free; one answer check of the ones kept there, and diagnose again;
-   then edits that need an answer run, which R measures and `R decide`
-   decides, running the reruns it needs and repairing doubted goldens itself.
-   The conductor agent chooses and writes each edit; one it marks as not
-   testable by search is held for the answer phase. A candidate rejected on
-   a golden repaired since is reopened and decided again;
-5. the confirm check when one is due, `R end` and `R push`;
-6. `R publish-recording`, when a history package is named.
+3. the free search check of the base (`R measure --search`), then the
+   candidates: edits search can test, each checked by search for free; then
+   diagnose, and edits that need an answer run, stacked on the ones kept at
+   search, which R measures and `R decide` decides, running the reruns it
+   needs and repairing doubted goldens itself. That answer check covers the
+   edits kept at search too. The conductor agent chooses and writes each
+   edit; one it marks as not testable by search is held for the answer
+   phase. A candidate rejected on a golden repaired since is reopened and
+   decided again;
+4. the answer check of kept edits no answer check covered (the edits kept
+   at search, when no answer edit was made), `R end` and `R push`;
+5. `R publish-recording`, when a history package is named.
 
 It calls the conductor agent only for judgement: which targets and what
 edit, and the written explanation the keep rule sometimes asks for. The
@@ -278,9 +279,10 @@ def after_search(run: Run, cid: str, base_tree: str | None) -> None:
 
 
 def diagnose(run: Run) -> None:
-    """Diagnose the two runs of the base's check: the findings the conductor chooses from."""
+    """Diagnose the runs of the base's newest valid check: the findings the conductor chooses from."""
     st = run.st()
-    ck = st["checks"][str(st["baseline_check"])]
+    n, _ = record.base_check(st)
+    ck = st["checks"][str(n)]
     # The runs by path: a bare name is looked up in eval.toml's workdir,
     # which is not this run's when --workdir names another.
     run.R("exec", "--", "EVAL", "diagnose", "--set", str(run.a.set_dir), "--run", str(record.run_dir(run.ns, ck["a"][0])),
@@ -292,10 +294,12 @@ def candidates(run: Run, why_gate: list[str]) -> None:
     record by record.loop_phase): while the search phase is open the
     conductor is asked for edits search can test, each checked by search for
     free, and an edit it marks as not testable by search is held for the
-    answer phase; then the answer check of the edits kept there, and diagnose
-    again; then edits that need an answer run, the held ones offered first.
-    `tried` counts the candidates that cost answer runs; the search loop
-    bounds the rest (loop_rules.SEARCH), and so does `calls`."""
+    answer phase. Then diagnose, once for each base, and the edits that need
+    an answer run, the held ones offered first, stacked on the edits kept at
+    search: one answer check covers them all. With no answer edit, the edits
+    kept at search get that answer check alone. `tried` counts the
+    candidates that cost answer runs; the search loop bounds the rest
+    (loop_rules.SEARCH), and so does `calls`."""
     a = run.a
     tried = calls = 0
     held: list[dict] = []
@@ -306,31 +310,24 @@ def candidates(run: Run, why_gate: list[str]) -> None:
         ph = record.loop_phase(run.ns, st)
         phase = ph["phase"]
         if phase == "search" and ended:
-            phase = "confirm" if ph["waiting"] else "answer"
+            phase = "answer"
         if phase == "confirm":
-            run.say(f"the search phase ended ({ph['why'] or ended}): the answer check of the kept edits")
-            # The record still says search: the reason the conductor ended it goes past the gate and is stored.
-            confirm(run, ended if ph["phase"] == "search" else "")
-            cf = run.st().get("confirm") or {}
-            if cf.get("decided") == "dropped":
-                if len(cf.get("cids") or []) > 1:
-                    # R said how to find the edit at fault (confirm them again in parts); this run does not.
-                    run.say(f"the answer check dropped {', '.join(cf['cids'])} together and nothing finds the one "
-                            f"at fault: they are left unconfirmed, and this run goes on from the base. A person can "
-                            f"confirm them again one at a time or in halves (R candidate --reopen, R's message above).")
-                restore_base(run, None, origin_tree)
-            diagnose(run)
+            # Edits reopened to be confirmed again: this run never reopens one, so a person did.
+            confirm(run, "", origin_tree)
             continue
+        if phase != "search" and record.undiagnosed_check(run.ns, st):
+            diagnose(run)
+            st = run.st()
         rep = record.show_report(run.ns, st)
         if (rep.get("standing") or {}).get("all_right"):
             run.say(f"stop: {loop_rules.STOP_WORDS['all_right']}")
-            return
+            break
         # An unstable question is a failure with a finding of its own (record.unstable_findings).
         if phase != "search" and rep.get("clusters") and "nothing_left" in loop_rules.stops(
                 tried=tried, findings=[{"owner": i.get("owner")} for i in rep["clusters"] if i.get("working")]
                 + [{"owner": u["owner"]} for u in rep.get("unstable") or []]):
             run.say(f"stop: {loop_rules.STOP_WORDS['nothing_left']}")
-            return
+            break
         if phase != "search":
             run.afford(set_size(a), 2, f"candidate {tried + 1}'s check")
         base_tree = record.snapshot_tree(run.ns)
@@ -344,7 +341,7 @@ def candidates(run: Run, why_gate: list[str]) -> None:
                 run.say(f"the conductor ends the search phase: {ended}")
                 continue
             run.say(f"the conductor stopped: {got.get('why') or 'no edit to try'}")
-            return
+            break
         if phase == "search" and got.get("search", True) is False:
             held.append({k: got.get(k) for k in ("targets", "title", "what", "why_no_search")})
             restore_base(run, None, base_tree)
@@ -376,8 +373,34 @@ def candidates(run: Run, why_gate: list[str]) -> None:
             continue
         last = decide(run, cid)
         run.say(f"{cid}: {last}")
-        if last != "kept":
+        st = run.st()
+        c = next(x for x in st.cands().values() if x["id"] == cid)
+        if dropped_together(run, st, c.get("covers") or []):
+            # Its answer check lost a question with the edits kept at search beneath it: back to the base.
+            restore_base(run, None, origin_tree)
+        elif last != "kept":
             restore_base(run, cid, base_tree)
+    st = run.st()
+    ph = record.loop_phase(run.ns, st)
+    # With no answer edit, the edits kept at search get their answer check alone. While the record still says
+    # search, the reason the conductor ended it goes past the gate and is stored.
+    confirm(run, ended if ph["phase"] == "search" else "", origin_tree)
+
+
+def dropped_together(run: Run, st: record.State, ids: list[str]) -> bool:
+    """Whether a check dropped these edits together, and say so: R said how
+    to find the edit at fault (confirm them again in parts); this run does
+    not, and goes on from the base."""
+    dropped = [c["id"] for c in st.cands().values() if c["id"] in ids and c.get("confirm_dropped")]
+    if not dropped:
+        return False
+    together = sorted({dropped[0], *st.cands()[dropped[0].rsplit("_c", 1)[1]]["confirm_dropped"]["with"]},
+                      key=lambda x: int(x.rsplit("_c", 1)[1]))
+    if len(together) > 1:
+        run.say(f"the answer check dropped {', '.join(together)} together and nothing finds the one at fault: they "
+                f"are left unconfirmed, and this run goes on from the base. A person can confirm them again one at a "
+                f"time or in halves (R candidate --reopen, R's message above).")
+    return True
 
 
 def restore_base(run: Run, cid: str | None, base_tree: str | None) -> None:
@@ -413,11 +436,17 @@ def notes(a) -> list[str]:
     return [f.read_text()[:2000] for f in sorted(d.glob("*.md"))] if d.is_dir() else []
 
 
-def confirm(run: Run, why: str = "") -> None:
-    if record.confirm_due(run.st()):
-        run.say("confirm check of the kept edits")
-        check(run, *(["--why", why] if why else []))
-        run.R("decide")
+def confirm(run: Run, why: str = "", origin_tree: str | None = None) -> None:
+    """The answer check of kept edits no answer check covered yet: the edits
+    kept at search when no answer edit was made, or an edit kept on focus."""
+    due = record.confirm_due(run.st())
+    if not due:
+        return
+    run.say(f"the answer check of the kept edits {', '.join(due)}")
+    check(run, *(["--why", why] if why else []))
+    run.R("decide")
+    if dropped_together(run, run.st(), due) or (run.st().get("confirm") or {}).get("decided") == "dropped":
+        restore_base(run, None, origin_tree)
 
 
 def finish(run: Run, status: str, reason: str) -> Stop | None:
@@ -466,10 +495,8 @@ def optimize(a) -> int:
         ck = check(run)
         repair_doubted(run, ck["a"] + ck["b"], "the judge doubted its golden in the baseline check")
         why_gate = judge_check(run)
-        diagnose(run)
         search_base(run)
         candidates(run, why_gate)
-        confirm(run)
     except Stop as stop:
         code, reason, status = stop.code, stop.reason, "stopped"
         run.say(f"stopped: {stop}")

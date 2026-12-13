@@ -58,40 +58,42 @@ def search_gain_reached(before_found: int, before_items: int, after_found: int, 
 
 # The order of an improve-quality run with a search check (the owner's
 # decision): edits search can test first, each checked by search for free;
-# then one answer check of the edits kept there; then the edits that need an
-# answer run, each with its own. "" when the run has no search check.
-PHASES = ("search", "confirm", "answer")
+# then the edits that need an answer run, stacked on the ones kept at search,
+# with one answer check that covers them all. With no answer edit wanted, the
+# edits kept at search get that answer check alone. `confirm` is only the
+# search for an edit at fault: edits reopened after a check dropped them
+# together wait for their own. "" when the run has no search check.
+PHASES = ("search", "answer", "confirm")
 PHASE_WORDS = {"search": "the search phase: edits search can test, each checked by search for free",
-               "confirm": "the answer check of the edits kept at search",
-               "answer": "the answer phase: edits that need an answer run, each with its own answer check"}
+               "answer": "the answer phase: edits that need an answer run, stacked on the edits kept at search; "
+                         "one answer check covers them all",
+               "confirm": "edits reopened after a check dropped them together, each part with its own answer check"}
 
 
 def search_phase(*, open_loop: bool, next_step: str, next_why: str, open_findings: int, ended: str,
-                 waiting: int) -> tuple[str, str]:
+                 reconfirm: int) -> tuple[str, str]:
     """(phase, why the search phase ended; "" while it is open).
 
     The search phase stays open while a finding search can test is open,
     whatever the gain: the bar only says whether the gain is reached. It
     ends at the search loop's stop rule, when no such finding is left open,
-    or when the conductor ends it with a reason.
+    or when the conductor ends it with a reason. Then the answer phase: edits
+    kept at search wait in it for the answer check that covers them, never
+    in a phase of their own.
 
-      open_loop      the search loop still stands on its base: no answer check of its kept edits was decided
+      open_loop      the search loop still stands on its base: no answer check covered its kept edits
       next_step      the loop's next (boxes/search_loop.account): go_on while its stop rule does not hold
       next_why       its words
       open_findings  search findings search can test that no kept edit was aimed at
       ended          why the conductor ended the search phase itself ("" when it did not)
-      waiting        candidates kept at search that wait for their answer check
-
-    Once that answer check is decided, an edit it dropped with others and the
-    conductor reopened (R candidate --reopen) waits for its own: confirm."""
+      reconfirm      edits reopened after a check dropped them with others, waiting for their own check"""
+    if reconfirm:
+        return "confirm", "edits reopened after a check dropped them with others wait for their own answer check"
     if not open_loop:
-        if waiting:
-            return "confirm", "edits reopened after their answer check dropped them with others wait for their own"
-        return "answer", "the answer check of the edits kept at search was decided"
+        return "answer", "an answer check covered the edits kept at search"
     if next_step == "go_on" and open_findings and not ended:
         return "search", ""
-    why = next_why if next_step != "go_on" else (ended or "no search finding search can test is left open")
-    return ("confirm" if waiting else "answer"), why
+    return "answer", (next_why if next_step != "go_on" else (ended or "no search finding search can test is left open"))
 
 
 STOP_WORDS = {"all_right": "every working question was right on every try of the newest check",

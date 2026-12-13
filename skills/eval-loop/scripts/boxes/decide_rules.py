@@ -129,6 +129,8 @@ REASONS: dict[str, tuple[str, str]] = {
     # the confirm check of edits kept at search (confirm_quality)
     "lost_at_confirm": ("dropped", "kept at search but its answer check lost a question that passed before"),
     "search_gain_held": ("kept", "kept at search for what search gained and its answer check lost no question"),
+    "lost_with_search_edits": ("dropped", "its answer check also measured edits kept at search and lost a question "
+                                          "that passed before: nothing tells which edit lost it"),
     # quality, undecided
     "more_runs": ("undecided", "more tries are needed before the keep rule can say"),
     "targets_tried": ("undecided", "its targets had too few tries"),
@@ -266,7 +268,7 @@ DEFAULT_DETAIL = {"dropped": "a rule failed", "undecided": "more runs needed"}
 
 
 # The reasons confirm_quality drops the edits a confirm check measured.
-CONFIRM_DROPS = ("no_held_out_question_broke", "lost_at_confirm", "score_rises")
+CONFIRM_DROPS = ("no_held_out_question_broke", "lost_at_confirm", "lost_with_search_edits", "score_rises")
 
 
 def confirm_quality(rules: dict[str, dict[str, Any]], score: dict[str, Any], *,
