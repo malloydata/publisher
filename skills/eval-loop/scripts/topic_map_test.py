@@ -1,4 +1,4 @@
-"""topic_map.py: the held-out questions' text and topics, never their keys.
+"""topic_map.py: the held-out questions' text and topics, never their goldens.
 
   cd skills/eval-loop/scripts && python3 -m unittest topic_map_test
 """

@@ -14,7 +14,7 @@ import score_retrieval
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from score_retrieval import (  # noqa: E402
-    MEASURED_GAPS, MEASURED_OK, attribute, cascade, coverage_report_summary,
+    MEASURED_GAPS, attribute, cascade, coverage_report_summary,
     load_coverage_report, main, score_case, summarise,
 )
 
@@ -59,19 +59,18 @@ class Routes(unittest.TestCase):
     """How an entity may reach the answerer. Only `missing` is a retrieval miss;
     the route is recorded so the strict (ranked-only) count stays recoverable."""
 
-    def test_same_name_under_a_sibling_source_is_delivered_as_alias(self):
+    def test_same_name_under_a_sibling_source_is_not_delivered(self):
+        # SC2: the same name on another source hides the wrong population; it is a miss.
         r = score_case(case(required=[M_SALES]), calls([M_SALES_ALIAS]), KEY, "match")
-        self.assertEqual(r["recall"], 1.0)
-        self.assertEqual(r["delivery"][M_SALES], "alias")
-        self.assertEqual(r["n_ranked"], 1)
+        self.assertEqual(r["recall"], 0.0)
+        self.assertEqual(r["delivery"][M_SALES], "missing")
 
-    def test_named_in_a_returned_sources_docs_is_delivered_but_not_ranked(self):
+    def test_named_only_in_a_returned_sources_docs_is_not_delivered(self):
         r = score_case(case(required=[M_SALES]),
                        calls_with_docs([D_STATUS], ["total_sales", "status"]),
                        KEY, "match")
-        self.assertEqual(r["recall"], 1.0)
-        self.assertEqual(r["delivery"][M_SALES], "in_docs")
-        self.assertEqual(r["n_ranked"], 0)
+        self.assertEqual(r["recall"], 0.0)
+        self.assertEqual(r["delivery"][M_SALES], "missing")
 
     def test_a_different_type_with_the_same_name_is_not_an_alias(self):
         r = score_case(case(required=[M_SALES]),
@@ -134,7 +133,7 @@ class AnyOf(unittest.TestCase):
         self.assertEqual(r["missing"], [D_STATUS])
         self.assertEqual(r["recall"], 0.5)
         self.assertEqual(r["where_to_fix"], "not retrieved")
-        self.assertEqual(r["owner"], "undecided")
+        self.assertEqual(r["owner"], "")
         self.assertNotIn("join", r["why"])
 
 
@@ -220,7 +219,7 @@ class Attribution(unittest.TestCase):
         # documentation gaps as skills bugs.
         r = score_case(case(), calls([M_SALES]), KEY, "no_match")
         self.assertEqual((r["component"], r["owner"]),
-                         ("construction", "undecided"))
+                         ("construction", ""))
         self.assertEqual(r["where_to_fix"], "delivered, wrong")
 
     def test_a_miss_after_a_search_of_the_right_kind_names_no_owner(self):
@@ -231,7 +230,7 @@ class Attribution(unittest.TestCase):
                        calls_with_targets([], ["measure: total sales"]),
                        KEY, "no_match")
         self.assertEqual(r["where_to_fix"], "not retrieved")
-        self.assertEqual(r["owner"], "undecided")
+        self.assertEqual(r["owner"], "")
 
     def test_a_miss_with_no_search_of_that_kind_is_the_agents(self):
         # The regression, and it is from a real run: the agent searched only
@@ -273,16 +272,25 @@ class Attribution(unittest.TestCase):
         # not exist" -- a model gap asserted on no evidence. A set that arrives
         # as bare questions has no labels, so every retrieval failure in it was
         # attributed to the model.
+        # A measure WAS asked for: a miss nobody asked for is never_asked,
+        # whatever the coverage (score_rules.miss_cause).
         c = {"qid": "q", "expectedEntities": {"required": [M_SALES]}}
-        r = score_case(c, calls([]), KEY, "no_match")
+        r = score_case(c, calls_with_targets([], [{"target_type": "measure", "search_text": "sales"}]), KEY, "no_match")
         self.assertEqual(r["where_to_fix"], "coverage not measured")
-        self.assertEqual(r["owner"], "unknown")
+        self.assertEqual(r["owner"], "")
         self.assertNotEqual(r["component"], "get_context/model")
         self.assertTrue(r["failed"], "still a failure; only the owner is undecided")
 
     def test_an_explicit_unknown_label_is_also_unmeasured(self):
-        r = score_case(case(coverage="unknown"), calls([]), KEY, "no_match")
+        r = score_case(case(coverage="unknown"), calls_with_targets([], [{"target_type": "measure", "search_text": "sales"}]), KEY, "no_match")
         self.assertEqual(r["where_to_fix"], "coverage not measured")
+
+    def test_a_kind_nobody_asked_for_is_never_asked_whatever_the_coverage(self):
+        # The one rule search_rows' miss_reason reads too: certain, so it does
+        # not wait for coverage.
+        c = {"qid": "q", "expectedEntities": {"required": [M_SALES]}}
+        r = score_case(c, calls([]), KEY, "no_match")
+        self.assertEqual(r["where_to_fix"], "never asked")
 
     def test_a_miss_is_attributed_even_when_the_answer_was_right(self):
         # An answer that came out right WITHOUT a required entity was right by
@@ -290,7 +298,11 @@ class Attribution(unittest.TestCase):
         # inline, which holds only while the measure is trivial. Attributing
         # the miss anyway is what makes it visible: measured on one run, 4 of 5
         # undelivered entities sat on passing cases.
-        for verdict in ("match", "near_match"):
+        # A near match is neither a pass nor a fail (score_rules.outcome), so
+        # it is not attributed, like a null verdict.
+        r = score_case(case(), calls([]), KEY, "needs_human")
+        self.assertEqual((r["where_to_fix"], r["failed"]), ("", False))
+        for verdict in ("match",):
             r = score_case(case(), calls([]), KEY, verdict)
             self.assertTrue(r["where_to_fix"],
                             f"{verdict} with an undelivered entity must attribute")
@@ -334,7 +346,7 @@ class Attribution(unittest.TestCase):
         `absent`-coverage case, and took its label: a wrong answer to a
         perfectly ANSWERABLE question was reported as "the model cannot answer
         this and the answerer did not decline", blaming refusal behaviour for
-        a key the author was told to leave out.
+        a golden the author was told to leave out.
         """
         c = {"qid": "q", "coverage": "covered",
              "expectedEntities": {"required": [], "acceptable": []}}
@@ -344,12 +356,26 @@ class Attribution(unittest.TestCase):
         self.assertNotEqual(r["where_to_fix"], "refusal behaviour")
         self.assertIn("names no required entities", r["why"])
 
+    def test_score_says_a_cause_and_diagnose_names_its_owner(self):
+        import score_retrieval as sr
+        from boxes import diagnose_rules
+        said = (sr.DELIVERED, sr.NOT_RETURNED, sr.NEVER_ASKED, sr.MODEL, sr.REFUSAL, sr.UNMEASURED, sr.NO_ENTITIES)
+        # Every cause Score says is one Diagnose's rule knows, and no owner is typed in Score.
+        self.assertEqual({a[1] for a in said}, set(diagnose_rules.ANSWER_OWNER))
+        self.assertFalse({a[1] for a in said} & set(diagnose_rules.OWNERS))
+        self.assertEqual({a[1]: diagnose_rules.answer_owner(a[1]) for a in said},
+                         {"delivered_wrong": "", "not_returned": "", "never_asked": "agent-skill",
+                          "no_coverage": "model", "not_declined": "agent-skill", "coverage_unknown": "",
+                          "no_entities": ""})
+        r = score_case(case(), [], KEY, "no_match")
+        self.assertEqual((r["cause"], r["owner"]), ("never_asked", "agent-skill"))
+
     def test_it_names_no_owner_it_has_not_established(self):
-        # `unknown` yields no lever in LEVER_BY_OWNER, which is the point:
+        # The empty owner yields no lever in LEVER_BY_OWNER, which is the point:
         # nothing here knows whether this was retrieval, the docs or the agent.
         c = {"qid": "q", "coverage": "covered", "expectedEntities": {}}
         r = score_case(c, calls([M_SALES]), KEY, "no_match")
-        self.assertEqual(r["owner"], "unknown")
+        self.assertEqual(r["owner"], "")
 
     def test_an_absent_case_still_reads_as_a_refusal(self):
         # The branch that was always right keeps its label.
@@ -399,7 +425,7 @@ class MeasuredCoverage(unittest.TestCase):
 
     def test_no_label_and_no_measurement_charges_nobody(self):
         c = {"qid": "q", "expectedEntities": {"required": [M_SALES]}}
-        r = score_case(c, calls([]), KEY, "no_match")
+        r = score_case(c, calls_with_targets([], [{"target_type": "measure", "search_text": "sales"}]), KEY, "no_match")
         self.assertEqual(r["coverage_source"], "none")
         self.assertEqual(r["where_to_fix"], "coverage not measured")
 
@@ -409,7 +435,6 @@ class MeasuredCoverage(unittest.TestCase):
         import check_coverage as cc
         for v in cc.FAIL_VERDICTS:
             self.assertIn(v, MEASURED_GAPS, v)
-        self.assertEqual(cc.OK, MEASURED_OK)
 
     def test_load_coverage_report_keys_verdicts_by_qid(self):
         with tempfile.TemporaryDirectory() as d:
@@ -650,8 +675,9 @@ class LabelsMatchTheRunPackage(unittest.TestCase):
         """The `where_to_fix` sweep checked its own column and left the two
         beside it: `component` was documented as `get_context/retrieval`, a
         value nothing emits, while `get_context` and `get_context/agent-call`
-        went unmentioned; `owner` claimed `retrieval` and omitted `undecided`
-        and `unknown`."""
+        went unmentioned; `owner` claimed `retrieval` and omitted the empty
+        owner."""
+        from boxes.diagnose_rules import answer_owner
         from score_retrieval import (DELIVERED, MODEL, NEVER_ASKED,
                                      NOT_RETURNED, REFUSAL, UNMEASURED)
         atts = (DELIVERED, MODEL, NEVER_ASKED, NOT_RETURNED, REFUSAL,
@@ -659,7 +685,7 @@ class LabelsMatchTheRunPackage(unittest.TestCase):
         text = self.package_file("eval_run.malloy")
         # The doc block for each column, up to the `public:` line it describes.
         for col, values in (("component", {a[0] for a in atts}),
-                            ("owner", {a[1] for a in atts})):
+                            ("owner", {answer_owner(a[1]) for a in atts})):
             block = text[:text.index(f"public: {col}")].rsplit("\n\n", 1)[-1]
             for v in values:
                 if v:
@@ -679,7 +705,7 @@ class Summary(unittest.TestCase):
         # "Every failure is attributed somewhere" must hold for this bucket too,
         # or a bare-question set's failures vanish from the where-to-fix totals.
         c = {"qid": "q", "expectedEntities": {"required": [M_SALES]}}
-        s = summarise([score_case(c, calls([]), KEY, "no_match")])
+        s = summarise([score_case(c, calls_with_targets([], [{"target_type": "measure", "search_text": "sales"}]), KEY, "no_match")])
         self.assertEqual(s["failures"], 1)
         self.assertEqual(s["failures_by_where_to_fix"],
                          {"coverage not measured": 1})
@@ -796,7 +822,7 @@ class EndToEnd(unittest.TestCase):
                 capture_output=True, text=True, check=True).stdout
         rows = [json.loads(l) for l in out.splitlines()]
         by = {r["qid"]: r for r in rows}
-        self.assertEqual(by["a"]["owner"], "undecided",
+        self.assertEqual(by["a"]["owner"], "",
                          "had everything and still failed")
         self.assertEqual(by["b"]["owner"], "model",
                          "nothing to retrieve, so not retrieval's fault")
@@ -880,62 +906,62 @@ class TargetKinds(unittest.TestCase):
             recall=0.0, coverage="covered", passed=False,
             missing_kinds={"measure"}, asked_kinds={"measure", "dimension"})
         self.assertNotIn("never asked", where)
-        self.assertEqual(owner, "undecided")
+        self.assertEqual(owner, "")
 
 
 class Split(unittest.TestCase):
-    """The retrieval split: four groups of scored answers, the rest apart."""
+    """The search split: six groups of answers with a verdict, the rest apart
+    (score_rules.search_group)."""
 
     def test_each_answer_lands_in_one_group(self):
-        code = score_retrieval.split_code
-        self.assertEqual(code(1.0, True), "found_right")
-        self.assertEqual(code(1.0, False), "found_wrong")
-        self.assertEqual(code(0.5, True), "missed_right")
-        self.assertEqual(code(0.0, False), "missed_wrong")
-        # A key that names nothing is never counted as found.
-        self.assertEqual(code(None, True), "not_checkable")
-        self.assertEqual(code(None, False), "not_checkable")
-        # No verdict is outside the split, whatever search did.
-        self.assertEqual(code(1.0, None), "not_scored")
+        self.assertEqual(score_retrieval.split_code(1.0, "neither"), "found_neither")
+        self.assertEqual(score_retrieval.split_code(0.5, "fail"), "missed_wrong")
+        self.assertEqual(score_retrieval.split_code(1.0, None), "not_scored")
 
     def test_counts_add_up_and_recall_is_over_the_checked_answers(self):
-        c = score_retrieval.split_counts([(1.0, True), (1.0, True), (1.0, False), (0.5, True),
-                                          (0.0, False), (None, True), (1.0, None)])
-        self.assertEqual((c["found_right"], c["found_wrong"], c["missed_right"], c["missed_wrong"]),
-                         (2, 1, 1, 1))
-        self.assertEqual((c["checked"], c["found"], c["not_checkable"], c["not_scored"]), (5, 3, 1, 1))
-        self.assertEqual(c["mean_recall"], 0.7)  # (1 + 1 + 1 + 0.5 + 0) / 5
-        self.assertIsNone(score_retrieval.split_counts([(None, True)])["mean_recall"])
+        c = score_retrieval.split_counts([(1.0, "pass"), (1.0, "pass"), (1.0, "fail"), (0.5, "pass"),
+                                          (0.0, "fail"), (0.5, "neither"), (None, "pass"), (1.0, None)])
+        self.assertEqual([c[k] for k in score_retrieval.SPLIT], [2, 1, 0, 1, 1, 1])
+        # A near match or an unsure answer is checked like any other: search does not depend on the verdict.
+        self.assertEqual((c["checked"], c["found"], c["not_checkable"], c["not_scored"]), (6, 3, 1, 1))
+        self.assertEqual(c["mean_recall"], 0.6667)  # (1 + 1 + 1 + 0.5 + 0 + 0.5) / 6
+        self.assertIsNone(score_retrieval.split_counts([(None, "pass")])["mean_recall"])
 
     def test_the_line_says_what_search_found_first(self):
         # The same example as the history app's words.test.mjs: the two must say the same sentence.
-        rows = ([(1.0, True, 5, 5)] * 37 + [(1.0, False, 5, 5)] * 4
-                + [(0.4, True, 2, 5)] * 2 + [(0.2, False, 1, 5)] + [(0.0, False, 0, 5)] * 6)
+        rows = ([(1.0, "pass", 5, 5)] * 37 + [(1.0, "fail", 5, 5)] * 4
+                + [(0.4, "pass", 2, 5)] * 2 + [(0.2, "fail", 1, 5)] + [(0.0, "fail", 0, 5)] * 6)
         c = score_retrieval.split_counts(rows)
         self.assertEqual((c["entities_found"], c["entities_needed"]), (210, 250))
         self.assertEqual(score_retrieval.split_line(c),
                          "Search found 84% of the entities the answers needed (210 of 250, over 50 questions). "
                          "It found every one for 41 questions; 37 of those were answered right. "
                          "For the other 9 it missed something; 2 of those were right anyway.")
-        everything = score_retrieval.split_counts([(1.0, True, 1, 1), (1.0, False, 2, 2)])
+        everything = score_retrieval.split_counts([(1.0, "pass", 1, 1), (1.0, "fail", 2, 2)])
         self.assertEqual(score_retrieval.split_line(everything, "case"),
                          "Search found 100% of the entities the answers needed (3 of 3, over 2 cases). "
                          "It found every one for 2 cases; 1 of those was answered right.")
+        # A near match whose search missed something is one of the other ones, and is not right.
+        near = score_retrieval.split_counts([(1.0, "pass", 1, 1), (0.5, "neither", 1, 2)])
+        self.assertEqual(score_retrieval.split_line(near, "case"),
+                         "Search found 67% of the entities the answers needed (2 of 3, over 2 cases). "
+                         "It found every one for 1 case; 1 of those was answered right. "
+                         "For the other 1 it missed something; 0 of those were right anyway.")
 
     def test_a_split_without_counts_says_the_mean(self):
-        c = score_retrieval.split_counts([(1.0, True), (0.5, False)])
+        c = score_retrieval.split_counts([(1.0, "pass"), (0.5, "fail")])
         self.assertNotIn("entities_needed", c)
         self.assertTrue(score_retrieval.split_line(c, "case").startswith(
             "Search found 75% of the entities each answer needed, on average over 2 cases."))
         # One answer without counts makes the pool unknown, never a partial sum.
-        self.assertNotIn("entities_needed", score_retrieval.split_counts([(1.0, True, 1, 1), (0.5, False)]))
+        self.assertNotIn("entities_needed", score_retrieval.split_counts([(1.0, "pass", 1, 1), (0.5, "fail")]))
 
     def test_unchecked_answers_are_said_apart(self):
-        c = score_retrieval.split_counts([(1.0, True), (None, False)])
+        c = score_retrieval.split_counts([(1.0, "pass"), (None, "fail")])
         self.assertTrue(score_retrieval.split_line(c).endswith(
-            "1 question could not be checked: the key names no entity, or a search response was not recorded."))
-        self.assertEqual(score_retrieval.split_line(score_retrieval.split_counts([(None, True)])),
-                         "Search was not checked: for the 1 question scored, the key names no entity "
+            "1 question could not be checked: the golden names no entity, or a search response was not recorded."))
+        self.assertEqual(score_retrieval.split_line(score_retrieval.split_counts([(None, "pass")])),
+                         "Search was not checked: for the 1 question scored, the golden names no entity "
                          "or no search response was recorded.")
         self.assertEqual(score_retrieval.split_line(score_retrieval.split_counts([])),
                          "Search was not checked: no answer was scored.")

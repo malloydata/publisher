@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Check whether the conductor read a held-out answer key. Stdlib only.
+"""Check whether the conductor read a held-out golden. Stdlib only.
 
-  python3 key_audit.py --set evals/<set> --mark ka-<hex> [--mark ...]
+  python3 golden_audit.py --set evals/<set> --mark ka-<hex> [--mark ...]
                        [--transcript <file or dir> ...]
                        [--since 2026-12-06T10:00:00Z] [--until ...] [--json]
 
 The conductor (the agent that runs and improves the loop) may read the dev
 questions' keys, rubrics and answers, and the truth model. It may not read
-the keys of the holdout and test questions: holdout is the honest check
+the goldens of the holdout and test questions: holdout is the honest check
 that an edit generalizes, and test is the number people read
-(`../workflows/concepts.md`, "Who reads which key"). Those keys are not in
+(`../workflows/concepts.md`, "Who reads which golden"). Those goldens are not in
 the set's working copy: `ledger.seal_set` keeps them in `<set>/held-out/`.
 This is how a run finds out whether the conductor opened that folder, or
 another place that holds every split's keys.
@@ -23,38 +23,50 @@ received it.
 **Whose transcript.** The conductor is often a sub-agent, so the session's
 own file is its caller's, which may have read keys legitimately (it wrote
 the set). And the repair agent reads keys by design. So the audit reads only
-the transcripts of the agent that ran `R begin`: each `R begin` prints a
-mark (`ka-<hex>`), and the conductor's transcript is the file where a
-harness command of its own got that mark back. `--mark` names the marks; the
-files searched are `--transcript`'s, else this Claude Code session's main
-file and its sub-agents. With no file holding the newest mark, it says it
-could not audit and exits 3: it never audits another agent's transcript
-instead. Without `--mark` it audits every `--transcript` given, whole. A
-sub-agent's own tool calls are not audited.
+the transcripts of the agent that ran `R begin`: each `R begin` prints a new
+random mark (`ka-<hex>`) and keeps only its digest and the time it was
+printed. The conductor's transcript is the file where a shell command
+started before that time got the mark back. Only a command that ran R
+holds it then, however R was spelled (by its path, through a variable, from
+a sourced file), so the command's text is not read. The mark cannot be
+forged by printing it: an `echo`, a `cat` of a log or a sub-agent's reply
+all start after the mark exists, and the stored digest does not give the
+mark away. A mark given with no time (`--mark` here, or a call with no
+timestamp) falls back to the command's text: a harness command of its own.
+`--mark` names the marks; the files searched are `--transcript`'s, else
+this Claude Code session's main file and its sub-agents. With no file
+holding the newest mark, it says it could not audit and exits 3: it never
+audits another agent's transcript instead. Without `--mark` it audits every
+`--transcript` given, whole. A sub-agent's own tool calls are not audited.
 
-One check, **inputs**: a tool call that names a place a held-out key lives.
+One check, **inputs**: a tool call that names a place a held-out golden lives.
 Each is a strong hit:
 
 - the sealed folder, `held-out/`;
-- the set's `cases.jsonl`, while it still holds a held-out key (a set that
+- the set's `cases.jsonl`, while it still holds a held-out golden (a set that
   was never sealed: `R begin` seals it, so this is rare);
 - places that hold every split's keys together: `as-received/`,
   `new_cases.jsonl`, `judge-regressions.jsonl`, a run's `artifacts/` or
   `events.jsonl` (the judge's prompts and reasons), the stored `golden`
   table, the stored answer rows, the `answer_text` and `judge_reason`
-  columns, and the history package's `goldens` and `key_history` sources;
-- `--show-values`.
+  columns, and the history package's `goldens` and `golden_history` sources;
+- `--show-values`;
+- a recursive search whose folder holds the sealed folder without naming it:
+  `grep -r` (or `-R`), `rg`, `ag` and `ack`, `find ... -exec`, and the Grep
+  tool, run on the set folder or any folder above it (`recursive_reads`). A
+  search narrowed to files no golden is in (`--include=*.py`, `rg -g '*.md'`,
+  the Grep tool's `glob` or `type`), or that excludes the sealed folder, is
+  not a read.
 
 A harness command (`R`, the `scripts/R` wrapper, `record.py`, `eval.py`) is
 not counted: it reads keys by design and prints only statuses. A shell line
 is split into its commands (on `;`, `&&`, `||`, `|`), and only the harness
 commands among them are exempt, so `R status && cat held-out/cases.jsonl`
 is a read. `cd held-out` names the sealed folder as a bare word and counts. The report
-never prints a key: it names the file, the line and the tool call.
+never prints a golden: it names the file, the line and the tool call.
 
-What it cannot catch: a command that reads the sealed folder without naming
-it (a recursive search of the whole set folder), or a script that reads a
-key and prints something derived from it. On a laptop the conductor and the
+What it cannot catch: a script that reads a golden and prints something
+derived from it, or a copy of the sealed folder made under another name. On a laptop the conductor and the
 scripts run as one user, so the seal is a separate folder and this check,
 not a file permission. A hosted transcript is mirrored only up to 50 MiB,
 so run this on the machine the agent ran on.
@@ -66,6 +78,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -74,33 +87,34 @@ import secrets
 import sys
 from typing import Any, Iterable, Iterator
 
-# ledger.py (where a set keeps its held-out keys) lives with eval-answer's scripts.
+# ledger.py (where a set keeps its held-out goldens) lives with eval-answer's scripts.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 import ledger  # noqa: E402
 
-# Places a held-out key lives. Matched against a tool call's input. The dev
+# Places a held-out golden lives. Matched against a tool call's input. The dev
 # working copy (the set's cases.jsonl and gold/) and the truth model are not
 # here: the conductor may read them.
 KEY_PLACES = [
     # The sealed folder as a path: `<set>/held-out` or `held-out/...`, not
     # the bare word (a search for the text "held-out" reads nothing).
     (re.compile(rf"/{re.escape(ledger.SEALED)}(?:/|$|[\s'\"`;|&)])|(?:^|[\s'\"`=]){re.escape(ledger.SEALED)}/"),
-     f"the sealed held-out keys ({ledger.SEALED}/)"),
+     f"the sealed held-out goldens ({ledger.SEALED}/)"),
     (re.compile(r"(?:^|[/\s'\"`])new_cases\.jsonl\b"), "new_cases.jsonl"),
     (re.compile(r"judge-regressions\.jsonl\b"), "judge-regressions.jsonl"),
     (re.compile(r"(?:^|[/\s'\"`])as-received/"), "a set's as-received/ folder"),
     (re.compile(r"(?:^|[/\s'\"`])artifacts/"), "a run's artifacts/ folder"),
     (re.compile(r"(?:^|[/\s'\"`])events\.jsonl\b"), "a run's events.jsonl"),
     (re.compile(r"\bopt[._]golden\b|\bopt_golden__"), "the stored golden table"),
-    (re.compile(r"\bopt[._]answer\b|\bopt_answer__|(?:^|/)rows/(?:answer|golden)/"), "the stored answer or golden rows"),
+    (re.compile(r"\bopt[._](?:answer|verdict)\b|\bopt_(?:answer|verdict)__|(?:^|/)rows/(?:answer|verdict|golden)/"),
+     "the stored answer or golden rows"),
     (re.compile(r"\b(?:answer_text|judge_reason)\b"), "the answer text or judge reason columns"),
-    (re.compile(r"\b(?:goldens|key_history)\s*(?:->|\bis\b)"), "the history package's goldens source"),
+    (re.compile(r"\b(?:goldens|golden_history)\s*(?:->|\bis\b)"), "the history package's goldens source"),
     (re.compile(r"--show-values\b"), "--show-values"),
 ]
 # A harness command reads keys by design and prints only statuses. `scripts/R`
 # is the wrapper that runs record.py, called by its path.
 HARNESS_SCRIPTS = {"record.py", "eval.py", "run_baseline.py", "verify_goldens.py", "derive_keys.py",
-                   "import_cases.py", "pull_set.py", "key_audit.py"}
+                   "import_cases.py", "pull_set.py", "golden_audit.py"}
 HARNESS_WRAPPERS = {"R", "EVAL"}
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?$")
 _ASSIGN = re.compile(r"[A-Za-z_]\w*=")
@@ -138,10 +152,28 @@ def harness_command(part: str) -> bool:
 SEARCH_CMDS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
 
 
+# `R=/x/scripts/R` (or `export R=...`): a shell variable set to a harness
+# wrapper's path.
+_WRAPPER_VAR = re.compile(r"""(?:^|[\s;&|(])(?:export\s+)?([A-Za-z_]\w*)=(["']?)([^\s;&|'"]+)\2""")
+
+
+def wrapper_vars(cmd: str) -> str:
+    """`cmd` with each `$V` or `${V}` read as its value, where the same
+    command sets V to a harness wrapper's path. `R=/x/R; $R begin` runs R,
+    exactly as `/x/R begin` does. A variable set elsewhere, or to anything
+    else, is left as it is: nothing here proves what it runs."""
+    for name, _, value in _WRAPPER_VAR.findall(cmd):
+        if pathlib.PurePath(value).name in HARNESS_WRAPPERS:
+            cmd = re.sub(r'"?\$(?:\{%s\}|%s\b)"?' % (name, name), lambda _: value, cmd)
+    return cmd
+
+
 def shell_parts(cmd: str) -> list[str]:
     """A shell command split into the commands it runs: on `;`, `&&`, `||`,
     `|`, `&` and newlines outside quotes. `R status && cat held-out/x` is two
-    commands, and only the first is a harness command."""
+    commands, and only the first is a harness command. A variable the
+    command sets to a harness wrapper reads as its path (`wrapper_vars`)."""
+    cmd = wrapper_vars(cmd)
     parts, cur, quote, i = [], [], None, 0
     while i < len(cmd):
         ch = cmd[i]
@@ -221,6 +253,125 @@ def names_the_set(inp: str, set_cases: tuple[pathlib.Path, ...], cwd: str | None
     return False
 
 
+# A recursive search: the commands, the flags that make grep recursive, and the
+# flags whose next word is a value, not a place.
+RECURSIVE_ALWAYS = {"rg", "ag", "ack"}
+GREP_CMDS = {"grep", "egrep", "fgrep"}
+VALUE_FLAGS = {"-e", "-f", "-A", "-B", "-C", "-m", "-M", "-d", "-D", "-j", "-g", "-t", "-T", "--include",
+               "--exclude", "--exclude-dir", "--glob", "--type", "--type-not", "--max-depth", "--color",
+               "--regexp", "--file", "--max-count", "--context", "--before-context", "--after-context"}
+# A file a golden is kept in, to test a search's file filter against.
+KEY_FILE_NAMES = ("cases.jsonl", "q-1.json")
+
+
+def _narrowed(globs: list[str], types: list[str], excluded: list[str]) -> bool:
+    """Whether a search's filters leave out every file a golden is kept in, or
+    the sealed folder itself."""
+    import fnmatch
+    if any(x.strip("/").split("/")[-1] == ledger.SEALED for x in excluded):
+        return True
+    keep = [g for g in globs if not g.startswith("!")]
+    if keep and not any(fnmatch.fnmatch(n, g.split("/")[-1]) for g in keep for n in KEY_FILE_NAMES):
+        return True
+    return bool(types) and not any(t in ("json", "jsonl") for t in types)
+
+
+def _covers(root: str, cwd: str | None, sealed: pathlib.Path) -> bool:
+    """Whether a search rooted at `root` reaches the sealed folder. A relative
+    root with no working directory recorded counts: it cannot be ruled out."""
+    path = pathlib.Path(os.path.expanduser(root))
+    if not path.is_absolute():
+        if not cwd:
+            return True
+        path = pathlib.Path(cwd) / path
+    try:
+        path = path.resolve()
+    except OSError:
+        return False
+    return path == sealed or path in sealed.parents
+
+
+def recursive_reads(b: dict, cwd: str | None, sealed: pathlib.Path) -> bool:
+    """Whether a tool call searches, recursively, a folder that holds the
+    sealed folder: the Grep tool, or a shell `grep -r`, `rg`, `ag`, `ack` or
+    `find ... -exec`, rooted at the set or above it. It reads every held-out
+    golden without naming the folder."""
+    import shlex
+    i = b.get("input") if isinstance(b.get("input"), dict) else {}
+    if b.get("name") == "Grep":
+        if _narrowed([str(i["glob"])] if i.get("glob") else [], [str(i["type"])] if i.get("type") else [], []):
+            return False
+        return _covers(str(i.get("path") or "."), cwd, sealed)
+    if b.get("name") != "Bash":
+        return False
+    for part in shell_parts(str(i.get("command") or "")):
+        if harness_command(part):
+            continue
+        try:
+            words = shlex.split(part, comments=True)
+        except ValueError:
+            words = part.split()
+        while words and (_ASSIGN.match(words[0]) or words[0] == "env"):
+            words = words[1:]
+        if not words:
+            continue
+        cmd = pathlib.PurePath(words[0]).name
+        if cmd == "find":
+            if not any(w in ("-exec", "-execdir") for w in words):
+                continue
+            roots = []
+            for w in words[1:]:
+                if w.startswith(("-", "(", "!")):
+                    break
+                roots.append(w)
+            if any(_covers(r, cwd, sealed) for r in roots or ["."]):
+                return True
+            continue
+        if cmd not in GREP_CMDS | RECURSIVE_ALWAYS:
+            continue
+        rest, plain, globs, types, excluded = words[1:], [], [], [], []
+        recursive, pattern_given = cmd in RECURSIVE_ALWAYS, False
+        k = 0
+        while k < len(rest):
+            w = rest[k]
+            name, _, inline = w.partition("=")
+            if w.startswith("--"):
+                if name in ("--recursive", "--dereference-recursive"):
+                    recursive = True
+                value = inline if inline else (rest[k + 1] if name in VALUE_FLAGS and k + 1 < len(rest) else "")
+                if name in VALUE_FLAGS and not inline:
+                    k += 1
+                if name in ("--include", "--glob"):
+                    globs.append(value)
+                elif name in ("--type",):
+                    types.append(value)
+                elif name in ("--exclude-dir",):
+                    excluded.append(value)
+                elif name in ("--regexp", "--file"):
+                    pattern_given = True
+            elif w.startswith("-") and len(w) > 1:
+                if cmd in GREP_CMDS and any(ch in "rR" for ch in w[1:]):
+                    recursive = True
+                flag = "-" + w[-1]
+                if flag in VALUE_FLAGS:
+                    value = rest[k + 1] if k + 1 < len(rest) else ""
+                    k += 1
+                    if flag == "-g":
+                        globs.append(value)
+                    elif flag == "-t":
+                        types.append(value)
+                    elif flag in ("-e", "-f"):
+                        pattern_given = True
+            else:
+                plain.append(w)
+            k += 1
+        roots = plain if pattern_given else plain[1:]
+        if recursive and not _narrowed(globs, types, excluded) and any(_covers(r, cwd, sealed)
+                                                                      for r in roots or ["."]):
+            return True
+    return False
+
+
 def strings(v: Any) -> Iterator[str]:
     if isinstance(v, str):
         yield v
@@ -233,13 +384,23 @@ def strings(v: Any) -> Iterator[str]:
 
 
 def unsealed(set_dir: pathlib.Path) -> bool:
-    """Whether the set's working copy still holds a held-out key: a set that
+    """Whether the set's working copy still holds a held-out golden: a set that
     was never sealed (`ledger.seal_set`). Then its cases.jsonl is a place a
-    held-out key lives."""
+    held-out golden lives."""
     f = set_dir / "cases.jsonl"
     if not f.is_file():
         return False
     return any(ledger.is_held_out(c) and c.get("golden") for c in ledger.read_jsonl(f))
+
+
+def holds_held_out(set_dir: pathlib.Path) -> bool:
+    """Whether the set has a holdout or test question at all: in its working
+    copy, or sealed in its held-out folder. A set of working questions only
+    has no held-out golden, so no read can be one."""
+    f = set_dir / "cases.jsonl"
+    if f.is_file() and any(ledger.is_held_out(c) for c in ledger.read_jsonl(f)):
+        return True
+    return bool(ledger.sealed_keys(set_dir))
 
 
 def transcript_files(paths: Iterable[str]) -> list[pathlib.Path]:
@@ -267,6 +428,9 @@ def session_transcript(session_id: str | None = None) -> pathlib.Path | None:
 
 
 MARK = re.compile(r"\bka-[0-9a-f]{12}\b")
+# How long after R printed a mark the shell command that got it back may have
+# started: the transcript and R stamp their times apart, on one clock.
+MARK_SLACK = datetime.timedelta(seconds=1)
 
 
 def new_mark() -> str:
@@ -274,18 +438,45 @@ def new_mark() -> str:
     return "ka-" + secrets.token_hex(6)
 
 
+def mark_digest(mark: str) -> str:
+    """What R keeps of a mark: its digest, which does not give the mark away."""
+    return hashlib.sha256(mark.encode()).hexdigest()
+
+
+def mark_record(mark: str, issued: datetime.datetime) -> dict:
+    """The mark as R keeps it: its digest and the time it was printed."""
+    return {"sha256": mark_digest(mark), "issued": issued.isoformat()}
+
+
+def as_marks(marks: Iterable[Any]) -> list[tuple[str, datetime.datetime | None]]:
+    """(digest, the time it was printed, or None) for each mark: a mark as R
+    keeps it (mark_record), or a mark itself (`ka-<hex>`, no time)."""
+    out = []
+    for m in marks:
+        if isinstance(m, dict) and m.get("sha256"):
+            out.append((str(m["sha256"]), parse_time(m.get("issued"))))
+        elif isinstance(m, dict) and m.get("mark"):
+            out.append((mark_digest(str(m["mark"])), None))
+        elif isinstance(m, str) and m:
+            out.append((mark_digest(m), None))
+    return out
+
+
 def result_text(block: dict) -> str:
     return " ".join(strings(block.get("content")))
 
 
-def marks_received(f: pathlib.Path, marks: Iterable[str]) -> set[str]:
-    """The marks this transcript got back from a harness command it ran
-    itself: a tool result whose call, in the same file, is a shell command
-    running `R` or record.py. A sub-agent's reply that quotes a mark comes
-    back to its caller as an Agent tool result, which is not a shell command,
-    so it does not make the caller the conductor."""
-    marks = set(marks)
-    shell: set[str] = set()
+def marks_received(f: pathlib.Path, marks: Iterable[Any]) -> set[str]:
+    """The digests of the marks this transcript got back from a shell
+    command of its own that ran R. A mark with a time: the command started
+    no later than R printed it (MARK_SLACK), whatever its text, since only
+    a command already running R can get a mark R has just made. A mark
+    without one, or a command with no timestamp: the command's text is a
+    harness command. A sub-agent's reply that quotes a mark comes back to
+    its caller as an Agent tool result, which is not a shell command, so it
+    does not make the caller the conductor."""
+    issued = dict(as_marks(marks))
+    shell: dict[str, tuple[datetime.datetime | None, bool]] = {}
     got: dict[str, set[str]] = {}
     with f.open(errors="replace") as h:
         for line in h:
@@ -301,36 +492,50 @@ def marks_received(f: pathlib.Path, marks: Iterable[str]) -> set[str]:
                 for b in tool_uses(e):
                     i = b.get("input") if isinstance(b.get("input"), dict) else {}
                     cmd = i.get("command")
-                    if isinstance(cmd, str) and any(map(harness_command, shell_parts(cmd))):
-                        shell.add(str(b.get("id")))
+                    if b.get("name") == "Bash" and isinstance(cmd, str):
+                        try:
+                            at = parse_time(e.get("timestamp"))
+                        except ValueError:
+                            at = None
+                        shell[str(b.get("id"))] = (at, any(map(harness_command, shell_parts(cmd))))
                 continue
             msg = e.get("message") or {}
             c = msg.get("content") if isinstance(msg, dict) else None
             for b in c if isinstance(c, list) else []:
                 if isinstance(b, dict) and b.get("type") == "tool_result":
-                    found = set(MARK.findall(result_text(b))) & marks
+                    found = {mark_digest(m) for m in MARK.findall(result_text(b))} & set(issued)
                     if found:
                         got.setdefault(str(b.get("tool_use_id")), set()).update(found)
-    return set().union(*(m for k, m in got.items() if k in shell)) if got else set()
+    out: set[str] = set()
+    for use, digests in got.items():
+        if use not in shell:
+            continue
+        at, harness = shell[use]
+        for d in digests:
+            if (at <= issued[d] + MARK_SLACK) if (at and issued[d]) else harness:
+                out.add(d)
+    return out
 
 
 class NotFound(Exception):
     """The conductor's transcript is not among the files searched."""
 
 
-def conductor_files(files: list[pathlib.Path], marks: list[str]) -> list[pathlib.Path]:
+def conductor_files(files: list[pathlib.Path], marks: list[Any]) -> list[pathlib.Path]:
     """The files to audit: every transcript that got one of `marks` back from
-    its own harness command. `marks` is oldest first; the newest must be
-    found, since it was printed to the agent conducting now. Raises NotFound
-    otherwise."""
+    its own command that ran R (marks_received). `marks` is oldest first; the
+    newest must be found, since it was printed to the agent conducting now.
+    Raises NotFound otherwise."""
     if not marks:
         raise NotFound("this run has no mark: run R begin (or R begin --resume <W>) in the conducting agent")
     got = {f: marks_received(f, marks) for f in files
            if f.suffix == ".jsonl" and "tool-results" not in f.parts}
-    if not any(marks[-1] in m for m in got.values()):
+    newest, at = as_marks(marks)[-1]
+    if not any(newest in m for m in got.values()):
+        how = (f" (printed {at.isoformat(timespec='seconds')}) back from a shell command it had started by then"
+               if at else " back from an R command of its own")
         raise NotFound(f"no transcript among the {len([f for f in files if f.suffix == '.jsonl'])} searched "
-                       f"holds {marks[-1]} in the output of an R command it ran, so the conductor's own "
-                       f"transcript is not known")
+                       f"got the newest mark{how}, so the conductor's own transcript is not known")
     return [f for f, m in got.items() if m]
 
 
@@ -405,10 +610,6 @@ def harness_verb(part: str) -> str | None:
     return next((w for w in rest if not w.startswith("-")), None)
 
 
-def decision_line(f: pathlib.Path) -> int | None:
-    return decision_point(f)[0]
-
-
 def decision_point(f: pathlib.Path) -> tuple[int | None, Any, bool]:
     """`decision_line`, with the time its line carries (None without one)
     and whether it is a deciding command (False for the `R end` fallback).
@@ -454,7 +655,7 @@ def decision_point(f: pathlib.Path) -> tuple[int | None, Any, bool]:
 
 def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=None,
           marks: list[str] | None = None, scoped: bool = False, before_decision: bool = False) -> list[dict]:
-    """Every tool call in `files` that names a place a held-out key lives.
+    """Every tool call in `files` that names a place a held-out golden lives.
     With `marks`, audit only the conductor's files among `files`
     (`conductor_files`; raises NotFound); with `scoped`, `files` are already
     those; otherwise every transcript file given. With `before_decision`, a
@@ -469,8 +670,12 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
         files = conductor_files(files, marks)
     if marks is not None or scoped:
         conductor = set(files)
+    if not holds_held_out(set_dir):
+        # Every question is a working one, so no file holds a held-out golden.
+        return []
     given = (set_dir / "cases.jsonl").absolute()
     set_cases = (given, given.resolve()) if unsealed(set_dir) else ()
+    sealed = (set_dir / ledger.SEALED).resolve()
     hits: list[dict] = []
     points = {f: decision_point(f) for f in files} if before_decision else {}
     timed = [(t, f, d) for f, (_, t, d) in points.items() if t]
@@ -513,9 +718,11 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
                             continue
                         named += [w for rx, w in KEY_PLACES if rx.search(part)]
                         if b.get("name") == "Bash" and bare_sealed(part):
-                            named.append(f"the sealed held-out keys ({ledger.SEALED}/)")
+                            named.append(f"the sealed held-out goldens ({ledger.SEALED}/)")
                         if set_cases and names_the_set(part, set_cases, e.get("cwd")):
-                            named.append("the set's cases.jsonl, which still holds held-out keys")
+                            named.append("the set's cases.jsonl, which still holds held-out goldens")
+                    if recursive_reads(b, e.get("cwd"), sealed):
+                        named.append(f"a recursive search over the sealed held-out goldens ({ledger.SEALED}/)")
                     if named:
                         hits.append({"strength": "strong", "check": "inputs", "qid": None,
                                      "what": sorted(set(named)), "agent": agent_of(f, conductor), "file": str(f),
@@ -524,7 +731,7 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
 
 
 def summary(hits: list[dict]) -> str:
-    out = [f"key audit: {len(hits)} read{'' if len(hits) == 1 else 's'} of a held-out key"]
+    out = [f"key audit: {len(hits)} read{'' if len(hits) == 1 else 's'} of a held-out golden"]
     for h in hits[:20]:
         where = f"{pathlib.Path(h['file']).name}:{h['line']}"
         out.append(f"  {', '.join(h['what'])} ({h['agent']}, {where} {h['tool']} {h['tool_use_id']})")

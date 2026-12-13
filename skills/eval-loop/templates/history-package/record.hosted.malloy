@@ -1,0 +1,300 @@
+// The stored record: one source per table record.py stores (record.SCHEMA), named for the table,
+// with its key. Nothing else: every other model file imports this one, and is the same local and hosted.
+// Two forms ship, record.local.malloy (each table a Parquet file in the package's rows/ folder) and
+// record.hosted.malloy (each a keyed table in the hosted record database). They differ only in each
+// source's table line. history_model.py lays one down as record.malloy, by the set's [storage] kind.
+
+#(doc) Every stored workflow row: one per workflow_run_id.
+source: workflow is eval_data.table('opt.workflow') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored step row: one per workflow_run_id, seq and event.
+source: step is eval_data.table('opt.step') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored measurement row: one per run_id.
+source: measurement is eval_data.table('opt.measurement') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored measurement_void row: one per run_id.
+source: measurement_void is eval_data.table('opt.measurement_void') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored answer_override row: one per run_id, qid and attempt.
+source: answer_override is eval_data.table('opt.answer_override') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored judge_check row: one per workflow_run_id and run_id.
+source: judge_check is eval_data.table('opt.judge_check') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored tool_call row: one per run_id, qid, attempt and seq.
+source: tool_call is eval_data.table('opt.tool_call') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored search_target row: one per run_id, qid, attempt, seq and target_index.
+source: search_target is eval_data.table('opt.search_target') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored search_hit row: one per run_id, qid, attempt, seq, target_index and entity_id.
+source: search_hit is eval_data.table('opt.search_hit') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored host_build row: one per run_id and build_id.
+source: host_build is eval_data.table('opt.host_build') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored host_build_unit row: one per run_id, build_id, unit_kind and name.
+source: host_build_unit is eval_data.table('opt.host_build_unit') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored message row: one per run_id, qid, attempt, seq and part.
+source: message is eval_data.table('opt.message') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored issue row: one per run_id, issue_id and qid.
+source: issue is eval_data.table('opt.issue') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored check row: one per workflow_run_id and check_n.
+source: check is eval_data.table('opt.check') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored check_try_run row: one per workflow_run_id, check_n and run_id.
+source: check_try_run is eval_data.table('opt.check_try_run') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored check_try_split row: one per workflow_run_id, check_n, side and split.
+source: check_try_split is eval_data.table('opt.check_try_split') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored candidate row: one per candidate_id.
+source: candidate is eval_data.table('opt.candidate') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored candidate_run row: one per candidate_id and run_id.
+source: candidate_run is eval_data.table('opt.candidate_run') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored candidate_target row: one per candidate_id and qid.
+source: candidate_target is eval_data.table('opt.candidate_target') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored candidate_event row: one per candidate_id and event.
+source: candidate_event is eval_data.table('opt.candidate_event') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored decision row: one per candidate_id and round.
+source: decision is eval_data.table('opt.decision') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored decision_item row: one per candidate_id, round and qid.
+source: decision_item is eval_data.table('opt.decision_item') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored model_edit row: one per edit_id.
+source: model_edit is eval_data.table('opt.model_edit') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored log_sample row: one per sample_id.
+source: log_sample is eval_data.table('opt.log_sample') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored option row: one per simulation_id and option.
+source: option is eval_data.table('opt.option') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored option_query row: one per simulation_id, option and query_id.
+source: option_query is eval_data.table('opt.option_query') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored domain_result row: one per simulation_id, option, domain and recorded_from.
+source: domain_result is eval_data.table('opt.domain_result') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored build row: one per build_id.
+source: build is eval_data.table('opt.build') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored source_size row: one per target, source, kind, grain and measured_at.
+source: source_size is eval_data.table('opt.source_size') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored price_card row: one per workflow_run_id.
+source: price_card is eval_data.table('opt.price_card') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored set_version row: one per target and set_sha.
+source: set_version is eval_data.table('opt.set_version') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored set_member row: one per target, set_sha and qid.
+source: set_member is eval_data.table('opt.set_member') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored set_audit row: one per workflow_run_id.
+source: set_audit is eval_data.table('opt.set_audit') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored case row: one per target, qid, content_sha and revision, every revision kept.
+source: case_row is eval_data.table('opt.case') extend {
+  dimension: row_key is concat(`key`, '|', revision::string)
+  primary_key: row_key
+}
+
+#(doc) Every stored golden row: one per target, qid, content_sha and revision, every revision kept.
+source: golden is eval_data.table('opt.golden') extend {
+  dimension: row_key is concat(`key`, '|', revision::string)
+  primary_key: row_key
+}
+
+#(doc) Every stored review row: one per target, qid and revision, every revision kept.
+source: review is eval_data.table('opt.review') extend {
+  dimension: row_key is concat(`key`, '|', revision::string)
+  primary_key: row_key
+}
+
+#(doc) Every stored case_ask row: one per target, qid and sample_id.
+source: case_ask is eval_data.table('opt.case_ask') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored set_meta row: one per target and revision, every revision kept.
+source: set_meta is eval_data.table('opt.set_meta') extend {
+  dimension: row_key is concat(`key`, '|', revision::string)
+  primary_key: row_key
+}
+
+#(doc) Every stored target row: one per environment, target and revision, every revision kept.
+source: target is eval_data.table('opt.target') extend {
+  dimension: row_key is concat(`key`, '|', revision::string)
+  primary_key: row_key
+}
+
+#(doc) Every stored workload row: one per workload_id and set_sha.
+source: workload is eval_data.table('opt.workload') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored workload_item row: one per workload_id, set_sha and qid.
+source: workload_item is eval_data.table('opt.workload_item') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored subject row: one per subject_id.
+source: subject is eval_data.table('opt.subject') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored measurement_item row: one per run_id and qid.
+source: measurement_item is eval_data.table('opt.measurement_item') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored replay_call row: one per run_id, qid and seq.
+source: replay_call is eval_data.table('opt.replay_call') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored scorecard row: one per scorecard_id.
+source: scorecard is eval_data.table('opt.scorecard') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored comparison row: one per comparison_id.
+source: comparison is eval_data.table('opt.comparison') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored comparison_item row: one per comparison_id and qid.
+source: comparison_item is eval_data.table('opt.comparison_item') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored search_need row: one per scorecard_id, qid and need.
+source: search_need is eval_data.table('opt.search_need') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored finding row: one per finding_id.
+source: finding is eval_data.table('opt.finding') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored finding_item row: one per finding_id and qid.
+source: finding_item is eval_data.table('opt.finding_item') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored verdict row: one per scorecard_id and qid.
+source: verdict is eval_data.table('opt.verdict') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored agreement row: one per agreement_id.
+source: agreement is eval_data.table('opt.agreement') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored agreement_item row: one per agreement_id and qid.
+source: agreement_item is eval_data.table('opt.agreement_item') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored scorer row: one per target and scorer_id.
+source: scorer is eval_data.table('opt.scorer') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored subject_field row: one per subject_id, source and name.
+source: subject_field is eval_data.table('opt.subject_field') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored query_run row: one per run_id, qid and seq.
+source: query_run is eval_data.table('opt.query_run') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored route row: one per routes_id, qid and seq.
+source: route is eval_data.table('opt.route') extend {
+  primary_key: `key`
+}
+
+// Not a stored table, and the one exception to the rule above: eight constant rows, numbered 1 to 8,
+// because Malloy has no union. A source that lists rows of different kinds together joins each kind
+// to its own slot (`on slot = 1`, `on slot = 2`, ...), so each slot's rows come back once.
+source: slots is eval_data.sql("""select 1 as slot union all select 2 union all select 3 union all select 4 union all select 5 union all select 6 union all select 7 union all select 8""")

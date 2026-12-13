@@ -19,6 +19,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import query_replay as qr  # noqa: E402
+from boxes.chain import rows_lists  # noqa: E402
+from boxes.decide_rules import MIN_DELTA_MS  # noqa: E402
 import publisher_rest  # noqa: E402
 import run_index as ri  # noqa: E402
 import export_run as ex  # noqa: E402
@@ -35,6 +37,28 @@ def answer_run(d: pathlib.Path, outcomes: dict, model_paths: dict | None = None)
         ev.append({"kind": "score", "qid": q, "verdict": verdict})
     (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
     return d
+
+
+def compare(old, new, band, min_delta_ms=MIN_DELTA_MS, moved=None, expected=None, touched=None, rewritten=None):
+    """Two replays' rows, query by query, through Measure, Score and Compare
+    (boxes/chain.rows_lists). `moved` names each source whose row count
+    moved, then and now; the rows carry each count. A row here may leave out
+    `served_from`, which a real one always holds."""
+    before, after = ({s: n[i] for s, n in (moved or {}).items()} for i in (0, 1))
+    old, new = ([{"served_from": [], **r} for r in rows] for rows in (old, new))
+    return rows_lists(old, new, band, min_delta_ms, before, after, expected, touched, rewritten)
+
+
+_NO_SQL = unittest.mock.patch.object(qr, "compiled_sql", return_value=(None, "no server in this test"))
+
+
+def setUpModule():
+    # No test here reaches a server for a query's SQL unless it says so.
+    _NO_SQL.start()
+
+
+def tearDownModule():
+    _NO_SQL.stop()
 
 
 def result(qid, median, sha="s1", **kw):
@@ -130,6 +154,21 @@ class Timing(unittest.TestCase):
         self.assertEqual((row["median_ms"], row["result_cache"]), (250, "every call"))
         self.assertEqual(qr.summarize([row], None)["cached_every_call"], ["q"])
 
+    def test_a_row_keeps_a_hash_of_the_sql_its_query_compiles_to_or_why_not(self):
+        # The keep rule reads it (decide_rules.untouched): the same hash on
+        # both sides means the change cannot have touched the query.
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([90, 80, 85, 82], [1] * 4)), \
+                unittest.mock.patch.object(qr, "compiled_sql", return_value=("SELECT 1", None)) as cs:
+            row = qr.time_one({"qid": "q", "query": "run: t -> v", "modelPath": "m", "givens": {"g": 1}},
+                              self.a(), "2.0.0")
+        self.assertEqual(row["sql_sha"], __import__("hashlib").sha256(b"SELECT 1").hexdigest()[:16])
+        self.assertEqual(cs.call_args.args[3:5], ("m", "run: t -> v"))
+        self.assertEqual((cs.call_args.kwargs["givens"], cs.call_args.kwargs["version"]), ({"g": 1}, "2.0.0"))
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([90, 80, 85, 82], [1] * 4)), \
+                unittest.mock.patch.object(qr, "compiled_sql", return_value=(None, "HTTP 400: no")):
+            row = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
+        self.assertEqual((row["sql_sha"], row["sql_said"]), (None, "HTTP 400: no"))
+
     def test_bytes_not_reported_are_never_read_as_zero(self):
         # Through a proxy to a host every queryCostBytes is null: not
         # reported. A null must not look like a cache hit (0 bytes), and a
@@ -145,6 +184,9 @@ class Timing(unittest.TestCase):
         other = {**row, "qid": "r", "query_cost_bytes": 10, "count": 3}
         s = qr.summarize([row, other], None)
         self.assertEqual((s["cost_bytes"], s["weighted_cost_bytes"], s["cost_bytes_unreported"]), (10, 30, 1))
+        # The goal's third number, which the report gives: runs over 1 s.
+        s = qr.summarize([row, {**other, "median_ms": 1500.0}], None)
+        self.assertEqual((s["slow_query_ms"], s["share_over_slow"]), (1000.0, 0.75))
 
     def test_a_query_that_reads_bytes_every_time_is_timed_as_before(self):
         with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([900, 400, 420, 410],
@@ -398,7 +440,7 @@ class Simulated(PathReport):
     def test_a_comparison_does_not_call_a_simulated_table_faster(self):
         old = [result("a", 1000), result("b", 1000)]
         new = [{**result("a", 990), "table_time": False}, result("b", 200)]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual(c["not_timed"], ["a"])
         self.assertEqual([e["qid"] for e in c["faster"]], ["b"])
         self.assertEqual((c["total_before_ms"], c["total_after_ms"]), (1000, 200))
@@ -413,7 +455,7 @@ class Compare(unittest.TestCase):
                result("tiny", 2)]
         new = [result("fast", 200), result("slow", 200), result("same", 1100),
                result("tiny", 6)]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual([e["qid"] for e in c["faster"]], ["fast"])
         self.assertEqual([e["qid"] for e in c["slower"]], ["slow"])
         # 10% is inside the band; 2 -> 6 ms is x3 but under the 10 ms floor.
@@ -425,23 +467,23 @@ class Compare(unittest.TestCase):
         old = [result("by-month", 2000), result("other", 500)]
         new = [{**result("by-month", 20), "query": "run: by_month_since_2010"},
                {**result("other", 500), "query": "run: t -> other"}]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
+        c = compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
         self.assertEqual((c["rewritten"], c["query_changed"]), (["by-month"], ["other"]))
         self.assertEqual([e["qid"] for e in c["faster"]], ["by-month"])
         self.assertFalse(c["blocked"])
         self.assertIn("compared across a rewrite", "\n".join(qr.fmt_compare(c, "x", "y")))
         # The rewrite must return the old text's rows.
         new[0]["rows_sha"] = "s2"
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
+        c = compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
         self.assertEqual((c["rows_changed"], c["blocked"]), (["by-month"], True))
         # Without the declaration a changed text is left out, as before.
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual(c["query_changed"], ["by-month", "other"])
 
     def test_a_result_the_default_row_limit_cut_off_cannot_show_rows_held(self):
         old = [result("big", 1000), result("ok", 100)]
         new = [{**result("big", 500), "rows_capped": 1000}, result("ok", 100)]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual((c["rows_unverifiable"], c["rows_capped"], c["blocked"]), (["big"], ["big"], True))
         self.assertIn("default row limit cut these results off", "\n".join(qr.fmt_compare(c, "x", "y")))
 
@@ -454,10 +496,10 @@ class Compare(unittest.TestCase):
                {**result("tabled", 500), "source": "items", "rows_capped": 100000,
                 "served_by": {"kind": "rollup"}},
                result("ok", 100)]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
+        c = compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
         self.assertEqual((c["rows_capped"], c["rows_capped_untouched"], c["blocked"]),
                          (["mine", "tabled"], ["other"], True))
-        c = qr.compare(old[1:2] + old[3:], new[1:2] + new[3:], band=0.2, min_delta_ms=10, touched={"orders"})
+        c = compare(old[1:2] + old[3:], new[1:2] + new[3:], band=0.2, min_delta_ms=10, touched={"orders"})
         self.assertEqual((c.get("rows_capped"), c["rows_capped_untouched"], c["blocked"], c["compared"]),
                          (None, ["other"], False, 1))
         said = "\n".join(qr.fmt_compare(c, "x", "y"))
@@ -467,25 +509,38 @@ class Compare(unittest.TestCase):
     def test_a_rewritten_query_blocks_when_its_old_source_was_touched(self):
         old = [{**result("w1", 1000), "source": "orders", "rows_capped": 100000}]
         new = [{**result("w1", 500), "source": "daily", "rows_capped": 100000}]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
+        c = compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
         self.assertEqual((c.get("rows_capped"), c.get("rows_capped_untouched"), c["blocked"]), (["w1"], None, True))
+
+    def test_no_tally_leaves_the_speed_lines_out(self):
+        # A latency confirm prints the keep rule's tally, with each query's
+        # noise; run 2 printed the replay's own first, which disagreed with it.
+        c = compare([result("a", 1000), result("b", 100)], [result("a", 10), result("b", 100)],
+                    band=0.2, min_delta_ms=10)
+        self.assertIn("1 faster, 0 slower, 1 within the band", "\n".join(qr.fmt_compare(c, "x", "y")))
+        said = "\n".join(qr.fmt_compare(c, "x", "y", tally=False))
+        self.assertNotIn("faster", said)
+        self.assertIn("speed: y vs x", said)
 
     def test_two_replays_of_one_version_say_how_large_the_noise_is(self):
         old = [result("a", 1000), result("b", 100), result("tiny", 2)]
         new = [result("a", 1270), result("b", 95), result("tiny", 6)]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual((c["swing"], c["swing_qid"]), (0.27, "a"))
         self.assertNotIn("noise", "\n".join(qr.fmt_compare(c, "x", "y")))
         said = "\n".join(qr.fmt_compare({**c, "sameVersion": True}, "x", "y"))
-        self.assertIn("the largest move is 27% (a). Set [performance] latency_band at least "
-                      "that high; it is 20%", said)
+        # Run 1 printed "356% ... Set [performance] latency_band at least that
+        # high", and eval.toml refuses a band above 1.
+        self.assertIn("the largest move is 27% (a). A latency confirm counts each query's moves between "
+                      "replays of the unchanged model in its noise; no setting needs to cover it", said)
+        self.assertNotIn("latency_band", said)
 
     def test_changed_rows_and_new_errors_block_and_are_not_timed(self):
         old = [result("a", 100, "s1"), result("b", 100), result("c", 100, "s1", unstable_rows=True),
                result("d", 100)]
         new = [result("a", 10, "s2"), result("b", None, None, error="HTTP 500"),
                result("c", 100, "s9"), {**result("d", 10), "query": "run: t -> other"}]
-        c = qr.compare(old, new, band=0.2)
+        c = compare(old, new, band=0.2)
         self.assertEqual((c["rows_changed"], c["broke"], c["unstable"], c["query_changed"]),
                          (["a"], ["b"], ["c"], ["d"]))
         self.assertEqual(c["faster"], [])
@@ -501,7 +556,7 @@ class SameData(unittest.TestCase):
     def test_a_changed_answer_on_data_that_did_not_move_blocks(self):
         old = [result("a", 2000, "s1", source="orders")]
         new = [result("a", 100, "s2", source="orders")]
-        c = qr.compare(old, new, band=0.2, moved=qr.data_moved({"orders": 500}, {"orders": 500}))
+        c = compare(old, new, band=0.2, moved=qr.data_moved({"orders": 500}, {"orders": 500}))
         self.assertEqual((c["rows_changed"], c["data_moved"], c["blocked"]), (["a"], [], True))
 
     def test_other_rows_on_a_source_whose_data_moved_do_not_block_and_are_named(self):
@@ -509,13 +564,43 @@ class SameData(unittest.TestCase):
         new = [result("a", 100, "s2", source="orders"), result("b", 100, "s2", source="users")]
         moved = qr.data_moved({"orders": 500, "users": 9}, {"orders": 520, "users": 9})
         self.assertEqual(moved, {"orders": [500, 520]})
-        c = qr.compare(old, new, band=0.2, moved=moved)
-        # orders moved: undecided, still timed. users did not: its changed answer blocks.
-        self.assertEqual((c["data_moved"], c["rows_changed"], c["blocked"]), (["a"], ["b"], True))
-        self.assertEqual([e["qid"] for e in c["faster"]], ["a"])
+        c = compare(old, new, band=0.2, moved=moved)
+        # orders moved: a is set aside, not timed. users did not: its changed answer blocks.
+        self.assertEqual((c["data_moved"], c["set_aside"], c["rows_changed"], c["blocked"]),
+                         (["a"], ["a"], ["b"], True))
+        self.assertEqual(c["faster"], [])
         said = "\n".join(qr.fmt_compare(c, "x", "y"))
         self.assertIn("orders held 500 rows then and 520 now", said)
         self.assertIn("not a changed answer, and not a confirmed one", said)
+
+    def test_moved_data_sets_aside_only_its_own_queries_and_a_slower_query_still_drops_the_candidate(self):
+        # orders moved under a; b reads users, which did not move, and got
+        # slower. One moved source used to make the whole candidate
+        # undecided, which hid b. Now a is set aside and b is judged.
+        from boxes import decide_rules
+        old = [result("a", 2000, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        new = [result("a", 100, "s2", source="orders"), result("b", 300, "s1", source="users")]
+        c = compare(old, new, band=0.2, moved={"orders": [500, 520]})
+        self.assertEqual((c["data_moved"], c["set_aside"], c["blocked"]), (["a"], ["a"], False))
+        self.assertEqual([e["qid"] for e in c["slower"]], ["b"])
+        self.assertEqual(c["faster"], [])
+        self.assertEqual(decide_rules.latency_keep(c), ("dropped", "slower"))
+
+    def test_a_query_whose_source_moved_is_not_timed_even_when_its_rows_held(self):
+        old = [result("a", 100, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        new = [result("a", 400, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        c = compare(old, new, band=0.2, moved={"orders": [500, 520]})
+        self.assertEqual((c["set_aside"], c["slower"], c["blocked"]), (["a"], [], False))
+
+    def test_moved_data_leaves_the_candidate_undecided_only_when_nothing_else_compares_or_an_aimed_query_moved(self):
+        from boxes import decide_rules
+        old = [result("a", 2000, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        new = [result("a", 100, "s2", source="orders"), result("b", 100, "s1", source="users")]
+        both = compare(old, new, band=0.2, moved={"orders": [500, 520], "users": [9, 10]})
+        self.assertEqual(decide_rules.latency_keep(both), ("undecided", "nothing_compared"))
+        one = compare(old, new, band=0.2, moved={"orders": [500, 520]})
+        self.assertEqual(decide_rules.latency_keep(one), ("kept", "latency_rule_held"))
+        self.assertEqual(decide_rules.latency_keep(one, aimed={"a"}), ("undecided", "data_moved"))
 
     def test_a_source_that_could_not_be_counted_is_not_assumed_to_have_moved(self):
         self.assertEqual(qr.data_moved({"orders": None}, {"orders": 520}), {})
@@ -622,6 +707,32 @@ class Rest(unittest.TestCase):
                          (None, 12, "storage", [{"category": "a", "n": 1}]))
         self.assertIsInstance(r["roundTripMs"], float)
 
+
+    def test_compiled_sql_asks_the_compile_route_for_the_sql_of_the_same_query(self):
+        seen = []
+
+        class Compile(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"status": "success", "problems": [], "sql": "SELECT 1"}).encode())
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Compile)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            got = publisher_rest.compiled_sql(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+                                              "run: t -> v", version="1.0.1", givens={"region": "west"})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(got, ("SELECT 1", None))
+        self.assertEqual(seen, [("/api/v0/environments/e/packages/p/models/m.malloy/compile?versionId=1.0.1",
+                                 {"source": "run: t -> v", "scope": "append", "includeSql": True,
+                                  "givens": {"region": "west"}})])
 
     def test_a_refused_query_keeps_its_status_and_reason(self):
         srv = http.server.HTTPServer(("127.0.0.1", 0), StubPublisher)
@@ -919,15 +1030,15 @@ class Replay(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("rows changed  q1", out)
 
-    def test_a_replay_in_which_every_query_errored_is_aborted_and_never_the_record(self):
+    def test_a_replay_in_which_most_queries_errored_is_incomplete_and_never_the_record(self):
         StubPublisher.fail = True
         try:
             code, out, d = self.replay("perf-dead")
         finally:
             StubPublisher.fail = False
         self.assertEqual(code, 1)
-        self.assertIn("every query errored", out)
-        self.assertEqual(json.loads((d / "run.json").read_text())["status"], "aborted")
+        self.assertIn("! 2 of 2 queries errored, more than 50% of them", out)
+        self.assertEqual(json.loads((d / "run.json").read_text())["status"], "incomplete")
         self.assertIsNone(ri.record(ri.set_runs(qr.config.load(self.set)), "perf"))
 
     def test_a_401_stops_at_the_first_query_and_names_the_token_variable(self):
@@ -1066,7 +1177,7 @@ class Replay(unittest.TestCase):
             (d / "run.json").write_text(json.dumps({"phase": "query-replay", "status": "complete",
                                                     "started": name, "latencyBand": 0.2,
                                                     "packageVersion": {"id": ver}}))
-            (d / "results.jsonl").write_text(json.dumps(result("q1", ms)) + "\n")
+            (d / "results.jsonl").write_text(json.dumps(result("q1", ms, served_from=["none"])) + "\n")
             (d / "summary.json").write_text(json.dumps({"p50_ms": ms, "total_ms": ms, "queries": 1}))
         # A later replay of 1.0.0 in which every query errored does not replace the good one.
         d = w / "runs" / "p-c"
@@ -1090,7 +1201,7 @@ class Replay(unittest.TestCase):
             (d / "run.json").write_text(json.dumps({
                 "phase": "query-replay", "status": "complete", "started": name,
                 "packageVersion": {"id": None, "baseVersion": base}}))
-            (d / "results.jsonl").write_text(json.dumps(result("q1", 10)) + "\n")
+            (d / "results.jsonl").write_text(json.dumps(result("q1", 10, served_from=["none"])) + "\n")
             (d / "summary.json").write_text(json.dumps({"p50_ms": 10, "total_ms": 10, "queries": 1}))
         names = [r["version"] for r in ri.versions(ri.runs(w))]
         self.assertEqual(names[:2], ["1.2.0 (unpublished)", "1.1.0 (unpublished)"])
@@ -1311,7 +1422,7 @@ class SameAnswersOnAGrowingLog(unittest.TestCase):
         old = [{"qid": "q", "query": "run: s -> v", "givens": None, "rows_sha": "1", "n_rows": 2, "rows": a,
                 "median_ms": 100.0, "error": None}]
         new = [{**old[0], "rows_sha": "2", "rows": b}]
-        c = qr.compare(old, new, 0.2)
+        c = compare(old, new, 0.2)
         self.assertEqual((c["rows_changed"], c["within_float_tolerance"], c["blocked"]), ([], ["q"], False))
 
     def test_a_stored_baselines_rows_are_read_so_the_float_check_runs(self):
@@ -1328,7 +1439,7 @@ class SameAnswersOnAGrowingLog(unittest.TestCase):
         (d / "rows" / "q.json").write_text(json.dumps(base.pop("rows")))
         qr.ledger.write_events(d / "results.jsonl", [base])
         stored = qr.load_rows(d, qr.ledger.read_jsonl(d / "results.jsonl"))
-        c = qr.compare(stored, [row(1000.000000009)], 0.2)
+        c = compare(stored, [row(1000.000000009)], 0.2)
         self.assertEqual((c["rows_changed"], c["within_float_tolerance"], c["blocked"]), ([], ["q"], False))
 
     def test_a_hash_made_at_another_precision_is_hashed_again_or_blocks(self):
@@ -1336,10 +1447,10 @@ class SameAnswersOnAGrowingLog(unittest.TestCase):
         old = {"qid": "q", "query": "run: s -> v", "givens": None, "error": None, "median_ms": 100.0,
                "rows_sha": "nine-digit-hash", "n_rows": 1, "rows": rows}
         new = {**old, "rows_sha": qr.rows_sha(rows), "rows_sha_digits": qr.ROWS_SHA_DIGITS}
-        c = qr.compare([old], [new], 0.2)
+        c = compare([old], [new], 0.2)
         self.assertEqual((c["rows_changed"], c["rows_unverifiable"], c["blocked"]), ([], [], False))
         # Too many rows kept to hash again: it cannot be checked, so it blocks.
-        c = qr.compare([{**old, "n_rows": 900}], [new], 0.2)
+        c = compare([{**old, "n_rows": 900}], [new], 0.2)
         self.assertEqual((c["rows_unverifiable"], c["blocked"]), (["q"], True))
 
 
@@ -1347,16 +1458,16 @@ class CompareWhatWasNotMeasured(unittest.TestCase):
     def test_a_query_the_cache_answered_on_every_call_is_not_timed(self):
         for old, new in ((result("q", 3000, result_cache="repeats"), result("q", 200, result_cache="every call")),
                          (result("q", 200, result_cache="every call"), result("q", 3000))):
-            c = qr.compare([old], [new], 0.2)
+            c = compare([old], [new], 0.2)
             self.assertEqual((c["faster"], c["slower"], c["not_timed"]), ([], [], ["q"]))
 
     def test_a_query_the_candidate_did_not_run_blocks_unless_it_was_narrowed_out(self):
-        c = qr.compare([result("q1", 100), result("q2", 5000)], [result("q1", 50)], 0.2)
+        c = compare([result("q1", 100), result("q2", 5000)], [result("q1", 50)], 0.2)
         self.assertEqual((c["missing"], c["blocked"]), (["q2"], True))
         self.assertIn("BLOCKED: 1 queries x ran were not run here", "\n".join(qr.fmt_compare(c, "x", "y")))
-        c = qr.compare([result("q1", 100), result("q2", 5000)], [result("q1", 50)], 0.2, expected={"q1"})
+        c = compare([result("q1", 100), result("q2", 5000)], [result("q1", 50)], 0.2, expected={"q1"})
         self.assertEqual((c["missing"], c["blocked"]), ([], False))
-        c = qr.compare([result("q1", 100)], [result("q1", 50), result("q3", 9)], 0.2)
+        c = compare([result("q1", 100)], [result("q1", 50), result("q3", 9)], 0.2)
         self.assertEqual((c["added"], c["blocked"]), (["q3"], False))
 
     def test_a_baseline_replayed_cold_or_at_another_cutoff_is_refused(self):
@@ -1380,7 +1491,7 @@ class CompareWhatWasNotMeasured(unittest.TestCase):
                                                                                    as_of=None)))
 
     def test_a_compare_of_no_query_blocks(self):
-        c = qr.compare([result("q1", 100)], [result("q2", 50)], 0.2, expected={"q2"})
+        c = compare([result("q1", 100)], [result("q2", 50)], 0.2, expected={"q2"})
         self.assertEqual((c["compared"], c["blocked"]), (0, True))
         self.assertTrue(any("no answer was checked" in l for l in qr.fmt_compare(c, "b", "n")))
 

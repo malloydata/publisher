@@ -1,0 +1,90 @@
+"""Every value the record stores reads back equal."""
+import dataclasses
+import pathlib
+import tempfile
+import unittest
+
+import boxes  # noqa: F401
+from boxes import compare, decide, fixtures, values
+from boxes.store import Store
+
+
+class RoundTrip(unittest.TestCase):
+    def test_each_value_written_reads_back_equal(self):
+        with tempfile.TemporaryDirectory() as t:
+            w, m, _, sc = fixtures.chain(pathlib.Path(t))
+            st = Store(pathlib.Path(t) / "record", "p")
+            s = fixtures.SUBJECT
+            cand = values.Candidate(base_subject_id=s.id, diff="--- a\n+++ b\n-x\n+y\n", aims=["missed"], title="t")
+            c = compare.compare(sc, sc)
+            d = decide.decide(c, decide.SEARCH_RULE, cand.aims, cand.id, at="2026-12-11T00:00:00Z")
+            st.write_workload(w)
+            st.write_subject(s)
+            st.write_measurement(m, s, w)
+            st.write_scorecard(sc)
+            st.write_candidate(cand)
+            st.write_comparison(c)
+            st.write_decision(d, c)
+            self.assertEqual(st.workload(w.id), w)
+            self.assertEqual(st.subject(s.id), s)
+            self.assertEqual(st.measurement(m.id), m)
+            self.assertEqual(st.scorecard(sc.id), sc)
+            self.assertEqual(st.candidate(cand.id), cand)
+            # An edit's kind and its attested source are stored with it, and an edit stored before
+            # either existed keeps its id.
+            define = dataclasses.replace(cand, edit_kind="define", attested_source="the finance handbook")
+            st.write_candidate(define)
+            self.assertEqual(st.candidate(define.id), define)
+            self.assertNotEqual(define.id, cand.id)
+            self.assertEqual(dataclasses.replace(cand, edit_kind="").id, cand.id)
+            # A define edit with no attested source is stored flagged, with why it went ahead.
+            flagged = dataclasses.replace(cand, edit_kind="define", unattested_why="the owner said so in chat")
+            st.write_candidate(flagged)
+            row = st.rows("candidate", candidate_id=flagged.id)[0]
+            self.assertEqual((row["gates"], row["why"], row["attested_source"]),
+                             ("source_missing", "the owner said so in chat", ""))
+            self.assertEqual(st.candidate(flagged.id), flagged)
+            self.assertEqual(st.comparison(c.id), c)
+            self.assertEqual(st.decision(d.id), d)
+            self.assertEqual(st.decision(d.id).id, d.id)
+            # "dropped" is stored in the decision table's own word.
+            self.assertEqual(st.rows("decision", decision_id=d.id)[0]["result"], "dropped")
+            from boxes import diagnose_search
+            fs = diagnose_search.diagnose(sc, m, at="2026-12-11T00:00:00Z")
+            st.write_findings(sc.id, fs)
+            self.assertEqual(st.findings(sc.id), fs)
+
+    def test_a_search_check_of_searched_items_reads_back_with_its_id(self):
+        """R's search check sends the searches a run sent, so each item says whose they are
+        (searches_from). It was not stored, so box.py diagnose refused the scorecard R show named."""
+        import dataclasses
+        from boxes import measure_search
+        with tempfile.TemporaryDirectory() as t:
+            w, _, _, _ = fixtures.chain(pathlib.Path(t))
+            w = dataclasses.replace(w, items=[{**it, "searchesFrom": "run"} for it in w.items])
+            m = measure_search.measure(w.items, fixtures.SUBJECT, w.id, fixtures.send)
+            self.assertTrue(any(i.get("searches_from") for i in m.items))
+            st = Store(pathlib.Path(t) / "record", "p")
+            st.write_workload(w)
+            st.write_measurement(m, fixtures.SUBJECT, w)
+            self.assertEqual(st.measurement(m.id).id, m.id)
+
+    def test_two_scorecards_of_one_measurement_keep_their_own_needs(self):
+        """Needs are keyed by the Scorecard, so a second Scorecard of a Measurement keeps the first's."""
+        from boxes import score_search
+        with tempfile.TemporaryDirectory() as t:
+            w, m, k, sc = fixtures.chain(pathlib.Path(t))
+            # The same measurement scored with other routes: "missed" now needs what came back.
+            sc2 = score_search.score(m, k, w, routes=fixtures.routes(w, {**fixtures.ROUTE_NEEDS,
+                                                                       "missed": [fixtures.SALES]}))
+            st = Store(pathlib.Path(t) / "record", "p")
+            st.write_scorecard(sc)
+            st.write_scorecard(sc2)
+            self.assertEqual(st.scorecard(sc.id), sc)
+            self.assertEqual(st.scorecard(sc2.id), sc2)
+            self.assertEqual([v["status"] for v in st.scorecard(sc.id).items if v["qid"] == "missed"], ["miss"])
+            self.assertEqual([v["status"] for v in st.scorecard(sc2.id).items if v["qid"] == "missed"], ["ready"])
+
+
+if __name__ == "__main__":
+    unittest.main()

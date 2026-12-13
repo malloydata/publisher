@@ -2,246 +2,309 @@
 
 Read `concepts.md` first.
 
-**One command.** `python3 eval.py optimize --set <set> --budget-usd <N>`
-runs this whole workflow with nobody watching: the baseline, the judge
-check, diagnose, each candidate with its reruns and repairs, the confirm
-check, `R end`, `R push`, and the history app when `--package` names one.
-It calls the conductor agent only for judgement: which targets and what
-edit, and the written explanation the keep rule sometimes asks for. It
-stops only when the budget would run out or on a safety breach: a held-out
-key read before a decision, or another conductor holding the lock. The rest
-of this file is what it does, for running it step by step.
+**One command.** `python3 eval.py optimize --set <set> --budget-usd <N>` runs
+this whole workflow unattended: the model reading, the baseline, the judge check, diagnose, each
+candidate with its reruns and repairs, the confirm check, `R end`, `R push`,
+and the history app when `--package` names one. It calls the conductor agent
+only for judgement: which targets and what edit (step 2), and the written
+explanation the keep rule sometimes asks for. It stops by the loop's stop
+rules, or early when the budget would run out, a held-out golden was read, or
+another conductor holds the lock. The rest of this file is the same workflow
+step by step.
 
-**Read the run through `R show`.** It prints each check's scores for each
-group, each working question's verdicts, the failure clusters, each
-candidate, and what the keep rule is waiting for. It never prints a holdout
-answer or a key. Never open a run's folder (`events.jsonl`, `artifacts/`),
-the set's `held-out/` folder, or the stored golden or answer rows: a read of
-one before a decision voids the run. Build the history app with `R
-publish-recording`, after `R end`, never by copying rows yourself.
+**Read the run through `R show`**: each check's scores per group, each
+working question's verdicts, where each question stands over its tries (its
+series: `../reference/framework.md`, "What is scored"), the questions set
+aside awaiting sign-off, the failure clusters of the base check (once
+`R exec -- EVAL diagnose` diagnosed its runs; until then it says how), each
+candidate, and what comes next in this file's order, each command whole. It never prints a holdout
+answer or a golden.
+
+**How the loop reads a run.** One page holds the rules, and this file only
+names them: `../reference/framework.md`.
+
+- The model is read before any paid step (step 1).
+- Each try is scored by its outcome and its route: right, right by another
+  route, followed the set's policy for an unclear question, or wrong with a
+  tag for how. There is no "near match": close is wrong.
+- A question whose golden changed during the run is set aside for the rest
+  of it and awaits sign-off (`R show` lists it with who signs). A rename the
+  model made is the exception: `R repair` applies it and nobody waits.
+- Each edit states its kind (step 2.2).
+- `R end` closes with the overfit note for each kept edit (step 5).
+Never open a run's folder, `held-out/`, or the stored golden or answer rows
+(`concepts.md`, "Who reads which golden").
 
 **One conductor at a time.** `R begin` locks the run's out folder, the eval
-repo and the skills worktree, and `R end` unlocks them. Another conductor
-is refused, with the name of the one holding the lock. Set `R_HOLDER` to
-your agent's name when several agents share one session. A lock with no R
-command for two hours is stale, and the next `R begin` takes it over. To
-clear one held by a conductor that is gone: `R unlock --force`.
+repo and the skills worktree; `R end` unlocks them. Set `R_HOLDER` to your
+agent's name when several agents share a session. A lock with no R command
+for two hours is stale and the next `R begin` takes it. `R unlock --force`
+clears one held by a conductor that is gone.
 
-**Goal:** one pull request with every model edit `R decide` kept, or a record
-of the candidates and what became of each: usually up to 3 (`R candidate
---max-tries N --why "..."` goes past, with the reason stored). Candidates are screened on
-`focus` and the kept edits confirmed on every question (`concepts.md`,
-"Selection").
+**Goal:** one pull request with every edit `R decide` kept, or a record of
+each candidate and what became of it. The stop rules are in `concepts.md`,
+"Candidate states". Candidates are screened by the free search check or on
+`focus`, and confirmed on every question (`concepts.md`, "Selection").
 
 1. **Baseline.** `R begin --task improve-quality --target <target>`. On a
-   laptop it refuses unless the model server watches the target, since each
-   candidate is an edit the server must reload
-   (`../reference/optimizing-locally.md`); its Fix line says how. Then a
-   check of every question of the published model: `R measure`, `R measure`,
-   `R check` (no `--select`: a baseline is `all`). `R measure` answers any
-   voided answer again itself before the check. If the check is still
-   INVALID only because answers were voided (`unscored`, `run_failed` or
-   `voided`), run `R check --recover`: it answers just those again, once each, and checks
-   the same runs again (`../reference/measurement.md`, "Voided answers").
-   Otherwise, or if it is still INVALID, the harness failed and the number
-   measures nothing: find the
-   cause and clear it ("When something is stuck" in `concepts.md`), then
-   measure again. If it is INVALID a second time, usually stop: `R end
-   --status stopped --reason check_invalid`, rebuild the history app (step
-   6), and report the test that failed. Go on only when you know the cause
-   and have fixed it. Flips do not stop you: they are often what
-   the loop is for. A doubted key does not stop you either: start the
-   repair agent for it (`../reference/repair-agent.md`; with an agent set,
-   `R decide` starts it itself) and carry on; the keep rule
-   holds that question aside until it is repaired. Then `R judge-check`: it
-   judges every answer of run b 3 times. `R candidate` refuses while more
-   than 10% of the answers got mixed verdicts; it names them. Usually start
-   the repair agent for each to fix its rubric, then `R judge-check
-   --again`. When that cannot get under the limit (repairs run out on a
-   large set), `R candidate --why "..."` goes ahead and leaves the mixed
-   questions out of its targets. Under the limit, a question it names is
-   usually not a target until its rubric is fixed: start the repair agent
-   for it, and carry on. To target it anyway, `--target-ok <qid> --why
-   "..."`.
-2. **Loop** until 3 candidates are tried (or the number you chose), every
-   question passed both runs of the base's check (nothing is left to fix: a finding on a passing answer
-   can never be kept), or diagnose finds no cluster whose owner is `model`
-   or `package-skill`:
-   1. **Diagnose.** Read the rejected candidates for this target (the
-      history's `rejected_candidates` view and `<out>/notes/`). Then run
-      `R exec -- EVAL diagnose --set <set> --run <base run a> --compare-run
-      <base run b> --both-arms`, where the base runs are the two runs of the
-      base's check (`R check` printed them). When the base is a candidate
-      screened on `focus`, its check answered only its focus questions:
-      diagnose the baseline check's runs instead, and do not target a
-      question an earlier kept candidate targeted. It diagnoses the dev
-      failures of both runs, and the questions that were near_match in both.
-      Read its clusters with the check's `model_ambiguous` flips, and the
-      `UNDEFINED-TERM` issues it prints: each names a term the answers relied
-      on that the model does not define. **Choose what to fix:** clusters
-      whose owner is `model` or `package-skill`, and `UNDEFINED-TERM` issues
-      (define the term: a dimension, a filter, or a doc that names the
-      default, so the question has one reading). Take unstable questions
-      first: one the base check's two runs disagree on (`R check` lists
-      them; the history's `question_stability` source has them over every
-      run). Make each one stable before trying a stable failure: usually it
-      has two readings, and the fix is a doc that picks the default, or a
-      dimension that makes one reading the obvious query. When the model has
-      several valid versions and no default, the docs say what each counts,
-      and a right answer gives each, labelled, and asks which was meant. The
-      question itself is never reworded. Start the repair agent only when
-      the key or rubric may be wrong, such as a rubric that accepts one
-      version only (`concepts.md`, "When something is stuck").
-      For each target, say why it fails before you change anything, from
-      its answers and verdicts, and fix that cause. Rerunning only measures
-      it again.
-      - **The judge is inconsistent**: the same answer got different
-        verdicts. The rubric: start the repair agent.
-      - **The answerer flips between readings**: some tries take one
-        reading, some another. Make the model state the default, or say
-        what each version counts.
-      - **An ambiguous question meets a rigid rubric**: the answer gave each
-        reading, labelled, and the rubric accepts one. Widen the rubric to
-        accept the labelled reading.
-      - **Consistently wrong**: every try fails the same way. Fix the model.
-      An unstable question whose diagnosed owner is `agent-skill` is usually
-      not yours to fix: the answering agent's shared skill is at fault, and a
-      model edit rarely settles it. Do not start the repair agent for it.
-      Target it only if you can say how the model misled the agent, and put
-      that in `--what`. Otherwise list it in your reply with diagnose's
-      evidence and its confidence.
-      Then the stable failures, the largest cluster first. Never repeat a
-      rejected candidate unless you can say what is different (with
-      `improve.py`, `--repeat-ok <issue> --why "<what differs>"`). Diagnose's owner decides, not the flip's class: a
-      flip classed `answerer_slip` is still the model's to fix when diagnose
-      finds that a doc line would have prevented the wrong query (for
-      example, a source doc that never says the source misses some rows).
-      Name the dev questions the candidate targets, one or more, usually not
-      a question held for repair: `R candidate` leaves out one the judge
-      doubted in the baseline check, with a warning, unless `--target-ok
-      <qid> --why "..."` keeps it. The keep rule still does not count it as
-      fixed. With fewer
-      than 3, `focus` falls back to `all` (`few_targets`). Each target needs
-      3 tries on each side, 5 with a single target, and a check gives 2, so
-      expect `R decide` to answer **more runs needed** and rerun the targets.
-   2. **Open the candidate:** `R candidate --targets <qids> --title "..."
-      --what "..."`.
-   3. **Edit,** in an editable copy of the target, starting from the base:
-      the published model plus every edit kept in this workflow run. Undo an
-      edit that was not kept before the next one. Make the smallest edit that
-      fixes the targeted failures. Before you write anything about the data
-      into the model, check it with a query on the model server (your host's
-      setup says how; on a laptop, `../reference/optimizing-locally.md`).
-      Never write a specific answer into the model (a number, a list of
-      names); describe how to compute it.
-      The `eval-improve` skill has the craft. Reload the copy and check the
-      served model changed. A reload makes the server build its retrieval
-      index again. `R measure` waits for that, up to ten minutes, and
-      refuses if the index is still building or failed.
-   4. **Measure the candidate:** `R measure --select focus`, `R measure`,
-      `R check`. You decide what it answers. `focus` is its targets and a
-      guard of questions that passed the baseline, a fraction of the set.
-      Choose `all` (no `--select`) when you want every dev question's answer
-      now, for example an edit to a default most questions read. When `R`
-      prints that `focus` fell back to every question, note the reason for
-      your reply.
-   5. **Decide:** `R decide` (`../reference/keep-rule.md`). When it refuses to keep the
-      edit until you explain it, read a sample of the lost questions'
-      answers, then `R decide --explain "<what changed in behaviour, and why
-      the gains outweigh the losses>"`, or `R reject --reason trade`. When
-      candidates tried the same targets, prefer the best net, all else
-      equal. It answers one of four:
-      - **kept**: the next candidate builds on it. Back to 1.
-      - **rejected**: write in its note what the next attempt should know.
-        Back to 1.
-      - **more runs needed**: when `R` can serve each model itself
-        (`../reference/keep-rule.md`, "When it cannot decide yet"), `R
-        decide` runs the reruns and decides, and you never see this answer.
-        Otherwise run `R measure --rerun` as many times as it
-        says. Before each, serve the model it prints: the candidate, or the
-        base (your host's setup says how, while the candidate is open). After
-        a kept candidate screened on `focus`, the base for the keep rule is
-        the published model, without any edit of this workflow run. Then
-        `R decide` again.
-      - **inconclusive**: say so in its note. Back to 1. It is not a reason
-        to avoid that edit later.
+   laptop it refuses unless the model server watches the target
+   (`../reference/optimizing-locally.md`). Then read the model: `R exec --
+   SCRIPT read_model.py ask --set <set> --record <out>`. It is read once per
+   run, on the model the run starts from, before the base check, and not
+   again after a kept edit: the next run reads the kept model as its base.
+   `R show` says the same. One agent call: $0.50 to $1.40 on the storefront
+   model by its tokens (the sixth paid run). The script prints what it cost,
+   counts it in the run's spend, and keeps the transcript in
+   `<out>/model-reader/`; `R show` lists what it found
+   (`../reference/roles.md`, "Model reader"). Then check the published model:
+   `R measure`, `R measure`, `R check` (no `--select`). If the check is
+   INVALID only because answers were voided, run `R check --recover`
+   (`../reference/measurement.md`, "Voided answers"). If an answer run stops
+   after its answers were paid for, `R measure` prints the rebuild that
+   records it for free: run that, never `R measure` again first. Otherwise find and
+   clear the cause (`concepts.md`, "When something is stuck") and measure
+   again. Whether to stop after a second INVALID is your judgement (no
+   script stops it): when you do not know the cause, `R end --status stopped
+   --reason check_invalid`, rebuild the app (step 6) and report the failed
+   test.
+   Flips and doubted goldens do not stop you: start the repair agent for a
+   doubted golden (`../reference/repair-agent.md`; with an agent set, `R
+   decide` starts it) and carry on. Then `R judge-check`: about $1, and
+   free when an earlier run of this set with the same judge and goldens has
+   one (`R show` names it). While `R
+   candidate` refuses for mixed verdicts, start the repair agent for each
+   named rubric and run `R judge-check --again`, or go ahead with `R
+   candidate --why "..."`, which leaves those questions out of its targets
+   (`../reference/checking-the-judge.md`). To target one anyway,
+   `--target-ok <qid> --why "..."`. Then `R measure --search`: the free search
+   check of the base, sending the searches its check's answerer sent
+   (`../reference/boxes.md`, "The search loop").
 
-      A rejected candidate can be decided again when the keep rule changed
-      or a key it read was repaired after the decision: `R candidate
-      --reopen <candidate> --why "..."`, then serve its edit and `R decide`.
-      It reuses the candidate's runs and reruns only the missing tries
-      (`../reference/keep-rule.md`, "Reopening a rejected candidate").
+2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),
+   every working question is right on every try of the newest check of the
+   current model (an unstable one is not right), or no finding owned by
+   `model` or `package-skill` is open.
 
-      When it says a question is **held for repair**, the judge doubted its
-      key, before this edit or only with it, and the decision did not hinge
-      on it. With an agent set, `R decide` has already started the repair
-      agent and stored what it settled; then reopen the candidate if it
-      says so. Otherwise start the repair agent for it
-      (`../reference/repair-agent.md`) if no one has. A held question is not a reason
-      to stop. When it says **HALT**, the decision hinges on a doubted key:
-      repair the key before you decide.
+   **The order.** `R show` names the phase and what comes next.
+   1. Search: only edits for findings a search edit can act on, each
+      checked by `R measure --search`. The rule is Diagnose's
+      (`search_fixable` in `scripts/boxes/diagnose_rules.py`): not returned,
+      low rank, only under a sibling source or only in a description, for a
+      field some answerer searched for. `R show` lists any other search
+      finding as "search cannot fix this", with what would, and says of
+      every finding how many questions it still covers, what moves it and
+      which is next: one a description can move comes before one it cannot. A joined
+      field that search returns only under its own source (`customers`, not
+      the source people query) is not moved by a description: declare a
+      dimension for it on the source people query. When no description edit
+      can move a finding, end the phase with `--why` and say so
+      (`eval-improve`, "Four ways a doc edit backfires"). A finding stays open, and may be tried again in new words
+      with no `--why`, until the latest search check raises it for no
+      question. A kept edit that aimed at one of its questions does not close
+      it for the others: `R show` lists what each kept edit closed. Its questions are
+      targets. The phase ends at the search loop's stop rule or when no such
+      finding is open, not at the bar. Until then an answer candidate is
+      refused; `--why "<reason>"` ends the phase early, stored. A `define`
+      edit is an answer candidate by its kind. Any other kind is a search
+      candidate while the phase is open, unless `--skip-search "<why>"` says
+      search cannot see it (it changes only a guide or a convention).
+   2. Answer: diagnose once, then the edits that need an answer run (a
+      missing definition, a convention, the agent's skills), stacked on the
+      edits kept at search. An edit that changed the model's fields still
+      gets a free search check first (step 2.4). No paid check of the search edits comes first:
+      the candidate's answer check covers them. They stay kept when it loses
+      no question; the candidate is judged by the keep rule against the base
+      check. When it loses a question, every edit it measured is dropped,
+      and `R decide` says how to confirm them again in parts. With no answer
+      edit wanted, the search edits get their answer check alone (step 3).
+      Still wrong after it: one more round, a diagnose and a candidate.
 
-      When it **refuses because an agent read a held-out answer key**, the run is
-      void. Only a read made before a decision counts: one made after the
-      last `R decide` (or `R end`) informed nothing that was decided. `R` has marked every candidate of it `key_read`, and nothing
-      more can be decided in this session: the read stays in your
-      transcript, so every later audit finds it again. Stop the loop and
-      skip steps 3 and 4. Run `R end`. It audits again, ends the step as
-      stopped with the reason `key_read`, and refuses: that is expected.
-      Report the agent and the call the audit named (`R` printed them, and
-      `<out>/audit/<workflow>.json` holds them with no key text). Then start
-      the run again from a fresh agent session that has never read a
-      held-out key (`concepts.md`, "Who reads which key"). Never point the audit at
-      another transcript to get past it.
-3. **Confirm check.** If a candidate was kept and any candidate was screened
-   on `focus` (its check answered only its focus questions; one whose check
-   fell back to `all` was not), serve the editable copy with every kept edit and measure every
-   question: `R measure`, `R measure`, `R check`, `R decide`. `R decide`
-   applies the keep rule's guards on every question against the baseline
-   check: net above 0, and the holdout does not drop. A failure rejects every
-   kept candidate: say so, and there is no pull request. An INVALID confirm check decides nothing: measure it again,
-   or stop and report it. Skip this step when no candidate was screened on
-   `focus`: each kept candidate's own check already answered every question.
-   A candidate opened after the confirm check started is allowed, with a
-   warning: the confirm check runs again once it is decided.
-4. **Pull request.** If an edit was kept (and confirmed, after step 3), and
-   your host's setup allows a pull request for the target, open one from the
-   editable copy with every kept edit: the diff, the targeted questions, and
-   passed of scored per split with the 95% ranges, for the baseline check
-   and for the confirm check (or, with no confirm check, the last kept
-   candidate's check). Never merge it. `R pr --url <url>`. When the host's
-   setup says not to open one for the target, leave the kept edits in the
-   editable copy, do not run `R pr` (the candidates stay `kept`), and
-   report the edits and where they are for a person to publish.
-5. `R end`. If you stop before every open candidate is decided (the budget
-   or the turn limit ran out), end with why: `R end --status stopped --reason
-   budget_reached` or `--reason turn_limit`. The app then shows the open
-   candidate as "stopped before it was decided", with that reason. Then
-   load the rows: `R push` (`R flush` where your host's setup loads once a
-   turn). You run it, for the repair agent's rows too.
-   If it is refused, say so in your reply with the error: the rows stay in
-   `<out>`, and a person loads them.
-6. **The history app:** `R publish-recording --package <copy>` builds it
-   in a subprocess, and only after `R end`. "Rebuild the app" in
-   `build-history-app.md` says whether this run needs one: with local storage the app is rebuilt
-   once and new rows show without it, and with merged tables an unchanged
-   `// Tables read:` line needs none. When it does, rebuild it in its own
-   pull request (none for a local copy), and never merge it. Rebuild it even when the run
-   stopped early or kept nothing. When there is a model pull request, rebuild
-   after `R pr` so the app shows it; on a host with one pull request per
-   package, the app's is a second one.
+   An unattended conductor started by `optimize.py` does only the judgement
+   in steps 2.1 and 2.3: it reads `R show`, chooses targets, writes the edit
+   and replies with its prompt's JSON (not eval-improve's report, and no
+   ledger events). Lines marked (person-run) are commands the script runs for it.
 
-The number for people is the test split of the confirm check, or, with no
-confirm check, of the last kept candidate's check: no decision looked at it.
-A set with only dev questions has no such number. Report the dev split of
-that same check, labelled as dev, and say in one sentence that every keep
-decision read those questions, so it overstates how the edit does on
-questions nobody tuned against. Name adding holdout and test questions as
-the next step for the set's owner.
+   1. **Diagnose and choose.**
+      - (person-run) Read the dropped candidates for this target (the
+        history's `rejected_candidates` view and `<out>/notes/`). The search
+        phase reads only the free findings `R measure --search` wrote.
+        Once in the answer phase (phase 2 above), run the one paid diagnose
+        command `R show` prints for the newest valid check of the base
+        model, with its estimate. It covers every working question not right
+        on every try of that check (wrong or unstable), less those an
+        edit kept at search aimed at, and writes a finding `R candidate`
+        accepts for each. It stays good until an edit is kept. A narrower
+        call (`--only <qid>`) adds the finding for its question.
+      - Route by cause, by phase (above). A search the agent never asked,
+        or a wrong answer built from every field it needed, waits for the
+        answer phase.
+      - Choose from clusters owned by `model` or `package-skill`, and from
+        `UNDEFINED-TERM` issues (define the term: a dimension, a filter, or a
+        doc that names the default). Diagnose's owner decides, not the flip's
+        class.
+      - **Batch by default.** In a first round, put the fix for every
+        failing question you can name a cause for into one candidate, a
+        target per question, so one answer check covers them all. Each fix
+        is still the smallest edit for its cause (`eval-improve`). When `R
+        decide` drops a batched candidate, it says which targets it fixed
+        and which question it lost: split it, keeping the fixes for the
+        targets it fixed.
+      - Work unstable questions like any other failure, and first. `R show`
+        lists each with its tries and its finding, which names the flaky half
+        (eval-diagnose, "A question unstable across tries"). The answer is
+        flaky: an edit (eval-improve says which). The judge is flaky: repair
+        the golden, through the repair agent, so its rubric says what counts.
+        An ambiguous question's golden expects each reading, labelled, or a
+        caveat that says it is ambiguous; widen a rigid one the same way.
+        Never reword the question.
+      - Which question may be a target, the one rule. It is in an open
+        finding that `model` or `package-skill` owns as the root cause (a
+        `contributing` or `unfalsified` cluster is not one), or it is
+        unstable and the answer is the flaky half, which is a finding of
+        its own. `R candidate` leaves out any other, such as one only
+        `agent-skill` or `retrieval` owns or one whose judge is the flaky
+        half, unless `--target-ok <qid> --why "<what a model doc would
+        change for the agent>"`. It prints which rule kept each target.
+        Report a question you leave out with diagnose's evidence.
+      - Stable failures, largest cluster first. Never repeat a dropped
+        candidate unless you can say what differs (with `improve.py`,
+        `--repeat-ok <issue> --why "<what differs>"`). A question a kept
+        edit targeted may be targeted again while it is still wrong; `R
+        candidate` leaves out one the base now gets right, unless
+        `--target-ok <qid> --why "..."`.
+      - Name the working questions it targets. `R candidate` leaves out a
+        question the judge doubted, unless `--target-ok <qid> --why "..."`.
+        Tries needed per target: `../reference/keep-rule.md`; a check gives
+        2, so expect "more runs needed".
+   2. (person-run) **Open the candidate:** `R candidate --targets <qids>
+      --title "..." --what "..." --edit-kind <describe|structure|define|
+      curate|index>`. The kinds, and what each needs, are in
+      `../reference/framework.md`, "The kinds of edit"; `eval-improve`, "State
+      the kind of your edit", says how to follow them. A `define` edit also
+      names who or what says the business means it (`--attested-by "<a
+      convention id of the set, or the person or document>"`): with none it
+      asks for `--why`, and the edit is stored flagged; `R show`, `R end` and
+      the change's page name it for a person to confirm. It runs Propose's
+      checks (`scripts/boxes/propose_rules.py`); a refusal names its fix
+      (`--target-ok`, `--why`).
+   3. **Edit,** in an editable copy, starting from the base (the published
+      model plus every edit kept in this run; undo an edit that was not
+      kept). Follow the `eval-improve` skill: the smallest edit that fixes
+      the targeted failures, every claim about the data checked by a query
+      on the model server, no answer written into the model. Reload the copy
+      and check the served model changed. You make the edit; `R measure` and
+      `R decide` then check it by its kind and change nothing (a `curate`
+      edit: the package compiles, and the queries people ran, `<set>/
+      workload.jsonl` or `--workload <file>`, still compile). `R measure` waits for the
+      retrieval index to be ready and refuses when it stops making progress
+      (`../reference/pinning-a-run.md`).
+   4. (person-run) **Measure:** in the search phase, `R measure --search`,
+      free. Dropped: undo the edit and go back to 2.1; no answer run starts.
+      Kept: commit it, then back to 2.1, until the phase ends; then the
+      answer phase. In the answer
+      phase: `R measure --select focus`, `R measure`, `R check`; use
+      `all` (no `--select`) when you want every working answer now, for
+      example an edit to a default most questions read. Note any fallback
+      reason for your reply.
+      Before an edit is scored, `R measure` runs each golden's routes on it.
+      When the edit changed the model's fields, it also has the golden agent
+      write again the routes of the questions the edit aims at, and keeps a
+      route only when it gives the golden's value: one agent call, about
+      $0.25 (an estimate, inside the budget), which `R measure` prints. A question
+      whose routes were not written reads "not checked", and `R show` gives
+      the command that asks again. No golden changes, so no question is set
+      aside. The routes are lines appended to the set's `routes.jsonl`
+      (one per question and model version): commit them with the edit they
+      were written for.
+      Then, free and before any answer is paid for, `R measure` sends that
+      edit the searches each stored try of the base sent, each try on its
+      own, and reads whether they return every field of a route written for
+      it. A field that does not come back still counts when a description
+      that did come back names it: the answerer reads the name. When a field
+      is neither returned nor named for some try, `R measure` stops and names
+      the field, the question and that try's searches: an answerer that
+      searches the same way would never see the
+      new field. Make those words reach it (the field's `#(doc)`, an
+      `#(index)`, or the package's search guide), reload and run `R measure`
+      again; or go past it with `--why`, which is stored. The script decides
+      whether this check runs, from the edit's kind and whether the model's
+      fields changed, and prints why when it does not. No flag skips it. `R
+      measure --search` on an open answer candidate runs the same check by
+      hand and decides nothing.
+   5. (person-run) **Decide:** `R decide` (`../reference/keep-rule.md`).
+      - When it asks for an explanation: read what diagnose wrote about the
+        lost questions and their verdicts in `R show` (never a run's answer
+        files: the golden audit counts them), then `R decide --explain "<what changed, and why
+        the gains outweigh the losses>"` (for a ton of movement, naming each lost question by its
+        id), or `R reject --reason trade`. A
+        golden or dropped edit only the finished edit holds needs `R decide
+        --why "..."`.
+      - **kept**: commit the model's files now (SKILL.md, "Checkpoint");
+        the next candidate builds on it. **dropped**: write what
+        the next attempt should know in its note. Back to 2.1.
+      - **undecided, more runs needed**: when `R` can serve each model it
+        runs the reruns itself; otherwise serve the model it prints and run
+        `R measure --rerun` as often as it says, then `R decide` again.
+      - **undecided** for another reason: say so in its note; back to 2.1.
+      - Reopen a decided candidate after the keep rule changed or a golden
+        it read was repaired: `R candidate --reopen <candidate> --why
+        "..."`, serve its edit, `R decide`.
+      - **held for repair**: start the repair agent if `R decide` did not;
+        carry on. Undecided with `doubted_golden`: repair, then reopen. A
+        repaired question is set aside for the rest of the run and awaits
+        sign-off (`../reference/repair-agent.md`, "Who signs a repair").
+      - **refused because a held-out golden was read**: the run is void.
+        Stop the loop, skip steps 3 and 4, run `R end` (it refuses, as
+        expected), report the agent and call it named
+        (`<out>/audit/<workflow>.json`), and start again from a fresh
+        session.
 
-**Reply:** first, this run's page in the history app. Then each candidate:
-what it targeted and why, what it answered (`focus`, `all`, or `focus` that
-fell back, with the reason), its gained, lost and net, and kept (with your
-explanation, when one was asked for), rejected (with the failed rules) or
-inconclusive; the confirm check; and the pull request, or the kept edits
-left in the editable copy for a person to publish.
+3. **Confirm check.** Kept edits that no check of every question measured
+   yet (kept at search, or on `focus`) and no answer-phase candidate will
+   cover: serve the copy with every kept edit and run `R measure`, `R
+   measure`, `R check`, `R decide` (its rule: `concepts.md`, "Confirm
+   check"). While a search finding is still open, the first `R measure`
+   here is refused unless `--why "<why the search phase ends now>"`; the
+   reason is stored with the kept edit. A drop drops every kept candidate
+   and there is no pull request. When it dropped several, `R decide` says how
+   to confirm them again in parts, each part its own confirm check. An INVALID
+   confirm check decides nothing: measure again or stop and report.
+
+4. **Pull request.** If an edit was kept (and confirmed) and your host's
+   setup allows it, open one from the copy: the diff, the targeted
+   questions, and passed of scored per group with 95% ranges for the
+   baseline and confirm checks. Never merge it. `R pr --url <url>`. Where no
+   pull request is allowed, leave the edits in the copy, skip `R pr`, and
+   report where they are.
+
+5. `R end`. It says where the model stands, the questions awaiting
+   sign-off, each edit flagged for a person, and the overfit note for each
+   kept edit. A define or structure edit is checked: a sibling question
+   shares a `patterns` name with a target, sits in another family, and rests
+   on what the edit changed, which is a field it added or a convention of
+   the set its targets rest on (`rests_on_edit` in
+   `scripts/boxes/compare_rules.py`). The note says what the siblings asked
+   at the final check showed, or "not checked for overfit" with none. A
+   describe, index or curate edit gets no overfit check, and the note says
+   so. A note, never a rule; it is stored with the edit, so the app says the
+   same. Stopping before every candidate is decided: `R end --status
+   stopped --reason budget_reached` or `--reason turn_limit`. Then `R push`
+   (`R flush` where your host loads once a turn), for the repair agent's
+   rows too. If it is refused, report the error; the rows stay in `<out>`.
+
+6. **The history app:** `R publish-recording`, after `R end`, even when the
+   run stopped early. It builds into the history package that holds `[storage]
+   dir`, or the copy `--package` names. `build-history-app.md` says
+   whether this run needs a rebuild. With a model pull request, rebuild after
+   `R pr`.
+
+The number for people is the test group of the confirm check (or of the last
+kept candidate's check): no decision looked at it. A set with only working
+questions has none: report the working number, labelled, say every decision
+read those questions, and name adding holdout and test questions as the next
+step.
+
+**Reply:** this run's page in the history app; then each candidate (targets
+and why, its selection, gained, lost and net, and kept with your
+explanation, dropped with the failed rules, or undecided with its reason);
+the confirm check; and the pull request or where the kept edits are.

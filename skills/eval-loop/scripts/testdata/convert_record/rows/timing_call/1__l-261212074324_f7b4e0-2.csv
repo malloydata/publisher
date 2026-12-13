@@ -1,0 +1,9 @@
+key,run_id,workflow_run_id,target,query_id,seq,role,started_at,ended_at,ms,round_trip_ms,correlation_id,bytes,error,table_id,tier
+l-261212074324_f7b4e0-2|brand_performance|0,l-261212074324_f7b4e0-2,261212000000_abcdef,storefront,brand_performance,0,warmup,,,22,25.4,,,,,
+l-261212074324_f7b4e0-2|brand_performance|1,l-261212074324_f7b4e0-2,261212000000_abcdef,storefront,brand_performance,1,timed,,,19,22.9,,,,,
+l-261212074324_f7b4e0-2|brand_performance|2,l-261212074324_f7b4e0-2,261212000000_abcdef,storefront,brand_performance,2,timed,,,8,10.2,,,,,
+l-261212074324_f7b4e0-2|brand_performance|3,l-261212074324_f7b4e0-2,261212000000_abcdef,storefront,brand_performance,3,timed,,,5,7.3,,,,,
+l-261212074324_f7b4e0-2|by_category|0,l-261212074324_f7b4e0-2,261212000000_abcdef,storefront,by_category,0,warmup,,,4,5.3,,,,,
+l-261212074324_f7b4e0-2|by_category|1,l-261212074324_f7b4e0-2,261212000000_abcdef,storefront,by_category,1,timed,,,4,5.8,,,,,
+l-261212074324_f7b4e0-2|by_category|2,l-261212074324_f7b4e0-2,261212000000_abcdef,storefront,by_category,2,timed,,,4,5.3,,,,,
+l-261212074324_f7b4e0-2|by_category|3,l-261212074324_f7b4e0-2,261212000000_abcdef,storefront,by_category,3,timed,,,5,6.9,,,,,

@@ -25,6 +25,11 @@ CARD = {"sources": [{"source_info": {"resource_id": {"environment": "e", "packag
                                   {"name": "region", "entity_type": "dimension"}]}]}
 
 
+# What the served model reports each query read (eval-loop boxes/measure_rules.query_record).
+REC = {"source": "orders", "view": None, "fields": ["region", "total_revenue"]}
+MARGIN = {"source": "orders", "view": None, "fields": ["gross_margin"]}
+
+
 def transcript(answer, *extra):
     q = "run: orders -> { group_by: region aggregate: total_revenue, n is count() }"
     return [
@@ -42,7 +47,7 @@ def transcript(answer, *extra):
 
 class FactsTest(unittest.TestCase):
     def test_clean_transcript_has_no_leads(self):
-        f = tf.facts(transcript("West sold $48,213.50 across 812 orders."))
+        f = tf.facts(transcript("West sold $48,213.50 across 812 orders."), records=[REC])
         self.assertEqual([c["tool"] for c in f["calls"]], ["get_context", "execute_query"])
         self.assertEqual([c["status"] for c in f["calls"]], ["ok", "ok"])
         self.assertEqual(f["names_not_returned"], [])
@@ -56,8 +61,10 @@ class FactsTest(unittest.TestCase):
         f = tf.facts(transcript(
             "Margin was 31,400 dollars.",
             use("c", "mcp__publisher__execute_query", {"environment": "e", "package": "shop", "query": bad}),
-            result("c", {"rows": [{"gross_margin": 12}]})))
+            result("c", {"rows": [{"gross_margin": 12}]})), records=[REC, MARGIN])
         self.assertEqual(f["names_not_returned"], [{"name": "gross_margin", "calls": [3]}])
+        # With no record of what the queries read, the name leads are unknown, never a guess.
+        self.assertIsNone(tf.facts(transcript("ok"))["names_not_returned"])
         self.assertEqual(f["unmatched_figures"], ["31,400"])
 
     def test_a_name_seen_only_in_a_file_is_set_apart(self):
@@ -66,7 +73,7 @@ class FactsTest(unittest.TestCase):
             use("r", "Read", {"file_path": "m.malloy"}),
             result("r", "measure: gross_margin is sum(margin)"),
             use("c", "mcp__publisher__execute_query", {"query": "run: orders -> { aggregate: gross_margin }"}),
-            result("c", {"rows": [{"gross_margin": 1}]})))
+            result("c", {"rows": [{"gross_margin": 1}]})), records=[REC, MARGIN])
         self.assertEqual(f["names_not_returned"], [])
         self.assertEqual(f["names_from_files"], [{"name": "gross_margin", "calls": [4]}])
 
@@ -140,11 +147,13 @@ class FactsTest(unittest.TestCase):
             p.write_text("\n".join(json.dumps(e) for e in events) + "\nnot json\n")
             self.assertTrue(tf.facts_for(p)["has_answer"])
 
-    def test_query_names_skip_keywords_strings_and_definitions(self):
-        names = tf.query_names(
-            "run: orders -> { where: status = 'shipped_late' and created_at > @2026-01-01\n"
-            "group_by: region\naggregate: n is count(), rev is sum(amount) }")
-        self.assertEqual(names, {"orders", "status", "created_at", "region", "amount"})
+    def test_the_records_beside_a_transcript_are_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "answerer.jsonl"
+            p.write_text("\n".join(json.dumps(e) for e in transcript("ok")))
+            self.assertIsNone(tf.facts_for(p)["names_not_returned"])
+            (pathlib.Path(d) / "queries.json").write_text(json.dumps({"records": [MARGIN]}))
+            self.assertEqual(tf.facts_for(p)["names_not_returned"], [{"name": "gross_margin", "calls": [2]}])
 
 
 if __name__ == "__main__":

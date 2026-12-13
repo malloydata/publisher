@@ -1,0 +1,537 @@
+##! experimental.aggregate_order_by
+// The answers: each answer of a measurement the workflow named, as Score judged it and a person corrected it,
+// and what the app reads of them (a measurement's answers, a question's answers, its pass rate per split, the
+// search split over time). Every fact of an answer is a stored column: the verdict's
+// (score_answer.verdict_columns) and the item's (measure_answer.item_summary).
+import "record.malloy"
+import "set.malloy"
+import "measurements.malloy"
+import "candidates.malloy"
+import "checks.malloy"
+
+#(doc) Each stored Routes value: the routes of a workload's questions on one Subject (a model version), and when it was stored.
+source: routes_stored is route -> {
+  group_by: routes_id, subject_id
+  aggregate: stored_at is max(`at`)
+} extend {
+  primary_key: routes_id
+}
+
+#(doc) The newest Routes value stored for each Subject: the routes of that model version as the record last holds them.
+source: subject_routes is routes_stored -> {
+  group_by: subject_id, routes_id, stored_at
+  calculate: nth is row_number() { partition_by: subject_id; order_by: stored_at desc, routes_id asc }
+} -> {
+  where: nth = 1
+  select: subject_id, routes_id
+} extend {
+  primary_key: subject_id
+}
+
+#(doc) The Scorecard the workflow made of each Measurement it named: its first. A Scorecard box.py made of it later is its own. `routes_id` is the Routes value Score read when the record holds its rows. When it does not (an answer run scored from the set's routes files, whose Routes value was never stored), it is the newest Routes value stored for the same Subject: the same model version's routes, so a page never says a question has no route when the record holds one.
+source: answer_scorecard is scorecard extend {
+  where: instrument = 'answer'
+  join_one: m is measurement on m.measurement_id = measurement_id
+  join_one: rs is routes_stored on rs.routes_id = routes_id
+  join_one: sr is subject_routes on sr.subject_id = subject_id
+} -> {
+  where: m.run_id != m.measurement_id
+  group_by: scorecard_id, measurement_id, `at`, named_run is m.run_id,
+    routes_id is pick routes_id when rs.routes_id is not null else sr.routes_id ?? routes_id
+  calculate: nth is row_number() { partition_by: measurement_id; order_by: `at` asc, scorecard_id asc }
+} -> {
+  where: nth = 1
+  select: scorecard_id, measurement_id, named_run, routes_id
+}
+
+#(doc) One row per answer of a measurement the workflow named: its verdict, as a person's override corrected it (record.py answer_override: the person's outcome replaces the judge's, and its scorer reads `person`; the judge's own outcome stays beside it), and what the answerer did. The tries are separate runs, so `attempt` is 0. `try_outcome` is the try's outcome (score_rules.TRY_OUTCOMES, by name: the person's when the override states one), `wrong_tag` how a wrong one was wrong, `route_check` whether its final query took one of the golden's routes, `stale_routes` that it was right and search returned what its query read while the routes said search missed, and `routes_id` the routes Score read, or the same model version's stored routes when the record does not hold those (answer_scorecard).
+source: answer is verdict extend {
+  join_one: s is answer_scorecard on s.scorecard_id = scorecard_id
+  join_one: m is measurement on m.run_id = s.named_run
+  join_one: i is measurement_item on i.run_id = s.named_run and i.qid = qid
+  join_one: o is answer_override on o.run_id = s.named_run and o.qid = qid and o.attempt = 0
+} -> {
+  where: s.scorecard_id is not null
+  select:
+    `key` is concat(s.named_run, '|', qid, '|0'), run_id is s.named_run, workflow_run_id is m.workflow_run_id,
+    target is m.target, qid, attempt is 0, split, verdict is judge_verdict,
+    outcome_code is o.outcome ?? outcome,
+    passed is
+      pick o.outcome = 'pass' when o.outcome is not null
+      pick null when counts = false
+      pick true when outcome = 'pass'
+      pick false when outcome = 'fail'
+      else null,
+    golden_revision, doubted is (flags ?? '') ~ '%doubted%', no_golden, final_query is i.final_query,
+    answer_text is i.answer_text, judge_reason, `seconds` is i.`seconds`, turns is i.turns, tool_calls is i.tool_calls,
+    // what it cost, the answerer's and the judge's: none when neither is known (record.total)
+    cost_usd is pick null when i.cost_usd is null and judge_cost_usd is null
+      else round((i.cost_usd ?? 0) + (judge_cost_usd ?? 0), 6),
+    input_tokens is i.input_tokens, output_tokens is i.output_tokens, entities_required, entities_delivered,
+    retrieval, retrieval_recall, retrieval_recall_exact, retrieval_needed, retrieval_found, model_gap,
+    scorer is pick 'person' when o.outcome is not null else scorer ?? '', judge_votes, judge_agree, counts,
+    search_group is o.search_group ?? search_group,
+    judge_outcome is outcome, overridden_by is o.reviewer, override_reason is o.reason,
+    try_outcome is pick o.try_outcome when (o.try_outcome ?? '') != '' else try_outcome ?? '',
+    wrong_tag is pick o.wrong_tag ?? '' when (o.try_outcome ?? '') != '' else wrong_tag ?? '',
+    route_check is route_check ?? '', stale_routes is stale_routes ?? false, routes_id is s.routes_id ?? ''
+} extend {
+  primary_key: `key`
+  #(doc) Scored: pass or fail (score_rules.pass_rate). Judges not sure, and an answer whose golden the judge says is wrong, are neither.
+  dimension: scored is outcome_code = 'pass' | 'fail'
+}
+
+#(doc) The flip classifier's class and owner for each answer on try a of a flip.
+source: flip_on_a is flips -> {
+  group_by: qid, run_id is run_a
+  aggregate: flip_cause is max(cause), flip_owner is max(owner)
+}
+
+#(doc) The flip classifier's class and owner for each answer on try b of a flip.
+source: flip_on_b is flips -> {
+  group_by: qid, run_id is run_b
+  aggregate: flip_cause is max(cause), flip_owner is max(owner)
+}
+
+#(doc) One row per answer, with what a page of it shows: the question's text, the measurement it belongs to, the class of its flip when the two tries of its check disagreed on it, and its search split: whether search found everything its golden needs (`retrieval_state`, `recall`) and its group (score_rules.answer_search_group, stored with the verdict or a person's override).
+source: answers is answer extend {
+  join_one: c is case_now on c.target = target and c.qid = qid
+  join_one: m is measurement_labelled on m.run_id = run_id
+  join_one: fa is flip_on_a on fa.qid = qid and fa.run_id = run_id
+  join_one: fb is flip_on_b on fb.qid = qid and fb.run_id = run_id
+  dimension:
+    #(doc) The question as the set asks it.
+    question is c.question
+    #(doc) What the app calls the measurement it belongs to.
+    measurement_label is m.label
+    #(doc) When its measurement started.
+    measured_at is m.started_at
+    measurement_role is m.role
+    #(doc) The round of a rerun of chosen questions, so a page can tell it from a measurement of every question.
+    measurement_rerun is m.rerun
+    measurement_candidate is m.candidate_id
+    check_n is m.check_n
+    base_version is m.base_version
+    #(doc) The model version it was measured on: the package's content hash, else its version. A question's tries on one model version make its series (compare_rules.series_reading).
+    model_version is pick m.content_hash when (m.content_hash ?? '') != '' else m.base_version ?? ''
+    draft is m.draft
+    #(doc) Its flip's class (rules.json flip_classes has its words), when the other try disagreed.
+    flip_cause is pick fa.flip_cause when fb.flip_cause is null pick fb.flip_cause when fa.flip_cause is null
+      else greatest(fa.flip_cause, fb.flip_cause)
+    #(doc) Who fixes its flip (diagnose_rules.FLIP_OWNER).
+    flip_owner is pick fa.flip_owner when fb.flip_cause is null pick fb.flip_owner when fa.flip_cause is null
+      pick fa.flip_owner when fa.flip_cause >= fb.flip_cause else fb.flip_owner
+    #(doc) Its verdict in words. Unsure (`needs_human`) is neither right nor wrong: the judges disagreed, or were not sure enough, and left it to a person; judge_agree says which, and is null for one vote.
+    outcome is
+      pick 'judges disagreed' when outcome_code = 'unsure' and judge_agree = false
+      pick 'judges not sure' when outcome_code = 'unsure' and judge_agree = true
+      pick 'left for a person' when outcome_code = 'unsure'
+      pick 'right' when outcome_code = 'pass'
+      pick 'wrong' when outcome_code = 'fail'
+      pick 'not counted: key judged wrong' when outcome_code = 'not_counted'
+      else 'no verdict'
+    #(doc) What search delivered for it: complete, short, nothing_to_find (the model does not define a term the question rests on) or not_checkable (no route is written for this model version, or no search was recorded).
+    retrieval_state is pick retrieval when (retrieval ?? '') != '' else 'not_checkable'
+    #(doc) The share of the needed entities delivered, credited.
+    recall is retrieval_recall
+    #(doc) The share of the needed fields delivered as themselves.
+    recall_exact is retrieval_recall_exact
+    #(doc) Entities its golden needs (a group of alternatives is one), for "k of n entities found".
+    entities_needed is retrieval_needed
+    #(doc) Entities search found of those.
+    entities_found is retrieval_found
+    #(doc) Its search group: one of the six, not_checkable, or not_scored.
+    retrieval_group is search_group
+  measure:
+    answer_count is count()
+    passed_count is count() { where: outcome_code = 'pass' }
+    #(doc) Scored: pass or fail (score_rules.pass_rate); judges not sure is neither.
+    decided_count is count() { where: outcome_code = 'pass' | 'fail' }
+    # percent
+    pass_rate is count() { where: outcome_code = 'pass' } / nullif(count() { where: outcome_code = 'pass' | 'fail' }, 0)
+  #(doc) One question across every measurement, newest first, filtered by qid.
+  view: by_run is {
+    select: `key`, run_id, workflow_run_id, measurement_label, measured_at, measurement_role, measurement_rerun,
+      measurement_candidate, split, verdict, passed, outcome, no_golden, flip_cause, `seconds`, turns,
+      retrieval_group, retrieval_state, entities_needed, entities_found, try_outcome, wrong_tag, route_check,
+      stale_routes, model_version
+    order_by: measured_at desc, run_id
+    limit: 2000
+  }
+  #(doc) One measurement's answers, filtered by run_id.
+  view: by_question is {
+    select: `key`, qid, question, split, verdict, passed, outcome, flip_cause, doubted, no_golden, `seconds`,
+      turns, tool_calls, input_tokens, output_tokens, retrieval_group, retrieval_state, recall, entities_needed,
+      entities_found, try_outcome, wrong_tag, route_check
+    order_by: split, qid
+    limit: 5000
+  }
+  #(doc) One answer in full, filtered by key: what the answerer did and why the judge gave its verdict. The golden's value is not here.
+  view: one is {
+    select: `key`, run_id, workflow_run_id, qid, attempt, question, split, verdict, passed, outcome,
+      golden_revision, doubted, no_golden, flip_cause, flip_owner, measurement_label, measured_at,
+      measurement_role, base_version, draft, final_query, answer_text, judge_reason, `seconds`, turns,
+      tool_calls, input_tokens, output_tokens, entities_required, entities_delivered, retrieval_state, recall,
+      entities_needed, entities_found, retrieval_group, scorer, judge_votes, judge_agree, try_outcome, wrong_tag,
+      route_check, stale_routes, model_version
+  }
+  #(doc) One measurement's answers that were not right, filtered by run_id, each with the judge's reason: the Quality page's "why not all of them".
+  view: misses is {
+    where: outcome_code != 'pass'
+    select: `key`, qid, question, split, outcome, outcome_code, doubted, no_golden, flip_cause, flip_owner, judge_reason,
+      retrieval_group, retrieval_state, try_outcome, wrong_tag
+    order_by: split, qid
+    limit: 1000
+  }
+  view: question_total is {
+    aggregate: passed is passed_count, decided is decided_count
+  }
+  view: by_split is {
+    group_by: split
+    aggregate:
+      passed is passed_count
+      decided is decided_count
+      questions is count(qid)
+      not_scored is count(qid) - decided_count
+    order_by: split
+  }
+}
+
+#(doc) Two constant rows, `split` and `all`: measurement_splits counts an answer once in its own split and once in `all`.
+source: split_levels is slots -> {
+  where: slot <= 2
+  select: level is pick 'split' when slot = 1 else 'all'
+}
+
+#(doc) One measurement's pass rate per split (`all` is every question it answered; `none` an answer with no split), with the 95% Wilson range (record.wilson).
+source: measurement_splits is split_levels extend {
+  join_cross: a is answer
+} -> {
+  group_by: run_id is a.run_id, split is pick 'all' when level = 'all' else (pick a.split when (a.split ?? '') != '' else 'none')
+  aggregate:
+    target is max(a.target)
+    passed is a.count() { where: a.outcome_code = 'pass' }
+    scored is a.count() { where: a.scored }
+    questions is a.count()
+} extend {
+  primary_key: split_key
+  dimension:
+    split_key is concat(run_id, '|', split)
+    not_scored is questions - scored
+    // record.wilson's 95% range around passed / scored: z = record.WILSON_Z, z2 = z * z. The row test holds it equal.
+    wilson_centre is (passed / scored + 3.8414588206941254 / (2.0 * scored)) / (1 + 3.8414588206941254 / scored)
+    wilson_half is 1.959963984540054 * sqrt(passed / scored * (1 - passed / scored) / scored
+      + 3.8414588206941254 / (4.0 * scored * scored)) / (1 + 3.8414588206941254 / scored)
+    #(doc) The low end of the rate's 95% Wilson range.
+    low is pick null when scored = 0 pick 0.0 when passed = 0 else greatest(0.0, wilson_centre - wilson_half)
+    #(doc) The high end of the rate's 95% Wilson range.
+    high is pick null when scored = 0 pick 1.0 when passed = scored else least(1.0, wilson_centre + wilson_half)
+  #(doc) Filtered by run_id.
+  view: by_split is {
+    select: split, passed, scored, questions, not_scored, low, high
+    order_by: split
+  }
+}
+
+#(doc) The search split over time: one row per try (a measurement, or every part of a try measured in parts) of a quality measurement, with each group's count, `found` (the three found groups), `checked` (all six), the mean recall over the checked answers, and the pass rate over the same answers. `in_use`: a try of the model people use, over the whole set; only those make the trend. `run_id` is its first part, the page a link opens; `run_ids` every part's.
+source: retrieval_point_rows is measurement_labelled extend {
+  join_many: a is answers on a.run_id = run_id
+} -> {
+  where: kind = 'quality' and not voided and a.`key` is not null
+  group_by: point_key is pick concat(workflow_run_id, '|', check_n::string, '|', side)
+    when workflow_run_id is not null and check_n is not null and (side ?? '') != '' else run_id
+  aggregate:
+    target is max(target)
+    workflow_run_id is max(workflow_run_id)
+    check_n is max(check_n)
+    side is max(side)
+    run_id is min(run_id)
+    parts is count(run_id)
+    run_ids is string_agg_distinct(run_id, ',') { order_by: run_id }
+    started_at is min(started_at)
+    label is min(label)
+    role is max(role)
+    candidate_id is max(candidate_id)
+    base_version is max(base_version)
+    not_in_use is count() { where: not (in_use and is_full) }
+    not_full_candidate is count() { where: not (role = 'candidate' and is_full) }
+    answers is a.count()
+    passed is a.count() { where: a.outcome_code = 'pass' }
+    scored is a.count() { where: a.scored }
+    found_right is a.count() { where: a.retrieval_group = 'found_right' }
+    found_wrong is a.count() { where: a.retrieval_group = 'found_wrong' }
+    found_neither is a.count() { where: a.retrieval_group = 'found_neither' }
+    missed_right is a.count() { where: a.retrieval_group = 'missed_right' }
+    missed_wrong is a.count() { where: a.retrieval_group = 'missed_wrong' }
+    missed_neither is a.count() { where: a.retrieval_group = 'missed_neither' }
+    not_checkable is a.count() { where: a.retrieval_group = 'not_checkable' }
+    nothing_right is a.count() { where: a.retrieval_group = 'not_checkable' and a.retrieval_state = 'nothing_to_find' and a.outcome_code = 'pass' }
+    nothing_wrong is a.count() { where: a.retrieval_group = 'not_checkable' and a.retrieval_state = 'nothing_to_find' and a.outcome_code = 'fail' }
+    nothing_neither is a.count() { where: a.retrieval_group = 'not_checkable' and a.retrieval_state = 'nothing_to_find' and a.outcome_code = 'unsure' }
+    unsure is a.count() { where: a.outcome_code = 'unsure' }
+    not_scored is a.count() { where: a.retrieval_group = 'not_scored' }
+    checked is a.count() { where: a.retrieval_group ~ r'^(found|missed)_(right|wrong|neither)$' }
+    found is a.count() { where: a.retrieval_group ~ r'^found_' }
+    mean_recall is a.avg(a.recall) { where: a.retrieval_group ~ r'^(found|missed)_(right|wrong|neither)$' }
+    entities_needed is a.sum(a.entities_needed) { where: a.retrieval_group ~ r'^(found|missed)_(right|wrong|neither)$' }
+    entities_found is a.sum(a.entities_found) { where: a.retrieval_group ~ r'^(found|missed)_(right|wrong|neither)$' }
+} -> {
+  select: *, in_use is not_in_use = 0, full_candidate is not_full_candidate = 0
+} -> {
+  select: *
+  calculate: newest is row_number() { partition_by: target, in_use; order_by: started_at desc, point_key desc }
+}
+
+#(doc) The search split over time, one row per try (retrieval_point_rows), with its shares and whether it is a target's newest try of the model in use (`is_latest`).
+source: retrieval_points is retrieval_point_rows extend {
+  primary_key: point_key
+  dimension:
+    #(doc) Answers whose needs search delivered, of those checked.
+    found_share is found / nullif(checked, 0)
+    #(doc) The headline: entities search found out of the entities the checked answers needed, pooled.
+    entity_share is (entities_found ?? 0) / nullif(entities_needed ?? 0, 0)
+    pass_rate is passed / nullif(scored, 0)
+    #(doc) A target's newest try of the model people use.
+    is_latest is in_use and newest = 1
+  #(doc) Every try of a model people use, oldest first: retrieval over time, beside the pass rate. A candidate's check of every question rides along (`full_candidate`), so the app can plot a kept edit's score after the baseline it beat.
+  view: trend is {
+    where: in_use = true or full_candidate = true
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
+      base_version, in_use, full_candidate, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
+      missed_wrong, missed_neither, not_checkable, nothing_right, nothing_wrong, nothing_neither, unsure, not_scored, checked, found, mean_recall, found_share,
+      entities_needed is entities_needed ?? 0, entities_found is entities_found ?? 0, entity_share, pass_rate
+    order_by: started_at
+    limit: 5000
+  }
+  #(doc) Every try of one workflow run, filtered by workflow_run_id.
+  view: in_run is {
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
+      base_version, in_use, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
+      missed_wrong, missed_neither, not_checkable, nothing_right, nothing_wrong, nothing_neither, unsure, not_scored, checked, found, mean_recall, found_share,
+      entities_needed is entities_needed ?? 0, entities_found is entities_found ?? 0, entity_share, pass_rate
+    order_by: started_at
+    limit: 2000
+  }
+  #(doc) Each target's newest try of a model people use.
+  view: by_target is {
+    where: is_latest = true
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
+      base_version, in_use, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
+      missed_wrong, missed_neither, not_checkable, nothing_right, nothing_wrong, nothing_neither, unsure, not_scored, checked, found, mean_recall, found_share,
+      entities_needed is entities_needed ?? 0, entities_found is entities_found ?? 0, entity_share, pass_rate
+    order_by: target
+    limit: 5000
+  }
+}
+
+#(doc) Each need of an answer: an entity its golden needs, whether search delivered it and how, and why not. Read from the needs Score stored with the answer's Scorecard (search_rows.py's rules).
+source: retrieval_needs is search_need extend {
+  join_one: s is answer_scorecard on s.scorecard_id = scorecard_id
+  join_one: m is measurement on m.run_id = s.named_run
+} -> {
+  where: s.scorecard_id is not null
+  select: `key` is concat(s.named_run, '|', qid, '|0|', need), run_id is s.named_run,
+    workflow_run_id is m.workflow_run_id, target is m.target, qid, attempt is 0, need, kind, found, delivery,
+    miss_reason, unmeasured
+} extend {
+  primary_key: `key`
+  #(doc) The answer's own key (answers.key), to open one answer's rows.
+  dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
+  measure:
+    need_count is count()
+    found_count is count() { where: found }
+    never_asked_count is count() { where: miss_reason = 'never_asked' }
+    no_coverage_count is count() { where: miss_reason = 'no_coverage' }
+    undecided_count is count() { where: miss_reason = 'undecided' }
+  #(doc) One answer's needs, filtered by answer_key.
+  view: of_answer is {
+    select: need, kind, found, delivery, miss_reason, unmeasured
+    order_by: found, need
+    limit: 500
+  }
+  #(doc) The needs not delivered, by why.
+  view: by_reason is {
+    group_by: miss_reason
+    aggregate: need_count
+    order_by: need_count desc
+  }
+}
+
+#(doc) The ways to answer a question on the model version an answer was measured on: the golden's routes Score read for it (golden_routes.py; one row per route, and one row with no query for a question with none). `route_source` is the source the route starts from, `joins` the joins it goes through, `fields_json` the fields it reads and `needs_json` what search has to return for it; `state` says whether it still gives the golden's value on this model version (golden_rules.ROUTE_STATES); `missing_json` lists the terms the model does not define, on every row of the question.
+source: answer_routes is answer extend {
+  join_many: r is route on r.routes_id = routes_id and r.qid = qid
+} -> {
+  where: r.routes_id is not null
+  select: answer_key is `key`, target, qid, seq is r.seq, question_state is r.question_state, query is r.query,
+    reading is r.reading, route_source is r.`source`, route_view is r.`view`, joins is r.joins,
+    fields_json is r.fields_json, needs_json is r.needs_json, state is r.state, why_state is r.why_state,
+    missing_json is r.missing_json
+} extend {
+  primary_key: route_key
+  dimension: route_key is concat(answer_key, '|', seq::string)
+  #(doc) One answer's routes, filtered by answer_key, in the order the golden lists them.
+  view: of_answer is {
+    select: seq, question_state, query, reading, route_source, route_view, joins, fields_json, needs_json, state,
+      why_state, missing_json
+    order_by: seq
+    limit: 200
+  }
+}
+
+#(doc) Each query an answer ran, in order (Measure's query_run rows, measure_rules.query_record): the source it entered, the view it ran, the joins it went through and the fields it read, whether it failed, and whether it is the answer's final query. `known` is false when the server could not say what the query read.
+source: answer_queries is query_run extend {
+  dimension: answer_key is concat(run_id, '|', qid, '|0')
+  #(doc) One answer's queries, filtered by answer_key.
+  view: of_answer is {
+    select: seq, query, model_path, query_source is `source`, query_view is `view`, joins, fields_json, failed,
+      error, final, known
+    order_by: seq
+    limit: 500
+  }
+}
+
+#(doc) Who has the authority over each revision of a question's golden (golden_rules.AUTHORITIES, by name): the row written last at that revision.
+source: golden_authority is golden -> {
+  group_by: target, qid, revision, authority, written_at is `at`
+  calculate: newest is row_number() { partition_by: target, qid, revision; order_by: written_at desc }
+} -> {
+  where: newest = 1
+  select: target, qid, revision, authority
+} extend {
+  primary_key: authority_key
+  dimension: authority_key is concat(target, '|', qid, '|', revision::string)
+  #(doc) One question's revisions, filtered by qid.
+  view: of_question is {
+    select: revision, authority
+    order_by: revision desc
+    limit: 200
+  }
+}
+
+#(doc) Each model version a workflow run measured: one row per run and Subject, its base and each change it measured.
+source: run_subject is measurement -> {
+  where: (subject_id ?? '') != '' and (workflow_run_id ?? '') != ''
+  group_by: workflow_run_id, subject_id
+}
+
+#(doc) What was found without scoring an answer's value. An agent's read of the model before any answer run (instrument `model_reader`): two definitions or two descriptions of one thing, a default that is not stated, a wrong route left reachable, a description that teaches something that fails. And what a script flagged from an answer run's record alone (instrument `answer`): routes of a golden that are stale on that model version. Each has its failure group (`failure_group`, diagnose_rules.FAILURE_GROUPS), who owns the fix, the fields it names (`need`) and, in `items_json`, what a script checked of the agent's claim.
+source: model_findings is finding extend {
+  where: instrument = 'model_reader' | 'answer'
+  primary_key: finding_id
+  join_one: s is subject on s.subject_id = subject_id
+  join_one: m is measurement on m.measurement_id = measurement_id
+  dimension:
+    #(doc) The model version it was read on (the package's content hash); empty for a finding of an answer run.
+    model_version is s.content_hash ?? ''
+    #(doc) The answer measurement a script read it from; null for a read of the model.
+    run_id is m.run_id
+  #(doc) Every such finding of a target, newest first.
+  view: every is {
+    select: finding_id, instrument, code, owner, failure_group, cause, need, qids, items, items_json,
+      workflow_run_id, run_id, model_version, `at`
+    order_by: `at` desc, finding_id
+    limit: 500
+  }
+}
+
+#(doc) The same findings, one row for each workflow run a finding belongs to. A finding of an answer run belongs to its run. A read of the model belongs to every run that measured that model version: the model is read once per version.
+source: run_model_findings is model_findings extend {
+  join_many: rs is run_subject on rs.subject_id = subject_id
+} -> {
+  group_by: finding_id, in_run is workflow_run_id ?? rs.workflow_run_id, target, instrument, code, owner,
+    failure_group, cause, need, qids, items, items_json, run_id, model_version, found_at is `at`
+} -> {
+  where: in_run is not null
+  select: finding_id, workflow_run_id is in_run, target, instrument, code, owner, failure_group, cause, need,
+    qids, items, items_json, run_id, model_version, found_at
+} extend {
+  primary_key: finding_run_key
+  dimension: finding_run_key is concat(finding_id, '|', workflow_run_id)
+  #(doc) One run's findings, filtered by workflow_run_id, oldest first.
+  view: in_run is {
+    select: finding_id, instrument, code, owner, failure_group, cause, need, qids, items, items_json, run_id,
+      model_version, `at` is found_at
+    order_by: `at`, finding_id
+    limit: 500
+  }
+}
+
+#(doc) A finding, one row per question it names (the run's findings.jsonl): its code, owner and component. issue_key names the same gap from run to run.
+source: issues is issue extend {
+  primary_key: `key`
+  measure:
+    issue_count is count(issue_id)
+    question_count is count(qid)
+  #(doc) One measurement's diagnosis, filtered by run_id: each issue and the questions it explains.
+  view: by_issue is {
+    select: issue_id, qid, code, owner, component
+    order_by: issue_id, qid
+    limit: 2000
+  }
+  #(doc) The issues that name one question, filtered by qid.
+  view: by_question is {
+    select: run_id, issue_id, code, owner, component
+    order_by: run_id
+    limit: 500
+  }
+}
+
+#(doc) A complete quality measurement of the model people use, not voided, with the model it measured: its content hash, else its version.
+source: stable_measurement is measurement_named extend {
+  where: kind = 'quality' and not voided and in_use and status = 'complete'
+  #(doc) The model it measured: its content hash, else its version.
+  dimension: model_key is pick content_hash when (content_hash ?? '') != '' else base_version
+  dimension: set_key is set_sha ?? ''
+}
+
+#(doc) Each target's own latest model and set in use: two targets are never compared.
+source: latest_model is stable_measurement -> {
+  group_by: target, model_key, set_key, started_at, run_id
+  calculate: k is row_number() { partition_by: target; order_by: started_at desc, run_id desc }
+} -> {
+  where: k = 1
+  select: target, model_key, set_key
+}
+
+#(doc) Each question's stability over every complete run of the model people use now (the model and set of the target's latest such measurement): always_pass passed every scored try, always_fail failed every one, unstable did both; held has no scored try or a golden the judge doubted. With no minimum of tries, so always_pass is not the keep rule's stable pass (compare_rules.stable_pass), which needs three.
+source: question_stability is answer extend {
+  join_one: m is stable_measurement on m.run_id = run_id
+  join_one: l is latest_model on l.target = m.target and l.model_key = m.model_key and l.set_key = m.set_key
+} -> {
+  where: l.target is not null
+  group_by: target, qid
+  aggregate:
+    model_key is max(m.model_key)
+    runs is count(run_id)
+    tries is count() { where: scored }
+    passes is count() { where: outcome_code = 'pass' }
+    doubted_tries is count() { where: doubted }
+} extend {
+  primary_key: stability_key
+  join_one: c is case_now on c.target = target and c.qid = qid
+  dimension:
+    stability_key is concat(target, '|', qid)
+    question is c.question
+    #(doc) The judge doubted its golden on some try.
+    doubted is doubted_tries > 0
+    #(doc) always_pass, always_fail, unstable or held.
+    stability is
+      pick 'held' when tries = 0 or doubted
+      pick 'always_pass' when passes = tries
+      pick 'always_fail' when passes = 0
+      else 'unstable'
+  measure:
+    question_count is count()
+    always_pass_count is count() { where: stability = 'always_pass' }
+    always_fail_count is count() { where: stability = 'always_fail' }
+    unstable_count is count() { where: stability = 'unstable' }
+    held_count is count() { where: stability = 'held' }
+  view: totals is {
+    aggregate: question_count, always_pass_count, always_fail_count, unstable_count, held_count, runs is max(runs)
+  }
+  view: by_question is {
+    select: qid, question, stability, passes, tries, runs, doubted
+    order_by: stability, qid
+    limit: 5000
+  }
+}

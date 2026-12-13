@@ -14,12 +14,12 @@ The FIRST replay given is the baseline, and each later one is compared with it.
 A replay that was run against that baseline stored the comparison it printed
 (`summary.json`'s `compare`), with the sources whose data moved and its own
 minimum change: the package copies that. Only a pair the replay was never
-compared on is compared here, by `query_replay.compare` with the data each
+compared on is compared here, by `boxes/chain.rows_lists` with the data each
 replay recorded. The package records each verdict rather than re-deciding it
 in Malloy, so the app, the report and the terminal cannot disagree.
 
 It is registered where an answer-run package is, on the truth server: a replay
-holds the query behind every passing answer, which is most of an answer key.
+holds the query behind every passing answer, which is most of a golden.
 """
 from __future__ import annotations
 
@@ -35,8 +35,11 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 from build_run_package import read_json, read_jsonl, stamp_version, write_csv  # noqa: E402
-from query_replay import PHASE, compare, data_moved, load_rows  # noqa: E402
+from query_replay import PHASE, load_rows  # noqa: E402
+from boxes.chain import rows_lists  # noqa: E402
+from boxes.decide_rules import MIN_DELTA_MS  # noqa: E402
 from run_index import WORKING_COPY, version_label  # noqa: E402
+from boxes.decide_rules import LATENCY_BAND  # noqa: E402
 
 RUN_COLUMNS = ["run_id", "version", "started", "from_run", "repeats", "budget_ms",
                "latency_band", "p50_ms", "p95_ms", "total_ms", "queries", "errors",
@@ -86,9 +89,9 @@ def comparison_rows(base: pathlib.Path, run: pathlib.Path) -> list[dict[str, Any
     B = load_rows(run, read_jsonl(run / "results.jsonl"))
     c = stored_compare(base, run)
     if c is None:
-        band = read_json(run / "run.json").get("latencyBand") or 0.2
-        c = compare(A, B, band, moved=data_moved(read_json(base / "summary.json").get("source_rows"),
-                                                 read_json(run / "summary.json").get("source_rows")))
+        band = read_json(run / "run.json").get("latencyBand") or LATENCY_BAND
+        c = rows_lists(A, B, band, MIN_DELTA_MS, read_json(base / "summary.json").get("source_rows"),
+                       read_json(run / "summary.json").get("source_rows"))
     verdict: dict[str, str] = {}
     for k in ("faster", "slower"):
         verdict.update({e["qid"]: k for e in c.get(k) or []})

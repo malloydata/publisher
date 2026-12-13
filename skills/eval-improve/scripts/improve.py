@@ -79,13 +79,17 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-loop" / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
-from agent_harness import default_manifest, manifest_skills, skills_roots, spawn_agent  # noqa: E402
+from agent_harness import manifest_skills, role_files, skills_roots, spawn_agent  # noqa: E402
 import config  # noqa: E402
 import ledger  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import golden_rows  # noqa: E402
 import attempts  # noqa: E402
 import golden_leak  # noqa: E402
+from boxes import propose_rules  # noqa: E402
+from boxes import golden_rules  # noqa: E402
+# Propose's rules, asked from their one home (boxes/propose_rules.py).
+from boxes.propose_rules import golden_keys, leak_said, sealed_leaks  # noqa: E402,F401
 
 SKILLS_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 EXPERIMENT_PY = SKILLS_ROOT / "eval-loop" / "scripts" / "experiment.py"
@@ -163,12 +167,12 @@ make none and say why in `disagreement`.
 # others allow none there. Improve mode refuses an edit that breaks it, and
 # refuses `storage=` in every mode. Which table to propose in each mode is
 # the rule in eval-loop's reference/latency-concepts.md; this only names it.
-NEVER = ("Never `storage=` (retired: a host refuses a version that adds it), never `#@ persist` on a "
-         "source, and never `#@ preaggregate`.\n")
+NEVER = ("The forms never to write are in the same file, \"In every mode, never write\"; improve mode "
+         "refuses an edit that adds one.\n")
 STORAGE_RULE = {
-    "warehouse": "\nWHERE A TABLE MAY LIVE\n\nOnly in the source's own warehouse. Write `#(rollup)`, "
-                 "`#(materialize)`, or `#@ persist` on a view or named query, picked by the rule in "
-                 "eval-loop's `reference/latency-concepts.md`. Never `#(extract)`. " + NEVER,
+    "warehouse": "\nWHERE A TABLE MAY LIVE\n\nOnly in the source's own warehouse. Write `#(rollup)` or "
+                 "`#(materialize)`, picked by the rule in eval-loop's `reference/latency-concepts.md`. "
+                 "Never `#(extract)`. " + NEVER,
     "lake": "\nWHERE A TABLE MAY LIVE\n\nNever in the source's own warehouse. The only form is "
                 "`#(extract)`, picked by the rule in eval-loop's `reference/latency-concepts.md` and "
                 "written as `malloy-materialization`'s `reference/serving.md` says. Never `#(materialize)`, "
@@ -246,16 +250,18 @@ THE CLUSTER
 THE CASES IN IT
 {cases}
 
-Every case of the set, not only this cluster's, is in {cases_file}. Step 4
-of the skill says when to read it.
+Every case of the set, not only this cluster's, is in {cases_file}: the
+working cases whole, the holdout and test cases as their questions only. It is
+the one case file you may read. Never open the set's own folder. Step 4 of the
+skill says when to read it.
 
 WHAT WAS ALREADY TRIED ON THIS SET
 
 Each entry is an edit that was put to the acceptance check, newest first,
-those aimed at your cases before the rest. A REJECTED edit failed for the
+those aimed at your cases before the rest. A DROPPED edit failed for the
 reason given: do not make it again, and do not make a reworded version of it.
-If you believe a rejected edit was right and the rejection was noise, say so
-in `disagreement` and make no edit. An ACCEPTED edit is already in the model.
+If you believe a dropped edit was right and the drop was noise, say so in
+`disagreement` and make no edit. A KEPT edit is already in the model.
 
 {prior}
 
@@ -282,9 +288,9 @@ the failure this field exists to prevent.
 WHEN YOU ARE DONE
 
 Give the report block, then emit the JSON object as the LAST thing in your
-reply, with nothing after it. Both shapes, and the golden re-derivation you run
-BEFORE either, are defined in `reference/output-contract.md` of the eval-improve
-skill -- read that file; a shape invented here is dropped.
+reply, with nothing after it. Both shapes, and the golden-suspect list of Step 4
+that comes BEFORE either, are defined in `reference/output-contract.md` of the
+eval-improve skill -- read that file; a shape invented here is dropped.
 
 A reply that ends in prose is a lost result. The edit still happened and the
 receipts -- probes, edit tier, golden-suspect list -- are gone, so the
@@ -387,7 +393,7 @@ def verify_goldens(a: argparse.Namespace, d: pathlib.Path,
         cmd += ["--target-package", a.package]
     try:
         # No cwd: `--set` is absolute and the verifier resolves `--cases` and
-        # the gold artifacts under it, so nothing here is relative any more.
+        # the golden artifacts under it, so nothing here is relative any more.
         # Running in the set dir also crashed outright when the path did not
         # exist, and it crashed AFTER the model edit, losing the receipts.
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -480,28 +486,6 @@ def unedited_failures(a: argparse.Namespace, cmd: list[str],
     return hard_failures(p.stdout) if p.returncode in (0, 1) else None
 
 
-def golden_keys(cases: dict[str, Any], set_dir: pathlib.Path | None
-                ) -> tuple[dict[str, Any], dict[str, list[str]], dict[str, str]]:
-    """Every case's key, its golden queries and the answers its rubric and
-    mustState accept, for the leak check. A key whose rows cannot be read is
-    left out: there is nothing to look for."""
-    keys: dict[str, Any] = {}
-    queries: dict[str, list[str]] = {}
-    accepted: dict[str, str] = {}
-    for qid, c in cases.items():
-        g = c.get("golden") or {}
-        try:
-            keys[qid] = golden_rows.key_value(g, set_dir, qid)
-        except golden_rows.GoldenRowsError:
-            pass
-        # `canonicalQuery` is the field the case format defines; there is no
-        # `golden.query`, so reading that left every primary query unchecked.
-        qs = [g.get("canonicalQuery"), (g.get("verification") or {}).get("verifyQuery")]
-        queries[qid] = [q for q in qs if isinstance(q, str)]
-        accepted[qid] = golden_leak.accepted_text(g)
-    return keys, queries, accepted
-
-
 # `served_by`, `skipped` and `shape` come from each query's path report: what
 # answered it, why existing tables did not (GRAIN_TOO_COARSE, MISSING_FIELD,
 # with the server's sentence), and the grouped-by, filtered-by and measures a
@@ -517,13 +501,13 @@ def cluster_members(issue: dict[str, Any], cases: dict[str, Any],
 
     A speed issue gets the replayed queries and their timings, read from the
     replay's results, and nothing from the case: a replay times every split,
-    so its qids include test and holdout cases whose keys the improver must
+    so its qids include test and holdout cases whose goldens the improver must
     never see, and a speed edit needs the query, not the answer.
 
-    Any other issue gets each case's question, key and rubric. The key comes
+    Any other issue gets each case's question, key and rubric. The golden comes
     through `golden_rows`, so a rows golden kept in `golden.path` reaches the
-    improver as its rows rather than as no key. A `test` case is skipped:
-    diagnose never puts one in a cluster, and this keeps its key out even if
+    improver as its rows rather than as no golden. A `test` case is skipped:
+    diagnose never puts one in a cluster, and this keeps its golden out even if
     an issue names one.
     """
     if issue.get("component") == "performance":
@@ -539,7 +523,23 @@ def cluster_members(issue: dict[str, Any], cases: dict[str, Any],
         g = (cases.get(q) or {}).get("golden") or {}
         out.append({"qid": q, "question": (cases.get(q) or {}).get("question"),
                     "golden": golden_rows.key_value_or_note(g, set_dir, q),
-                    "rubric": g.get("rubric")})
+                    "rubric": golden_rules.rubric_text(g)})
+    return out
+
+
+def improver_cases(set_dir: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
+    """The case file the improver is handed: every case of the set, with each
+    holdout and test case cut to what Pin hands an answerer (`pin.item_of`).
+
+    The set's own `cases.jsonl` holds every held-out golden until the set is
+    sealed, so it is never the file named. `dest` is a folder of its own, the
+    only one added to the improver's reach for it."""
+    from boxes.pin import item_of  # Pin's: a case with its key left out
+    dest.mkdir(parents=True, exist_ok=True)
+    out = dest / "cases.jsonl"
+    out.write_text("".join(
+        json.dumps(item_of(c) if ledger.is_held_out(c) else c, ensure_ascii=False) + "\n"
+        for c in ledger.read_cases(set_dir)))
     return out
 
 
@@ -574,6 +574,7 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
     helper.chmod(0o755)
 
     members = cluster_members(issue, cases, a.set_dir, getattr(a, "run", None))
+    case_file = improver_cases(a.set_dir, d / "improver-cases").resolve()
 
     r = spawn_agent(
         IMPROVE_PROMPT.format(
@@ -594,10 +595,12 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
             unattended=(UNATTENDED if getattr(a, "unattended", False) else "")
             + STORAGE_RULE.get(getattr(a, "table_storage", None), ""),
             prior=attempts.brief(attempts.relevant(a.prior, issue.get("qids", [])))[:6000],
-            cases_file=(a.set_dir / "cases.jsonl").resolve()),
-        skills=["eval-improve", *a.role_skills], skills_root=a.roots,
+            cases_file=case_file),
+        skills=[], files=role_files("improver", a.role_skills, getattr(a, "no_role_skills", False)),
+        skills_root=a.roots,
         model=a.model,
         mcp_url=a.mcp_url, tools=IMPROVE_TOOLS, cwd=a.model_dir,
+        add_dirs=(case_file.parent,),
         turns=a.max_turns, timeout=a.timeout, retries=a.retries,
         save_transcript=d / "improver.jsonl")
     (d / "improver.md").write_text(r.text)
@@ -618,6 +621,8 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
     leak = sealed_leaks(golden_leak.check(diff, a.keys, a.golden_queries, a.accepted),
                         {q for q, c in cases.items() if ledger.is_held_out(c)})
     again = attempts.same_edit(a.prior, diff)
+    # The kind of edit the improver states, checked while the edit is still served.
+    kind, source, kind_stops = edit_kind_stops(a, r.json or {}, diff)
 
     helper.unlink(missing_ok=True)
     if a.isolate:
@@ -634,50 +639,46 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
            "duplicateOf": ({"at": again.get("at"), "what": again.get("what"),
                             "failedRules": again.get("failedRules")} if again else None),
            "patchSha": attempts.patch_sha(diff),
+           "kindStops": kind_stops,
            "patchPath": str((d / "edit.patch").relative_to(art.parent)),
            "cost_usd": r.cost_usd, "wall_seconds": r.wall_seconds,
            "attempts": r.attempts, "agentError": r.error,
-           **(r.json or {})}
+           **(r.json or {}),
+           **({"editKind": kind, "attestedBy": source} if kind else {})}
     out.write_text(json.dumps(res, indent=2))
     return res
 
 
-HELD_OUT_LEAK = {"qid": None, "heldOut": True, "kind": "value", "found": None, "line": None}
+def edit_kind_stops(a: argparse.Namespace, reply: dict[str, Any], diff: str) -> tuple[str, str, list[dict[str, Any]]]:
+    """(the kind of edit the improver stated, its attested source, what stops
+    it): Propose's rules for an edit and its kind (propose_rules.stated_edit),
+    on the edit as it stands. Nothing for no edit. A curate edit is checked on
+    the model server while the edit is still served (eval-loop's
+    edit_checks.py): the package compiles, and the queries people ran compile.
+    Served as an experiment it is another package, so that check is said to
+    be missing."""
+    if not diff.strip():
+        return "", "", []
+    try:
+        conventions = json.loads((a.set_dir / "set.json").read_text()).get("conventions") or []
+    except (OSError, ValueError, AttributeError):
+        conventions = []
+    found: dict[str, Any] = {"diff": diff}
+    if "package_compiles" in propose_rules.EDIT_CHECKS.get(str(reply.get("editKind") or "").strip().lower(), ()):
+        if getattr(a, "experiment", None):
+            found.update(compile_errors=None, workload={"queries": 0, "failed": [], "missing":
+                         "the edit was served as an experiment, which the check does not read"})
+        else:
+            import edit_checks  # noqa: E402  (eval-loop's scripts are on the path)
+            found["compile_errors"], found["workload"] = edit_checks.check(
+                a.set_dir, getattr(a, "workload", None), a.rest_url)
+    return propose_rules.stated_edit(reply.get("editKind"), reply.get("attestedBy"), conventions, **found)
 
 
-def sealed_leaks(leak: list[dict[str, Any]], held_out: set[str]) -> list[dict[str, Any]]:
-    """The leaks as the conductor may see them. A hit on a holdout or test
-    case names neither the case nor anything from its record: not its key, not
-    its value, not its golden query. It quotes the EDIT's line, not which
-    figure in it matched: naming the figure would let one improve call test
-    several candidate numbers against the held-out keys at once. One entry per
-    line, `heldOut`, which --leak-ok cannot pass: the edit drops the line's
-    figures or rewrites it."""
-    out = [x for x in leak if x.get("qid") not in held_out]
-    seen = []
-    for x in leak:
-        if x.get("qid") not in held_out:
-            continue
-        # A pasted query's text is the held-out record's, so it is not quoted.
-        edit = ({"line": x.get("line")} if x.get("kind") == "value"
-                else {"kind": x.get("kind")})
-        entry = {**HELD_OUT_LEAK, **edit}
-        if entry not in seen:
-            seen.append(entry)
-    return out + seen
-
-
-def leak_said(x: dict[str, Any]) -> str:
-    """One leak in words, never a held-out case's qid or anything from its
-    record. A held-out hit quotes the edit's own line, not the figure."""
-    if x.get("heldOut"):
-        if x.get("line"):
-            return (f"an edit states a held-out answer in the line {x['line']!r}: take the figures "
-                    f"in that line out")
-        if x.get("kind") == "query":
-            return "an edit pastes a held-out case's golden query"
-        return "an edit states a held-out answer"
-    return f"the edit states {x['qid']}'s answer ({x['kind']}: {x['found']})"
+def open_kind_stops(r: dict[str, Any]) -> list[dict[str, Any]]:
+    """The stops of a result's kind of edit the conductor has not given a reason for; one that
+    cannot be passed stays open whatever the reason."""
+    return [x for x in r.get("kindStops") or [] if not (x.get("passable") and r.get("kindOk"))]
 
 
 def split_ids(text: str) -> set[str]:
@@ -694,10 +695,14 @@ def record_overrides(r: dict[str, Any], a: argparse.Namespace,
     leak_ok = {q: a.why for q in sorted(leaked & getattr(a, "leak_ok", set()))}
     repeat_ok = (a.why if r.get("duplicateOf")
                  and r["issue_id"] in getattr(a, "repeat_ok", set()) else None)
-    if not leak_ok and not repeat_ok:
+    kind_ok = (a.why if any(x.get("passable") for x in r.get("kindStops") or [])
+               and r["issue_id"] in getattr(a, "kind_ok", set()) else None)
+    if not leak_ok and not repeat_ok and not kind_ok:
         return
     r.update({**({"leakOk": {**(r.get("leakOk") or {}), **leak_ok}} if leak_ok else {}),
-              **({"repeatOk": repeat_ok} if repeat_ok else {})})
+              **({"repeatOk": repeat_ok} if repeat_ok else {}), **({"kindOk": kind_ok} if kind_ok else {})})
+    if kind_ok:
+        print(f"  going past a check of the edit's kind: {a.why}")
     for q in leak_ok:
         print(f"  going past the leak stop for {q}: {a.why}")
     if repeat_ok:
@@ -721,7 +726,7 @@ def blocking(results: list[dict[str, Any]]) -> list[tuple[dict, list, dict]]:
     for r in results:
         g, aud = r.get("goldenSuspect") or [], r.get("goldenAudit") or {}
         if (g or (aud.get("ran") and not aud.get("clean")) or aud.get("couldNotRun")
-                or open_leaks(r) or (r.get("duplicateOf") and not r.get("repeatOk"))):
+                or open_leaks(r) or (r.get("duplicateOf") and not r.get("repeatOk")) or open_kind_stops(r)):
             out.append((r, g, aud))
     return out
 
@@ -814,37 +819,41 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                          "answer. Needs --why; recorded on the cluster result")
     ap.add_argument("--repeat-ok", default="", metavar="ISSUE_IDS",
                     help="go on past the repeat stop for these clusters: the "
-                         "edit repeats a rejected one, and something else "
+                         "edit repeats a dropped one, and something else "
                          "differs. Needs --why, saying what; recorded on the "
                          "cluster result")
+    ap.add_argument("--kind-ok", default="", metavar="ISSUE_IDS",
+                    help="go on past a check of the edit's kind that a reason may pass for these "
+                         "clusters (a define edit that names no attested source, which is then "
+                         "flagged for a person; a define edit outside the model's files; a curate "
+                         "edit whose workload check failed or could not run). Needs --why; recorded "
+                         "on the cluster result. An edit with no kind, a source that names nobody "
+                         "and a curate edit that does not compile cannot be passed")
     ap.add_argument("--why", default="",
-                    help="the reason for --leak-ok or --repeat-ok")
+                    help="the reason for --leak-ok, --repeat-ok or --kind-ok")
     ap.add_argument("--no-isolate", dest="isolate", action="store_false",
                     help="keep each edit in the tree instead of reverting")
     ap.add_argument("--manifest", default=None,
-                    help="shipped manifest whose skills the improving agent "
-                         "loads, on top of skill:eval-improve. This is a "
-                         "modeling task and the edit ladder's top rungs are "
-                         "documentation edits, so the modeling manifest's "
-                         "skills are the doctrine the edit is supposed to "
-                         "follow")
+                    help="a shipped manifest group whose skills the improving "
+                         "agent also loads, whole, on top of its files "
+                         "(agent_harness.ROLE_FILES, which already hold the "
+                         "modeling doctrine an edit follows). None by default")
     ap.add_argument("--skills-root", default=None,
                     help="checkout holding skills/ and manifests/ for the role "
                          "skills (a Publisher checkout); this checkout still "
                          "supplies the eval-* skills. Also EVAL_SKILLS_ROOT")
     ap.add_argument("--no-role-skills", action="store_true",
-                    help="load only skill:eval-improve and its transitive "
-                         "closure, as runs before 2026-09-01 did. That closure "
-                         "is the eval-* skills alone, so the modeling doctrine "
-                         "the edit ladder assumes -- malloy-gotchas-modeling "
-                         "above all -- is NOT loaded")
+                    help="install only the eval-* files of the role, no "
+                         "malloy-* skill such as malloy-gotchas-modeling")
     a = ap.parse_args(argv)
     a.leak_ok, a.repeat_ok, a.why = (split_ids(a.leak_ok), split_ids(a.repeat_ok),
                                      " ".join(a.why.split()))
-    if (a.leak_ok or a.repeat_ok) and not a.why:
-        raise SystemExit("--leak-ok and --repeat-ok go past a stop, so they need "
+    a.kind_ok = split_ids(a.kind_ok)
+    if (a.leak_ok or a.repeat_ok or a.kind_ok) and not a.why:
+        raise SystemExit("--leak-ok, --repeat-ok and --kind-ok go past a stop, so they need "
                          "a reason. Fix: --why \"<why the figure is not the "
-                         "answer, or what differs from the rejected edit>\"")
+                         "answer, what differs from the dropped edit, or why the edit's kind "
+                         "check does not apply>\"")
     cfg = config.load(a.set_dir)
     a.model_dir = cfg.need(a.model_dir, "model", "repo", "--model-dir")
     a.environment = cfg.need(a.environment, "model", "environment",
@@ -860,10 +869,10 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
         a.server_root = cfg.server_root("model")
     a.roots = skills_roots(a.skills_root)
     repo = a.roots[0].parent if a.skills_root else SKILLS_ROOT.parent
-    if not a.manifest:
-        a.manifest = default_manifest("modeling", repo)
-    a.role_skills = ([] if a.no_role_skills
-                     else manifest_skills(a.manifest, repo))
+    # The improver's files are agent_harness.ROLE_FILES; a manifest group is
+    # installed on top only when one is named.
+    a.role_skills = (manifest_skills(a.manifest, repo)
+                     if a.manifest and not a.no_role_skills else [])
 
     if not git(["rev-parse", "--git-dir"], a.model_dir).strip():
         raise SystemExit(f"{a.model_dir} is not a git repo; isolation and the "
@@ -905,20 +914,12 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
             f"--watch-env {a.environment} --reinit`, then pass --watch-mode. Or pass "
             f"--experiment <name>, which needs neither")
 
-    events = read_jsonl(a.run / "events.jsonl")
     cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
     a.prior = attempts.read(a.set_dir)
     a.keys, a.golden_queries, a.accepted = golden_keys(cases, a.set_dir)
 
-    status: dict[str, str] = {}
-    for e in events:
-        if e.get("kind") == "issue_status":
-            status[e["issue_id"]] = e["status"]
-    issues = [e for e in events if e.get("kind") == "issue"
-              and e.get("owner") in ("model", "package-skill")
-              # An issue with no status event is open: the speed findings of
-              # a query replay are written without one.
-              and status.get(e["issue_id"], "open") == "open"]
+    # The open findings an edit may act on: Propose's rule.
+    issues = propose_rules.open_findings(ledger.read_findings(a.run))
     if a.only:
         want = {x.strip() for x in a.only.split(",")}
         issues = [i for i in issues if i["issue_id"] in want]
@@ -972,15 +973,15 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                 for line in (aud.get("tail") or [])[-6:]:
                     print(f"      {line}")
             for g in (r.get("goldenSuspect") or []):
-                # The stored and re-derived values are a golden's, held-out
-                # ones included: they stay in the cluster's artifacts.
-                print(f"  ! golden_suspect {g.get('qid')} via {g.get('entity')}: no longer "
-                      f"re-derives to its stored value")
+                # The improver lists suspects and re-derives nothing
+                # (eval-improve Step 4), so this names the entity only.
+                print(f"  ! golden_suspect {g.get('qid')}: reads {g.get('entity')}, whose meaning "
+                      f"the edit changed; check it")
             for x in (r.get("goldenLeak") or []):
                 print(f"  ! {leak_said(x)}")
             if r.get("duplicateOf"):
                 dup = r["duplicateOf"]
-                print(f"  ! this same edit was REJECTED on {dup.get('at')} ({dup.get('what')}): "
+                print(f"  ! this same edit was DROPPED on {dup.get('at')} ({dup.get('what')}): "
                       + "; ".join(f"{k}: {v}" for k, v in (dup.get("failedRules") or {}).items()))
 
     # Keyed by issue_id so a re-run replaces its own candidates instead of
@@ -993,6 +994,8 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
         diffSummary=r.get("diffStat") or "(no change)",
         probes=r.get("probes") or [], edit=r.get("edit"),
         editTier=r.get("editTier"), disagreement=r.get("disagreement"),
+        editKind=r.get("editKind"), attestedBy=r.get("attestedBy"), kindStops=r.get("kindStops") or [],
+        kindOk=r.get("kindOk"),
         compiled=r.get("compiled"), patchPath=r.get("patchPath"),
         meaningChanged=r.get("meaningChanged") or [],
         goldenSuspect=r.get("goldenSuspect") or [],
@@ -1020,7 +1023,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
 
     # A rerun against a golden this edit invalidated measures nothing, so the
     # acceptance check does not get to start until a human settles each one. Reported, not
-    # repaired: an improver editing its own answer key removes the only
+    # repaired: an improver editing its own golden removes the only
     # independent check on the edit.
     # `couldNotRun` blocks alongside a real finding. The two are different facts
     # -- one is evidence about a golden, the other is the absence of evidence --
@@ -1031,7 +1034,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     if blocked:
         print(f"\nACCEPTANCE CHECK BLOCKED: {len(blocked)} cluster(s) either may "
               f"have invalidated a golden, were never checked, state a case's "
-              f"answer, or repeat a rejected edit. Settle each "
+              f"answer, or repeat a dropped edit. Settle each "
               f"through the golden side door in skill:eval-loop, and re-run any "
               f"verification that failed to start, before re-answering.")
         for r, g, aud in blocked:
@@ -1040,16 +1043,20 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                 if x.get("heldOut"):
                     print(f"    {leak_said(x)}. Which case is not shown, since it would "
                           f"tell you a held-out answer. Take it out of the edit and run "
-                          f"improve again; --leak-ok cannot pass a held-out key")
+                          f"improve again; --leak-ok cannot pass a held-out golden")
                     continue
                 print(f"    {leak_said(x)}. "
                       f"Re-asking that case would pass it for nothing. Take the value out "
                       f"of the edit; or, when it is a constant of the business and not "
                       f"the answer, --leak-ok {x['qid']} --why \"business constant: ...\"")
             if r.get("duplicateOf") and not r.get("repeatOk"):
-                print(f"    the same edit was rejected on {r['duplicateOf'].get('at')}; "
+                print(f"    the same edit was dropped on {r['duplicateOf'].get('at')}; "
                       f"read why in {attempts.path(a.set_dir)} before paying to reject it again. "
                       f"To try it again anyway: --repeat-ok {r['issue_id']} --why \"<what differs>\"")
+            for x in open_kind_stops(r):
+                print(f"    {x['said']} Fix: {x['fix']}" + (
+                    f"; or, with a reason, --kind-ok {r['issue_id']} --why \"<the reason>\"" if x.get("passable")
+                    else ""))
             if aud.get("ran") and not aud.get("clean"):
                 print(f"    verify_goldens failed; see "
                       f"artifacts/clusters/*/verify_goldens.txt")
@@ -1057,10 +1064,9 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                 print(f"    verify_goldens DID NOT RUN ({aud.get('why')}); this "
                       f"cluster is unverified, not clean")
             for x in g:
-                # The stored and re-derived values are a golden's: they stay in
-                # the cluster's artifacts and are never printed.
-                print(f"    {x.get('qid')}: {x.get('entity')} no longer re-derives to its "
-                      f"stored value")
+                # A suspect names an entity, never a golden's value.
+                print(f"    {x.get('qid')}: reads {x.get('entity')}, whose meaning the edit "
+                      f"changed; check it")
         return 2
     if a.isolate and edited:
         print(f"\nEach edit is a patch under {art}/clusters/<issue_id>/"

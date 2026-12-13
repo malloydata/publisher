@@ -1,0 +1,327 @@
+"""Compare: two Scorecards in, a Comparison out. Pure: it reads nothing else.
+
+The same for every instrument. It pairs the items by qid and reads only
+each verdict's `status` and `score`, and the order of statuses the
+scorecards carry (best first).
+
+HOW AN ITEM MOVED, base to candidate:
+
+  gained     its status is better on the candidate; or the status is the
+             same and its score (for the search check, the item's exact
+             recall) is higher.
+  lost       its status is worse; or the same status and a lower score.
+  same       the same status and the same score (a score missing on either
+             side counts as the same).
+  undecided  one side is `undecided` (or the item is missing from it) and
+             the other is not. Both undecided is `same`.
+  set_aside  its item or its golden changed between the two sides (each
+             verdict's `item_sha` and `golden_sha`, values.stamp): it compares
+             with nothing, as accept.py sets aside a question whose question
+             or key changed since the baseline. `why` names which and the
+             hashes. It is neither a gain nor a loss.
+
+When an item is set aside, the totals of each side are the instrument's own
+totals over the rest (`rest_totals`), with `set_aside` (how many) and
+`totals_over` ("the rest"); an instrument whose totals cannot be made from
+its verdicts alone keeps them whole and says `totals_over: "every item"`.
+
+THE NOISE (`noise`, `with_noise`): every measurement of the base's unchanged
+model in the run, and the spread of each replay's own timed calls: what each
+item moved with nothing changed (decide_rules.query_noise). A latency confirm
+stores it in its Comparison's base totals, and Decide's speed test reads it
+(decide_rules.noise_allowance).
+
+It refuses a pair whose instrument, search mode or status order differ:
+their items were not measured the same way. A pair pinned before items and
+keys had hashes is refused when its workload versions differ, as before.
+"""
+from __future__ import annotations
+
+import dataclasses
+from typing import Any
+
+from boxes import compare_rules, values
+
+MATCHED = (("workload_version", "workload version"), ("instrument", "instrument"),
+           ("search_mode", "search mode"), ("statuses", "status order"))
+# What an item was when it was measured: the workload's hashes, and the
+# question the run asked and the golden revision its judge read (an answer
+# run's verdicts carry both, from the run's own events).
+VERSIONED = (("item_sha", "item"), ("golden_sha", "golden"), ("question_sha", "question"),
+             ("golden_revision", "golden revision"))
+
+
+class CompareRefused(ValueError):
+    pass
+
+
+def refusal(base: values.Scorecard, cand: values.Scorecard) -> str | None:
+    """The refusal message for a pair that cannot be compared, else None."""
+    # With each item hashed, a changed item is set aside rather than the pair refused.
+    hashed = bool(base.items_version and cand.items_version)
+    diffs = [f"{words} (base {getattr(base, f)!r}, candidate {getattr(cand, f)!r})"
+             for f, words in MATCHED if getattr(base, f) != getattr(cand, f)
+             and not (hashed and f == "workload_version")]
+    if not diffs:
+        return None
+    return ("Refused: these scorecards were not measured the same way, so they are not compared: "
+            + "; ".join(diffs) + " differ.")
+
+
+def changed(a: dict[str, Any] | None, b: dict[str, Any] | None) -> str | None:
+    """Why an item is set aside between two of its verdicts, or None. A hash
+    either side lacks is not a difference: there is nothing to compare."""
+    if not a or not b:
+        return None
+    for f, words in VERSIONED:
+        x, y = a.get(f), b.get(f)
+        if x is not None and y is not None and x != y:
+            return f"its {words} changed ({str(x)[:8]} -> {str(y)[:8]})"
+    return None
+
+
+def rest_totals(sc: values.Scorecard, aside: set[str]) -> dict[str, Any]:
+    """A side's totals with the set-aside items left out: the instrument's own
+    totals over the rest when it can make them from verdicts alone."""
+    if not aside:
+        return dict(sc.totals)
+    rest = [v for v in sc.items if v["qid"] not in aside]
+    from boxes import instruments
+    make = instruments.get(sc.instrument).rest_totals
+    if make is None:
+        return {**sc.totals, "set_aside": len(aside), "totals_over": "every item"}
+    return {**make(rest, sc.totals), "set_aside": len(aside), "totals_over": "the rest"}
+
+
+def moved(a: dict[str, Any] | None, b: dict[str, Any] | None, order: list[str],
+          found: tuple[str, ...] = ()) -> str:
+    """How one item moved between two scorecards: gained, lost, same or
+    undecided (judged on one side only). With `found` (the instrument's
+    statuses that count as found, instruments.Instrument.found) it moved only
+    when it became found or stopped being found. Otherwise a better status is
+    gained, and within one status a higher score is."""
+    sa = a["status"] if a else None
+    sb = b["status"] if b else None
+    if sa not in order or sb not in order:
+        return "same" if (sa not in order and sb not in order) else "undecided"
+    if found:
+        return "same" if (sa in found) == (sb in found) else ("gained" if sb in found else "lost")
+    return score_move(a, b, order)
+
+
+def score_move(a: dict[str, Any], b: dict[str, Any], order: list[str] | tuple[str, ...]) -> str:
+    """gained, lost or same by status first and score second: a better status
+    is gained, and within one status a higher score is. Both sides judged."""
+    sa, sb = a["status"], b["status"]
+    ra, rb = order.index(sa), order.index(sb)
+    if ra != rb:
+        return "gained" if rb < ra else "lost"
+    xa, xb = a.get("score"), b.get("score")
+    if xa is None or xb is None or xa == xb:
+        return "same"
+    return "gained" if xb > xa else "lost"
+
+
+def compare(base: values.Scorecard, cand: values.Scorecard) -> values.Comparison:
+    why = refusal(base, cand)
+    if why:
+        raise CompareRefused(why)
+    A = {v["qid"]: v for v in base.items}
+    B = {v["qid"]: v for v in cand.items}
+    qids = list(A) + [q for q in B if q not in A]
+    from boxes import instruments
+    found = instruments.get(base.instrument).found if base.instrument in instruments.NAMES else ()
+    items = []
+    for q in qids:
+        a, b = A.get(q), B.get(q)
+        why = changed(a, b)
+        items.append({"qid": q, "base_status": a["status"] if a else None,
+                      "candidate_status": b["status"] if b else None,
+                      "base_score": a.get("score") if a else None,
+                      "candidate_score": b.get("score") if b else None,
+                      "moved": "set_aside" if why else moved(a, b, base.statuses, found),
+                      **({"why": why} if why else {})})
+    aside = {i["qid"] for i in items if i["moved"] == "set_aside"}
+    return values.Comparison(
+        instrument=base.instrument, workload_version=base.workload_version, search_mode=base.search_mode,
+        base_scorecard_id=base.id, candidate_scorecard_id=cand.id, base_subject_id=base.subject_id,
+        candidate_subject_id=cand.subject_id, items=items, base_totals=rest_totals(base, aside),
+        candidate_totals=rest_totals(cand, aside))
+
+
+def noise(base: values.Scorecard, others: list[values.Scorecard],
+          cand: values.Scorecard | None = None) -> dict[str, dict[str, float]]:
+    """What each item moved with nothing changed, for a replay (a score is
+    minus a time): `across`, the spread of its typical time over `base` and
+    `others`, every other replay of the base's unchanged model; `base_calls`
+    and `confirm_calls`, the spread of its timed calls within the base replay
+    and within `cand`'s (each verdict's `spread_ms`); and `moves`, the
+    largest of the three (decide_rules.query_noise). An item with nothing
+    measured is left out. Refuses another model or another way of measuring
+    among `others`."""
+    from boxes import decide_rules
+    for o in others:
+        why = refusal(base, o)
+        if why or base.subject_id != o.subject_id:
+            raise CompareRefused(why or f"Refused: noise is measured between measurements of one model, and "
+                                 f"these are of {base.subject_id} and {o.subject_id}. Fix: pair replays "
+                                 f"of the unchanged model.")
+    scores = [{v["qid"]: v.get("score") for v in sc.items} for sc in (base, *others)]
+    calls = [{v["qid"]: v.get("spread_ms") for v in sc.items} for sc in (base, cand) if sc is not None]
+    out: dict[str, dict[str, float]] = {"across": {}, "base_calls": {}, "confirm_calls": {}, "moves": {}}
+    for q in [v["qid"] for v in base.items]:
+        across = decide_rules.spread(-x for x in (s.get(q) for s in scores) if x is not None)
+        if across is not None:
+            out["across"][q] = round(across, 3)
+        for k, side in zip(("base_calls", "confirm_calls"), calls):
+            if side.get(q) is not None:
+                out[k][q] = round(float(side[q]), 3)
+        if q in out["across"] or q in out["base_calls"] or q in out["confirm_calls"]:
+            out["moves"][q] = round(decide_rules.query_noise(
+                *(out[k].get(q) for k in ("across", "base_calls", "confirm_calls"))), 3)
+    return out
+
+
+def with_noise(c: values.Comparison, base: values.Scorecard, others: list[values.Scorecard],
+               cand: values.Scorecard | None = None, runs: list[str] | None = None) -> values.Comparison:
+    """Comparison `c` with its base's noise in the base totals (`noise`):
+    `others` are the other replays of the base's model, `runs` the run
+    labels of all the replays it was measured over, `cand` the candidate's, and `allowed` the noise each query was
+    allowed (decide_rules.noise_allowance: only one answered live). `control`: how far each query the change
+    cannot have touched moved (decide_rules.untouched), after minus before in ms: the confirm's own noise."""
+    from boxes import decide_rules
+    if c.base_scorecard_id != base.id:
+        raise CompareRefused(f"Refused: the noise belongs to the comparison's base {c.base_scorecard_id}, "
+                             f"not {base.id}.")
+    got = noise(base, others, cand)
+    totals = cand.totals if cand is not None else c.candidate_totals
+    answered = totals.get("answered") or {}
+    allowed = {q: x for q, x in got["moves"].items() if decide_rules.noise_allowance(x, answered.get(q))}
+    # The control: each query the change cannot have touched, and how far it moved (ms, after minus before).
+    ms = [{v["qid"]: v.get("median_ms") for v in sc.items} for sc in (base, cand) if sc is not None]
+    control = {q: round(ms[1][q] - ms[0][q], 1) for q in decide_rules.untouched_queries(totals)
+               if len(ms) == 2 and ms[0].get(q) is not None and ms[1].get(q) is not None}
+    return dataclasses.replace(c, base_totals={**c.base_totals, "noise": {
+        **got, "runs": list(runs or []), "scorecard_ids": [o.id for o in others], "allowed": allowed,
+        "control": control}})
+
+
+def moves(c: values.Comparison, way: str) -> list[str]:
+    return [i["qid"] for i in c.items if i["moved"] == way]
+
+
+# ------------------------------------------------------------ pooled
+# An instrument whose verdicts vary from try to try (the answer run) is
+# measured several times a side, and each item is read as "n of m tries
+# passed". `pool` pairs several scorecards a side, each of one subject, item
+# by item. Per item and side it counts:
+#
+#   tries     the scorecards that judged it (its status is in the order)
+#   passes    those whose status is the best one (`statuses[0]`)
+#   measured  the scorecards that hold it at all, judged or not
+#   doubted   whether any of them flagged its golden as doubted
+#
+# `score` is passes / tries. The item moved `gained` when that share is
+# higher on the candidate, `lost` when lower, `same` when equal or tried on
+# neither side, and `undecided` when tried on one side only. Its status on a
+# side is the best status when every try reached it, the worst status when
+# one did not, and `undecided` with no try. The scorecard ids of a side are
+# listed in `base_scorecard_ids` and `candidate_scorecard_ids`, and the first
+# of each is `base_scorecard_id` and `candidate_scorecard_id`.
+# The totals of a side: how many scorecards, their ids, the tries and
+# passes pooled (over every item, the working items and the held-out ones),
+# and the `settings` every scorecard of the side shares (None, with
+# `settings_differ` naming the goldens, when they do not).
+POOLED_FIELDS = ("split", "tags", "base_tries", "base_passes", "base_measured", "base_doubted",
+                 "candidate_tries", "candidate_passes", "candidate_measured", "candidate_doubted",
+                 "base_fails", "candidate_fails")
+
+
+def side_totals(scs: list[values.Scorecard], best: str, aside: set[str] = frozenset()) -> dict[str, Any]:
+    order = scs[0].statuses
+    every = [v for s in scs for v in s.items if v["status"] in order and v["qid"] not in aside]
+
+    def rate(vs: list[dict[str, Any]], prefix: str) -> dict[str, Any]:
+        p = sum(1 for v in vs if v["status"] == best)
+        return {f"{prefix}tries": len(vs), f"{prefix}passes": p, f"{prefix}pass_rate": p / len(vs) if vs else None}
+    sets = [s.totals.get("settings") for s in scs]
+    differ = sorted({k for x in sets for k in (x or {}) if any((y or {}).get(k) != x.get(k) for y in sets)})
+    return {"measurements": len(scs), "scorecards": [s.id for s in scs], **rate(every, ""),
+            **rate([v for v in every if (v.get("split") or "dev") == "dev"], "working_"),
+            **rate([v for v in every if v.get("split") == "holdout"], "held_out_"),
+            "settings": None if differ else sets[0], "settings_differ": differ,
+            **({"set_aside": len(aside), "totals_over": "the rest"} if aside else {})}
+
+
+def pool(bases: list[values.Scorecard], cands: list[values.Scorecard],
+         first_pin: dict[str, str] | None = None) -> values.Comparison:
+    """Several Scorecards a side, paired item by item. `first_pin` is the run's
+    first pin of each golden (qid -> golden_sha): an item whose golden changed
+    since is set aside, awaiting sign-off (compare_rules.changed_since_first_pin)."""
+    if not bases or not cands:
+        raise CompareRefused("Refused: a pooled comparison needs at least one scorecard on each side.")
+    ids = [s.id for s in [*bases, *cands]]
+    twice = sorted({i for i in ids if ids.count(i) > 1})
+    if twice:
+        raise CompareRefused(f"Refused: scorecard {', '.join(twice)} is named twice. Each try is its own "
+                             "measurement. Fix: name each scorecard once, on one side.")
+    for s in [*bases[1:], *cands]:
+        why = refusal(bases[0], s)
+        if why:
+            raise CompareRefused(why)
+    for side, scs in (("base", bases), ("candidate", cands)):
+        subjects = sorted({s.subject_id for s in scs})
+        if len(subjects) > 1:
+            raise CompareRefused(f"Refused: the {side} scorecards measured {len(subjects)} subjects "
+                                 f"({', '.join(subjects)}). The tries of one side are of one model. "
+                                 f"Fix: pool only scorecards of one subject a side.")
+    order, best = bases[0].statuses, bases[0].statuses[0]
+    qids = list(dict.fromkeys(v["qid"] for s in [*bases, *cands] for v in s.items))
+
+    def count(scs: list[values.Scorecard], q: str) -> dict[str, Any]:
+        vs = [v for s in scs for v in s.items if v["qid"] == q]
+        judged = [v for v in vs if v["status"] in order]
+        passes = sum(1 for v in judged if v["status"] == best)
+        # The worst status is a fail; one between best and worst (judges not
+        # sure) is neither (score_rules.outcome).
+        fails = sum(1 for v in judged if v["status"] == order[-1])
+        return {"tries": len(judged), "passes": passes, "fails": fails, "measured": len(vs),
+                "doubted": any(v.get("doubted") for v in vs),
+                "status": "undecided" if not judged else best if passes == len(judged) else order[-1],
+                "score": passes / len(judged) if judged else None, "first": vs[0] if vs else {}}
+    now = {v["qid"]: v.get("golden_sha") or "" for s in [*bases, *cands] for v in s.items}
+    since = compare_rules.changed_since_first_pin(first_pin or {}, now)
+
+    def aside_why(q: str) -> str | None:
+        """Set aside when any try's item or key differs from the first base try's,
+        or the golden changed since the run's first pin."""
+        if q in since:
+            return since[q]
+        vs = [v for s in [*bases, *cands] for v in s.items if v["qid"] == q]
+        return next((w for v in vs[1:] for w in [changed(vs[0], v)] if w), None) if vs else None
+    items = []
+    for q in qids:
+        a, b = count(bases, q), count(cands, q)
+        why = aside_why(q)
+        if why:
+            way = "set_aside"
+        elif not a["tries"] or not b["tries"]:
+            way = "same" if not a["tries"] and not b["tries"] else "undecided"
+        else:
+            way = compare_rules.moved((a["passes"], a["fails"], a["tries"]),
+                                      (b["passes"], b["fails"], b["tries"])) or "same"
+        first = a["first"] or b["first"]
+        items.append({"qid": q, "base_status": a["status"], "candidate_status": b["status"],
+                      "base_score": a["score"], "candidate_score": b["score"], "moved": way,
+                      "split": first.get("split"), "tags": list(first.get("tags") or []),
+                      **{f"{side}_{k}": x[k] for side, x in (("base", a), ("candidate", b))
+                         for k in ("tries", "passes", "measured", "doubted", "fails")},
+                      **({"why": why} if why else {})})
+    aside = {i["qid"] for i in items if i["moved"] == "set_aside"}
+    return values.Comparison(
+        instrument=bases[0].instrument, workload_version=bases[0].workload_version,
+        search_mode=bases[0].search_mode, base_scorecard_id=bases[0].id, candidate_scorecard_id=cands[0].id,
+        base_scorecard_ids=[s.id for s in bases], candidate_scorecard_ids=[s.id for s in cands],
+        base_subject_id=bases[0].subject_id,
+        candidate_subject_id=cands[0].subject_id, items=items, base_totals=side_totals(bases, best, aside),
+        candidate_totals=side_totals(cands, best, aside))

@@ -54,7 +54,7 @@ class History(unittest.TestCase):
         (out / "sets" / "v1").mkdir(parents=True)
         (out / "sets" / "v1" / "cases.jsonl").write_text('{"qid": "c", "question": "C?", "tags": ["failure"]}\n')
         answer_run(self.root / "w" / "runs" / "r3", "1.1.0", {"c": "match"})
-        row = {"at": "2026-11-28T09:00:00+00:00", "what": "Doc on x", "outcome": "accepted",
+        row = {"at": "2026-11-28T09:00:00+00:00", "what": "Doc on x", "outcome": "kept",
                "issueIds": ["r1:x-unwritten"], "targets": ["b"], "candidates": ["c1", "c2"],
                "failedRules": {}, "effect": {"targetsFixed": 1, "regressions": []},
                "patch": "--- a\n+++ b\n-old\n+new\n"}
@@ -96,8 +96,8 @@ class History(unittest.TestCase):
             "exit": 0, "reason": "9 of 12 passed. 2 of 2 accepted", "run": "q1",
             "number": {"passed": 9, "decided": 12, "costUsd": {"answerer": 1.0, "judge": 0.5,
                                                               "diagnose": None}},
-            "improve": {"branch": "eval/q1", "costUsd": 2.0, "edits": [{"outcome": "accepted"},
-                                                       {"outcome": "rejected"}]}}))
+            "improve": {"branch": "eval/q1", "costUsd": 2.0, "edits": [{"outcome": "kept"},
+                                                       {"outcome": "dropped"}]}}))
         (rd / "s1.json").write_text(json.dumps({
             "label": "s1", "kind": "speed", "mode": "run", "started": "2026-11-01T07:00:00",
             "exit": 4, "reason": "1 query errored", "number": {"totalMs": 4180}}))
@@ -119,7 +119,7 @@ class History(unittest.TestCase):
 class DrillDown(History):
     """The per-question tables behind the app's drill-down: one answer row per
     question per run with the judge's reasons, the agent's tool calls in order,
-    each diagnosed cause once per question it explains, and the key."""
+    each diagnosed cause once per question it explains, and the golden."""
 
     def test_answers_calls_causes_and_keys(self):
         runs = self.root / "w" / "runs"
@@ -131,10 +131,11 @@ class DrillDown(History):
                "rankedSummary": {"entityIds": [f"measure:s:m{i}" for i in range(14)]}},
               {"kind": "tool_call", "qid": "a", "tool": "execute_query", "query": "run: s -> v",
                "error": "boom"},
-              {"kind": "score", "qid": "a", "verdict": "no_match", "reason": "Wrong total."},
-              {"kind": "issue", "issue_id": "r4:x", "qids": ["a", "b"], "owner": "model",
-               "diagnosis": "Undocumented."}]
+              {"kind": "score", "qid": "a", "verdict": "no_match", "reason": "Wrong total."}]
         (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        (d / "findings.jsonl").write_text(json.dumps(
+            {"kind": "issue", "issue_id": "r4:x", "qids": ["a", "b"], "owner": "model",
+             "diagnosis": "Undocumented."}) + "\n")
         (d / "artifacts" / "a").mkdir(parents=True)
         (d / "artifacts" / "a" / "answerer.jsonl").write_text("x" * (build_history.TRANSCRIPT_CHARS + 10))
         (self.cfg.set_dir / "cases.jsonl").write_text(json.dumps({

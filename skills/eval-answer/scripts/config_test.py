@@ -11,6 +11,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import config  # noqa: E402
 
 TOUR = config.CLONE / "examples" / "storefront-evals" / "storefront-tour"
+LATENCY = config.CLONE / "examples" / "feederwatch-evals" / "latency" / "set"
 
 
 def make_set(files: dict[str, str]) -> pathlib.Path:
@@ -117,7 +118,7 @@ class Performance(unittest.TestCase):
     def test_defaults_and_values(self):
         cfg = config.load(make_set({"eval.toml": "[performance]\nbudget_ms = 2000\n"}))
         self.assertEqual((cfg.get("performance", "budget_ms"), cfg.get("performance", "repeats"),
-                          cfg.get("performance", "latency_band")), (2000, 5, 0.2))
+                          cfg.get("performance", "latency_band")), (2000, 3, 0.2))
         self.assertIsNone(config.load(make_set({})).get("performance", "budget_ms"))
 
     def test_the_objective_defaults_and_takes_limits_and_prices(self):
@@ -189,7 +190,7 @@ class Formats(unittest.TestCase):
             config.load(make_set({"eval.toml": "", "eval.json": "{}"}))
 
     def test_an_unknown_key_is_refused(self):
-        # A guard bypass is not a key, so it cannot be switched on from a file.
+        # A guard bypass is not a golden, so it cannot be switched on from a file.
         with self.assertRaises(config.ConfigError) as e:
             config.load(make_set({"eval.toml": "[model]\nskip_golden_check = true\n"}))
         self.assertIn("'skip_golden_check' under [model]", str(e.exception))
@@ -222,8 +223,36 @@ class TourSet(unittest.TestCase):
     def test_the_tour_config_points_at_things_that_exist(self):
         cfg = config.load(TOUR)
         self.assertTrue((cfg.get("model", "repo") / "publisher.json").exists())
-        self.assertTrue(cfg.truth_package_dir().is_dir())
         self.assertNotEqual(cfg.model_publisher(), cfg.truth_publisher())
+        # The truth server serves the README's copy of the truth package under the workdir, and R's rows go
+        # inside that served copy, where the history app is built. Paid run 4 followed a README that pointed
+        # only [storage] dir at the copy: the app was built where no server served it.
+        source = config.CLONE / "examples" / "storefront-tour-truth"
+        self.assertTrue(source.is_dir())
+        self.assertEqual(cfg.truth_package_dir(), cfg.get("paths", "workdir") / source.name)
+        self.assertIsNone(cfg.get("storage", "dir"))
+        readme = (TOUR / "README.md").read_text()
+        self.assertIn(f"cp -R examples/{source.name} ~/.malloy-eval/storefront-tour/", readme)
+
+
+    @unittest.skipIf(config.tomllib is None, "reading eval.toml needs 3.11+")
+    @unittest.skipUnless(LATENCY.is_dir(), "the example set lives in a Publisher checkout, not in a copy of the skills")
+    def test_the_latency_readme_keeps_its_runs_beside_the_copy_of_the_set(self):
+        # FeederWatch latency run 3: the README's copy of the set left [paths] workdir unset, so the first
+        # `eval.py serve` wrote its server roots under ~/.malloy-eval, away from the copy.
+        readme = (LATENCY.parent / "README.md").read_text()
+        run_again = readme[readme.index("## Run it again"):]
+        line = 'workdir = "../work"'
+        self.assertIn(line, run_again)
+        w = pathlib.Path(tempfile.mkdtemp(prefix="latency-copy-")).resolve()
+        self.addCleanup(__import__("shutil").rmtree, w, ignore_errors=True)
+        (w / "set").mkdir()
+        text = (LATENCY / "eval.toml").read_text().replace("[paths]\n", f"[paths]\n{line}\n", 1)
+        (w / "set" / "eval.toml").write_text(text)
+        self.assertEqual(config.load(w / "set").workdir(), w / "work")
+        # It says what goes where.
+        for where in ("$W/work", "$W/opt", "$W/feederwatch-truth/rows"):
+            self.assertIn(where, run_again)
 
 
 

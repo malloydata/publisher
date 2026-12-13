@@ -1,0 +1,715 @@
+"""Propose's rules, each in one place. Stdlib only.
+
+Propose makes one change to the model from the Findings. These are its rules:
+which findings may be acted on, and the checks every Candidate must pass,
+whichever path made it (improve.py's agents, `eval.py optimize`'s conductor,
+or a conductor in an agent session running `R candidate`):
+
+  not_working     every target is a working question
+  not_actionable  every target is in an open finding owned by the model or a
+                  package skill, or, for a search candidate, in an open search
+                  finding search can test
+  leaked_golden      the edit states no question's key
+  repeated_edit   the edit is not one already dropped
+  golden_read        the candidate's author read no sealed golden
+
+Every edit states its kind (KINDS_OF_EDIT, `edit_kind`), and a kind brings
+its own checks, which a script runs after an agent made the edit
+(`edit_refusals`): a define edit names the attested source of the meaning it
+adds (`attested_source`), and puts it in the model's files, not only in a
+guide; a curate edit leaves the package compiling and the queries people
+ran still working; and no edit is measured once the set's sign-off setting
+changed during the run (`signoff_changed`). An edit that changed the model's
+fields is sent the searches answerers already sent, for free, before any
+answer of it is paid for (`search_reach`, `unreached`). The script never
+writes or chooses the edit.
+
+A latency candidate names the queries it is meant to make faster
+(`latency_aims`): the ones given, each a query of the baseline replay, or
+else the ones its option's tables are forecast to answer. One that writes an
+option already dropped in the run is a repeat (`latency_repeat`).
+
+`check_candidate` runs them and returns each refusal. The golden-read check is
+also asked again just before a decision (`R decide`, through record.py's
+golden_audit_gate), because a golden can be read after a candidate is recorded: one
+function, `golden_reads`, asked from both places.
+"""
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+from typing import Any, Callable, Iterable
+
+# The leak check lives with eval-improve, beside the improve script that used
+# it first; boxes/__init__ puts eval-loop and eval-answer on the path, not it.
+_IMPROVE = pathlib.Path(__file__).resolve().parents[3] / "eval-improve" / "scripts"
+if str(_IMPROVE) not in sys.path:
+    sys.path.append(str(_IMPROVE))
+
+import attempts  # noqa: E402
+import golden_leak  # noqa: E402
+import golden_rows  # noqa: E402
+import ledger  # noqa: E402
+from boxes import diagnose_rules  # noqa: E402
+
+# The owners an edit in the model's repository can act on: the model's own
+# files, and the guides the package ships in its default skill set. Every
+# other owner (retrieval, agent-skill, dataset, publisher) is fixed elsewhere.
+ACTIONABLE_OWNERS = ("model", "package-skill")
+# Speed codes no edit closes: a table to build (TABLE-NOT-BUILT), or a stored
+# read that failed at query time (LIVE-FALLBACK), which is the server's log to
+# read first.
+NO_EDIT_CODES = ("TABLE-NOT-BUILT", "LIVE-FALLBACK")
+WORKING_SPLITS = ("dev", None, "")
+CHECKS = ("not_working", "not_actionable", "leaked_golden", "repeated_edit", "golden_read")
+# The checks an edit's kind adds once the edit is made (edit_refusals).
+KIND_CHECKS = ("kind_unstated", "source_missing", "signoff_changed", "define_outside_model", "curate_compile",
+               "curate_workload", "search_unreached")
+
+# The kinds of edit (K1 to K5), as the framework names them (eval-loop
+# reference/framework.md). When an agent goes around a definition, prefer
+# hiding the wrong route, then saying when it is right; never rely on the
+# agent remembering. `source` says whether the edit needs an attested source
+# (a person or a document that says the business means it). Every quality
+# candidate states one of these names (`edit_kind`), kept with it in the record.
+KINDS_OF_EDIT = {
+    "K1": {"name": "describe", "words": "Describe", "does": "Says what exists, in more or better words",
+           "source": "No", "checks": "The free search check"},
+    "K2": {"name": "structure", "words": "Structure",
+           "does": "Builds from defined pieces: a measure over existing fields, a rule moved into a source",
+           "source": "No, unless the rule itself is new",
+           "checks": "The package compiles. The searches already sent reach a field it added, checked free "
+                     "before its answer run"},
+    "K3": {"name": "define", "words": "Define",
+           "does": "Adds business meaning: a definition, or the default among similar terms",
+           "source": "Yes. With none the edit states why it goes ahead, and is flagged to a person.",
+           "checks": "The source is recorded with the edit. The searches already sent reach a field it added, "
+                     "checked free before its answer run"},
+    "K4": {"name": "curate", "words": "Curate",
+           "does": "Removes a wrong route from reach: a private field, a source the package does not publish",
+           "source": "Lightly: \"always wrong\" is a business claim",
+           "checks": "The whole package still compiles, and the queries people really ran still work "
+                     "(the latency loop's workload)"},
+    "K5": {"name": "index", "words": "Index", "does": "Makes a field's values searchable",
+           "source": "No", "checks": "The free search check"},
+}
+# The kinds that name an attested source. An edit of such a kind with none is
+# flagged, not refused (PR1): it states why it goes ahead (`--why`), and is
+# kept in the record with no source and the gate UNATTESTED_GATE, so a person
+# confirms the definition before anyone relies on it. A script flags and asks
+# for a reason; it never decides what the business means.
+NEEDS_ATTESTED_SOURCE = ("define",)
+UNATTESTED_GATE = "source_missing"
+UNATTESTED_WORDS = "No attested source: flagged for a person to confirm"
+# What a script checks once an agent made an edit of a kind, by name (EDIT_CHECK_WORDS).
+EDIT_CHECKS = {"structure": ("search_reaches",), "define": ("in_the_model", "search_reaches"),
+               "curate": ("package_compiles", "workload_runs")}
+EDIT_CHECK_WORDS = {
+    "in_the_model": "a definition or a default is stated in the model's files (a field's description), "
+                    "not only in a package guide",
+    "search_reaches": "the searches answerers already sent return every field of a route written for it "
+                      "(free, before its answer run)",
+    "package_compiles": "the whole package still compiles",
+    "workload_runs": "the queries people really ran still compile on the edit",
+    "signoff_unchanged": "the set's sign-off setting is as it was when the run began",
+}
+# The shortest text that can name a person or a document.
+MIN_SOURCE_CHARS = 8
+
+# The free search check of an edit before its paid answer check (K2, K3). One
+# rule, and it is Propose's: Propose is the first box whose input holds the
+# edit, its kind and what it changed. What it reads are facts other boxes
+# already made and are not judged again here: the served edit's fields (Pin),
+# the routes written again for it (Golden), and the search status of each
+# aimed question when the searches answerers already sent are sent to the edit
+# (Measure and Score: score_search's verdict).
+#
+# It runs for an edit that changed the model's fields (`search_reach`): its
+# aimed questions get new routes, and a route that reads a field no stored
+# search returns will be asked of answerers who never see that field. An edit
+# that changed none (a guide, a convention, words in a description) gets none
+# here: the stored searches have no new field to reach.
+#
+# Each stored try is read on its own (`unreached`): answerers do not all
+# search alike, and paid run 7's edit was reached by the one try that had
+# searched for a season and by none of the others. A field that did not come
+# back is still within reach when a description that did come back names it:
+# the answerer reads that name and can ask for it. A field neither returned
+# nor named is one the answerer never sees.
+SEARCH_REACH_GATE = "search_unreached"
+# The kinds that change the model's fields by what they are: read only when
+# the fields of the model an edit stands on were never stored, so the two
+# versions cannot be compared.
+FIELD_CHANGING_KINDS = ("structure", "define", "curate")
+# The search statuses (score_search.STATUSES) that say the stored searches
+# returned every need of one route on its source.
+REACHED_STATUSES = ("ready", "shaky")
+# How the stop begins, so a caller with nobody to give a reason can tell it from another refusal.
+UNREACHED_WORDS = "the searches answerers already sent do not return a field the edit's new route needs"
+# The kind whose edit is an answer candidate by what it is: a define edit adds business meaning, so its
+# test is the answer check, after this free check, never the search rule. A structure edit opened
+# while the search phase is open stays a search candidate (a dimension declared so that search finds a
+# joined field is decided by the search rule, free); opened after it, it gets this check too.
+ANSWER_KINDS = ("define",)
+
+
+# ------------------------------------------------------------------ the kind of an edit
+
+def edit_kind(said: str | None) -> tuple[str | None, str | None]:
+    """(the KINDS_OF_EDIT name, None), or (None, why not): every edit states
+    its kind, in one of the framework's names."""
+    names = [k["name"] for k in KINDS_OF_EDIT.values()]
+    name = (said or "").strip().lower()
+    if name in names:
+        return name, None
+    if not name:
+        return None, "every edit states its kind: " + ", ".join(names)
+    return None, f"Invalid edit kind {said!r}: expected one of {', '.join(names)}"
+
+
+def attested_source(kind: str, said: str | None, conventions: Any = ()) -> tuple[str, str | None]:
+    """(the attested source kept with the edit, None), or ("", why there is
+    none). A kind in NEEDS_ATTESTED_SOURCE adds business meaning, which the
+    loop cannot invent: it names who or what says the business means it. That
+    is one of the set's conventions, by its `id` (set.json `conventions`,
+    whose own source must say who or which document, and when), or the person
+    or the document in words. Another kind needs none; one it gives is kept.
+
+    With nothing said the edit is flagged (`unattested`): a reason lets it go
+    ahead. Something said that names no source is an invalid value: it is
+    refused, and never kept as a source."""
+    text = " ".join((said or "").split())
+    if kind not in NEEDS_ATTESTED_SOURCE:
+        return text, None
+    if not text:
+        return "", (f"a {kind} edit adds business meaning, and names no attested source. The loop cannot "
+                    f"invent what the business means: a person or a document says it")
+    for c in conventions or ():
+        if isinstance(c, dict) and c.get("id") == text:
+            src = c.get("source") if isinstance(c.get("source"), dict) else {}
+            who = src.get("by") or src.get("document")
+            if not who:
+                return "", (f"the set's convention {text!r} names no source of its own (who or which document "
+                            f"says so), so it attests nothing")
+            return f"the set's convention {text}: {who}" + (f", {src['when']}" if src.get("when") else ""), None
+    if len(text) < MIN_SOURCE_CHARS:
+        return "", (f"{text!r} names neither a convention of the set nor a person or a document")
+    return text, None
+
+
+def attested_sources(kind: str, said: Iterable[str] | str | None, conventions: Any = ()
+                     ) -> tuple[str, str | None, list[tuple[str, str]]]:
+    """(the attested sources kept with the edit, joined by "; ", None, how
+    each value was read), or ("", why there is none, []). `said` is every
+    source the edit names (`--attested-by` may be given more than once). Each
+    value is read by `attested_source`: one that is a convention id of the
+    set is `convention`; a value whose comma-separated parts are all
+    convention ids is each of those conventions; anything else is taken as
+    `words`, a person or a document. One value that names nobody refuses the
+    lot. The caller prints how each was read, so a mistyped id is seen."""
+    values = [said] if isinstance(said, str) else list(said or [])
+    values = [v for v in (" ".join(str(x).split()) for x in values) if v]
+    ids = {c.get("id") for c in conventions or () if isinstance(c, dict)}
+    out: list[str] = []
+    how: list[tuple[str, str]] = []
+    for v in values:
+        parts = [p.strip() for p in v.split(",") if p.strip()]
+        each = parts if len(parts) > 1 and all(p in ids for p in parts) else [v]
+        for x in each:
+            src, why = attested_source(kind, x, conventions)
+            if why:
+                return "", why, []
+            out += [src] if src not in out else []
+            how.append((x, "convention" if x in ids else "words"))
+    if not out:
+        return attested_source(kind, "", conventions) + ([],)
+    return "; ".join(out), None, how
+
+
+def attested_how(how: Iterable[tuple[str, str]]) -> str:
+    """How each attested source an edit named was read, in words (`attested_sources`)."""
+    how = list(how)
+    ids = [v for v, k in how if k == "convention"]
+    words = [v for v, k in how if k == "words"]
+    return "; ".join(x for x in (
+        f"matched to the set's conventions: {', '.join(ids)}" if ids else "",
+        "taken as a person or a document, not a convention of the set: " + ", ".join(f'"{w}"' for w in words)
+        if words else "") if x)
+
+
+def unattested(kind: str | None, source: str | None) -> bool:
+    """Is this an edit of a kind that names an attested source, with none?
+    Then it is flagged to a person (UNATTESTED_WORDS, UNATTESTED_GATE)."""
+    return kind in NEEDS_ATTESTED_SOURCE and not (source or "").strip()
+
+
+def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any = (),
+                **found: Any) -> tuple[str, str, list[dict[str, Any]]]:
+    """(the kind, the attested source, every refusal) for an edit whose
+    author states both with the finished edit (improve.py's improver, in its
+    reply): `edit_kind`, `attested_source` and `edit_refusals` (`found` is
+    its arguments) in one call. An edit with no kind cannot be passed. A
+    define edit that names no source asks for a reason and is then flagged; a
+    source that names nobody is refused."""
+    kind, why = edit_kind(kind_said)
+    if why:
+        return "", "", [refusal("kind_unstated", why + ".", "state `editKind` in the reply: one of "
+                                + ", ".join(k["name"] for k in KINDS_OF_EDIT.values()), passable=False)]
+    source, why = attested_source(kind, source_said, conventions)
+    out = [refusal(UNATTESTED_GATE, why + ".", "state `attestedBy` in the reply: a convention id of the set, "
+                   "or the person or the document that says so; with none, the edit goes ahead only with a "
+                   "reason, and is flagged for a person to confirm",
+                   passable=not " ".join((source_said or "").split()))] if why else []
+    return kind, source, out + edit_refusals(kind, **found)
+
+
+def search_reach(kind: str | None, fields_changed: bool | None) -> tuple[bool, str]:
+    """(does the free search check run before this edit's answer run, why).
+    `fields_changed`: whether the served edit's fields differ from those of
+    the model it stands on; None when they were never stored, and then the
+    kind says (FIELD_CHANGING_KINDS). The script decides this; nobody passes
+    a flag to skip it."""
+    changed = fields_changed if fields_changed is not None else (kind or "") in FIELD_CHANGING_KINDS
+    if changed:
+        return True, ("the edit changed the model's fields" if fields_changed is not None else
+                      f"a {kind} edit changes the model's fields")
+    return False, (f"{'a ' + kind if kind else 'an'} edit that changed none of the model's fields: no route was "
+                   f"written again, so the searches already sent have no new field to reach. A guide or a "
+                   f"convention is tested by the answer run")
+
+
+def unreached(questions: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The aimed questions whose new route the searches already sent do not
+    reach, each {"qid", "missing", "searched", "tries", "of"}. `questions`
+    are the aimed questions whose routes were written again on the edit, each
+    {"qid", "tries": [one for each stored try that searched for it]}, a try
+    being {"status" (Score's search status of it on the served edit),
+    "missing" (the needs of its closest route that did not come back on their
+    source), "named" (those of them a description that came back names),
+    "searched" (the search texts that were sent)}. A question given as one
+    try (its own `status`, `missing`, `searched`) is read as that try.
+
+    A try does not reach the route when its status is `miss` and a need
+    neither came back nor is named in what came back. The question is
+    unreached when any stored try is; the first such try is the one named,
+    with how many tries of how many. A question with nothing to find, or one
+    that could not be judged, is said by its own status."""
+    out = []
+    for q in questions:
+        tries = q.get("tries") if q.get("tries") is not None else [q]
+        lost = [(t, [n for n in t.get("missing") or [] if n not in (t.get("named") or [])])
+                for t in tries if t.get("status") == "miss"]
+        lost = [(t, ns) for t, ns in lost if ns]
+        if lost:
+            t, ns = lost[0]
+            out.append({"qid": q["qid"], "missing": ns, "searched": list(t.get("searched") or []),
+                        "tries": len(lost), "of": len(tries)})
+    return out
+
+
+def reach_refusal(reach: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """The refusal for an edit whose new route the stored searches do not
+    reach (`unreached`), or None. A reason passes it: the conductor may know
+    the answerer will find the field another way, such as a package guide the
+    same edit changed."""
+    missed = unreached(reach)
+    if not missed:
+        return None
+    each = "; ".join(f"{m['qid']}: {', '.join(m['missing']) or 'a need of its route'} did not come back, and no "
+                     f"description that came back names it,"
+                     + (" for the searches " + ", ".join(f'"{t}"' for t in m["searched"]) if m["searched"] else "")
+                     + (f" ({m['tries']} of the {m['of']} stored tries)" if m["of"] > 1 else "")
+                     for m in missed)
+    return refusal(SEARCH_REACH_GATE,
+                   f"{UNREACHED_WORDS}. {each}. An answerer that searches the same way will not see it, so the answer run would "
+                   f"be paid to fail for that reason.",
+                   "make those words reach the field: add them to its #(doc), or tag it #(index) when a value "
+                   "names it; or say in the package's search guide what to search for. Then reload and R "
+                   "measure again: the check is free",
+                   passable=True, qid=missed[0]["qid"])
+
+
+def edit_files(diff: str | None) -> list[str]:
+    """The files a unified diff changes."""
+    return [m.group(1) for m in re.finditer(r"^diff --git a/.* b/(.*)$", diff or "", re.M)]
+
+
+def signoff_changed(pinned: dict[str, Any] | None, now: dict[str, Any] | None) -> str | None:
+    """Why the set's sign-off setting stops an edit, or None: it is not what
+    the run pinned when it began (golden_rules.signoff's reading, `by` and
+    `turnedOnBy`). Only a person changes who signs off, and never during a run."""
+    if pinned is None or now is None:
+        return None
+    was = (pinned.get("by") or "person", pinned.get("turnedOnBy") or "")
+    is_ = (now.get("by") or "person", now.get("turnedOnBy") or "")
+    if was == is_:
+        return None
+    return (f"the set's [signoff] setting changed during this run (it was {was[0]}"
+            + (f", turned on by {was[1]}" if was[1] else "") + f"; it is now {is_[0]}"
+            + (f", turned on by {is_[1]}" if is_[1] else "") + ")")
+
+
+def edit_refusals(kind: str | None, *, diff: str | None = None, compile_errors: list[str] | None = None,
+                  workload: dict[str, Any] | None = None, signoff: str | None = None,
+                  reach: Iterable[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """What a script found wrong with an edit an agent made, by its kind
+    (EDIT_CHECKS), as `refusal`s; empty when it passes. It never changes the
+    edit.
+
+    `diff` is the edit as it stands. `compile_errors` are the errors of a
+    whole-package compile on the edit (None: it was not run). `workload` is
+    {"queries": how many of the queries people ran were compiled on the edit,
+    "failed": [{"qid", "why"}], "missing": why there is no workload to check}
+    (None: not run). `signoff` is `signoff_changed`'s text. `reach` is what
+    the free search check of the served edit read for each aimed question
+    whose routes were written again (`unreached`; None: not run). It is read
+    whatever the stated kind: the fields are a fact, the kind is what the
+    agent said.
+
+    A changed sign-off setting and a package that does not compile cannot be
+    passed. A workload query that stopped compiling, a curate edit with no
+    workload to check, and a define edit that touches no model file each ask
+    for a reason (`--why`): a person may know the query was always wrong, or
+    that the rule spans fields and belongs in a guide."""
+    out: list[dict[str, Any]] = []
+    if signoff:
+        out.append(refusal("signoff_changed", signoff + ", so no edit is measured or decided.",
+                           "put [signoff] in the set's eval.toml back as it was; a person changes it "
+                           "between runs, never an edit or the loop", passable=False))
+    checks = EDIT_CHECKS.get(kind or "", ())
+    if "in_the_model" in checks and (diff or "").strip():
+        files = edit_files(diff)
+        if files and not any(f.endswith(".malloy") for f in files):
+            out.append(refusal("define_outside_model",
+                               f"a define edit that changes no model file ({', '.join(files[:4])}): a definition or "
+                               f"a default among similar terms belongs in the field's description in the model, "
+                               f"which reaches every agent, not only in a package guide.",
+                               "state it in the field's #(doc); keep the guide for a rule that spans fields",
+                               passable=True))
+    if "package_compiles" in checks and compile_errors:
+        out.append(refusal("curate_compile",
+                           f"the package does not compile with the curate edit: {'; '.join(compile_errors[:3])}"
+                           + (f" (and {len(compile_errors) - 3} more)" if len(compile_errors) > 3 else "") + ".",
+                           "fix what still reads the field or source you removed from reach, then reload",
+                           passable=False))
+    if "workload_runs" in checks and workload is not None:
+        failed = workload.get("failed") or []
+        if failed:
+            f = failed[0]
+            out.append(refusal("curate_workload",
+                               f"{len(failed)} of {workload.get('queries')} queries people ran no longer "
+                               f"compile on the curate edit (first: {f.get('qid')}: {f.get('why')}).",
+                               "keep what those queries read in reach; or say why each was always wrong to run",
+                               passable=True))
+        elif workload.get("missing"):
+            out.append(refusal("curate_workload",
+                               f"the curate edit was not checked against the queries people ran: "
+                               f"{workload['missing']}.",
+                               "name the workload (the latency loop's workload.jsonl) with --workload, or put "
+                               "it in the set's folder; or say why hiding this breaks nobody's query",
+                               passable=True))
+    if reach is not None:
+        r = reach_refusal(reach)
+        out += [r] if r else []
+    return out
+
+
+# ------------------------------------------------------------------ which findings
+
+def statuses(events: Iterable[dict[str, Any]]) -> dict[str, str]:
+    """Each issue's latest status, from its issue_status events."""
+    out: dict[str, str] = {}
+    for e in events:
+        if e.get("kind") == "issue_status" and e.get("issue_id"):
+            out[e["issue_id"]] = e.get("status") or ""
+    return out
+
+
+def is_open(issue: dict[str, Any], status: dict[str, str]) -> bool:
+    """Open when its latest status event says `open`. Every finding is
+    written with one (diagnose.py, perf_findings.py)."""
+    return status.get(issue.get("issue_id") or "") == "open"
+
+
+def open_findings(events: list[dict[str, Any]], *, kind: str | None = None,
+                  owners: tuple[str, ...] = ACTIONABLE_OWNERS) -> list[dict[str, Any]]:
+    """The open findings an edit may act on, in event order: owned by one of
+    `owners`, the root cause (diagnose_rules.standing), of `kind` (`quality`, or `performance` for a speed finding;
+    None for both), and, for a speed finding, of a code an edit can close."""
+    status = statuses(events)
+    out = []
+    for e in events:
+        if e.get("kind") != "issue" or e.get("owner") not in owners or not is_open(e, status):
+            continue
+        if diagnose_rules.standing(e) in diagnose_rules.NOT_ROOT_CAUSE:
+            continue
+        perf = diagnose_rules.kind_of(e) == "performance"
+        if kind == "quality" and perf or kind == "performance" and not perf:
+            continue
+        if perf and e.get("primary_code") in NO_EDIT_CODES:
+            continue
+        out.append(e)
+    return out
+
+
+# ------------------------------------------------------------------ keys in an edit
+
+def golden_keys(cases: dict[str, Any], set_dir: pathlib.Path | None
+                ) -> tuple[dict[str, Any], dict[str, list[str]], dict[str, str]]:
+    """Every case's key, its golden queries and the answers its rubric and
+    mustState accept, for the leak check. A golden whose rows cannot be read is
+    left out: there is nothing to look for."""
+    keys: dict[str, Any] = {}
+    queries: dict[str, list[str]] = {}
+    accepted: dict[str, str] = {}
+    for qid, c in cases.items():
+        g = c.get("golden") or {}
+        try:
+            keys[qid] = golden_rows.key_value(g, set_dir, qid)
+        except golden_rows.GoldenRowsError:
+            pass
+        # `canonicalQuery` is the field the case format defines; there is no
+        # `golden.query`, so reading that left every primary query unchecked.
+        qs = [g.get("canonicalQuery"), (g.get("verification") or {}).get("verifyQuery")]
+        queries[qid] = [q for q in qs if isinstance(q, str)]
+        accepted[qid] = golden_leak.accepted_text(g)
+    return keys, queries, accepted
+
+
+HELD_OUT_LEAK = {"qid": None, "heldOut": True, "kind": "value", "found": None, "line": None}
+
+
+def sealed_leaks(leak: list[dict[str, Any]], held_out: set[str]) -> list[dict[str, Any]]:
+    """The leaks as the conductor may see them. A hit on a holdout or test
+    case names neither the case nor anything from its record: not its golden, not
+    its value, not its golden query. It quotes the EDIT's line, not which
+    figure in it matched: naming the figure would let one call test several
+    candidate numbers against the held-out goldens at once. One entry per line,
+    `heldOut`, which no reason can pass: the edit drops the line's figures or
+    rewrites it."""
+    out = [x for x in leak if x.get("qid") not in held_out]
+    seen = []
+    for x in leak:
+        if x.get("qid") not in held_out:
+            continue
+        # A pasted query's text is the held-out record's, so it is not quoted.
+        edit = ({"line": x.get("line")} if x.get("kind") == "value"
+                else {"kind": x.get("kind")})
+        entry = {**HELD_OUT_LEAK, **edit}
+        if entry not in seen:
+            seen.append(entry)
+    return out + seen
+
+
+def leak_said(x: dict[str, Any]) -> str:
+    """One leak in words, never a held-out case's qid or anything from its
+    record. A held-out hit quotes the edit's own line, not the figure."""
+    if x.get("heldOut"):
+        if x.get("line"):
+            return (f"an edit states a held-out answer in the line {x['line']!r}: take the figures "
+                    f"in that line out")
+        if x.get("kind") == "query":
+            return "an edit pastes a held-out case's golden query"
+        return "an edit states a held-out answer"
+    return f"the edit states {x['qid']}'s answer ({x['kind']}: {x['found']})"
+
+
+def leaks(diff: str, set_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """The leaks in `diff` of every golden the set holds, sealed ones included,
+    as the conductor may see them (sealed_leaks)."""
+    if not (diff or "").strip():
+        return []
+    cases = {c["qid"]: c for c in ledger.read_cases(set_dir)}
+    keys, queries, accepted = golden_keys(cases, set_dir)
+    return sealed_leaks(golden_leak.check(diff, keys, queries, accepted),
+                        {q for q, c in cases.items() if ledger.is_held_out(c)})
+
+
+# ------------------------------------------------------------------ the golden-read check
+
+class AuditUnavailable(Exception):
+    """The conductor's transcript could not be found among those searched."""
+
+    def __init__(self, msg: str, fix: str):
+        super().__init__(msg)
+        self.fix = fix
+
+
+def golden_reads(set_dir: pathlib.Path, *, since: Any, transcripts: list[str] | None = None,
+              agent_files: list[pathlib.Path] | None = None, marks: list[Any] = (),
+              on_files: Callable[[list[pathlib.Path]], None] | None = None) -> list[dict[str, Any]]:
+    """Every read of a sealed golden by the candidate's author since `since`
+    (golden_audit.audit's hits; a strong hit is a read). The author's
+    transcripts are `agent_files` when `eval.py optimize` conducts (one file
+    per call, read whole), else the ones among `transcripts` that carry one
+    of the run's `marks`, cut at the last decision (a read after a run was
+    decided informed nothing it decided). `on_files` is told which files are
+    read. Raises AuditUnavailable when the author's transcript cannot be
+    found or read."""
+    import golden_audit
+    try:
+        own = (agent_files if agent_files is not None
+               else golden_audit.conductor_files(golden_audit.transcript_files(transcripts or []), list(marks)))
+        if on_files:
+            on_files(own)
+        return golden_audit.audit(set_dir, own, since, scoped=True, before_decision=agent_files is None)
+    except golden_audit.NotFound as exc:
+        raise AuditUnavailable(
+            f"{exc}.", "run R begin --mark in the agent that conducts this run, with its output shown "
+            "(no 2>/dev/null, no output sent to a file), so its own transcript holds a mark, then run the "
+            "command again; never from another agent") from exc
+    except (OSError, ValueError) as exc:
+        raise AuditUnavailable(f"{exc}.", "fix what it names and run the command again") from exc
+
+
+def strong(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [h for h in hits if h.get("strength") == "strong"]
+
+
+# ------------------------------------------------------------------ the checks
+
+def not_working(targets: list[str], splits: dict[str, Any]) -> list[str]:
+    """The targets that are not working questions, or not in the set. With
+    no split known at all (a set with no cases file), none."""
+    if not splits:
+        return []
+    return [t for t in targets if t not in splits or splits[t] not in WORKING_SPLITS]
+
+
+def refusal(check: str, said: str, fix: str, *, passable: bool, qid: str | None = None) -> dict[str, Any]:
+    """One check a candidate failed. `passable`: a stated reason (`--why`)
+    may go past it; otherwise nothing may."""
+    return {"check": check, "said": said, "fix": fix, "passable": passable, "qid": qid}
+
+
+def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: list[dict[str, Any]] | None,
+                    diff: str | None, leaks_of: Callable[[str], list[dict[str, Any]]] | None = None,
+                    rejected: list[dict[str, Any]] = (), golden_read: Callable[[], list[dict[str, Any]]] | None = None,
+                    search_findings: Iterable[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+    """Every check a quality candidate fails, in CHECKS order. Empty when it
+    passes them all.
+
+    `targets` are the questions it aims at; `splits` each question's split
+    (a question not in it is not in the set). `findings` are the open
+    findings of its base runs (`open_findings` over them); None when the
+    base was never diagnosed, when the owner check cannot run and the caller
+    says so. `diff` is its edit
+    from the base, as it stands; `leaks_of(diff)` the leaks in it
+    (`leaks`). `rejected` are earlier attempts (attempts.read's rows, and any
+    other rejected edit with its `patchSha`). `golden_read()` returns the strong
+    reads of a sealed golden by the candidate's author. `search_findings`
+    are the open search findings (`cause`, `qids`) of a candidate the free
+    search check will check: a question in one whose cause search can test
+    (diagnose_rules.search_testable) is a target too."""
+    out = []
+    outside = not_working(targets, splits)
+    for t in outside:
+        out.append(refusal("not_working", f"{t} is not a working question, so it is never a target.",
+                           "name only working (dev) questions in --targets", passable=False, qid=t))
+    if findings is not None:
+        owned = {q for f in findings if f.get("owner") in ACTIONABLE_OWNERS for q in f.get("qids") or []}
+        owned |= {q for f in search_findings if diagnose_rules.search_testable(f.get("cause")) for q in f.get("qids") or []}
+        for t in targets:
+            if t not in outside and t not in owned:
+                out.append(refusal("not_actionable", f"{t} is in no open finding owned by "
+                                   f"{' or '.join(ACTIONABLE_OWNERS)}, so an edit to the model is not "
+                                   f"what diagnose says fixes it.",
+                                   f"target a question of a model or package-skill finding; or, when you "
+                                   f"can say what a model doc would change for the agent, keep it", passable=True, qid=t))
+    if (diff or "").strip():
+        for x in (leaks_of(diff) if leaks_of else []):
+            out.append(refusal("leaked_golden", leak_said(x) + ".",
+                               "take the figure or the query out of the edit" + (
+                                   "" if x.get("heldOut") else
+                                   "; or, when it is a constant of the business and not the answer, say so"),
+                               passable=not x.get("heldOut"), qid=x.get("qid")))
+        again = attempts.same_edit(list(rejected), diff)
+        if again:
+            out.append(refusal("repeated_edit", f"the same edit was dropped on {again.get('at')} "
+                               f"({again.get('what') or 'no title'}).",
+                               "read why it was dropped before paying to drop it again; or say what "
+                               "differs this time", passable=True))
+    if golden_read is not None:
+        hits = golden_read()
+        if hits:
+            h = hits[0]
+            out.append(refusal("golden_read", f"the candidate's author read a sealed golden "
+                               f"({h.get('agent')}, {pathlib.Path(str(h.get('file'))).name} line {h.get('line')}), "
+                               f"so the candidate is void.", "start again from a fresh agent session that has "
+                               "never read a held-out golden", passable=False))
+    return out
+
+
+# ------------------------------------------------------------------ a latency candidate's tables
+
+def latency_aims(named: list[str], covered: Iterable[str], workload: set[str] | None
+                 ) -> tuple[list[str], str | None]:
+    """The queries a latency candidate is meant to make faster, checked before
+    anything is measured, and why not (None when they hold). `named` are the
+    ones it names (--targets); with none named, the ones its option's tables
+    are forecast to answer (`covered`, the stored option_query rows).
+    `workload` is the baseline replay's query ids, None when it cannot be
+    read. Without aims the latency keep rule would keep a table that answers
+    any one query of the workload."""
+    if named:
+        outside = [q for q in named if workload is not None and q not in workload]
+        if outside:
+            return [], (f"{', '.join(outside)} is not a query of the baseline replay, so the candidate cannot be "
+                        f"aimed at it")
+        return sorted(set(named)), None
+    aims = sorted(set(covered))
+    if not aims:
+        return [], ("the candidate names no query it is meant to make faster, and its option's forecast answers none "
+                    "from a stored table")
+    return aims, None
+
+
+def latency_repeat(option: str, earlier: list[dict[str, Any]]) -> str | None:
+    """Why a latency candidate repeats one already dropped (`repeated_edit`),
+    or None: `earlier` are this workflow run's candidates (`id`, `option`,
+    `last`, `reason`), and one that wrote the same option and was dropped or
+    left undecided is a repeat. A repeat goes on only with a reason: what is
+    different this time (concepts.md, "Candidate states")."""
+    again = [c for c in earlier if c.get("option") == option and c.get("last") in ("dropped", "undecided")]
+    if not again:
+        return None
+    c = again[-1]
+    return (f"option {option} was tried in this workflow run and {c['last']}"
+            + (f" ({c['reason']})" if c.get("reason") else "") + f" as {c['id']}: say what is different this time.")
+
+
+def option_mismatch(option: dict[str, Any], before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    """What a latency edit's new tables get wrong against the option it names.
+
+    `option` is the stored option row (`kind`, `source`, `grain` as simulate
+    writes them: comma-joined, rollup grains joined by "; "). `before` and
+    `after` are simulate.declared_tables of the model and of the edit; only
+    what the edit adds is compared. Empty when they agree. The agent writes the
+    annotation; this only checks it (roles.md, "Who does each step")."""
+    name = option.get("option") or "?"
+    kinds = {k for k in str(option.get("kind") or "").split(",") if k}
+    sources = {x for x in str(option.get("source") or "").split(",") if x}
+    grains = [tuple(sorted(g.split(","))) for g in str(option.get("grain") or "").split("; ") if g]
+    new_rollups = [r for r in after.get("rollups") or [] if tuple(r) not in {tuple(x) for x in before.get("rollups") or []}]
+    out = []
+    for g in grains:
+        if not any(src in sources and tuple(cols) == g for src, cols in new_rollups):
+            out.append(f"the option {name} costs a rollup of {'/'.join(sorted(sources))} at grain {','.join(g)}, "
+                       f"which the edit does not declare")
+    for src, cols in new_rollups:
+        if src not in sources or tuple(cols) not in grains:
+            out.append(f"the edit declares a rollup of {src} at grain {','.join(cols)}, which the option {name} "
+                       f"did not cost")
+    for kind, key, said in (("materialized", "materialized", "stored copy"), ("extract", "extracts", "extract")):
+        new = sorted(set(after.get(key) or []) - set(before.get(key) or []))
+        for src in new:
+            if kind not in kinds or src not in sources:
+                out.append(f"the edit declares a{'n' if said[0] in 'ae' else ''} {said} of {src}, which the option "
+                           f"{name} did not cost")
+        # The row pairs a kind with its source only when it holds one kind.
+        if kinds == {kind}:
+            for src in sorted(sources - set(new) - set(before.get(key) or [])):
+                out.append(f"the option {name} costs a{'n' if said[0] in 'ae' else ''} {said} of {src}, which the "
+                           f"edit does not declare")
+    return out

@@ -334,6 +334,18 @@ jobs:
             cat /tmp/server.log
             exit 1
           fi
+      # The eval loop's history model, checked through Malloy: the tests build
+      # the history package over a record the real writers made, serve it
+      # with this job's built server and compare rows. The skills Python job
+      # has no built server, so these run here, and a missing server fails.
+      # history_model_test, convert_record_test and record_test read the model
+      # through Publisher too (history_server.model_rows), beside the writers.
+      - name: History model through Publisher (npx only)
+        if: matrix.runtime == 'npx'
+        working-directory: skills/eval-loop/scripts
+        env:
+          HISTORY_SERVER_REQUIRED: "1"
+        run: python3 -m unittest history_malloy_test history_model_test convert_record_test record_test
 
   # The same two checks when the test gate skips, passed without running. A
   # matrix job skipped by `if:` reports its name unexpanded ("${{ matrix.runtime }}

@@ -1,0 +1,21 @@
+{
+ "qid": "storefront-tour-transactions-2025",
+ "truthQuery": "run: t_order_items -> { where: created_at.year = @2025; aggregate: transactions is count(order_id) }",
+ "verifyQuery": "run: t_order_items -> { group_by: order_id, order_year is created_at.year } -> { where: order_year = @2025; aggregate: transactions is count() }",
+ "truthRows": [
+  {
+   "transactions": 4789
+  }
+ ],
+ "verifyRows": [
+  {
+   "transactions": 4789
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on transactions"
+ },
+ "derivedAt": "2026-12-12",
+ "truthPackage": "storefront-tour-truth"
+}

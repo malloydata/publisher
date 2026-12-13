@@ -1,0 +1,143 @@
+// The stored tables read as they are: the boxes' values (eval-loop/reference/boxes.md), one source per table, each
+// row naming the ids it came from; a measurement's voids; a candidate's target questions; one answer's transcript;
+// and each target's prices. Real Malloy over record.malloy, the same local and hosted.
+import "record.malloy"
+import "replays.malloy"
+
+#(doc) Each measurement voided with `R void --run`: who voided it, when and why. The measurement's own rows stay; every number leaves it out.
+source: measurement_voids is measurement_void extend {
+  primary_key: run_id
+}
+
+#(doc) The questions each candidate aimed at (R candidate --targets).
+source: candidate_targets is candidate_target extend {
+  primary_key: `key`
+}
+
+#(doc) One answer's transcript, as the answerer saw it (message_rows.py): each block in order, a long one in pieces (`part` of `parts`) to join in order.
+source: messages is message extend {
+  primary_key: `key`
+  #(doc) The answer's own key (answers.key), to open one answer's rows.
+  dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
+  view: of_answer is {
+    select: seq, part, parts, role, kind, tool, tool_use_id, is_error, text
+    order_by: seq, part
+    limit: 5000
+  }
+}
+
+#(doc) Each workload a box measured: its questions or queries, by set version. No app page reads it yet.
+source: workloads is workload extend {
+  primary_key: `key`
+}
+
+#(doc) Each item of a workload, with its split and whether it is a working item (not held out).
+source: workload_items is workload_item extend {
+  primary_key: `key`
+}
+
+#(doc) Each subject a box measured: the served model, by content hash, and how it was searched.
+source: subjects is subject extend {
+  primary_key: subject_id
+}
+
+#(doc) The served model's fields when a Subject was pinned: each with whether it has a description of its own and whether its values are in value search (boxes/pin.py).
+source: subject_fields is subject_field extend {
+  primary_key: `key`
+  join_one: subjects on subject_id = subjects.subject_id
+}
+
+#(doc) Each item a Measurement read: an answer's facts (measure_answer.item_summary) or a replayed query's (measure_replay.item_summary).
+source: measurement_items is measurement_item extend {
+  primary_key: `key`
+}
+
+#(doc) Each Scorecard: the verdicts one instrument made of one Measurement, with its totals.
+source: scorecards is scorecard extend {
+  primary_key: scorecard_id
+}
+
+#(doc) How far two Scorecards of the same items agree (boxes/agree.py). It decides nothing, and no quality or latency number reads it.
+source: agreements is agreement extend {
+  primary_key: agreement_id
+}
+
+#(doc) Each item's reading on both sides of an agreement.
+source: agreement_items is agreement_item extend {
+  primary_key: `key`
+}
+
+#(doc) How each Scorecard's verdicts were made (boxes/values.Scorer): the judge, the routes credited, the simulation's method, and every setting as JSON.
+source: scorers is scorer extend {
+  primary_key: `key`
+}
+
+#(doc) Each Comparison of two Scorecards: what moved, item by item, and each side's totals.
+source: comparisons is comparison extend {
+  primary_key: comparison_id
+}
+
+#(doc) Each item of a Comparison: its reading on both sides and how it moved.
+source: comparison_items is comparison_item extend {
+  primary_key: `key`
+}
+
+#(doc) Each target's newest price card (record.py's `price_card`, `basis` price_card): the set's [performance] prices as a run last priced its options.
+source: price_card_now is price_card -> {
+  group_by: workflow_run_id, target, `at`, warehouse_billing, usd_per_tib_scanned, usd_per_tb_scanned,
+    min_bytes_per_query, usd_per_compute_hour, auto_suspend_seconds, min_resume_seconds, active_hours_per_day,
+    usd_per_gb_month, lake_usd_per_compute_hour, lake_usd_per_gb_month, lake_free_compute_hours_per_month,
+    lake_free_storage_gb, table_read_ms, stored_scan_rows_per_second, stored_distinct_rows_per_second, build_factor,
+    max_query_ms, max_staleness_hours, price_basis, list_priced
+  calculate: newest is row_number() { partition_by: target; order_by: `at` desc, workflow_run_id desc }
+} -> {
+  where: newest = 1
+  select: workflow_run_id, target, `at`, warehouse_billing, usd_per_tib_scanned, usd_per_tb_scanned,
+    min_bytes_per_query, usd_per_compute_hour, auto_suspend_seconds, min_resume_seconds, active_hours_per_day,
+    usd_per_gb_month, lake_usd_per_compute_hour, lake_usd_per_gb_month, lake_free_compute_hours_per_month,
+    lake_free_storage_gb, table_read_ms, stored_scan_rows_per_second, stored_distinct_rows_per_second, build_factor,
+    max_query_ms, max_staleness_hours, price_basis, list_priced
+}
+
+#(doc) Every target with history: a workflow run, a replayed query or a simulated option names it. Malloy has no union: each kind is joined to its own slot.
+source: price_history_targets is slots extend {
+  join_many: w is workflow on slot = 1
+  join_many: t is timing -> { group_by: target } on slot = 2
+  join_many: o is option on slot = 3
+} -> {
+  where: (slot = 1 and w.target is not null) or (slot = 2 and t.target is not null) or (slot = 3 and o.target is not null)
+  group_by: target is pick w.target when slot = 1 pick t.target when slot = 2 else o.target
+}
+
+#(doc) Each target with history and no price card: it is priced at public list prices.
+source: list_priced_targets is price_history_targets extend {
+  join_one: card is price_card_now on card.target = target
+} -> {
+  where: card.target is null
+  select: target
+}
+
+// costmodel.LIST_PRICES, the public list prices for a warehouse billed by bytes scanned: a test
+// (history_model_test.WordsInTheModel) holds these numbers equal to it.
+#(doc) Each target's prices: its newest price card (`basis` price_card), else, for a target with history and no card, public list prices for a warehouse billed by bytes scanned (`basis` list_price, costmodel.LIST_PRICES). cost.malloy prices from it; no view the app runs reads it.
+source: prices is slots extend {
+  join_many: c is price_card_now on slot = 1
+  join_many: l is list_priced_targets on slot = 2
+} -> {
+  where: (slot = 1 and c.target is not null) or (slot = 2 and l.target is not null)
+  select:
+    target is pick c.target when slot = 1 else l.target
+    workflow_run_id is pick c.workflow_run_id when slot = 1 else null
+    `at` is pick c.`at` when slot = 1 else null
+    warehouse_billing is pick c.warehouse_billing when slot = 1 else 'bytes'
+    usd_per_tib_scanned is pick c.usd_per_tib_scanned when slot = 1 else 6.25
+    usd_per_tb_scanned is pick c.usd_per_tb_scanned when slot = 1 else null
+    min_bytes_per_query is pick c.min_bytes_per_query when slot = 1 else 10485760
+    usd_per_compute_hour is pick c.usd_per_compute_hour when slot = 1 else null
+    usd_per_gb_month is pick c.usd_per_gb_month when slot = 1 else 0.01862645149230957
+    price_basis is pick c.price_basis when slot = 1 else null
+    list_priced is pick c.list_priced when slot = 1 else null
+    basis is pick (pick c.price_basis when (c.price_basis ?? '') != '' else 'price_card') when slot = 1 else 'list_price'
+} extend {
+  primary_key: target
+}

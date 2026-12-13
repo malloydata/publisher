@@ -4,7 +4,7 @@
 The audit exists because `expectedEntities.required` is what "did the agent ask
 for it" and "was it retrieved" are both computed against, so an id retrieval
 cannot deliver makes both numbers fiction -- and the case then reports a
-retrieval miss forever, which reads as the model's fault rather than the key's.
+retrieval miss forever, which reads as the model's fault rather than the golden's.
 """
 from __future__ import annotations
 
@@ -98,14 +98,15 @@ class Findable(unittest.TestCase):
         self.assertEqual(len(f), 1)
         self.assertIn("(required by q2)", f[0])
 
-    def test_the_same_name_on_a_sibling_source_is_delivered(self):
+    def test_the_same_name_on_a_sibling_source_is_not_delivered(self):
         # The FeederWatch shape: checklist_count named on observations, served
-        # on checklists. score_retrieval counts that as delivered (`alias`).
+        # on checklists. Since SC2 that name on another source is not delivered;
+        # the group is still met by the member that came back on its own source.
         f, rows = self.run_check([case("q", any_of=[
             ["measure:observations:flight_count", "measure:flights:flight_count"]])])
         self.assertEqual(f, [])
         self.assertEqual({r["entity_id"]: r["delivery"] for r in rows},
-                         {"measure:observations:flight_count": "alias",
+                         {"measure:observations:flight_count": "missing",
                           "measure:flights:flight_count": "exact"})
 
     def test_one_entity_required_by_six_cases_is_searched_once(self):
@@ -176,10 +177,10 @@ class GoldenTargetsAsWritten(unittest.TestCase):
         self.assertIn("'number of flights' does not return "
                       "measure:flights:flight_count", f[0])
 
-    def test_a_target_whose_key_comes_back_from_a_sibling_source_is_silent(self):
+    def test_a_target_whose_key_comes_back_only_from_a_sibling_source_is_a_finding(self):
         f, _ = self.targets({"target_type": "measure", "search_text": "flight count",
                              "expectedEntities": {"required": ["measure:observations:flight_count"]}})
-        self.assertEqual(f, [])
+        self.assertEqual(len(f), 1)
 
     def test_a_target_with_no_key_is_not_searched(self):
         _, rows = self.targets({"target_type": "source", "search_text": "x"})
@@ -286,7 +287,7 @@ class CompiledModel(unittest.TestCase):
     def test_an_implicit_column_is_NOT_a_finding(self):
         # The grep false positive: `own_type` appears zero times in the
         # .malloy and is exposed by the source. Acting on that finding deletes
-        # a good entity from the key.
+        # a good entity from the golden.
         self.assertEqual(self.find("dimension:airports:own_type"), [])
 
     def test_a_field_that_does_not_exist_is_a_finding(self):
@@ -345,6 +346,30 @@ def fake_model_doc(queries=(), fields=(("carrier", "dimension"),)):
             "queries": [dict(q) for q in queries]}
 
 
+def read_stubbed(doc, read=None):
+    """`compiled_entities`' per-doc walk (or `read`'s), with the two HTTP calls stubbed."""
+    import json as _json
+    import urllib.request as _u
+    real = _u.urlopen
+
+    class Resp:
+        def __init__(self, payload): self.payload = payload
+        def read(self): return _json.dumps(self.payload).encode()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake(req, timeout=30):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        return Resp([{"path": "m.malloy"}] if url.endswith("/models")
+                    else doc)
+
+    _u.urlopen = fake
+    try:
+        return (read or check_findable.compiled_entities)("http://x", "e", "p")
+    finally:
+        _u.urlopen = real
+
+
 class CompiledQueries(unittest.TestCase):
     """A model-level named query is not a field and never appears under
     `sourceInfos`; `FieldInfoType` has no `query`. Read from the response's own
@@ -352,27 +377,7 @@ class CompiledQueries(unittest.TestCase):
     the exact false positive `compiled_entities` exists to end."""
 
     def declared_from(self, doc):
-        """`compiled_entities`' per-doc walk, with the two HTTP calls stubbed."""
-        import json as _json
-        import urllib.request as _u
-        real = _u.urlopen
-
-        class Resp:
-            def __init__(self, payload): self.payload = payload
-            def read(self): return _json.dumps(self.payload).encode()
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-
-        def fake(req, timeout=30):
-            url = req.full_url if hasattr(req, "full_url") else str(req)
-            return Resp([{"path": "m.malloy"}] if url.endswith("/models")
-                        else doc)
-
-        _u.urlopen = fake
-        try:
-            return check_findable.compiled_entities("http://x", "e", "p")
-        finally:
-            _u.urlopen = real
+        return read_stubbed(doc)
 
     def test_a_named_query_is_declared(self):
         declared = self.declared_from(fake_model_doc(
@@ -401,6 +406,24 @@ class CompiledQueries(unittest.TestCase):
         declared = self.declared_from(fake_model_doc(
             queries=[{"name": "adhoc"}]))
         self.assertNotIn("query:adhoc", declared["flights"])
+
+
+class FieldFacts(unittest.TestCase):
+    """Each field's own description and value index, read from its annotations."""
+
+    def test_a_field_s_doc_and_index_lines_and_a_joined_field_by_its_path(self):
+        doc = {"sourceInfos": [{"name": "orders", "schema": {"fields": [
+            {"name": "region", "kind": "dimension",
+             "annotations": [{"value": "#(doc) Sales region\n"}, {"value": "#(index)\n"}]},
+            {"name": "total", "kind": "measure", "annotations": ["#(index)"]},
+            {"name": "status", "kind": "dimension", "annotations": [{"value": "# label=Status\n"}]},
+            {"name": "buyer", "kind": "join", "schema": {"fields": [
+                {"name": "state", "kind": "dimension", "annotations": [{"value": "#(index)\n"}]}]}}]}}]}
+        rows = read_stubbed(doc, read=check_findable.field_facts)
+        self.assertEqual([(r["name"], r["kind"], r["described"], r["indexed"]) for r in rows], [
+            ("region", "dimension", True, True), ("total", "measure", False, False),
+            ("status", "dimension", False, False), ("buyer.state", "dimension", False, True)])
+        self.assertEqual({r["model_path"] for r in rows}, {"m.malloy"})
 
 
 class Staleness(unittest.TestCase):
@@ -570,7 +593,7 @@ class IndexWait(unittest.TestCase):
         msg = check_findable.index_message(
             {"status": "lexical", "reason": "credential-withheld"}, 300)
         self.assertNotIn("no embedding provider", msg)
-        self.assertIn("holds no key for now", msg)
+        self.assertIn("holds no golden for now", msg)
         self.assertIn("Re-run", msg)
 
     def test_lexical_after_a_failed_rebuild_says_to_re_run(self):
@@ -604,9 +627,9 @@ class IndexWait(unittest.TestCase):
     def test_any_other_error_shows_the_reason_and_the_server_message(self):
         msg = check_findable.index_message(
             {"status": "error", "reason": "provider-error",
-             "lastError": {"message": "401 bad key"}}, 300)
+             "lastError": {"message": "401 bad golden"}}, 300)
         self.assertIn("provider-error", msg)
-        self.assertIn("401 bad key", msg)
+        self.assertIn("401 bad golden", msg)
 
     def test_an_error_with_no_reason_or_message_still_says_something(self):
         msg = check_findable.index_message({"status": "error"}, 300)

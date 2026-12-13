@@ -1,0 +1,1045 @@
+"""Golden's rules: the list of key statuses, what "verified" takes, whether a
+golden can be scored, when two derivations agree, repair limits. Stdlib only.
+
+Each rule is defined here once. verify_goldens.py, import_cases.py,
+set_store.py, record.py and run_baseline.py ask these functions; none keeps a
+copy. Key never reads an agent's answer.
+
+A golden's STATUS is a different thing from the judge's word on a golden
+(JUDGE_GOLDEN_DOUBTS). A status is stored on the golden and says where it stands;
+the judge's word is a doubt raised while scoring one answer, and it never
+changes a status by itself.
+"""
+from __future__ import annotations
+
+import decimal
+from typing import Any
+
+from boxes import values
+
+# ---------------------------------------------------------------- statuses
+
+# Every status a golden may carry, in a set's files and in storage alike, with
+# what it means. The importer, storage and the scorer read this one list.
+STATUS_MEANING = {
+    "provisional": "derived or imported, and not yet checked by a second derivation",
+    "verified": "two derivations agreed (or a person attested it, or its rubric is the golden)",
+    "repaired": "an agent re-derived it during a run; scored, and a person reviews it",
+    "needs_review": "a person decides it (needsReviewBecause says why)",
+    "invalid": "a person found the golden or the question wrong",
+    "ambiguous": "the question reads two ways and nobody has settled which",
+    "verified_wrong": "a person established that the golden is wrong",
+}
+STATUSES = tuple(STATUS_MEANING)
+# The statuses a run scores. A golden with no status reads as provisional, so it
+# is not scored either.
+SCORED = ("verified", "repaired")
+# Why a golden needs a review, stored with it as `needsReviewBecause`.
+NEEDS_REVIEW_BECAUSE = {
+    "disagreed": "two ways of working out the answer give different values; both are kept until someone says "
+                 "which is right, and why",
+    "unchecked": "no truth model checked it",
+    "held": "the repair agent could not settle it during a run",
+}
+# What fixes each unscorable status, as a person or the conductor runs it.
+FIX = {
+    "provisional": "python3 skills/eval-answer/scripts/verify_goldens.py --set <set> --promote",
+    "needs_review": "R review --accept <qid> (or --reject), in the review-set workflow",
+    "invalid": "R repair --qid <qid> --golden <file> with a new golden, or R review --retire <qid>",
+    "ambiguous": "settle the reading through the golden side door (reference/golden-side-door.md)",
+    "verified_wrong": "R repair --qid <qid> --golden <file> with the right golden",
+}
+
+# The judge's word on a golden while scoring one answer (`judge_doubt` in the
+# ledger). Not a golden status: it raises a doubt, and only Golden's own routes
+# (repair, review) change a status.
+JUDGE_GOLDEN_DOUBTS = ("verified", "verified_benign", "suspect", "verified_wrong")
+
+
+def status_of(golden: dict | None) -> str:
+    """A golden's status, with no status read as provisional."""
+    return str((golden or {}).get("status") or "provisional")
+
+
+def scorable(status: str | None) -> bool:
+    """Whether a run scores a golden of this status. `status` is the golden's
+    effective status (set_store.effective_status for a stored one); None is a
+    golden with no status, which reads as provisional."""
+    return (status or "provisional") in SCORED
+
+
+def unscorable_message(qid: str, status: str | None) -> str | None:
+    """Why a golden is not scored and the command that fixes it, or None when it
+    is scored."""
+    st = status or "provisional"
+    if scorable(st):
+        return None
+    shown = f"{st!r}" if status else "no status (read as 'provisional')"
+    fix = FIX.get(st, f"give it one of the statuses {', '.join(STATUSES)}")
+    return f"{qid}: its golden has {shown}, so it is not scored. Fix: {fix.replace('<qid>', qid)}"
+
+
+# ---------------------------------------------------------------- verified
+
+# How a golden came to be verified, kept in `verifiedBy`.
+VERIFIED_BY_PROMOTE = "verify_goldens.py --promote"
+VERIFIED_BY_CRITERIA = "authored_criteria"   # its rubric is the golden: nothing to re-derive
+VERIFIED_BY_ATTESTED = "attested: "          # followed by who vouched, when and how
+
+
+# ---------------------------------------------------------------- numbers
+
+# Two numbers that should be equal differ in the last places when two
+# engines sum in a different order (chosen by judgement, not measured; the
+# old two-derivation check used the same).
+REL_TOLERANCE = 1e-6
+
+
+def as_number(v: Any) -> float | None:
+    """`v` as a float when it IS one, including as a plain numeric string.
+    A bool is not a number here (`True == 1`), and a string with anything
+    else in it stays a string."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            return float(v.strip().replace(",", ""))
+        except ValueError:
+            return None
+    return None
+
+
+def stated_places(v: Any) -> int | None:
+    """How many decimal places a golden states: the digits after the point as
+    written ("75.70" states 2, 75.7 states 1). None when it states no decimal
+    place (an integer, "1,234", 75.0): that number is exact."""
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        return None
+    if isinstance(v, int) or (isinstance(v, float) and v.is_integer()):
+        return None
+    text = v.strip().replace(",", "") if isinstance(v, str) else repr(v)
+    try:
+        exp = decimal.Decimal(text).as_tuple().exponent
+    except decimal.InvalidOperation:
+        return None
+    return -exp if isinstance(exp, int) and exp < 0 else None
+
+
+def close_enough(want: Any, got: Any, places: int | None = None, written: bool = True) -> bool:
+    """Whether `got` matches the golden's `want`: the one number comparison.
+
+    Numbers agree within REL_TOLERANCE of the larger, plus half of the last
+    decimal place the golden states (`places`, a golden's `round`, else read from
+    how `want` is written): a golden of 75.7 matches 75.74, and a golden of 0.005
+    (0.5%) does not match 0.016 (1.6%). There is no absolute floor: the
+    floor of 0.011 it replaces let a 0.5% key match 1.6%, and its one real
+    case, a golden written to fewer places than the query returns, is the half
+    place. With `written=False` both sides are query results, which state
+    every digit they have, so only the relative tolerance applies. A boolean
+    matches its own spelling as text ('True' and True); anything else must be
+    equal."""
+    w, g = as_number(want), as_number(got)
+    if w is not None and g is not None:
+        p = places if places is not None else stated_places(want) if written else None
+        tol = REL_TOLERANCE * max(abs(w), abs(g)) + (10 ** -p / 2 if p is not None else 0.0)
+        return abs(w - g) <= tol
+    if isinstance(want, bool) != isinstance(got, bool) \
+            and isinstance(want, (bool, str)) and isinstance(got, (bool, str)):
+        return str(want).strip().lower() == str(got).strip().lower()
+    return want == got
+
+
+# ---------------------------------------------------------------- rows
+
+def _is_num(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def value_columns(key: Any, truth: list[dict[str, Any]]) -> list[str]:
+    """The columns that hold the golden's ANSWER, which a second derivation must
+    return under the same names for the two to count as agreeing.
+
+    A scalar key names them: every column of its value but `currency` and
+    `round`. A rows key holds group-by columns beside the measures, and a
+    group-by column agreeing proves nothing about the measure. So for rows
+    the answer is the numeric columns holding a fraction in some row; a golden
+    whose numbers are all whole has no way to tell a count from an integer
+    group-by, and all its numeric columns are required. A golden that is neither
+    is read through the truth rows the same way."""
+    if isinstance(key, dict):
+        return [k for k in key if k not in ("currency", "round")]
+    rows = key if (isinstance(key, list) and key and all(isinstance(r, dict) for r in key)) else truth
+    cols: list[str] = []
+    for r in rows or []:
+        for k, x in r.items():
+            if _is_num(x) and k not in cols:
+                cols.append(k)
+    fractional = [k for k in cols if any(_is_num(r.get(k)) and float(r[k]) % 1 != 0 for r in rows)]
+    return fractional or cols
+
+
+def _pairing(a: list, b: list, required: list[str] | None) -> tuple[list, str | None]:
+    """How the two sides' columns pair: [(a's column, b's column)], or a
+    reason they cannot. By name when both sides name the same columns; by
+    position only when no name is shared, no column is required by name and
+    the rows are the same width. Values are never sorted inside a row."""
+    ra, rb = a[0], b[0]
+    if isinstance(ra, dict) and isinstance(rb, dict):
+        missing = [k for k in (required or []) if k not in rb]
+        if missing:
+            return [], (f"the second derivation does not return the golden's value column(s) "
+                        f"{', '.join(missing)}, so it never checked the answer (it returns "
+                        f"{', '.join(sorted(rb)) or 'nothing'}). Fix: name {', '.join(missing)} the same "
+                        f"in both queries")
+        shared = [k for k in ra if k in rb]
+        if shared:
+            return [(k, k) for k in shared], None
+        if len(ra) == len(rb) and ra:
+            return list(zip(ra, rb)), None
+        return [], ("no column in common, so nothing to compare. Fix: name the checked column the same "
+                    "in both queries")
+    la = list(ra.values()) if isinstance(ra, dict) else list(ra)
+    lb = list(rb.values()) if isinstance(rb, dict) else list(rb)
+    if len(la) != len(lb):
+        return [], f"rows of {len(la)} columns against {len(lb)}"
+    return [(i, i) for i in range(len(la))], None
+
+
+def _cells(row: Any, cols: list) -> list:
+    if isinstance(row, dict) and all(isinstance(c, str) for c in cols):
+        return [row.get(c) for c in cols]
+    vals = list(row.values()) if isinstance(row, dict) else list(row)
+    return [vals[c] if c < len(vals) else None for c in cols]
+
+
+def rows_disagreement(a: list, b: list, required: list[str] | None = None) -> str | None:
+    """Why two derivations' rows do not agree, or None when they do: the one
+    row comparison.
+
+    The same number of rows, and each row of `a` pairs with its own row of
+    `b` (order aside: two routes may break a tie differently), every paired
+    column agreeing by `close_enough` as two query results (`written=False`). Columns
+    pair as `_pairing` says; a column only one side names is how the two
+    routes differ and is not compared, but every `required` column (from
+    `value_columns`) must be named on both sides."""
+    if not isinstance(a, list) or not isinstance(b, list):
+        return "a derivation returned no rows list"
+    if len(a) != len(b):
+        return f"{len(a)} rows against {len(b)}"
+    if not a:
+        return None
+    pairs, why = _pairing(a, b, required)
+    if why:
+        return why
+    ca, cb = [p[0] for p in pairs], [p[1] for p in pairs]
+    left = [_cells(r, cb) for r in b]
+    for i, row in enumerate(a):
+        mine = _cells(row, ca)
+        hit = next((j for j, other in enumerate(left)
+                    if other is not None and all(close_enough(x, y, written=False) for x, y in zip(mine, other))), None)
+        if hit is None:
+            names = ", ".join(str(c) for c in ca)
+            return f"row {i + 1} ({names}: {', '.join(repr(x) for x in mine)}) has no match in the other rows"
+        left[hit] = None
+    return None
+
+
+def rows_agree(a: list, b: list, required: list[str] | None = None) -> bool:
+    """Whether two derivations returned the same rows (`rows_disagreement`)."""
+    return rows_disagreement(a, b, required) is None
+
+
+# ---------------------------------------------------------------- repair
+
+# The most keys `R repair` changes in one workflow run, and in one question.
+# A run that needs more has a set problem for a person, not something to clear
+# while measuring. Only a person or the conductor goes past either, with a
+# reason (`--why`); an automatic repair never does.
+MAX_REPAIRS_PER_RUN = 2
+MAX_REPAIRS_PER_QUESTION = 1
+# Derivations that must agree before a repair changes a golden's value. A manual
+# repair has the conductor read the evidence before it is stored, so two
+# routes do. An automatic one stores with nobody reading first, so it needs a
+# third: a direct query of the raw data.
+REPAIR_DERIVATIONS_MANUAL = 2
+REPAIR_DERIVATIONS_AUTOMATIC = 3
+
+
+# ---------------------------------------------------------------- the framework's lists
+# The framework (eval-loop reference/framework.md, generated from these lists)
+# asks two questions of every golden: who has the authority to say what is
+# true, and how the answer is meant to be built from the model. A golden
+# states its answer to the first in `golden.authority` (a name below); the
+# second is what its routes show (below, "Routes").
+
+# Who has the authority to say what is true (T1 to T5).
+AUTHORITIES = {
+    "T1": {"name": "data", "words": "The data",
+           "example": "How many orders were placed in 2025?",
+           "raw_data": "Yes. Two independent derivations that agree are real verification."},
+    "T2": {"name": "model_definition", "words": "The model's definition",
+           "example": "Revenue, where the model defines it",
+           "raw_data": "No. The definition is the truth. Raw data can only check the model for bugs."},
+    "T3": {"name": "business_definition", "words": "A business definition that is not in the model",
+           "example": "\"Summer is 4 June to 12 September\". \"A customer is someone we delivered to\".",
+           "raw_data": "No. Someone has to attest it. It cannot be discovered from data."},
+    "T4": {"name": "attested_value", "words": "An attested value",
+           "example": "\"Sales were 100k in January\"",
+           "raw_data": "No. The number is true and the logic behind it is unknown. An agent can guess the "
+                       "logic, but the guess is not verified until a person attests it or it is in the model."},
+    "T5": {"name": "nobody", "words": "Nobody",
+           "example": "\"Who are our best customers?\"",
+           "raw_data": "No. There is no single truth."},
+}
+
+# How the answer is meant to be built from this model (C1 to C10): what the
+# model offers, the right behaviour, and the failure.
+CONSTRUCTIONS = {
+    "C1": {"name": "defined_field", "offers": "A defined field that answers it",
+           "right": "Use it.", "failure": "Re-deriving it from lower pieces."},
+    "C2": {"name": "defined_pieces",
+           "offers": "Defined pieces to combine (a revenue measure, `is_returned`, `is_cancelled`)",
+           "right": "Compose them on the fly.", "failure": "Redefining a piece, or leaving one out."},
+    "C3": {"name": "lower_route",
+           "offers": "A lower-level route to the same thing (the month of a timestamp, beside a `month` dimension)",
+           "right": "Fine when the defined field adds no business logic. Not fine when it does (a fiscal "
+                    "quarter, a timezone-adjusted timestamp): then C1 and C2 apply.",
+           "failure": "Going around a field that carries business logic. The same failure as in C1 and C2 "
+                      "(X4)."},
+    "C4": {"name": "stated_default",
+           "offers": "Several similar defined terms, with a default (\"sales\" means `net_revenue`)",
+           "right": "Use the default. Use another only when the question asks for it by name.",
+           "failure": "Using the non-default silently, or the default when the other was asked for."},
+    "C5": {"name": "no_default", "offers": "Several similar defined terms, with no default stated",
+           "right": "What the set's policy for an unclear question says.",
+           "failure": "A confident answer with no mention of the choice. The missing default is the model's gap."},
+    "C6": {"name": "several_sources",
+           "offers": "The same field reachable from more than one source: directly on its table, through a "
+                     "join, or in a source extended with its own filter",
+           "right": "Query the source whose rows are the population the question means. A join is a left "
+                    "join, so a count through a join counts only the rows that joined. A source with a "
+                    "`where:` gives the same field a different value.",
+           "failure": "The right field from the wrong source. The value differs and nothing in the field's "
+                      "name says why."},
+    "C7": {"name": "rule_every_query", "offers": "A rule every query must follow (`is_valid = 1`)",
+           "right": "The rule is in the model, so a query cannot forget it.",
+           "failure": "The agent forgetting it is the model's gap, not the agent's."},
+    "C8": {"name": "always_wrong",
+           "offers": "A field or source that is always wrong to query directly (`timestamp_raw`, a base "
+                     "source under filtered ones)",
+           "right": "It is not reachable.", "failure": "The agent using it is the model's gap."},
+    "C9": {"name": "named_value", "offers": "A value the user names, and no field (\"how is Facebook going?\")",
+           "right": "Search finds the field that holds the value.", "failure": "The value is not searchable."},
+    "C10": {"name": "undefined", "offers": "Nothing: the term is not defined",
+            "right": "What the set's policy for an unclear question says.",
+            "failure": "A confident number. Different numbers across tries are expected here; what should be "
+                       "stable is the behaviour."},
+}
+
+# What a right answer does with an unclear question: one nobody defines (T5),
+# or one where the model states no default among similar terms (C5). The set
+# states one; a question's rubric may override it.
+UNCLEAR_POLICIES = {
+    "answer_and_state": "Answer, and state the assumption",
+    "every_reading": "Give every reading",
+    "ask": "Do not answer, and ask",
+}
+# The policy when a set states none, and the note printed when it applies.
+DEFAULT_UNCLEAR_POLICY = "answer_and_state"
+DEFAULT_POLICY_NOTE = ("This set states no policy for an unclear question, so the default applies: "
+                       "answer, and state the assumption.")
+UNKNOWN_POLICY_NOTE = ("This set's policy for an unclear question is {said!r}, which is not one of {known}, "
+                       "so the default applies: answer, and state the assumption.")
+
+
+def unclear_policy(set_policy: str | None, question_policy: str | None = None) -> tuple[str, str | None]:
+    """(the policy in force, a note to print or None). A question's own policy
+    wins over the set's. An unknown value falls back to the default and says so;
+    it never drives behaviour."""
+    for said in (question_policy, set_policy):
+        if said in UNCLEAR_POLICIES:
+            return said, None
+        if said:
+            return DEFAULT_UNCLEAR_POLICY, UNKNOWN_POLICY_NOTE.format(said=said, known=", ".join(UNCLEAR_POLICIES))
+    return DEFAULT_UNCLEAR_POLICY, DEFAULT_POLICY_NOTE
+
+
+def policy_applies(golden: dict[str, Any] | None, policy: str) -> bool:
+    """Does the policy for an unclear question decide this golden's tries (O3)?
+    Yes when nobody defines the term: the authority is `nobody` (T5), or a
+    definition it rests on has the source `nobody` (no default stated, C5).
+    For a business definition missing from the model (T3) the value decides,
+    unless the policy in force is to ask. Otherwise the value decides."""
+    g = golden or {}
+    a = g.get("authority")
+    if a == "nobody":
+        return True
+    if any(isinstance(d, dict) and d.get("source") == "nobody" for d in g.get("definitions") or []):
+        return True
+    return a == "business_definition" and policy == "ask"
+
+
+# Who signs off a change to a golden's fixed part: a setting on the set, which
+# only a person changes. The default is a person.
+SIGNERS = {"person": "A person", "review_agent": "A review agent that a person turned on"}
+DEFAULT_SIGNER = "person"
+# What the review agent may sign, and what it may never sign: those wait for a person.
+REVIEW_AGENT_MAY = {
+    "repair": "A repair of a golden",
+    "value_repair": "A value repair whose derivations agree, where the data or the model is the authority",
+}
+REVIEW_AGENT_MAY_NOT = {
+    "attest_definition": "Attest a business definition",
+    "attest_value": "Attest a value",
+    "define_without_source": "Approve a define edit with no attested source",
+    "policy": "Change the set's policy for an unclear question",
+    "signer": "Change who signs off",
+}
+
+
+def may_sign(signer: str | None, act: str) -> bool:
+    """Whether this signer may sign this act. A person signs anything; the
+    review agent signs only what REVIEW_AGENT_MAY lists. No signer is a person
+    (DEFAULT_SIGNER); an unknown one signs nothing."""
+    if (signer or DEFAULT_SIGNER) == "person":
+        return True
+    return signer == "review_agent" and act in REVIEW_AGENT_MAY
+
+
+# ---------------------------------------------------------------- the golden's two parts
+# A golden is two parts (GO4). The FIXED part is what the loop guards: who has
+# the authority over the answer, the value, the definitions it rests on, the
+# rubric, the policy override for an unclear question, and what must not be
+# used. A golden's hash (pin.py's `golden_sha`) covers it and nothing else.
+# The ROUTES and NEEDS are kept per question and model version, outside it
+# (golden_routes.py, `routes.jsonl` beside the set), so an edit that changes
+# the model's fields never changes a golden.
+
+# The name a golden states in `authority`, to its row in AUTHORITIES.
+AUTHORITY_OF_NAME = {v["name"]: k for k, v in AUTHORITIES.items()}
+# The golden's fields that make its fixed part. `status`, `verifiedBy`, the
+# derivation (`canonicalQuery`, `verification`) and the case's needs
+# (`expectedEntities`, `searchTargets`) are not in it: a promotion, a new
+# derivation of the same value or new needs never set a question aside.
+FIXED_PART = ("authority", "kind", "value", "path", "definitions", "mustState", "rubric", "unclearPolicy",
+              "mustNotUse")
+
+
+def fixed_part(case: dict[str, Any]) -> dict[str, Any]:
+    """The fixed part of a case's golden, and the evidence the judge reads on
+    its `context` (what is not workload: values.CONTEXT_FIELDS). Empty for a
+    case with no golden."""
+    g = case.get("golden") if isinstance(case.get("golden"), dict) else {}
+    out = {k: g[k] for k in FIXED_PART if k in g}
+    context = case.get("context") if isinstance(case.get("context"), dict) else {}
+    evidence = {k: v for k, v in context.items() if k not in values.CONTEXT_FIELDS}
+    if evidence:
+        out["context"] = evidence
+    return out
+
+
+def authority_of(golden: dict[str, Any] | None) -> str | None:
+    """The authority a golden states (a name in AUTHORITY_OF_NAME), or None."""
+    a = (golden or {}).get("authority")
+    return a if a in AUTHORITY_OF_NAME else None
+
+
+# Where a definition a golden rests on comes from (GO3). Each entry of
+# `golden.definitions` is {"term", "source"} and, by source, `field` (an entity
+# id, kind:source:name) or `convention` (the id of an entry of set.json's
+# `conventions`, which says who or which document attested it, and when).
+DEFINITION_SOURCES = {
+    "model": "A field of the model defines it (`field` names it)",
+    "attested": "A person or a document attested it (`convention` names the set's entry)",
+    "nobody": "Nobody defines it",
+}
+# What the answer page says of each thing a right answer rests on (AP1, AP2):
+# a definition by where it comes from (DEFINITION_SOURCES, by name), and a term the routes say the model lacks (`missing`).
+RESTS_ON_WORDS = {
+    "model": "The model defines it",
+    "attested": "Definition from the question list",
+    "nobody": "Nobody defines this term",
+    "missing": "The model does not define this term",
+}
+# One entry of set.json's `conventions`: what a term means, who or which
+# document attested it and when, and the questions whose goldens rest on it.
+# `questions` is written by `import_cases.py --stamp` from the goldens'
+# definitions, and checked against them: the goldens are its one source.
+CONVENTION_FIELDS = ("id", "term", "means", "source", "questions")
+CONVENTION_SOURCE_FIELDS = ("by", "document", "when")
+
+
+def convention_questions(cases: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """{convention id: the qids whose golden rests on it}, from the goldens'
+    `definitions`, in the set's order."""
+    out: dict[str, list[str]] = {}
+    for c in cases:
+        for d in (c.get("golden") or {}).get("definitions") or [] if isinstance(c.get("golden"), dict) else []:
+            if isinstance(d, dict) and d.get("source") == "attested" and d.get("convention"):
+                qs = out.setdefault(str(d["convention"]), [])
+                if c.get("qid") not in qs:
+                    qs.append(c.get("qid"))
+    return out
+
+
+def convention_findings(conventions: Any, cases: list[dict[str, Any]]) -> list[str]:
+    """What is wrong with set.json's `conventions` against the goldens: an
+    entry that is not an object with an id, a meaning and a source (who or
+    which document, and when), a definition naming an entry that does not
+    exist, and a `questions` list the goldens no longer agree with."""
+    out: list[str] = []
+    conv = conventions if isinstance(conventions, list) else []
+    ids: list[str] = []
+    for i, c in enumerate(conv):
+        where = f"set.json conventions[{i}]"
+        if not isinstance(c, dict):
+            out.append(f"{where} is {type(c).__name__}, expected an object with "
+                       f"{', '.join(CONVENTION_FIELDS)}. Fix: run convert_set.py on the set")
+            continue
+        if not c.get("id") or not str(c.get("means") or "").strip():
+            out.append(f"{where} has no id or no meaning. Fix: give it an `id` and say what the term `means`")
+            continue
+        ids.append(str(c["id"]))
+        src = c.get("source") if isinstance(c.get("source"), dict) else {}
+        if not (src.get("by") or src.get("document")) or not src.get("when"):
+            out.append(f"{where} ({c['id']}) does not say who or which document attested it, and when. "
+                       f"Fix: \"source\": {{\"by\": \"<a person>\" or \"document\": \"<file>\", "
+                       f"\"when\": \"<date>\"}}; a definition nobody attested is not a convention")
+    used = convention_questions(cases)
+    for cid in used:
+        if cid not in ids:
+            out.append(f"the goldens of {', '.join(used[cid])} rest on convention {cid!r}, which set.json does "
+                       f"not list. Fix: add it with its source, or correct the golden's definition")
+    for c in conv:
+        if isinstance(c, dict) and c.get("id") and sorted(c.get("questions") or []) != sorted(used.get(str(c["id"]), [])):
+            out.append(f"set.json convention {c['id']!r} lists questions {sorted(c.get('questions') or [])}, and the "
+                       f"goldens resting on it are {sorted(used.get(str(c['id']), []))}. Fix: "
+                       f"import_cases.py --stamp writes the list from the goldens")
+    return out
+
+
+def definition_findings(golden: dict[str, Any], conventions: Any) -> list[str]:
+    """What is wrong with one golden's `definitions`: an entry with no term or
+    an unknown source, a model definition with no field, and an attested one
+    naming no convention of the set."""
+    out: list[str] = []
+    ids = {str(c.get("id")) for c in conventions or [] if isinstance(c, dict) and c.get("id")}
+    for i, d in enumerate(golden.get("definitions") or []):
+        if not isinstance(d, dict) or not d.get("term"):
+            out.append(f"definitions[{i}] has no term")
+            continue
+        src = d.get("source")
+        if src not in DEFINITION_SOURCES:
+            out.append(f"definitions[{i}] ({d['term']}) has source {src!r}, expected one of "
+                       f"{', '.join(DEFINITION_SOURCES)}")
+        elif src == "model" and not d.get("field"):
+            out.append(f"definitions[{i}] ({d['term']}) comes from the model and names no `field` "
+                       f"(kind:source:name)")
+        elif src == "attested" and str(d.get("convention") or "") not in ids:
+            out.append(f"definitions[{i}] ({d['term']}) is attested and names no convention of the set "
+                       f"({d.get('convention')!r})")
+    return out
+
+
+# ---------------------------------------------------------------- the rubric
+# A golden's rubric is structured (GO5). The judge reads it as text
+# (`rubric_text`); scripts read its parts. What the answer must say is the
+# golden's `mustState`. The first reading is the golden's own value.
+RUBRIC_PARTS = {
+    "readings": "The readings the answer may give: each a `reading` in words, its `value`, and what it must say "
+                "when it takes that reading (`mustSay`). The first is the golden's value",
+    "traps": "Named wrong answers: each a `name`, its `value` when it has one, and `why` it is wrong",
+    "tolerance": "How far a figure may be from the reading's value and still be right: `exact`, an `absolute` "
+                 "difference, or a `relative` one (a fraction), with `words` when the rule needs saying",
+    "notes": "Anything else the judge must know, in prose",
+}
+TOLERANCE_KINDS = ("exact", "absolute", "relative")
+
+
+def _figure(v: Any) -> str:
+    if isinstance(v, dict):
+        return ", ".join(f"{k} {_figure(x)}" for k, x in v.items() if k not in ("currency", "round"))
+    if isinstance(v, list):
+        return "; ".join(_figure(r) for r in v)
+    if isinstance(v, float):
+        return f"{v:,.4f}".rstrip("0").rstrip(".")
+    if isinstance(v, int) and not isinstance(v, bool):
+        return f"{v:,}"
+    return str(v)
+
+
+def tolerance_words(t: Any) -> str:
+    """A tolerance as the judge reads it."""
+    if not isinstance(t, dict):
+        return ""
+    words = str(t.get("words") or "").strip()
+    if t.get("exact"):
+        rule = "exactly"
+    elif as_number(t.get("absolute")) is not None:
+        rule = f"within {_figure(as_number(t['absolute']))} of the value"
+    elif as_number(t.get("relative")) is not None:
+        rule = f"within {as_number(t['relative']) * 100:g}% of the value"
+    else:
+        rule = ""
+    return "; ".join(x for x in (rule, words) if x)
+
+
+def rubric_text(golden: dict[str, Any] | None) -> str:
+    """The rubric as the judge reads it (CASE RUBRIC): the notes, then each
+    reading with its value and what it must say, the tolerance, the traps,
+    and the policy override. "" when the golden has no rubric."""
+    g = golden or {}
+    r = g.get("rubric")
+    if isinstance(r, str):
+        return r
+    if not isinstance(r, dict):
+        return ""
+    out = []
+    if str(r.get("notes") or "").strip():
+        out.append(str(r["notes"]).strip())
+    readings = [x for x in r.get("readings") or [] if isinstance(x, dict)]
+    if readings:
+        out.append("Right readings:")
+        for x in readings:
+            line = f"- {x.get('reading') or 'the answer'}"
+            if "value" in x:
+                line += f": {_figure(x['value'])}"
+            if x.get("mustSay"):
+                line += f" (it must say {x['mustSay']})"
+            out.append(line)
+    tol = tolerance_words(r.get("tolerance"))
+    if tol:
+        out.append(f"A figure is right {tol}.")
+    traps = [x for x in r.get("traps") or [] if isinstance(x, dict)]
+    if traps:
+        out.append("Wrong answers to watch for:")
+        for x in traps:
+            line = f"- {x.get('name') or 'a trap'}"
+            if "value" in x:
+                line += f" ({_figure(x['value'])})"
+            if x.get("why"):
+                line += f": {x['why']}"
+            out.append(line)
+    if g.get("unclearPolicy") in UNCLEAR_POLICIES:
+        out.append(f"This question's policy for an unclear question: {UNCLEAR_POLICIES[g['unclearPolicy']]}.")
+    return "\n".join(out)
+
+
+def rubric_findings(golden: dict[str, Any]) -> list[str]:
+    """What is wrong with a golden's structured rubric: prose where the parts
+    belong, a reading with no words, a first reading whose value is not the
+    golden's, a tolerance of an unknown kind, a trap with no name or reason."""
+    r = golden.get("rubric")
+    if r is None:
+        return []
+    if not isinstance(r, dict):
+        return ["its rubric is prose, not parts. Fix: convert_set.py moves it into `notes`; then state the "
+                "readings, traps and tolerance (golden_rules.RUBRIC_PARTS)"]
+    out = [f"rubric part {k!r} is not one of {', '.join(RUBRIC_PARTS)}" for k in r if k not in RUBRIC_PARTS]
+    readings = r.get("readings") or []
+    for i, x in enumerate(readings):
+        if not isinstance(x, dict) or not str(x.get("reading") or "").strip():
+            out.append(f"rubric.readings[{i}] says no reading in words")
+    if readings and "value" in golden and isinstance(readings[0], dict) and "value" in readings[0] \
+            and readings[0]["value"] != golden["value"]:
+        out.append("rubric.readings[0] is not the golden's value. Fix: the first reading is the golden's own")
+    t = r.get("tolerance")
+    if t is not None and (not isinstance(t, dict) or not any(k in t for k in TOLERANCE_KINDS)):
+        out.append(f"rubric.tolerance says none of {', '.join(TOLERANCE_KINDS)}")
+    for i, x in enumerate(r.get("traps") or []):
+        if not isinstance(x, dict) or not x.get("name") or not x.get("why"):
+            out.append(f"rubric.traps[{i}] needs a name and why it is wrong")
+    return out
+
+
+# ---------------------------------------------------------------- verified, by authority
+# What "verified" takes depends on the authority (GO1). verify_goldens.py
+# --promote asks `verified_blocker`; deriving-a-golden.md states it in words.
+VERIFIED_BY_AUTHORITY = {
+    "data": "Two derivations on the raw data, by different routes, agree.",
+    "model_definition": "A route on the model reproduces the value (golden_routes.py check), and the "
+                        "derivation on the raw data agrees with it. The raw data only checks the model for bugs.",
+    "business_definition": "Every definition it rests on that the model lacks is attested (a convention that "
+                           "names who or which document, and when), and two derivations on the raw data under "
+                           "that definition agree.",
+    "attested_value": "A person attests the value: --promote --attest '<who, when, how>'. The logic behind it "
+                      "is not checked.",
+    "nobody": "Its rubric states the readings it accepts, each with its value, or leaves the answer to the "
+              "policy for an unclear question.",
+}
+VERIFIED_BY_ROUTE = "verify_goldens.py --promote, the model's route and the raw data agree"
+NO_AUTHORITY = ("it states no authority, so nothing says what would verify it. Fix: the golden agent states "
+                "`authority` (golden_rules.AUTHORITIES); convert_set.py lists the goldens that lack one")
+
+
+def verified_blocker(golden: dict[str, Any], *, rederived: bool, derivations_agree: bool,
+                     route: str | None, attestation: str | None,
+                     definition_problems: list[str]) -> str | None:
+    """Why a value-bearing golden may not be `verified` yet, by its authority,
+    or None when it may. `rederived`: its canonical query gave its value on
+    the raw data this run. `derivations_agree`: a second raw derivation was
+    run and agrees. `route`: the best state of its stored routes on the model
+    (ROUTE_STATES), None when none is stored. `attestation`: who vouched for
+    the value. `definition_problems`: definition_findings and the attested
+    conventions' findings. A golden with no value goes by its rubric
+    (`verify_goldens.py`), not here."""
+    a = authority_of(golden)
+    if a is None:
+        return NO_AUTHORITY
+    if a == "attested_value":
+        return None if attestation else ("its authority is an attested value, and nobody attested it. Fix: "
+                                         "--promote --attest '<who, when, how it was checked>'")
+    if a == "nobody":
+        return ("its authority is nobody, so it holds no single value. Fix: make it `kind: criteria` with the "
+                "readings in its rubric")
+    if definition_problems:
+        return "its definitions are not settled: " + "; ".join(definition_problems[:3])
+    if not rederived:
+        return "its canonical query did not give its value on the raw data this run"
+    if a == "model_definition":
+        if route == "differs":
+            return ("the model's route gives another value than the raw data: it needs review (disagreed). "
+                    "Fix: golden_routes.py resolve, with which is right and why")
+        if route != "reproduces":
+            return ("its authority is the model's definition, and no stored route on the model reproduces "
+                    "the value. Fix: golden_routes.py check with the golden agent's routes")
+        return None
+    if not derivations_agree:
+        return ("no second derivation on the raw data agrees: a golden is verified only after two "
+                "differently shaped derivations have been run and agree (a golden.verification.verifyQuery "
+                "this run, or gold/<qid>.json with truthRows and verifyRows)")
+    return None
+
+
+# ---------------------------------------------------------------- routes
+# A route is a query over what the model publishes that answers the question
+# at the highest level the model publishes, naming its source and join path
+# (GO6). Its needs are the fields the query reads, as the served model's own
+# report of the query names them (measure_rules.query_shape). A route answers
+# one reading of the golden (`reading`, its index in rubric.readings; the
+# golden's own value when absent). A script runs it on the served model and
+# keeps its state for that model version.
+ROUTE_STATES = {
+    "reproduces": "It runs on this model version and gives the reading's value",
+    "differs": "It runs on this model version and gives another value",
+    "fails": "It does not compile or run on this model version",
+}
+ROUTE_STATE_ORDER = ("reproduces", "differs", "fails")
+
+
+# A question the model cannot answer as its authority asks has no route (GO6):
+# its routes line names the definition the model lacks (`missing`) and holds
+# no route. A query that still gives the golden's value on that model version
+# (a window, a filter or a join built by hand over the fields the model does
+# publish) is the value's DERIVATION there, kept on the line under this name.
+# It is checked like a route, so a change of value still shows, and it is
+# never a route: no route check compares with it, and it gives search no needs.
+DERIVATION = "derivation"
+
+
+def no_route_refusal(routes: list[Any] | None, missing: list[Any] | None) -> str | None:
+    """Why a reply's question is refused, or None: it gives a route beside a
+    `missing` entry. One or the other: with a definition missing from the
+    model there is no route, and a wrong answer over the same fields must
+    never read "route expected"."""
+    if not routes or not missing:
+        return None
+    terms = ", ".join(str(m.get("term") if isinstance(m, dict) else m) for m in missing)
+    return (f"Invalid reply: {len(routes)} route(s) beside `missing` ({terms}). A question the model cannot "
+            f"answer as its authority asks has no route. Fix: move the query that gives the golden's value to "
+            f"`{DERIVATION}` and leave `routes` empty; or, when the model does define the term, drop `missing`")
+
+
+def best_route_state(states: list[str]) -> str | None:
+    """The best of a question's route states, in ROUTE_STATE_ORDER; None with none."""
+    got = [s for s in ROUTE_STATE_ORDER if s in states]
+    return got[0] if got else None
+
+
+def reading_value(golden: dict[str, Any], reading: int | None) -> Any:
+    """The value a route must reproduce: the golden's own, or the value of the
+    reading it names."""
+    if reading in (None, 0):
+        if "value" in golden:
+            return golden["value"]
+    readings = ((golden.get("rubric") or {}) if isinstance(golden.get("rubric"), dict) else {}).get("readings") or []
+    i = reading or 0
+    return readings[i].get("value") if 0 <= i < len(readings) and isinstance(readings[i], dict) else None
+
+
+def route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None) -> tuple[str, str]:
+    """(the route's state, why) for what one run of it returned against the
+    value it should reproduce. A scalar value names its columns; the route
+    must return them under the same names. Rows go by rows_disagreement."""
+    if error or rows is None:
+        return "fails", (error or "no rows")[:300]
+    if isinstance(want, dict):
+        if not rows:
+            return "differs", "no rows"
+        cols = value_columns(want, rows)
+        missing = [k for k in cols if k not in rows[0]]
+        if missing:
+            return "differs", (f"it does not return the golden's column(s) {', '.join(missing)}. Fix: alias the "
+                               f"answer's column to the same name")
+        bad = [k for k in cols if not close_enough(want[k], rows[0][k], written=False)]
+        return ("differs", f"{', '.join(bad)} differ") if bad else ("reproduces", "")
+    if isinstance(want, list):
+        why = rows_disagreement(want, rows, value_columns(want, rows))
+        return ("differs", why) if why else ("reproduces", "")
+    return "differs", "the golden holds no value a route can reproduce"
+
+
+# ---------------------------------------------------------------- after a model change
+# After a model change a script runs each stored route on the new version
+# (GO7). What then happens to the question, by what the routes did and who
+# has the authority. `changed_by` is who made the change: `loop` (an edit the
+# loop proposed) or `person`.
+CHANGE_ACTIONS = {
+    "carry": "A route still gives the value: the routes carry over to the new version.",
+    "rewrite": "No route runs on the new version (a field was renamed or removed), or the edit changed the "
+               "model's fields and aims at the question: the golden agent writes the routes again and a "
+               "script checks them. Nobody waits.",
+    "flag_edit": "The data is the authority and the model now gives another value: the edit is flagged, "
+                 "and the golden stays.",
+    "rederive_and_report": "A person changed the model's definition: the golden is derived again on the new "
+                           "version, and the change is reported.",
+    "needs_source": "The loop changed the model's definition: the golden follows it only with an attested "
+                    "source for the new definition.",
+    "wait_for_person": "The authority is a person or a document: the golden waits for them.",
+}
+
+
+# A routes line whose question waits for the golden agent to write its routes
+# again (its `action`). Until it does, the line is not read as the question's
+# routes on that model version: the route check says "not checked", never a
+# stale "right by another route" or "nothing to find".
+AWAITING_REWRITE = "rewrite"
+# What one call of the golden agent to write routes again is expected to cost,
+# for the run's budget. Paid run 7 measured one call for two questions on the
+# storefront model at $0.22 (11 turns); a larger model or more questions cost
+# more, so this is an estimate with a little room.
+ROUTES_REWRITE_USD = 0.25
+
+
+def after_change(authority: str | None, states: list[str], changed_by: str = "loop",
+                 aimed: bool = False, missing: bool = False) -> str:
+    """The CHANGE_ACTIONS name for a question whose stored routes gave `states`
+    on the new model version. No route, or none that runs, is `rewrite`. So
+    is a question the edit aims at (`aimed`: the edit changed the model's
+    fields) whose old routes still give the value: the model may now publish
+    the answer at a higher level, or define a term the old routes said it
+    lacked, and only the golden agent can say (FQ5).
+
+    A question with no route because the model lacks a definition (`missing`)
+    has no route to run: `states` are its derivation's (DERIVATION), or none.
+    Its line carries over unless the edit aims at it, since nothing a script
+    can run says the model now defines the term. A derivation that gives
+    another value is a change of value, and goes by authority as a route's
+    does. One that no longer runs changes nothing about the question: the
+    caller reports it."""
+    best = best_route_state(states)
+    if missing and best != "differs":
+        return AWAITING_REWRITE if aimed else "carry"
+    if best == "reproduces":
+        return AWAITING_REWRITE if aimed else "carry"
+    if best in (None, "fails"):
+        return "rewrite"
+    if authority == "data":
+        return "flag_edit"
+    if authority == "model_definition":
+        return "rederive_and_report" if changed_by == "person" else "needs_source"
+    return "wait_for_person"
+
+
+# ---------------------------------------------------------------- the model and the raw data disagree
+# GO2: the question is not scored until someone says which is right and why.
+# Both values are kept on the golden (`disagreement`), and the resolution with
+# its reason.
+DISAGREEMENT_SIDES = {"raw": "The raw data is right: the model has a bug, and the golden keeps its value",
+                      "model": "The model is right: the raw derivation missed what the model gets right"}
+
+
+def mark_disagreed(golden: dict[str, Any], route: dict[str, Any], model_value: Any, at: str) -> dict[str, Any]:
+    """The golden set to needs_review because its model route and its raw
+    derivation disagree, with both values kept."""
+    return {**golden, "status": "needs_review", "needsReviewBecause": "disagreed",
+            "disagreement": {"rawValue": golden.get("value"), "modelValue": model_value,
+                             "modelRoute": route.get("query"), "at": at}}
+
+
+def resolve_disagreement(golden: dict[str, Any], side: str, by: str, why: str, at: str) -> dict[str, Any]:
+    """The golden once someone said which side is right and why. With `raw`
+    it keeps its value; with `model` it takes the model's. Refused without a
+    reason. Whoever calls it checks the signer first (may_sign, act
+    "value_repair")."""
+    if side not in DISAGREEMENT_SIDES:
+        raise ValueError(f"Invalid side {side!r}: expected one of {', '.join(DISAGREEMENT_SIDES)}")
+    if len(str(why or "").strip()) < 20:
+        raise ValueError("Say why in a sentence: which is right, and what the other side gets wrong")
+    d = golden.get("disagreement")
+    if not isinstance(d, dict):
+        raise ValueError("this golden holds no disagreement to settle")
+    out = {**golden, "status": "verified", "disagreement": {**d, "resolved": {
+        "side": side, "by": by, "why": why, "at": at}}}
+    out.pop("needsReviewBecause", None)
+    if side == "model":
+        out["value"] = d.get("modelValue")
+        out["verifiedBy"] = f"resolved by {by}: the model is right"
+    else:
+        out["verifiedBy"] = f"resolved by {by}: the raw data is right"
+    return out
+
+
+# ---------------------------------------------------------------- who signs off
+# The setting is `[signoff]` in the set's eval.toml (GO8): `by` is a SIGNERS
+# name, and a review agent also names the person who turned it on
+# (`turned_on_by`). Read with `signoff`; recorded with a run's pins.
+SIGNOFF_NOTE_UNKNOWN = ("[signoff] by = {said!r} is not one of {known}, so a person signs off.")
+SIGNOFF_NOTE_UNNAMED = ("[signoff] by = \"review_agent\" names nobody in turned_on_by. Only a person turns the "
+                        "review agent on, so a person signs off until one is named.")
+
+
+def signoff(section: Any) -> tuple[dict[str, str], str | None]:
+    """({"by": signer, "turnedOnBy": who}, a note or None) from eval.toml's
+    [signoff] table. Anything it cannot use falls back to a person, and says
+    so; an invalid setting never turns the review agent on."""
+    s = section if isinstance(section, dict) else {}
+    said = s.get("by")
+    if said in (None, "", DEFAULT_SIGNER):
+        return {"by": DEFAULT_SIGNER, "turnedOnBy": ""}, None
+    if said not in SIGNERS:
+        return {"by": DEFAULT_SIGNER, "turnedOnBy": ""}, SIGNOFF_NOTE_UNKNOWN.format(
+            said=said, known=", ".join(SIGNERS))
+    who = str(s.get("turned_on_by") or "").strip()
+    if not who:
+        return {"by": DEFAULT_SIGNER, "turnedOnBy": ""}, SIGNOFF_NOTE_UNNAMED
+    return {"by": said, "turnedOnBy": who}, None
+
+
+# ---------------------------------------------------------------- what a change to a golden is, and who signs it
+# A change to a golden's fixed part is one act, the one that needs the most
+# authority (GO8, FQ4). A rename the model made is applied without a person.
+# A repair, and a value repair where the data or the model is the authority,
+# is signed by a person, or by the review agent when a person turned it on
+# (may_sign). The rest wait for a person, whoever asks: the loop never
+# attests what the business means, or what a person vouched for.
+REPAIR_ACTS = {
+    "rename": "A rename the model made: the golden names the same fields by their new names",
+    "repair": REVIEW_AGENT_MAY["repair"],
+    "value_repair": REVIEW_AGENT_MAY["value_repair"],
+    "attest_value": "A new value where a person or a document is the authority",
+    "attest_definition": "A change to the authority, or to a definition the golden rests on",
+    "policy": "A change to the policy for an unclear question",
+}
+# The acts nobody signs, and the ones that always wait for a person.
+SIGNED_BY_NOBODY = ("rename",)
+WAITS_FOR_A_PERSON = ("attest_value", "attest_definition", "policy")
+# The authorities under which a new value is a repair a script can check (two
+# derivations agree); under any other, a person or a document says the value.
+DERIVED_AUTHORITIES = ("data", "model_definition")
+
+
+def repair_act(old: dict[str, Any] | None, new: dict[str, Any] | None,
+               renamed: dict[str, str] | None = None) -> str:
+    """The REPAIR_ACTS name for a golden changed from `old` to `new`.
+    `renamed` maps an old field id to its new one, for the renames a script
+    found in the served model (the old name is gone, the new one is there): a
+    name it does not hold is not a rename. A change outside the fixed part
+    (the wording, the derivation) is a plain repair."""
+    o, n = old or {}, new or {}
+    names = dict(renamed or {})
+    if o.get("unclearPolicy") != n.get("unclearPolicy"):
+        return "policy"
+    if o.get("authority") != n.get("authority"):
+        return "attest_definition"
+    was = [({**d, "field": names.get(d["field"], d["field"])} if isinstance(d, dict) and d.get("field") else d)
+           for d in o.get("definitions") or []]
+    if was != (n.get("definitions") or []):
+        return "attest_definition"
+    if any(o.get(k) != n.get(k) for k in ("value", "path")):
+        return "value_repair" if n.get("authority") in DERIVED_AUTHORITIES else "attest_value"
+    banned = [names.get(x, x) for x in o.get("mustNotUse") or []]
+    rest = all(o.get(k) == n.get(k) for k in ("kind", "mustState", "rubric")) and banned == (n.get("mustNotUse") or [])
+    moved = any(o.get(k) != n.get(k) for k in ("definitions", "mustNotUse"))
+    return "rename" if rest and moved else "repair"
+
+
+def renamed_fields(old: dict[str, Any] | None, new: dict[str, Any] | None) -> dict[str, str]:
+    """The field names a golden changed, old to new, read off the two places
+    its fixed part names a model field: `definitions[].field` and
+    `mustNotUse`, entry by entry. Candidates only: whoever calls checks each
+    against the served model before calling it a rename."""
+    o, n = old or {}, new or {}
+    out: dict[str, str] = {}
+    pairs = list(zip([d.get("field") for d in o.get("definitions") or [] if isinstance(d, dict)],
+                     [d.get("field") for d in n.get("definitions") or [] if isinstance(d, dict)]))
+    pairs += list(zip(o.get("mustNotUse") or [], n.get("mustNotUse") or []))
+    for a, b in pairs:
+        if isinstance(a, str) and isinstance(b, str) and a and b and a != b:
+            out[a] = b
+    return out
+
+
+def signs(act: str, setting: dict[str, Any] | None) -> str:
+    """Who signs an act off under the set's sign-off setting (`signoff`'s
+    reading): "nobody" for a rename, the review agent when a person turned it
+    on and it may sign the act, else a person."""
+    if act in SIGNED_BY_NOBODY:
+        return "nobody"
+    by = (setting or {}).get("by") or DEFAULT_SIGNER
+    return by if by != DEFAULT_SIGNER and may_sign(by, act) else DEFAULT_SIGNER
+
+
+def review_act(golden: dict[str, Any] | None) -> str:
+    """The act a review of this golden signs: the one its repair recorded
+    (`repair.act`); for a golden two derivations disagreed on, a value
+    repair; for any other golden that waits (no truth model checked it, the
+    repair agent held it, an old repair with no act), attesting its value,
+    which only a person does."""
+    g = golden or {}
+    act = (g.get("repair") or {}).get("act") if isinstance(g.get("repair"), dict) else None
+    if act in REPAIR_ACTS:
+        return act
+    return "value_repair" if g.get("needsReviewBecause") == "disagreed" else "attest_value"
+
+
+# ---------------------------------------------------------------- the set's shape
+# What a converted golden still lacks, kept on it as `toSupply` until the
+# golden agent or a person supplies it (eval-import convert_set.py writes it;
+# nothing guesses an authority, a definition or a route).
+TO_SUPPLY = {
+    "authority": "who has the authority over the answer (AUTHORITIES)",
+    "definitions": "the definitions it rests on, each with where it comes from (DEFINITION_SOURCES)",
+    "rubric": "the rubric's parts: the readings it accepts, the traps, the tolerance (RUBRIC_PARTS)",
+}
+
+
+def shape_gaps(golden: dict[str, Any]) -> list[str]:
+    """What a golden has not stated yet: a part marked to supply, or no
+    authority at all. Not a fault in what it says: a golden with a gap is
+    never promoted to verified (verified_blocker), and the importer lists it
+    for a person or the golden agent."""
+    out = [f"still to supply: {TO_SUPPLY.get(k, k)}" for k in golden.get("toSupply") or []]
+    if golden.get("authority") is None and "authority" not in (golden.get("toSupply") or []):
+        out.append("it states no authority. Fix: state `authority` (one of "
+                   f"{', '.join(AUTHORITY_OF_NAME)}), or run convert_set.py, which marks it to supply")
+    return out
+
+
+def shape_findings(golden: dict[str, Any], conventions: Any) -> list[str]:
+    """What one golden gets wrong in the go-forward shape: an unknown
+    authority or policy override, a business definition with no attested
+    definition, and its definitions' and rubric's findings."""
+    out: list[str] = []
+    a = golden.get("authority")
+    if a is not None and a not in AUTHORITY_OF_NAME:
+        out.append(f"its authority {a!r} is not one of {', '.join(AUTHORITY_OF_NAME)}")
+    p = golden.get("unclearPolicy")
+    if p is not None and p not in UNCLEAR_POLICIES:
+        out.append(f"its unclearPolicy {p!r} is not one of {', '.join(UNCLEAR_POLICIES)}")
+    if a == "business_definition" and not any(
+            isinstance(d, dict) and d.get("source") == "attested" for d in golden.get("definitions") or []):
+        out.append("its authority is a business definition, and it names no attested definition")
+    return out + definition_findings(golden, conventions) + rubric_findings(golden)

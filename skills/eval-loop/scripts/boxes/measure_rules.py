@@ -1,0 +1,417 @@
+"""Measure's rules, in one place. Stdlib only.
+
+Measure runs the workload against a subject with one instrument and records
+what happened (reference/boxes.md). These are the rules it owns, so every
+runner and every reader asks here instead of keeping a copy:
+
+- the answerer's limits (turns, time, how many at once, earlier questions of
+  a follow-up, the cost cap);
+- how a query is timed (how many repeats, the typical time);
+- when one item's result is void, and which kind of void it is;
+- whether a measurement finished (`run_status`);
+- what a query that ran reads: its source, view, join paths and fields, from
+  the served model's own report of it (`query_shape`, `query_fields`). Golden
+  reads a route's needs with it, and the latency replay a query's shape;
+- each query that was run, as one record (`query_record`): the one reader of
+  a query response's path report and of a logged access record alike. The
+  answer run's Measure and Collect's log reader both call it.
+
+It never reads a golden and never says right or wrong.
+"""
+from __future__ import annotations
+
+import math
+
+from typing import Any, Iterable
+
+# ---------------------------------------------------------------- the answerer's limits
+
+# Turns one answer may take. Chosen by judgement, not measured. The one arm
+# that recorded it: completed answers took a median of 17 turns, and four of
+# 29 hit 30 (run_baseline.py, the run.json pins).
+MAX_TURNS = 30
+# Seconds one answer may run before it is stopped. Chosen by judgement, not
+# measured: about two minutes a turn at the turn cap's median, with room.
+ANSWER_TIMEOUT_S = 900
+# Answers run at once. Chosen by judgement, not measured: a laptop Publisher
+# and one account's rate limit both stayed responsive at four.
+PARALLEL = 4
+# Earlier questions of a follow-up put to the same answerer before it.
+# Chosen by judgement, not measured: enough to give the answerer the context a
+# person had, few enough that one item does not cost four answers.
+MAX_PRIOR = 3
+# How far a second attempt raises the turn cap for an answer cut off at it.
+# The cap is a harness setting, and the same cap would cut the same answer off
+# at the same place; doubling gave every recovered case room in the runs that
+# used it. Chosen by judgement, not measured.
+RECOVERY_TURN_FACTOR = 2
+# Answers in a row that failed, were cut off at the turn cap, or found the
+# server dead, before the run stops spending. Chosen by judgement, not
+# measured: one or two is bad luck, four is the environment.
+ABORT_AFTER_IN_A_ROW = 4
+
+# The cost cap for a run: its questions times the measured cost of one answer,
+# times CAP_MARGIN, and never under CAP_FLOOR_USD. DEFAULT_ANSWER_USD is the
+# cost of one answer before any run of the set measured it. All three are
+# chosen by judgement, not measured; the cap replaced a fixed $15 that an
+# 88-question run sat right at.
+DEFAULT_ANSWER_USD = 0.25
+CAP_MARGIN = 1.5
+CAP_FLOOR_USD = 2.0
+
+
+def cost_cap(questions: int, answer_usd: float) -> float:
+    """A run's cost cap in dollars, for `questions` answers at `answer_usd` each."""
+    return round(max(CAP_FLOOR_USD, questions * answer_usd * CAP_MARGIN), 2)
+
+
+# A search item with no search targets sends nothing. It is stored with this
+# in its error column and read as skipped, not failed: a measurement is
+# finished without it, and Score leaves it undecided.
+NO_SEARCH_TARGETS = "no search targets"
+
+
+def skipped(item: dict) -> bool:
+    """An item Measure had nothing to send for (NO_SEARCH_TARGETS)."""
+    return item.get("error") == NO_SEARCH_TARGETS
+
+
+def calls_cap(calls: int) -> float:
+    """The default cost cap for paid work that is not an answer run: a judge
+    check's judgements, a diagnosis's agents. Each call is priced as one answer
+    before any run measured it (DEFAULT_ANSWER_USD), with cost_cap's margin and
+    floor. A judge call or a diagnosing agent has cost less than that so far."""
+    return paid_calls(calls)[1]
+
+
+def paid_calls(calls: int, per_call_usd: float | None = None) -> tuple[float, float]:
+    """(expected dollars, cost cap) for `calls` paid calls that are not an
+    answer run (a judge check's judgements, a diagnosis's agents), each priced
+    at `per_call_usd`: what a run measured one like it cost, else
+    DEFAULT_ANSWER_USD. The cap is cost_cap's, so it has its margin and floor.
+    The command prints both before it spends."""
+    per = per_call_usd if per_call_usd and per_call_usd > 0 else DEFAULT_ANSWER_USD
+    return round(calls * per, 2), cost_cap(calls, per)
+
+
+# A diagnosis (eval-diagnose) is one agent per failed question and one
+# grouping agent. Each reads far more than an answer does, so each is priced
+# at DIAGNOSE_CALL_ANSWERS answers of the run (diagnose_cost). Measured, paid
+# run 4: an answer cost $0.107; the three diagnoses $0.19 to $0.23 and the
+# grouping agent $0.25. Priced at one answer each, the estimate said $0.43
+# for $0.90.
+DIAGNOSE_CALL_ANSWERS = 2.0
+
+
+def diagnose_cost(questions: int, per_answer_usd: float | None = None) -> tuple[float, float]:
+    """(expected dollars, cost cap) of diagnosing `questions` failed questions:
+    paid_calls for one agent each and the grouping agent, each at
+    DIAGNOSE_CALL_ANSWERS times what one answer of the run cost (else
+    DEFAULT_ANSWER_USD)."""
+    per = per_answer_usd if per_answer_usd and per_answer_usd > 0 else DEFAULT_ANSWER_USD
+    return paid_calls(questions + 1, per * DIAGNOSE_CALL_ANSWERS)
+
+
+# The judge check before the first paid candidate (R judge-check): by
+# default a sample of the base's answers that costs about JUDGE_CHECK_USD,
+# each judged JUDGE_CHECK_REPEAT times, the fewest that can disagree. Chosen
+# by judgement: paid run 3 judged 15 answers twice for $2.69, and found no
+# answer split.
+JUDGE_CHECK_USD = 1.0
+JUDGE_CHECK_REPEAT = 2
+
+
+def judge_check_sample(per_judgement_usd: float | None, repeat: int, answers: int) -> int:
+    """How many of `answers` the default judge check judges again: as many as
+    JUDGE_CHECK_USD buys at `per_judgement_usd` (DEFAULT_ANSWER_USD when no
+    run measured it), `repeat` judgements each; at least one."""
+    per = per_judgement_usd if per_judgement_usd and per_judgement_usd > 0 else DEFAULT_ANSWER_USD
+    return max(1, min(answers, int(round(JUDGE_CHECK_USD / (per * max(repeat, 1)), 9))))
+
+
+def over_cap(expected: float, cap: float, units: int, unit: str,
+             sample_flag: str = "--sample") -> tuple[str, list[str]] | None:
+    """Why paid work that is not an answer run must not start, and the flags
+    that fix it: its estimate (`expected` dollars for `units` items) passes
+    its cost cap, so it would stop part way, store nothing and still be paid
+    for. The fixes are a sample of items that fits the cap, or a cap that
+    fits the estimate. None when it fits."""
+    if units <= 0 or expected <= cap:
+        return None
+    fits = int(cap // (expected / units))
+    return (f"expects about ${expected:.2f} for {units} {unit}(s), past its cost cap ${cap:g}, so it would stop "
+            f"part way and store nothing",
+            ([f"{sample_flag} {fits}"] if fits else []) + [f"--max-cost-usd {math.ceil(expected * CAP_MARGIN):g}"])
+
+
+# Seconds one get_context call of a search check may take. Chosen by
+# judgement, not measured: a cold semantic search on a laptop answers in a few
+# seconds, and two minutes leaves room for an index still loading.
+SEARCH_TIMEOUT_S = 120
+# Seconds one query of a latency replay may take. Chosen by judgement, not
+# measured: long enough for a cold warehouse scan the workload really runs.
+QUERY_TIMEOUT_S = 300
+# Rows of a replayed query kept to compare answers with. Chosen by judgement,
+# not measured: a dashboard tile rarely shows more, and the hash covers all.
+ROWS_KEPT = 500
+
+# ---------------------------------------------------------------- timing
+
+
+def repeats(cfg: Any = None) -> int:
+    """Timed calls per query after one warm-up: `[performance] repeats` from
+    the set's eval.toml, else its built-in (config.BUILTIN). The one place a
+    runner or the recorder reads it, so none of them keeps its own number."""
+    import config  # noqa: E402 (eval-answer/scripts, on the path through boxes/__init__)
+    value = cfg.get("performance", "repeats") if cfg is not None else None
+    return int(value or config.BUILTIN[("performance", "repeats")])
+
+
+def weighted_percentile(pairs: list[tuple[float, int]], p: float) -> float | None:
+    """The p-th percentile (0..1) of values each counted as often as its
+    weight (a query's time and how often it ran): the smallest value whose
+    running weight reaches p of the total. None for no weight."""
+    xs = sorted(pairs)
+    total = sum(c for _, c in xs)
+    if not total:
+        return None
+    seen = 0
+    for v, c in xs:
+        seen += c
+        if seen >= p * total:
+            return v
+    return xs[-1][0]
+
+
+def typical_ms(rows: Iterable[dict[str, Any]], p: float = 0.5) -> float | None:
+    """The typical time of a replay: the p-th percentile (the median by default)
+    of each timed query's `median_ms`, each counted as often as it ran
+    (`count`, 1 when the workload does not say). The figure the history app
+    shows, so the console and the app print one number for one replay."""
+    pairs = [(r["median_ms"], r.get("count") or 1) for r in rows
+             if not r.get("error") and r.get("median_ms") is not None]
+    v = weighted_percentile(pairs, p)
+    return None if v is None else round(v, 1)
+
+
+def share_over(rows: Iterable[dict[str, Any]], ms: float) -> float | None:
+    """The share of a replay's runs whose query's median is over `ms` (the
+    goal's `slow_query_ms`, 1 s), each query counted as often as it ran, as
+    typical_ms counts them. None with no timed query."""
+    pairs = [(r["median_ms"], r.get("count") or 1) for r in rows
+             if not r.get("error") and r.get("median_ms") is not None]
+    total = sum(c for _, c in pairs)
+    return round(sum(c for v, c in pairs if v > ms) / total, 3) if total else None
+
+
+# ---------------------------------------------------------------- void items
+
+# The three ways one answer's result can carry no verdict for a reason that is
+# not about the model: cut off at the turn cap, may have read the golden, or the
+# environment failed under it.
+VOID_KINDS = ("truncated", "contaminated", "failed")
+
+# The answerer CLI's error for an answer cut off at the turn cap.
+TURN_CAP_ERROR = "error_max_turns"
+
+# The score `reason` each kind is recorded under, and back again. A failed
+# answer's reason carries the error after a colon.
+VOID_REASON = {"truncated": "answerer_truncated", "contaminated": "contaminated",
+               "failed": "environment_failure"}
+
+# A breach that says the server was not there, not that the answerer reached
+# past its fence: "mcp server 'publisher' failed" (measure_answer.isolation_breaches)
+# and "server unreachable before the attempt" (measure_answer.run_answerer).
+_ENVIRONMENT_BREACH = ("mcp server ", "server unreachable")
+
+
+def environment_breach(breach: str) -> bool:
+    """Is this breach the environment failing rather than a way to the golden?"""
+    text = breach.split(": ", 1)[1] if breach.startswith("earlier turn ") else breach
+    return text.startswith(_ENVIRONMENT_BREACH)
+
+
+def void_kind(attempt: dict[str, Any]) -> str | None:
+    """Why this answer can carry no verdict, or None when it can.
+
+    The error first, then the breaches, so a dead server is never called
+    contaminated: an answer whose server died has a breach that says so, and
+    it is the environment that failed, not a fence. A breach that only says the
+    server was not there is `failed` for the same reason. An answer that
+    finished and was judged, however wrong, is never void.
+    """
+    if attempt.get("error") == TURN_CAP_ERROR:
+        return "truncated"
+    if attempt.get("error"):
+        return "failed"
+    breaches = attempt.get("breaches") or []
+    if any(not environment_breach(b) for b in breaches):
+        return "contaminated"
+    if breaches:
+        return "failed"
+    return None
+
+
+def void_kind_of_score(reason: str | None) -> str | None:
+    """The void kind of a recorded score, from its `reason`, or None."""
+    why = str(reason or "")
+    for kind, word in VOID_REASON.items():
+        if why == word or why.startswith(word + ":"):
+            return kind
+    return None
+
+
+def voided_in_run(meta: dict[str, Any]) -> dict[str, str]:
+    """{qid: kind} for every void item a run.json names (its `truncated`,
+    `contaminated` and `failed` lists). A run written before `failed` was
+    recorded names none failed."""
+    return {q: kind for kind in VOID_KINDS for q in meta.get(kind) or []}
+
+
+# ---------------------------------------------------------------- did it finish
+
+# More than this share of a measurement's items void, and it measured the
+# harness, not the subject: its number is withheld and the run is incomplete.
+# The same line for the answer run, the search check and the latency replay.
+# Half, because past it the void items outnumber the measured ones, so whatever
+# is left is a smaller sample than what was lost. Chosen by judgement, not
+# measured.
+VOID_SHARE_LIMIT = 0.5
+
+# What a run's `status` can be. `aborted`: the runner stopped before it tried
+# every item (four in a row failed, the cost cap, a refused sign-in).
+# `incomplete`: every item was tried and the result still cannot be used (the
+# package version moved during it; too many items void; a void answer not yet
+# given its second attempt). `complete`: otherwise.
+STATUSES = ("complete", "incomplete", "aborted")
+
+
+def too_void(void: int, items: int) -> bool:
+    """Are more than VOID_SHARE_LIMIT of a measurement's items void?"""
+    return items > 0 and void > VOID_SHARE_LIMIT * items
+
+
+def run_status(*, stopped: bool, moved: Any, items: int, void: int,
+               unretried: int = 0) -> str:
+    """`complete`, `incomplete` or `aborted` (STATUSES), for every runner.
+
+    `stopped`: the runner gave up before trying every item. `moved`: the
+    package version changed during the run. `items`: how many were tried.
+    `void`: how many of those have no usable result (an answer run counts the
+    answers the judge could not judge here too). `unretried`: void answers that
+    have not had their second attempt (only an answer run retries).
+
+    There is no minimum item count on purpose: a one-question rerun whose one
+    answer failed has nothing to report, and calling it complete would pass a
+    0 of 0 to whoever reads it.
+    """
+    if stopped:
+        return "aborted"
+    if moved or unretried or too_void(void, items):
+        return "incomplete"
+    return "complete"
+
+
+# ---------------------------------------------------------------- what a query reads
+# The served model reports, with each query's result, what the query reads:
+# its `path.query`, which the compiler fills in (`sourceName`, `viewName`,
+# `groupedBy`, `filteredBy`, `measures`). A field defined inside the query is
+# reported as the model fields it reads, and a field read through a join by
+# its dotted path. This is the one reader of it.
+
+def query_shape(path: Any) -> dict[str, Any] | None:
+    """A query's shape from its path report (`path.query`), or None when the
+    server sent none."""
+    q = (path or {}).get("query") if isinstance(path, dict) else None
+    return q if isinstance(q, dict) else None
+
+
+def query_fields(shape: dict[str, Any] | None) -> list[str]:
+    """Every field a query reads, as its shape names them: grouped, filtered
+    and aggregated, dotted when read through a join. In that order, each once."""
+    s = shape or {}
+    out: list[str] = []
+    for f in [*(s.get("groupedBy") or []), *(s.get("filteredBy") or []), *(s.get("measures") or [])]:
+        if f not in out:
+            out.append(f)
+    return out
+
+
+def join_paths(shape: dict[str, Any] | None) -> list[str]:
+    """The joins a query reads through: each dotted field's path less its last
+    part (`customers.state` reads through `customers`)."""
+    out: list[str] = []
+    for f in query_fields(shape):
+        head = f.rsplit(".", 1)[0] if "." in f else ""
+        if head and head not in out:
+            out.append(head)
+    return out
+
+
+# ---------------------------------------------------------------- each query that was run (ME1)
+
+# One query that was run, as Measure and Collect store it: where it was sent
+# (`model_path`, `givens`), what it entered (`source`, `view`), the joins it
+# read through, every field it read (a field the query defines inline is
+# recorded as the fields it reads), the shape's three parts, whether it
+# failed and its error, and whether it is the answer's final query. `known`
+# is False when the server gave no report of what the query reads, so
+# `source` and `fields` are unknown rather than empty.
+QUERY_RECORD = ("seq", "query", "model_path", "givens", "source", "view", "joins", "fields", "grouped",
+                "filtered", "measures", "failed", "error", "final", "known")
+
+
+def _paths(xs: Any) -> list[str]:
+    """The plain dotted paths of a list; an expression (`count()`) is left out."""
+    out: list[str] = []
+    for x in xs or []:
+        p = x.get("path") if isinstance(x, dict) else x
+        if isinstance(p, list):
+            p = ".".join(str(y) for y in p)
+        if isinstance(p, str) and p and all(part.isidentifier() for part in p.split(".")) and p not in out:
+            out.append(p)
+    return out
+
+
+def report_shape(report: Any) -> dict[str, Any] | None:
+    """The query's shape (`query_shape`'s form) from the server's report of
+    one query: a query response's `path` (or the response whole), or a logged
+    access record (its `shape` and `fieldsRead`). None when it carries none."""
+    r = report if isinstance(report, dict) else {}
+    shape = query_shape(r.get("path")) if "path" in r else query_shape(r)
+    if shape is not None:
+        return shape
+    acc = r.get("shape")
+    if isinstance(acc, dict) and (r.get("source") or acc.get("source")):
+        grouped, filtered = _paths(acc.get("dimensions")), _paths(acc.get("filteredDimensions"))
+        measures = _paths(acc.get("measures"))
+        # fieldsRead lists every field the compiled query read, an inline field's inputs included.
+        for f in _paths(r.get("fieldsRead")):
+            if f not in grouped and f not in filtered and f not in measures:
+                measures.append(f)
+        return {"sourceName": r.get("source") or acc.get("source"),
+                **({"viewName": acc["view"]} if acc.get("view") else {}),
+                "groupedBy": grouped, "filteredBy": filtered, "measures": measures}
+    return None
+
+
+def query_record(report: Any, *, query: str | None = None, seq: int | None = None,
+                 model_path: str | None = None, givens: Any = None, error: str | None = None,
+                 final: bool = False) -> dict[str, Any]:
+    """One query that was run (QUERY_RECORD), from the server's report of it.
+    `error` is the error the query met when it was run (the agent's own
+    call, or the access record's); a query with one failed."""
+    shape = report_shape(report)
+    s = shape or {}
+    return {"seq": seq, "query": query, "model_path": model_path, "givens": givens or None,
+            "source": s.get("sourceName") or None, "view": s.get("viewName") or None,
+            "joins": join_paths(shape), "fields": query_fields(shape),
+            "grouped": list(s.get("groupedBy") or []), "filtered": list(s.get("filteredBy") or []),
+            "measures": list(s.get("measures") or []), "failed": bool(error), "error": error or None,
+            "final": bool(final), "known": shape is not None}
+
+
+def final_record(records: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """The answer's final query's record, or None. Score reads its fields; the
+    earlier records are evidence for Diagnose."""
+    return next((r for r in records if r.get("final")), None)

@@ -63,8 +63,8 @@ run often enough to keep the data within `max_staleness_hours`. Every assumption
 The option `fastest` is the set of tables with the lowest objective that meets
 every limit; cost (`max_usd_per_day`) is a limit, and breaks ties. Each table
 in it earns its place: without it some run is back over `slow_query_ms`, the
-objective is worse by more than the noise band (`min_table_gain`, else
-`latency_band`), or the workload loses at least `min_table_saved_ms_per_day`
+objective is worse by more than `min_table_gain` (20%; its own number,
+not the keep rule's band), or the workload loses at least `min_table_saved_ms_per_day`
 (10 s) of query time a day. `pareto` in options.json is the search's Pareto
 front: the sets it scored that no other beats on the objective, the table
 count and the build time a day all at once.
@@ -147,6 +147,7 @@ import extracts  # noqa: E402
 import reconcile_jobs  # noqa: E402
 import rules  # noqa: E402
 import ledger  # noqa: E402
+from boxes import decide_rules, diagnose_rules  # noqa: E402
 
 OBJECTIVES = ("targets", "latency", "weighted_ms", "p95_ms")
 MAX_GRAIN = 6
@@ -187,13 +188,20 @@ def read_replay(run: pathlib.Path) -> list[dict[str, Any]]:
     if not path.is_file():
         raise SystemExit(f"{run} has no results.jsonl: --from must name a query replay. "
                          f"Fix: eval.py query-replay --set <set-dir> --label perf-01")
-    rows = [r for r in ledger.read_jsonl(path) if not r.get("error") and r.get("median_ms") is not None]
-    unknown = [r["qid"] for r in rows if rules.kind(r) is None]
+    usable, unknown, timed = timed_rows(ledger.read_jsonl(path))
     if unknown:
-        print(f"  ! {len(unknown)} of {len(rows)} queries in {run.name} do not say what answered "
+        print(f"  ! {len(unknown)} of {timed} queries in {run.name} do not say what answered "
               f"them ({', '.join(unknown[:5])}); left out. Fix: replay on a server that reports "
               f"a path (0.13 or later)", file=sys.stderr)
-    return [r for r in rows if rules.kind(r) is not None]
+    return usable
+
+
+def timed_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str], int]:
+    """The replay rows a forecast reads: timed, with no error, and saying what
+    answered them. Also the qids left out for not saying, and how many were timed."""
+    rows = [r for r in rows if not r.get("error") and r.get("median_ms") is not None]
+    unknown = [r["qid"] for r in rows if rules.kind(r) is None]
+    return [r for r in rows if rules.kind(r) is not None], unknown, len(rows)
 
 
 def replays_newest_first(runs: pathlib.Path, package: str | None = None) -> list[str]:
@@ -347,6 +355,10 @@ def objective(cfg: Any) -> dict[str, Any]:
             # distinct counts has no rollup that covers it.
             "rollup_distinct_counts": get("rollup_distinct_counts") is not False,
             "table_read_ms": get("table_read_ms"),
+            # Which of the forecast's measured numbers eval.toml sets to
+            # something other than the built-in value (calibration()).
+            "speeds_set": sorted(k for k in SPEED_KEYS if get(k) is not None
+                                 and get(k) != config.BUILTIN.get(("performance", k))),
             "slow_query_ms": get("slow_query_ms"),
             "latency_band": get("latency_band"),
             "stored_scan_rows_per_second": get("stored_scan_rows_per_second"),
@@ -545,8 +557,8 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
     `rollups`, each (source, sorted grain) of a `#(rollup)`, in its line,
     bracket or block spelling, and `extracts`,
     each source with an `#(extract)`. Locally nothing is built, so a replay
-    never shows these served; they are not proposed again, and their effect
-    is measured only on a host."""
+    never shows these served; they are not proposed again, and a confirm
+    replay over their built tables measures their effect."""
     out: dict[str, Any] = {"materialized": {}, "rollups": [], "extracts": [], "results": []}
     if not repo or not repo.is_dir():
         return out
@@ -757,7 +769,7 @@ def inherited_filter(source: str, obj: dict[str, Any]) -> tuple[str, str] | None
     """The first source up `source`'s derivation chain (not `source` itself)
     whose definition declares a `where:`, with its file, when the target
     model (set.json targetModelPath) neither is that file nor imports it
-    directly. Publisher 0.23.0 then refuses every query the rollup answers,
+    directly. Publisher then refuses every query the rollup answers,
     403 INHERITED_FILTER_UNVERIFIED (#2388), while the dry run says it
     serves; an `import` of that file in the target model is the fix."""
     defs = obj.get("source_filters") or {}
@@ -806,7 +818,7 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
             t.setdefault("predicted_refusals", []).append({
                 "code": "inherited_filter_unverified",
                 "why": (f"{what} on {t['source']} inherits the where: of {base}, declared in {file}, "
-                        f"which {obj['target_model']} does not import; Publisher 0.23.0 answers its "
+                        f"which {obj['target_model']} does not import; Publisher answers its "
                         f"queries 403 INHERITED_FILTER_UNVERIFIED (#2388). Add `import \"{file}\"` "
                         f"in {obj['target_model']}"),
                 "fix": f'import "{file}"', "in": obj["target_model"]})
@@ -980,79 +992,16 @@ def dims(shape: dict[str, Any] | None) -> set[str]:
     return set((shape or {}).get("groupedBy") or []) | set((shape or {}).get("filteredBy") or [])
 
 
-# A stage that reads a view by name (`-> by_species`, `-> by_species + {...}`),
-# not one written in braces.
-NAMED_VIEW = re.compile(r"->\s*[A-Za-z_]\w*")
-
-
-# covers()'s two reasons that say only that a table is not for this query.
-# score() prefers any other table's reason, and words these for the option.
-OTHER_SOURCE = "another source"
-NOT_ANSWERED = "not among the queries it answers"
-
-
-def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None]:
-    """Would `table` answer this query? (yes, why not). The router's rule for a
-    rollup: same source, grain holds every grouped and filtered field, every
-    measure is stored, and every measure can be added up (`NOT_MERGEABLE`
-    otherwise, read from the model by measure_kinds). A materialized source
-    answers any query on it."""
-    if row.get("qid") in (table.get("served_refusals") or []):
-        # A replay under simulated materialization saw the router refuse it,
-        # which it does whether the table is built or not (served_refusals).
-        return False, "REFUSED: refused on this source under simulated materialization"
-    if table.get("answers") is not None:
-        # A table a model change adds answers the queries the change rewrote
-        # to read it, which the person names: the grain rule cannot see them.
-        return (row.get("qid") in table["answers"],
-                None if row.get("qid") in table["answers"] else NOT_ANSWERED)
-    shape = row.get("shape")
-    if table["kind"] == "rollup" and row.get("unmergeable"):
-        return False, "NOT_MERGEABLE: " + "; ".join(row["unmergeable"])
-    lacking = sorted(set(row.get("needs_grain") or []) - set(table.get("grain") or []))
-    if table["kind"] == "rollup" and lacking:
-        return False, (f"DISTINCT_NOT_IN_GRAIN: a distinct count needs {', '.join(lacking)} "
-                       f"in the grain")
-    if not shape:
-        return False, "no path report for this query, so its shape is unknown"
-    if shape.get("sourceName") != table["source"]:
-        return False, OTHER_SOURCE
-    if table["kind"] in costmodel.STORED_KINDS:
-        # An extract answers only what its columns hold; score() fails the
-        # rest (extracts.fails), and they never fall back to live.
-        return True, None
-    # A joined field returned under its own path must carry the notes
-    # (docs, formats) live's column does. Publisher gives a rollup's stored
-    # path columns those notes before any query compiles, so a `group_by:
-    # species.x` written in the query (or a nest) is served bare: verified on
-    # 0.23.0. It declines (rollup_missing_field) only a view the rollup
-    # compiled before then, read by name (`-> by_species`), that returns an
-    # annotated path (rollup_variants.ts, annotatedPathDecline). Which paths
-    # are annotated is not read here, so a named view is the prediction.
-    text = row.get("query") or ""
-    bare = sorted(f for f in shape.get("groupedBy") or [] if "." in f
-                  and not re.search(r"\w\s+is\s+" + re.escape(f) + r"\b", text))
-    if bare and NAMED_VIEW.search(rules.code_only(text)):
-        return False, (f"JOINED_FIELD: the query reads a named view that returns {', '.join(bare)} under "
-                       f"its own path, which the router answers live when that joined field is annotated "
-                       f"(`group_by: {bare[0]}` written in the query is served)")
-    # A field the router refused on a built rollup of this source (a check
-    # learned it: the stored type cannot hold the live one).
-    refused = sorted(dims(shape) & set((table.get("refused_fields") or {}).get(table["source"], [])))
-    if refused:
-        return False, f"REFUSED_FIELD: the router refused {', '.join(refused)} on a built rollup"
-    missing = sorted(dims(shape) - set(table["grain"]))
-    if missing:
-        return False, f"GRAIN_TOO_COARSE: the grain lacks {', '.join(missing)}"
-    # A joined field a filtered measure reads (`species.is_raptor` in
-    # `checklist_count { where: species.is_raptor }`) is listed among the
-    # measures, but classify_rows moved it to needs_grain: the grain holds it
-    # (checked above), so it is no stored measure.
-    absent = sorted(set(shape.get("measures") or []) - set(table["measures"])
-                    - set(row.get("needs_grain") or []))
-    if absent:
-        return False, f"MISSING_FIELD: the table does not store {', '.join(absent)}"
-    return True, None
+def covers(table: dict[str, Any], row: dict[str, Any], **option: Any) -> tuple[bool, str | None]:
+    """Would `table` answer this query? (yes, why not, as `CODE: words`).
+    Diagnose's rule (diagnose_rules.table_miss), asked here: the router's
+    rule for a rollup (same source, grain holds every grouped and filtered
+    field, every measure stored and mergeable) and for a stored copy (any
+    query on its source). `option` carries what only the option knows
+    (unstored_joins, probe_gap, replay_refused)."""
+    why = diagnose_rules.table_miss(table, row, stored_kinds=costmodel.STORED_KINDS,
+                                    code_only=rules.code_only, **option)
+    return why is None, why
 
 
 def proposes(obj: dict[str, Any] | None) -> tuple[bool, bool]:
@@ -1482,7 +1431,10 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         out[key] = {"kind": "answer", "form": form, "source": src, "name": name, "grain": [], "measures": [],
                     "answers": [r["qid"]], "rows": r.get("n_rows"),
                     "build_bytes": r.get("query_cost_bytes"), "build_ms": r["median_ms"],
-                    "tier": "model change", "model_change": True, "stored_result": True,
+                    # On a view or named query the model has, it is an annotation, part of the edit; an ad hoc
+                    # query becomes a new named query and its caller is rewritten: a model change for a person.
+                    "tier": "annotation" if form in ("view", "query") else "model change",
+                    "model_change": form not in ("view", "query"), "stored_result": True,
                     "annotation": annotation, "change": note,
                     **({"file": d["file"], "line": d["line"]} if d else {})}
     obj["result_skips"] = skips
@@ -1522,10 +1474,6 @@ def with_version(location: pathlib.Path) -> pathlib.Path:
 OLD_FORM_WARNINGS = ("storage-rewritten",)
 
 
-# The line a failed load starts its `#(extract)` findings with, each after it
-# as `<file>:<line>: [<code>] <message>` (Publisher's extract_scan.ts,
-# EXTRACT_DECLARATIONS_HEADER and formatExtractFindings).
-EXTRACT_LOAD_HEADER = "The package's #(extract) declarations cannot be bound:"
 LOAD_LINE = re.compile(r"^(?P<at>\S+?:\d+): \[(?P<code>[a-z][a-z0-9-]*)\] ", re.M)
 # The findings that say this server has nowhere to build an extract: no
 # managed DuckLake connection by the `into=` name (`extract-into-invalid`,
@@ -1959,44 +1907,28 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         evidence = (obj.get("stored_reads") or {}).get(str(r.get("qid"))) or {}
         gap, probed_out = (obj.get("probe_gaps") or {}).get(str(src)), False
         for t in [] if (fail or hit) else routed:
-            ok, w = covers(t, r)
-            if ok and t["kind"] == "materialized":
-                # A stored source answers a query only when every source the
-                # query reads through a join is stored with it; else Publisher
-                # answers that query live.
-                apart = sorted(joined_sources(r, obj) - stored)
-                if apart:
-                    ok, w = False, (f"JOIN_NOT_STORED: the query reads {', '.join(apart)} through a "
-                                    f"join, and this option does not store {'it' if len(apart) == 1 else 'them'}")
-            # A replay already showed a table of this kind passed over for
-            # this query over a string comparison (a collation), so it ran
-            # live instead: forecast it live.
-            if ok and gap and r.get("compares"):
-                ok, w = False, (f"COLLATION_PROBE: Publisher's collation probe of {src} did not judge its "
-                                f"strings ({gap}), so a query comparing {', '.join(r['compares'][:3])} "
-                                f"answers live")
-                probed_out = True
             no = next((x for x in evidence.get("refused") or [] if x["kind"] == t["kind"]), None)
-            if ok and no:
-                ok, w = False, (f"COLLATION: replay {no['run']} ran it live, not from a {t['kind']} "
-                                f"table: {no['why']}")
+            ok, w = covers(t, r, unstored_joins=joined_sources(r, obj) - stored, probe_gap=gap,
+                           replay_refused=no)
+            if diagnose_rules.miss_code(w) == "COLLATION_PROBE":
+                probed_out = True
             if ok:
                 hit = t
                 break
             # A stored result answers only its own queries: say why the
             # other tables pass this one over instead.
-            why = why or (w if w not in (OTHER_SOURCE, NOT_ANSWERED) else None)
+            why = why or (w if diagnose_rules.miss_code(w) not in diagnose_rules.NOT_FOR_THIS_QUERY else None)
         if not (fail or hit or why) and routed:
             # Every table passed it over only for being on another source or
             # for not naming it, so say that for the option. An option with
             # no tables (the baseline) has nothing to say and stays empty.
-            why = (f"no table in this option reads {src}"
+            why = (f"{diagnose_rules.NO_TABLE_ON_SOURCE}: no table in this option reads {src}"
                    if src and all(t.get("source") != src for t in routed)
-                   else "not among the queries its tables answer")
+                   else f"{diagnose_rules.NOT_LISTED_BY_ANY}: not among the queries its tables answer")
         why = fail or why
         if not serving and tables:
-            why = "; ".join(f"{t.get('name')}: {t.get('verdict_message') or t.get('verdict')}"
-                            for t in tables)
+            why = f"{diagnose_rules.NO_TABLE_SERVES}: " + "; ".join(
+                f"{t.get('name')}: {t.get('verdict_message') or t.get('verdict')}" for t in tables)
         already = rules.kind(r) not in (rules.LIVE, None)
         ms = r["median_ms"]
         cache = 0.0 if already else costmodel.cache_rate(r, obj)
@@ -2428,7 +2360,9 @@ def tradeoff(option: dict[str, Any], serving: list[dict[str, Any]],
     }
 
 
-SLOW_QUERY_MS = 1000.0   # a query a person waits for, when [performance] slow_query_ms is unset
+# A query a person waits for, when a hand-built objective names no
+# slow_query_ms: eval.toml's own default, read from config, never retyped.
+SLOW_QUERY_MS = config.BUILTIN[("performance", "slow_query_ms")]
 
 
 def unknown_last(x: float | None) -> float:
@@ -2461,15 +2395,21 @@ def price_basis_lines(o: dict[str, Any]) -> list[str]:
     return []
 
 
+# What the `latency` objective lowers, most important first: the share of
+# runs over `slow_query_ms`, the p95, the p50. latency_key reads them in this
+# order; the report's goal line and the app's Options card (rules.json) say it.
+LATENCY_AIMS = ("slow_share", "p95", "p50")
+
+
 def latency_key(o: dict[str, Any]) -> tuple[float, float, float, float]:
-    """What the `latency` objective lowers, most important first: the share
-    of runs over `slow_query_ms`, the p95, the p50, then the mean (so a table
-    that speeds up a query between the two percentiles still counts)."""
+    """What the `latency` objective lowers, LATENCY_AIMS in order, then the
+    mean (so a table that speeds up a query between the two percentiles
+    still counts)."""
     inf = math.inf
-    return (o["slow_share_after"],
-            o["p95_after_ms"] if o["p95_after_ms"] is not None else inf,
-            o["p50_after_ms"] if o["p50_after_ms"] is not None else inf,
-            o["mean_after_ms"])
+    after = {"slow_share": o["slow_share_after"],
+             "p95": o["p95_after_ms"] if o["p95_after_ms"] is not None else inf,
+             "p50": o["p50_after_ms"] if o["p50_after_ms"] is not None else inf}
+    return (*(after[k] for k in LATENCY_AIMS), o["mean_after_ms"])
 
 
 def option_label(t: dict[str, Any]) -> str:
@@ -2481,19 +2421,17 @@ def option_label(t: dict[str, Any]) -> str:
 
 
 # A table in the fastest set must earn its place: without it, some run is
-# back over slow_query_ms, the objective is worse by more than the noise band,
+# back over slow_query_ms, the objective is worse by more than min_table_gain,
 # or the workload loses at least this much query time a day.
 MIN_TABLE_SAVED_MS_PER_DAY = 10_000.0
-MIN_TABLE_GAIN = 0.05   # the noise band when neither min_table_gain nor latency_band is set
 
 
 def gain_band(obj: dict[str, Any]) -> float:
-    """The noise band a table's gain must clear: `min_table_gain`, else
-    `latency_band`, else MIN_TABLE_GAIN."""
-    for k in ("min_table_gain", "latency_band"):
-        if obj.get(k) is not None:
-            return float(obj[k])
-    return MIN_TABLE_GAIN
+    """The share a table's gain must clear: `min_table_gain`. Its own number,
+    not the keep rule's `latency_band`: widening that band for a noisy
+    machine must not take useful tables out of `fastest`."""
+    value = obj.get("min_table_gain")
+    return float(config.BUILTIN[("performance", "min_table_gain")] if value is None else value)
 
 
 def earns(with_: dict[str, Any], without: dict[str, Any], obj: dict[str, Any]) -> bool:
@@ -2513,22 +2451,6 @@ def earns(with_: dict[str, Any], without: dict[str, Any], obj: dict[str, Any]) -
     floor = obj.get("min_table_saved_ms_per_day")
     floor = MIN_TABLE_SAVED_MS_PER_DAY if floor is None else float(floor)
     return (with_["saved_ms_per_day"] - without["saved_ms_per_day"]) >= floor
-
-
-def pareto_front(points: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The points no other point is at least as good as on every dimension:
-    each of `key`'s parts (under `latency`, the share of runs over
-    slow_query_ms and the p95, each its own dimension), `tables` and `build`
-    (build ms a day, unknown last). Sorted by key. Not the objective's whole
-    lexicographic key: its last parts (the p50 and the mean) differ between
-    almost any two sets, so nearly every set was on the front."""
-    pts = sorted(points, key=lambda p: (p["key"], p["tables"], p["build"]))
-    front: list[dict[str, Any]] = []
-    for p in pts:
-        if any(dominates(q, p) for q in front):
-            continue
-        front.append(p)
-    return front
 
 
 def dominates(q: dict[str, Any], p: dict[str, Any]) -> bool:
@@ -2628,7 +2550,7 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             # limit (max_build_ms_per_day), checked by score().
             after = latency_key(o)
             spend = (len(ts), unknown_last(o["build_ms_per_day"])) if goal == "fastest" else (spend, len(ts))
-        # `cheapest` is the same search with the two keys swapped.
+        # `cheapest` is the same search with the two goldens swapped.
         key = (after, spend) if goal == "fastest" else (spend, after)
         seen[ids] = (o, key, list(ts))
         return o, key
@@ -2689,7 +2611,7 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     improved = True
     while improved:
         improved = False
-        # Add the table that improves the key most, among those that earn
+        # Add the table that improves the golden most, among those that earn
         # their place in the set they join...
         while True:
             now_o, now = rank(chosen)
@@ -2912,9 +2834,48 @@ def stored_read_speeds(per_query: list[dict[str, Any]], tables: list[dict[str, A
     return out
 
 
+def build_names(t: dict[str, Any]) -> set[str]:
+    """The names a build report may give an option's table: its own name,
+    the plan's (`plan_name`), a stored copy's source, and Publisher's name
+    for a stored view or named query (`<source>__<view>__view`,
+    `<query>__query`), read from a forecast's "stored view s.v" name too."""
+    names = {str(x) for x in (t.get("name"), t.get("plan_name")) if x}
+    if t.get("kind") == "materialized" and t.get("source"):
+        names.add(str(t["source"]))
+    hit = re.fullmatch(r"stored view (\w+)\.(\w+)", str(t.get("name") or ""))
+    if hit:
+        names.add(f"{hit.group(1)}__{hit.group(2)}__view")
+    hit = re.fullmatch(r"stored query (\w+)", str(t.get("name") or ""))
+    if hit:
+        names.add(f"{hit.group(1)}__query")
+    return names
+
+
+def builds_reused(built: list[dict[str, Any]], meta: dict[str, Any] | None) -> bool:
+    """Whether a replay's tables were reused from an earlier build, so their
+    build times are that build's: the server's latest materialization
+    finished longer after the newest of them was written than all their
+    builds took together, which a build of its own cannot do. A replay's
+    run.json records when the latest materialization completed, not when it
+    started."""
+    done = (((meta or {}).get("materialization") or {}).get("latestMaterialization") or {}).get("completedAt")
+    stamps = [b.get("builtAt") for b in built]
+    if not built or not done or not all(stamps):
+        return False
+
+    def at(x: str) -> datetime.datetime:
+        return datetime.datetime.fromisoformat(str(x).replace("Z", "+00:00"))
+    try:
+        gap_ms = (at(done) - max(at(x) for x in stamps)).total_seconds() * 1000
+    except ValueError:
+        return False
+    return gap_ms > sum(b.get("buildMs") or 0 for b in built)
+
+
 def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
           builds: list[dict[str, Any]] | None = None, option: str | None = None,
-          replay: str | None = None, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+          replay: str | None = None, meta: dict[str, Any] | None = None,
+          min_delta_ms: float = decide_rules.MIN_DELTA_MS) -> dict[str, Any]:
     """Each guess of the simulation's first non-baseline option against a
     replay of the built candidate: which table answered each query and in how
     long, and what each table took to build (`builds`, the replay's
@@ -2924,7 +2885,10 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
     warehouse time a day, so the one to improve first is on top. `calibration`
     is what was measured, for the next `simulate --calibrate`: with a
     stored copy answered, its read speeds (stored_read_speeds), with the
-    replay (`replay`) and the thread count its run.json (`meta`) records."""
+    replay (`replay`) and the thread count its run.json (`meta`) records.
+    A table read is inside its forecast band when it misses the band by no
+    more than `min_delta_ms`, the keep rule's floor ([performance]
+    min_delta_ms): below it a fast query's calls differ by noise alone."""
     opt = next((o for o in sim["options"] if (o["option"] == option if option
                                               else o["option"] != "baseline")), None)
     if not opt:
@@ -3024,7 +2988,7 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
                     "warm_ms": warm,
                     # A table read is forecast warm, so its band is checked
                     # against the warm call.
-                    "in_band": None if lo is None or hi is None else lo <= warm <= hi,
+                    "in_band": None if lo is None or hi is None else lo - min_delta_ms <= warm <= hi + min_delta_ms,
                     "error_ms": round(m["median_ms"] - p["predicted_ms"], 1)})
     wrong = [c for c in out if c["predicted_covered"] != c["answered_by_table"]]
     # Why the router passed over the tables it was predicted to use: its own
@@ -3041,7 +3005,7 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
                 refused.setdefault(m["shape"]["sourceName"], set()).add(hit.group(1))
     hits = [c for c in out if c["answered_by_table"] and c["predicted_covered"]]
     read = sorted(c["measured_ms"] for c in hits)
-    served = {t.get("name") for t in opt.get("tables") or [] if t.get("kind") != "refused"}
+    served = set().union(*[build_names(t) for t in opt.get("tables") or [] if t.get("kind") != "refused"])
     built = [b for b in builds or [] if b.get("source") in served and b.get("buildMs") is not None]
     measured_build = sum(b["buildMs"] for b in built) if built else None
     per_day = opt.get("refreshes_per_day") or 1
@@ -3089,8 +3053,31 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
             "measured_table_read_ms": calibration.get("table_read_ms"),
             "assumed_table_read_ms": sim["objective"]["table_read_ms"],
             "predicted_build_ms": opt.get("build_ms"), "measured_build_ms": measured_build,
+            "build_reused": builds_reused(built, meta), "min_delta_ms": min_delta_ms,
             "read_speeds": speeds if read_speeds or speeds["too_fast"] else None,
             "guesses": guesses, "calibration": calibration, "per_query": out}
+
+
+def check_lines(got: dict[str, Any], against: str) -> list[str]:
+    """What `check` found, for the person: the table reads inside their
+    forecast band (give or take the floor), the ones outside, and the
+    predictions checked, with the build."""
+    floor = got.get("min_delta_ms") or 0
+    lines = [f"{got['table_reads_in_band']} of {got['table_reads']} table reads warm inside their forecast band"
+             + (f", give or take {floor:g} ms" if floor else "")]
+    for c in got["out_of_band"][:10]:
+        lines.append(f"  outside: {c['qid']}: forecast {c['predicted_ms']} ms ({c['method']}), "
+                     f"measured warm {c['warm_ms']} ms")
+    ms, assumed = got.get("measured_build_ms"), got.get("predicted_build_ms")
+    build = ("no build of its tables was reported" if ms is None else
+             f"the tables were reused from an earlier build, which took {ms:g} ms" if got.get("build_reused")
+             else f"the build took {ms:g} ms") + (f" (assumed {assumed:g})" if assumed is not None else "")
+    read = got.get("measured_table_read_ms")
+    lines.append(f"{got['queries']} predictions checked against {against}: {len(got['coverage_wrong'])} wrong "
+                 f"about which table answers; "
+                 + (f"a table answered in {read:g} ms" if read is not None else "no table read was timed")
+                 + f" (assumed {got['assumed_table_read_ms']:g}); {build}")
+    return lines
 
 
 def read_speed_lines(got: dict[str, Any]) -> list[str]:
@@ -3151,8 +3138,12 @@ def calibrate(obj: dict[str, Any], path: pathlib.Path,
             v = got["read_speeds"][key]
             print(f"  ! {key}: the reads in {src.get('replay') or against} disagree widely "
                   f"({v['low']:,} to {v['high']:,} rows a second); the median is used", file=sys.stderr)
+    # Where each read speed it sets was measured (costmodel.read_speed_source says it).
+    sources = {**(obj.get("read_speed_sources") or {}),
+               **{k: f"measured in replay {src.get('replay') or against} (the calibration {path.name})"
+                  for k in ("stored_scan_rows_per_second", "stored_distinct_rows_per_second") if cal.get(k)}}
     return {**obj, **{k: v for k, v in cal.items() if v is not None},
-            "calibratedFrom": str(path)}
+            "calibratedFrom": str(path), **({"read_speed_sources": sources} if sources else {})}
 
 
 # ------------------------------------------------------------------ output
@@ -3348,6 +3339,12 @@ def candidate_dry_run_lines(outcome: str, failure: dict[str, Any] | None = None,
                               "measure it on a host; never reject it as no_table_serves"}[outcome]]
 
 
+# A table the model already declares. The simulation builds nothing, so it
+# cannot time one: a confirm replay over the built table does, on this
+# machine for a direct connection, on the host through a proxy.
+DECLARED = "; already in the model, so it is not proposed again; a confirm replay over its built table measures its effect"
+
+
 def report(sim: dict[str, Any]) -> str:
     o = sim["objective"]
     budget = []
@@ -3362,8 +3359,10 @@ def report(sim: dict[str, Any]) -> str:
     latency = o["objective"] == "latency"
     if latency:
         stale = o["max_staleness_hours"]
-        lines = [f"goal: lower the latency of each query, with every answer unchanged: the share of runs over "
-                 f"{span(o.get('slow_query_ms') or SLOW_QUERY_MS)}, then the p95, then the p50. Limits, not costs "
+        aim = {"slow_share": f"the share of runs over {span(o.get('slow_query_ms') or SLOW_QUERY_MS)}",
+               "p95": "the p95", "p50": "the p50"}
+        lines = [f"goal: lower the latency of each query, with every answer unchanged: "
+                 f"{', then '.join(aim[k] for k in LATENCY_AIMS)}. Limits, not costs "
                  f"to net against the time saved: tables refresh "
                  + ("daily" if stale == 24 else "hourly" if stale == 1 else f"every {stale:g} h" if stale
                     else "hourly")
@@ -3390,14 +3389,11 @@ def report(sim: dict[str, Any]) -> str:
     lines += price_basis_lines(o)
     dec = sim.get("declared") or {}
     for src, where in sorted((dec.get("materialized") or {}).items()):
-        lines.append(f"declared: a stored copy of {src}" + (f" (storage={where})" if where else "")
-                     + "; its effect is measured only on a host, so it is not proposed again")
+        lines.append(f"declared: a stored copy of {src}" + (f" (storage={where})" if where else "") + DECLARED)
     for src in sorted(dec.get("extracts") or []):
-        lines.append(f"declared: an extract of {src}; its effect is measured only on a host, so it is "
-                     f"not proposed again")
+        lines.append(f"declared: an extract of {src}{DECLARED}")
     for src, grain in sorted((s_, tuple(g_)) for s_, g_ in dec.get("rollups") or []):
-        lines.append(f"declared: a rollup of {src} at [{', '.join(grain)}]; its effect is measured only on a "
-                     f"host, so it is not proposed again")
+        lines.append(f"declared: a rollup of {src} at [{', '.join(grain)}]{DECLARED}")
     if sim.get("dry_run"):
         lines += candidate_dry_run_lines(sim["dry_run"], sim.get("load_failure"), sim.get("dry_run_unreported"))
     for src in sim.get("unsized_sources") or []:
@@ -3523,6 +3519,10 @@ def report(sim: dict[str, Any]) -> str:
         if x.get("how_found") and x["option"] in ("fastest", "cheapest"):
             lines.append(f"\n{x['option']}: {x['how_found']}")
     lines += ["", "assumptions:"] + [f"  - {a}" for a in sim["assumptions"]]
+    if calibration(o):
+        # Second, after the goal: a forecast on the built-in speeds is read
+        # with that in mind, not found at the end.
+        lines.insert(1, calibration(o))
     return "\n".join(lines)
 
 
@@ -3542,11 +3542,14 @@ def annotation_lines(option: dict[str, Any]) -> list[str]:
             out += [f"  {table_name(t)}:"] + [f"    {line}" for line in str(t["annotation"]).splitlines()]
     # A dry run's stored result is already written in the candidate.
     results = [t for t in tables if t.get("stored_result") and t.get("tier") != "dry-run"]
-    if results:
-        out += ["", f"{option['option']}: model changes (changes_shape: true), for each stored result:"]
-        for t in results:
-            out += [f"  {table_name(t)} (answers {', '.join(t.get('answers') or [])}): {t.get('change')}"]
-            out += [f"    + {line}" for line in str(t["annotation"]).splitlines()]
+    for shaped, head in ((False, "write, for each stored view or named query (an annotation, part of this edit):"),
+                         (True, "model changes (changes_shape: true), for a person, not this edit:")):
+        these = [t for t in results if bool(t.get("model_change")) is shaped]
+        if these:
+            out += ["", f"{option['option']}: {head}"]
+            for t in these:
+                out += [f"  {table_name(t)} (answers {', '.join(t.get('answers') or [])}): {t.get('change')}"]
+                out += [f"    + {line}" for line in str(t["annotation"]).splitlines()]
     return out
 
 
@@ -3625,10 +3628,28 @@ def per_query(sim: dict[str, Any], option: str) -> list[str]:
     return out
 
 
+# The forecast's measured numbers: how long a table read takes, and how fast
+# a stored copy is read. Their built-in values were measured on one data set
+# (costmodel.py says which), so a forecast on them is not calibrated.
+SPEED_KEYS = ("table_read_ms", "stored_scan_rows_per_second", "stored_distinct_rows_per_second")
+NOT_CALIBRATED = ("NOT CALIBRATED: the forecast reads tables at the built-in speeds (table_read_ms, "
+                  "stored_scan_rows_per_second, stored_distinct_rows_per_second), measured on one data set, "
+                  "and its build times are a guess. Run --check against a replay of a built option, then "
+                  "--calibrate with what it wrote, or set those speeds in [performance] from a measurement "
+                  "of this target")
+
+
+def calibration(obj: dict[str, Any]) -> str | None:
+    """NOT_CALIBRATED until a calibration has replaced the built-in speeds
+    (--calibrate) or eval.toml sets them; None after."""
+    return None if obj.get("calibratedFrom") or obj.get("speeds_set") else NOT_CALIBRATED
+
+
 def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
     stale = obj["max_staleness_hours"]
     rates = obj.get("cache_hit_rate") or {}
     out = [
+        *([calibration(obj)] if calibration(obj) else []),
         ("a table read is forecast, best first: measured in a replay of the built table "
          "(--measured); a table of at most "
          f"{obj.get('small_table_rows') or costmodel.SMALL_TABLE_ROWS:,.0f} rows in "
@@ -3637,7 +3658,9 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
          f"{obj.get('stored_scan_rows_per_second') or costmodel.STORED_SCAN_ROWS_PER_SECOND:,.0f} rows a "
          "second, or "
          f"{obj.get('stored_distinct_rows_per_second') or costmodel.STORED_DISTINCT_ROWS_PER_SECOND:,.0f} "
-         "for a distinct count, within 4 times either way (speeds measured on a hosted deployment; set "
+         "for a distinct count, within 4 times either way (rows a second: "
+         f"{costmodel.read_speed_source(obj, 'stored_scan_rows_per_second')}; for a distinct count: "
+         f"{costmodel.read_speed_source(obj, 'stored_distinct_rows_per_second')}; set "
          "stored_scan_rows_per_second and stored_distinct_rows_per_second once this target's copy is "
          "measured); any other large table, unmeasured, at its live time (no gain)"),
         ("Publisher cannot simulate a read of a stored source: its dry run says whether the table "
@@ -3647,7 +3670,10 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
          "person publishes"),
         ("a stored copy is as of its build: a confirm replay compares it with the baseline on the "
          "same data, and a difference on a source whose data moved since is not a changed answer"),
-        "a build takes about as long as the slowest live query on the same source",
+        ("a build takes about as long as the slowest live query on the same source"
+         + (f", scaled by build_factor = {obj.get('build_factor', 1):g} from {obj['calibratedFrom']}"
+            if obj.get("calibratedFrom") else
+            ": a guess, chosen by judgement and not measured, until --calibrate measures build_factor")),
         ("a stored copy's build reads its source's whole size (source_bytes"
          + (f": {', '.join(sorted(obj['source_bytes']))}" if obj.get("source_bytes") else
             " is unset, so it reads only as much as the largest query, which is too low")
@@ -4017,7 +4043,8 @@ def main(argv: list[str] | None = None) -> int:
                              f"table read to check a forecast against. Fix: build the option and "
                              f"replay it with simulation off, then --against that replay")
         got = check(sim, against_rows,
-                    (meta.get("materialization") or {}).get("builds"), a.option, a.against, meta)
+                    (meta.get("materialization") or {}).get("builds"), a.option, a.against, meta,
+                    min_delta_ms=decide_rules.min_delta_of(cfg))
         got["against"] = a.against
         if a.reconcile_jobs:
             # Optional, read-only: the bytes the calls reported beside what
@@ -4040,15 +4067,7 @@ def main(argv: list[str] | None = None) -> int:
         out.write_text(json.dumps(got, indent=1))
         for line in reconcile_jobs.lines(got.get("jobs_reconcile")):
             print(line)
-        print(f"{got['table_reads_in_band']} of {got['table_reads']} table reads warm inside their "
-              f"forecast band")
-        for c in got["out_of_band"][:10]:
-            print(f"  outside: {c['qid']}: forecast {c['predicted_ms']} ms ({c['method']}), "
-                  f"measured warm {c['warm_ms']} ms")
-        print(f"{got['queries']} predictions checked against {a.against}: "
-              f"{len(got['coverage_wrong'])} wrong about which table answers; a table answered in "
-              f"{got['measured_table_read_ms']} ms (assumed {got['assumed_table_read_ms']:g}); "
-              f"the build took {got['measured_build_ms']} ms (assumed {got['predicted_build_ms']})")
+        print("\n".join(check_lines(got, a.against)))
         if got["tables_not_in_replay"]:
             print(f"  ! the replay never used {', '.join(got['tables_not_in_replay'])}: "
                   f"{len(got['skipped'])} predictions about them (or about tables the option does "
@@ -4061,7 +4080,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {g['error_ms_per_day']:+g}  {g['guess']}")
         for line in read_speed_lines(got):
             print(line)
-        print(f"next: simulate --from <replay> --calibrate {out}")
+        # Not a next step: after a keep the workflow proposes the candidate (R prints that step).
+        print(f"a later simulation reads this calibration: simulate --from <replay> --calibrate {out} (or copy its "
+              f"values into [performance])")
         for c in got["coverage_wrong"]:
             print(f"  {c['qid']}: predicted {'a table' if c['predicted_covered'] else 'live'}, "
                   f"measured {'a table' if c['answered_by_table'] else 'live'}"
@@ -4262,6 +4283,7 @@ def main(argv: list[str] | None = None) -> int:
            # when its workload named one (rules.by_surface).
            "weighted_ms_by_surface": rules.by_surface(rows),
            "tier": tier, "objective": obj, "assumptions": assumptions(obj, tier),
+           "calibrated": calibration(obj) is None,
            "packageErrors": errors, "oldFormWarnings": old_forms, "legacyAnnotations": legacy,
            "options": opts, "predictions": preds,
            # The fastest search's Pareto front: the sets it scored that no

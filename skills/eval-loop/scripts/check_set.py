@@ -30,6 +30,8 @@ import config  # noqa: E402
 import import_cases  # noqa: E402
 import init_truth_package  # noqa: E402
 import serve  # noqa: E402
+from boxes.collect_rules import RECORDED_ONLY, gap_line  # noqa: E402
+from boxes import pin_rules  # noqa: E402
 
 GUIDE = "skills/eval-loop/reference/setting-up-a-set.md"
 
@@ -60,8 +62,11 @@ def check_cases(cfg: config.Config, workload_only: bool = False) -> tuple[list[s
         return [], ["no cases yet: add questions first (skill:eval-import, or the "
                     "sample-logs workflow); measuring an empty set scores nothing"]
     cases, problems = import_cases.read_cases(path)
+    # set.json's conventions, which a golden's attested definitions name: the
+    # importer checks each case against them, so this check does too.
+    conventions = cfg.set_meta.get("conventions")
     for n, case in enumerate(cases, start=1):
-        found, _ = import_cases.check_case(case, f"cases.jsonl:{n}")
+        found, _ = import_cases.check_case(case, f"cases.jsonl:{n}", conventions)
         problems += found
     lines = sum(1 for l in path.read_text().splitlines() if l.strip())
     return problems, import_cases.summarize(cases, lines)[:4]
@@ -109,10 +114,10 @@ def check_truth(cfg: config.Config) -> tuple[list[str], list[str]]:
                     f"init_truth_package.py in {GUIDE}"]
     problems = []
     if not cfg.has_truth and cfg.get("model", "publisher"):
-        # A run scores against the keys already in cases.jsonl; the truth
+        # A run scores against the goldens already in cases.jsonl; the truth
         # package only re-derives them, which `verify` does and a run does not.
         return [], [f"set.json names truthPackage {name!r} but {cfg.file_hint} "
-                    "has no [truth] section: runs score against the keys as "
+                    "has no [truth] section: runs score against the goldens as "
                     "stored, `verify` exits 3, and the routine records "
                     "keysVerified false"]
     if not cfg.has_truth:
@@ -123,7 +128,7 @@ def check_truth(cfg: config.Config) -> tuple[list[str], list[str]]:
     served_at = cfg.get("truth", "publisher")
     if served_at and cfg.get("truth", "package_dir") is None:
         # Served by someone else, over REST: the history package's truth/<target>/ on a
-        # host's Publisher. Keys are derived and verified there, so
+        # host's Publisher. Goldens are derived and verified there, so
         # there is no local truth package to check.
         version = cfg.get("truth", "version")
         return [], [f"truth: {name} at {served_at} ({'version ' + str(version) if version else 'latest'}), "
@@ -222,7 +227,7 @@ def report(set_dir: pathlib.Path, workload_only: bool = False) -> tuple[list[str
         top = git_toplevel(pathlib.Path(repo))
         if top and config.within(pathlib.Path(store), top):
             problems.append(f"[store] path {store} is inside the model's git repository "
-                            f"{top}. Runs hold the answer key and grow with every run, so "
+                            f"{top}. Runs hold the golden and grow with every run, so "
                             f"they never go in git. Fix: a folder outside {top}")
     old = cfg.set_dir / "runs"
     if old.is_dir() and any(old.iterdir()):
@@ -238,21 +243,31 @@ def report(set_dir: pathlib.Path, workload_only: bool = False) -> tuple[list[str
     return problems, notes
 
 
-def audit_notes(set_dir: pathlib.Path, workload_only: bool) -> list[str]:
-    """The set audit (set_audit.py), as notes: `R begin` is what refuses a
-    quality run on a gap, so here it says what that refusal would be."""
-    import set_audit
+def recorded_run_gaps(set_dir: pathlib.Path, workload_only: bool) -> list[dict]:
+    """The set audit's gaps R begin refuses a recorded quality run on
+    (pin_rules.set_audit): the same function R begin asks. It reads the set
+    only; R begin also compares with a stored baseline, which can add one."""
     if workload_only or not (set_dir / "cases.jsonl").is_file():
         return []
     try:
-        r = set_audit.audit(set_audit.read_cases(set_dir))
+        return pin_rules.set_audit(set_dir)[1]
+    except (OSError, ValueError):
+        return []
+
+
+def audit_notes(set_dir: pathlib.Path, workload_only: bool) -> list[str]:
+    """The set audit (set_audit.py), as notes: `R begin` is what refuses a
+    quality run on a gap, so here it says what that refusal would be."""
+    if workload_only or not (set_dir / "cases.jsonl").is_file():
+        return []
+    try:
+        r, stop = pin_rules.set_audit(set_dir)
     except (OSError, ValueError):
         return []
     head = [f"set audit: {r['label']}"]
     if r["ok"]:
         return head + ["set audit: no gaps"]
-    return head + [f"set audit gap, which R begin refuses a quality run on: {g['what']}. Fix: {g['fix']}"
-                   for g in r["gaps"]]
+    return head + [f"set audit gap, which R begin refuses a quality run on: {gap_line(g)}" for g in stop]
 
 
 def git_toplevel(path: pathlib.Path) -> pathlib.Path | None:
@@ -276,8 +291,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {line}")
     for line in problems:
         print(f"! {line}")
-    print(f"\n{len(problems)} problem(s)" if problems
-          else "\nready: nothing blocks a run")
+    gaps = recorded_run_gaps(a.set_dir.resolve(), a.workload_only)
+    if problems:
+        # A problem blocks a run and exits 1. A line with no `!` is a note: it blocks nothing.
+        print(f"\n{len(problems)} problem(s), each marked `!`: not ready (exit 1)")
+    elif gaps:
+        print(f"\nready for a direct run (eval.py run): nothing blocks it. Refused by R begin: a recorded quality "
+              f"run, for the {len(gaps)} set audit gap{'s' if len(gaps) != 1 else ''} above ({RECORDED_ONLY}). "
+              f"Fix: close each gap, or R begin ... --skip-set-audit \"<why this run goes ahead>\"")
+    else:
+        print("\nready: nothing blocks a run")
     return 1 if problems else 0
 
 

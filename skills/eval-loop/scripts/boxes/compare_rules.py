@@ -1,0 +1,356 @@
+"""Compare's rules: how two sides of one item are paired, as one home. Stdlib only.
+
+Every other file asks these functions; none keeps a copy. They say how an
+item moved between a base and a candidate, which items are set aside, and
+what a stable pass and a regression are. They decide nothing about keeping
+a candidate: that is Decide's (boxes/decide_rules.py).
+
+A TALLY is one item's tries on one side, pooled over that side's runs:
+(passes, fails, tries). `tries` counts every try that got a verdict, so
+tries - passes - fails is the count of NEITHER (judges that
+were not sure: Score's `outcome`). Neither is not a pass and not a fail, so
+it is in no rate and makes no regression.
+"""
+from __future__ import annotations
+
+from typing import Iterable
+
+from boxes.score_rules import RIGHT_OUTCOMES, outcome  # noqa: F401  (Score owns pass, fail or neither)
+
+Tally = tuple[int, int, int]
+
+# A stable pass passed every one of at least this many base tries. Three, so
+# one lucky pass, or two, is not taken for a question the base always gets
+# right. Chosen by judgement, not measured.
+STABLE_BASE_TRIES = 3
+# A stable pass regresses when it fails at least this many candidate tries:
+# one fail in a few is the noise every answer run has, two is not.
+REGRESSION_FAILS = 2
+# A stable pass that failed once is tried again on the candidate until it has
+# this many candidate tries; one fail in six is noise. Chosen by judgement,
+# not measured.
+REGRESSION_TRIES = 6
+
+
+def tally(outcomes: Iterable[str | None]) -> Tally:
+    """A tally of outcomes ('pass', 'fail', 'neither'; None is a try with no
+    verdict, which is not a try)."""
+    xs = [o for o in outcomes if o is not None]
+    return sum(o == "pass" for o in xs), sum(o == "fail" for o in xs), len(xs)
+
+
+def neither(t: Tally) -> int:
+    return t[2] - t[0] - t[1]
+
+
+def share(t: Tally) -> float | None:
+    """Passes over passes and fails; None with neither."""
+    p, f, _ = t
+    return p / (p + f) if p + f else None
+
+
+def moved(base: Tally, cand: Tally) -> str:
+    """How one item moved: `gained` (a larger share of passes with the
+    candidate), `lost` (a smaller one), `same`, or `` when either side has
+    no pass or fail to compare."""
+    a, b = share(base), share(cand)
+    if a is None or b is None:
+        return ""
+    return "gained" if b > a else "lost" if b < a else "same"
+
+
+def unstable_at_base(base: Tally) -> bool:
+    """It passed some base tries and not every one: the base itself flips on it."""
+    p, _, n = base
+    return 0 < p < n
+
+
+def counted(base: Tally, cand: Tally, fails: int = REGRESSION_FAILS) -> str:
+    """How one question counts in the keep rule's score, after the rule's reruns:
+
+      lost       it passed every base try and failed `fails` (REGRESSION_FAILS)
+                 or more candidate tries (one fail is noise);
+      gained     it never passed at the base and passes a larger share with the
+                 candidate, or it was unstable at the base and passes every
+                 candidate try;
+      unstable   it was unstable at the base and does not pass every candidate
+                 try: the base already flipped on it, so it is set aside,
+                 neither gained nor lost;
+      same       otherwise; `` when either side has no pass or fail.
+    """
+    if share(base) is None or share(cand) is None:
+        return ""
+    if unstable_at_base(base):
+        return "gained" if cand[0] == cand[2] else "unstable"
+    if passed_every_try(base):
+        return "lost" if cand[1] >= fails else "same"
+    return "gained" if share(cand) > share(base) else "same"
+
+
+def stable_pass(base: Tally) -> bool:
+    """It passed every base try, and had at least STABLE_BASE_TRIES of them."""
+    p, _, n = base
+    return n >= STABLE_BASE_TRIES and p == n
+
+
+def passed_every_try(base: Tally) -> bool:
+    """It passed every base try it had (perhaps too few to be a stable pass)."""
+    p, _, n = base
+    return n > 0 and p == n
+
+
+def regression(base: Tally, cand: Tally) -> bool:
+    """A stable pass that fails REGRESSION_FAILS or more candidate tries. A
+    try that is neither is not a fail."""
+    return stable_pass(base) and cand[1] >= REGRESSION_FAILS
+
+
+def went_neither(base: Tally, cand: Tally) -> bool:
+    """A stable pass that is neither on REGRESSION_FAILS or more candidate
+    tries, and is not a regression: not a loss, but the edit made a sure
+    answer unsure, which asks for a written reason."""
+    return stable_pass(base) and not regression(base, cand) and neither(cand) >= REGRESSION_FAILS
+
+
+def set_aside(sources: dict[str, str | None], moved_sources: Iterable[str]) -> list[str]:
+    """The latency items set aside because their source's data moved: each
+    item (qid -> its source) whose source's row count differs between the two
+    sides. Their rows and times are compared on different data, so neither
+    is evidence. The quality loop's set-aside (a question or key that changed
+    since the base) is `flip_table.incomparable`."""
+    moved_ = set(moved_sources)
+    return sorted(q for q, s in sources.items() if s in moved_)
+
+
+# ------------------------------------------------------------ a golden that changed during the run
+# A question whose golden's fixed part changed since the run's first pin is set
+# aside for the rest of the run, whichever way the change went, and waits for
+# sign-off (CO2). The change may favour an edit (paid run 5 rewrote orders per
+# customer to the edit's reading and reported "lost 0"), so nothing asks which way.
+AWAITING_SIGNOFF = "awaiting sign-off: its golden's fixed part changed since the run began"
+
+
+def changed_since_first_pin(first: dict[str, str], now: dict[str, str]) -> dict[str, str]:
+    """{qid: why} for each question whose golden_sha now differs from the run's
+    first pin. A question with no first pin (added since) is not set aside here."""
+    return {q: f"{AWAITING_SIGNOFF} ({str(first[q])[:12]} then, {str(sha)[:12]} now)"
+            for q, sha in now.items() if q in first and first[q] and sha and sha != first[q]}
+
+
+# ------------------------------------------------------------ a question's series of tries
+# The reading of a question's tries, in order (O5): Compare is the first box
+# that sees several tries of one question. Each try is an outcome of Score's
+# (score_rules.TRY_OUTCOMES, by name); None is a try with no outcome, which is
+# not a try. Steady right by another route is watched, not a failure;
+# right every time by changing routes is a warning.
+SERIES_READINGS = {
+    "steady_right": {"words": "Steady right", "failure": False,
+                     "when": "Every try right by an expected route, or as the set's policy asks"},
+    "steady_other_route": {"words": "Steady right by another route", "failure": False,
+                           "when": "Every try right by the same other route"},
+    "changing_routes": {"words": "Right every time by changing routes", "failure": False,
+                        "when": "Every try right, by more than one route. A warning."},
+    "some_tries": {"words": "Right on some tries", "failure": True,
+                   "when": "Some tries right and some wrong"},
+    "steady_wrong": {"words": "Steady wrong", "failure": True, "when": "No try right"},
+}
+# The overfit note on a kept edit (O6): a report line, never a rule.
+#   overfit      a sibling question failed at the final check
+#   held         every sibling asked at the final check was right
+#   not_checked  a define or structure edit with no sibling asked: nothing says it holds beyond its questions
+#   no_check     an edit of another kind kept for what search gained: it gets no overfit check
+OVERFIT_WORDS = {"overfit": "overfit: a sibling question failed at the final check",
+                 "held": "a sibling question was right at the final check",
+                 "not_checked": "not checked for overfit",
+                 "no_check": "no overfit check: this kind of edit adds no definition and builds no field"}
+
+# The kinds of edit (propose_rules.KINDS_OF_EDIT, by name) the note covers
+# whatever kept them: a define or structure edit can fit only the question it
+# was aimed at. An edit of another kind is covered too when it was aimed at a
+# question's answer and kept at an answer check (`KEPT_AT`): words written
+# beside the question they had just failed are the easiest edit to overfit
+# (paid run 7's third edit, a guide). Kept only for what search gained, it
+# gets no check: it adds no definition and builds no field.
+OVERFIT_KINDS = ("define", "structure")
+KEPT_AT = ("search", "answer")
+
+
+def edit_touched(added_fields: Iterable[tuple[str, str]], targets: Iterable[str],
+                 cases: Iterable[dict]) -> dict[str, set]:
+    """What an edit changed that another question can rest on:
+      fields       the fields it added to the model, as (source, name): those
+                   in its model version and not in the one it stands on;
+      conventions  the set's conventions its targets rest on by attestation
+                   (a `definitions` entry with `source: attested`), by id:
+                   the business definitions the edit puts into the model.
+    A source the edit added is its fields."""
+    targets = set(targets)
+    return {"fields": {(str(s), str(n)) for s, n in added_fields},
+            "conventions": {d.get("convention") for c in cases if c.get("qid") in targets
+                            for d in (c.get("golden") or {}).get("definitions") or []
+                            if isinstance(d, dict) and d.get("source") == "attested" and d.get("convention")}}
+
+
+def rests_on_edit(case: dict, routes: dict | None, touched: dict[str, set]) -> list[str]:
+    """What a question rests on that an edit changed (`edit_touched`), in
+    words; empty when nothing. The test, the only one:
+      - one of its routes for the final check's model version reads a field
+        the edit added, on that field's source (`routes` is the question's
+        item of the Routes value, None when it has none); or
+      - its golden names, as a model definition, a field the edit added; or
+      - its golden rests by attestation on a convention the edit's targets
+        rest on.
+    Sharing a pattern name, a source, or a field the edit only described does
+    not count: a sibling that never reads what the edit added says nothing
+    about whether the edit holds beyond its questions."""
+    fields, conventions = touched.get("fields") or set(), touched.get("conventions") or set()
+    out: list[str] = []
+    for r in (routes or {}).get("routes") or []:
+        for f in r.get("fields") or []:
+            if (str(r.get("source")), str(f)) in fields and f"the field {f}" not in out:
+                out.append(f"the field {f}")
+    for d in (case.get("golden") or {}).get("definitions") or []:
+        if not isinstance(d, dict):
+            continue
+        parts = str(d.get("field") or "").split(":")
+        if d.get("source") == "model" and len(parts) >= 3 and (parts[1], ":".join(parts[2:])) in fields:
+            name = f"the field {':'.join(parts[2:])}"
+            out += [name] if name not in out else []
+        if d.get("source") == "attested" and d.get("convention") in conventions:
+            out.append(f"the definition {d['convention']}")
+    return out
+
+
+def siblings_of(targets: Iterable[str], cases: Iterable[dict], touched: dict[str, set] | None = None,
+                routes: dict[str, dict] | None = None) -> list[str]:
+    """The sibling questions of an edit's targets (O6): a question that
+    shares a `patterns` name with a target, sits in another `family`, and
+    rests on something the edit changed (`rests_on_edit`; `routes` is each
+    question's routes item for the final check's model version). With no
+    `touched` the last test is not applied: the questions that share a
+    pattern, which is where a set's author looks for a sibling to write."""
+    targets = list(targets)
+    by = {c.get("qid"): c for c in cases}
+    out: list[str] = []
+    for t in targets:
+        tc = by.get(t) or {}
+        pats, fam = set(tc.get("patterns") or []), tc.get("family")
+        for q, c in by.items():
+            if q in targets or q in out or not pats & set(c.get("patterns") or []):
+                continue
+            if (c.get("family") != fam or not fam) and (
+                    touched is None or rests_on_edit(c, (routes or {}).get(q), touched)):
+                out.append(q)
+    return sorted(out)
+
+
+def overfit_note(kind: str | None, targets: Iterable[str], cases: Iterable[dict],
+                 readings: dict[str, str | None], touched: dict[str, set],
+                 routes: dict[str, dict] | None = None, kept_at: str = "answer") -> tuple[str, list[str]]:
+    """(an OVERFIT_WORDS key, the siblings it rests on) for a kept edit:
+    `readings` are the final check's series readings. `kept_at` is KEPT_AT:
+    `search` for an edit the search rule kept, whose answer check only showed
+    it lost no question; `answer` for one aimed at a question's answer and
+    kept by the keep rule. An edit of a kind outside OVERFIT_KINDS kept at
+    search gets no check (`no_check`); every other edit is checked, one whose
+    kind was never stated too. A report line, never a rule: with no sibling
+    that rests on what the edit changed and was asked at the final check, the
+    edit is not checked for overfit, and `overfit_reason` says why."""
+    if kind and kind not in OVERFIT_KINDS and kept_at == "search":
+        return "no_check", []
+    asked = [q for q in siblings_of(targets, cases, touched, routes) if readings.get(q) is not None]
+    if not asked:
+        return "not_checked", []
+    bad = [q for q in asked if SERIES_READINGS[readings[q]]["failure"]]
+    return ("overfit", bad) if bad else ("held", asked)
+
+
+def overfit_reason(note: str, kind: str | None, kept_at: str, touched: Iterable[str]) -> str:
+    """Why an overfit note reads as it does, in a sentence kept with the note
+    (the candidate's `overfit_why`), so the change's page says more than "not
+    checked". `touched` is what the edit changed that a question can rest on,
+    in words. Only `not_checked` and `no_check` need one: the other two name
+    their sibling questions."""
+    if note == "no_check":
+        return "it was kept for what search gained, and adds no definition and builds no field"
+    if note != "not_checked":
+        return ""
+    what = ", ".join(touched) or "no field it added and no definition of the set"
+    why = f"no question asked at the final check rests on what it changed ({what})"
+    if kind and kind not in OVERFIT_KINDS and kept_at == "answer":
+        return (f"a {kind} edit aimed at a question's answer and kept at its answer check, which is the "
+                f"easiest edit to fit to one question; {why}")
+    return why
+
+
+def series_reading(outcomes: Iterable[str | None]) -> str | None:
+    """SERIES_READINGS for one question's tries (Score's outcome names, in
+    order); None with no try. A route is told apart by the outcome alone, so
+    O1 then O2 is changing routes and O2 on every try is steady."""
+    xs = [o for o in outcomes if o is not None]
+    if not xs:
+        return None
+    right = [o for o in xs if o in RIGHT_OUTCOMES]
+    if not right:
+        return "steady_wrong"
+    if len(right) < len(xs):
+        return "some_tries"
+    other = {o == "right_other_route" for o in right}
+    if other == {True}:
+        return "steady_other_route"
+    return "changing_routes" if len(other) > 1 else "steady_right"
+
+
+# Where each question stands on the newest check of the current model: its
+# SERIES_READINGS reading over the check's tries, counted whole. The loop's
+# "all right" stop and every summary read these. A question with no outcome
+# on any try has no reading (None) and is counted as having no verdict.
+NO_READING_WORDS = "with no verdict"
+
+
+def series_line(readings: dict[str, str | None]) -> str:
+    """"9 of 15 right on every try (8 steady right, 1 steady right by another
+    route); 3 right on some tries; 3 steady wrong": every question counted
+    whole, a reading no question holds left out (right always said)."""
+    n = list(readings.values())
+    right = [r for r in n if r is not None and not SERIES_READINGS[r]["failure"]]
+    kinds = [f"{n.count(r)} {SERIES_READINGS[r]['words'].lower()}" for r in SERIES_READINGS
+             if not SERIES_READINGS[r]["failure"] and n.count(r)]
+    parts = [f"{len(right)} of {len(n)} right on every try" + (f" ({', '.join(kinds)})" if kinds else "")]
+    parts += [f"{n.count(r)} {SERIES_READINGS[r]['words'].lower()}" for r in SERIES_READINGS
+              if SERIES_READINGS[r]["failure"] and n.count(r)]
+    if n.count(None):
+        parts.append(f"{n.count(None)} {NO_READING_WORDS}")
+    return "; ".join(parts)
+
+
+# How a question changed with a candidate, as the change's page shows it: over
+# passes and fails pooled on each side (judges not sure is a
+# try that is neither).
+CHANGES = ("regressed", "fixed", "unstable", "same")
+
+
+def question_change(role: str | None, base: Tally | None, cand: Tally | None) -> str:
+    """`regressed` for the keep rule's regression; `fixed` when it failed and
+    never passed before, and passed and never failed with the candidate, or
+    when the base was unstable on it and the candidate passed at least
+    REGRESSION_TRIES tries and failed none; `unstable` when it passed some
+    tries and failed others on either side; else `same`. A side with no
+    tally (the question is not in the Comparison) says nothing."""
+    bp, bf, _ = base or (None, None, None)
+    cp, cf, _ = cand or (None, None, None)
+    known = lambda *xs: all(x is not None for x in xs)  # noqa: E731
+    if role == "regression":
+        return "regressed"
+    if known(bp, bf, cp, cf) and bf > 0 and bp == 0 and cf == 0 and cp > 0:
+        return "fixed"
+    if role == "unstable" and known(cp, cf) and cf == 0 and cp >= REGRESSION_TRIES:
+        return "fixed"
+    if (known(bp, bf) and bf > 0 and bp > 0) or (known(cp, cf) and cf > 0 and cp > 0):
+        return "unstable"
+    return "same"
+
+
+def right_every_try(reading: str | None) -> bool:
+    """Is this reading right on every try (a reading that is no failure)?"""
+    return reading is not None and not SERIES_READINGS[reading]["failure"]

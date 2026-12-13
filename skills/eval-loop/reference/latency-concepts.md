@@ -1,7 +1,7 @@
 # Latency: the goal and when a change counts
 
-Read `../workflows/concepts.md` first; this file uses its words.
-
+Read `../workflows/concepts.md` first; this file uses its words. This file is
+the home of the latency keep rule, its band and its floor.
 
 **The goal is lower latency for every query a person runs, with every answer
 unchanged.** Three numbers say it, each query counted as often as the
@@ -10,12 +10,10 @@ share of runs over 1 second (`slow_query_ms`). The simulator lowers the share
 over 1 second first, then the p95, then the p50.
 
 **Build time is a limit, not a cost to net against the time saved.** A table
-is built once a day and serves every run of every query it answers. A
-customer runs a query 50, 100 or 1,000 times a day, so one long daily build
-that saves 2 seconds a run is exactly the trade to make. Never reject an
-option because its builds take longer than the time it saved in one replay:
-a demo's workload ran each query once, and that count says nothing about how
-often a customer will. The two limits are:
+is built once a day and serves every run of every query it answers. Never
+reject an option because its builds take longer than the time it saved in one
+replay: a replay runs each query once, which says nothing about how often a
+person runs it. The two limits:
 
 - **Refresh cadence**: daily unless the instruction says otherwise; hourly is
   allowed (`max_staleness_hours = 24`, or `1`).
@@ -24,155 +22,214 @@ often a customer will. The two limits are:
   sets another.
 
 An option is a go when it is forecast to make at least one query faster by
-more than its noise band, changes no answer, and fits the two limits. How
-often a query ran only orders what to fix first. Between two options equally
-fast, the one with fewer tables wins. An instruction may add a dollar limit
-(`max_usd_per_day`, `max_cost_vs_baseline`) or ask for another objective
-(`objective = "weighted_ms"` or `"p95_ms"`). All of it is written into the
-set's `eval.toml` under `[performance]` before simulating.
+more than the band, changes no answer, and fits the two limits. How often a
+query ran only orders what to fix first. Between two options equally fast,
+the one with fewer tables wins. An instruction may add a dollar limit
+(`max_usd_per_day`, `max_cost_vs_baseline`) or another objective
+(`objective = "weighted_ms"` or `"p95_ms"`). Write all of it into the set's
+`eval.toml` under `[performance]` before simulating.
 
-**Which table to propose.** Start from `[performance] serving` (`table_storage` is its older name). It is the owner's rule about where a
-table may be built. It is not yours to change.
+## Which table to propose
+
+Start from `[performance] serving` (`table_storage` is its older name). It is
+the owner's rule about where a table may be built. It is not yours to change.
 
 **`warehouse`: tables stay in the source's own warehouse.**
 
 1. The slow queries aggregate, every measure they use can be added up (sum,
-   count, min, max, and arithmetic over those), and one grain holds every
-   field they group or filter by: write `#(rollup) grain=[…]` on those
-   measures. One grain that covers several queries beats one table per query.
-2. The queries read rows, use a distinct count or an average, or group by too
-   many different fields for one grain: write `#(materialize)` on the source
-   as it is written. It needs no rewrite.
+   count, min, max, arithmetic over those, and a distinct count whose counted
+   field is in the grain), and one grain holds every field they group or
+   filter by: write `#(rollup) grain=[…]` on those measures. One grain that
+   covers several queries beats one table per query. A distinct count
+   `count(x)` with `x` outside the grain fails the load
+   (`rollup-not-mergeable`), so `simulate` proposes one only at a grain that
+   holds `x`.
+2. The queries read rows, use an average, use a distinct count whose field
+   would make the grain too fine, or group by too many different fields for
+   one grain: write `#(materialize)` on the source as it is written.
 3. One view or named query, called as written, takes most of the time: write
    `#(materialize)` on that view or query (`#@ persist` with a key fails the
-   load). It answers only a call of that view or query as written, not a
-   refinement of it. A view or query whose result nests is never built, and
-   neither is one that reaches a row-level gate or reads a given: the
-   `malloy-materialization` skill's `reference/annotation.md`. `simulate`
-   proposes this form by default for each slow query (over `slow_query_ms`)
-   that no rollup or stored copy serves fast, on the view or named query the
-   query calls as written. An ad hoc query is proposed only with
-   `--rewrite-callers` (or `--answers`): as the query made a named query
-   with `#(materialize)` and its caller rewritten to `run:` it. That is a
-   change to the model's shape (`changes_shape: true`); the report prints
-   the lines to add. It skips nested results, givens and gated sources, and
-   says which queries it left out. Dry-run the edit like any other
-   candidate.
+   load). It answers only a call of that view or query as written. A view or
+   query whose result nests, reaches a row-level gate or reads a given is
+   never built: the `malloy-materialization` skill's
+   `reference/annotation.md`. `simulate` proposes this form for each slow
+   query that no rollup or stored copy serves fast. An ad hoc query is
+   proposed only with `--rewrite-callers` (or `--answers`): it becomes a named
+   query with `#(materialize)` and its caller is rewritten to `run:` it. That
+   changes the model's shape (`changes_shape: true`), and the report prints
+   the lines to add.
 4. Never `#(extract)` here.
 
 All three fall back to a live query when the table cannot answer, so a wrong
 pick is slow, not broken. Never stop at "no rollup can answer these queries":
 score `#(materialize)` too.
 
-**`lake`: no table may be built in the owner's warehouse.**
+**`lake`: no table may be built in the owner's warehouse.** The only form is
+`#(extract) into="<managed connection>.<name>"`. How to write one is the
+`malloy-materialization` skill's `reference/serving.md`. An extract never
+answers live: a query it cannot answer fails. Check all of these before
+proposing one, and say which you checked and how:
 
-The only form is `#(extract) into="<managed connection>.<name>"`.
-`#(materialize)` (on a source, a view or a named query) and `#(rollup)` all
-build in the warehouse, so write none of them. How to write an extract, and the keys it takes, is
-the `malloy-materialization` skill's `reference/serving.md`. Do not restate it
-here. `simulate` prints the line for each extract it proposes.
-
-An extract never answers live. A query it cannot answer fails. So check all of
-these before proposing one, and say in the proposal which you checked and how:
-
-- **Freshness.** The owner accepts data as old as one build interval. Set
-  `freshness.window` to that interval: on a host, the scheduler rebuilds
-  the extract when the window is due. Past its bound (its `freshness.max`,
-  or twice its window when it declares none) its queries fail (409
-  `SOURCE_REFUSED`, `load-table-expired`) rather than read old data; set
-  `freshness.max` only when the owner wants a bound other than twice the
-  window.
-- **What the workload asks.** Every workload query on the target uses only
-  columns the extract selects. `simulate` reports the count that would fail
+- **Freshness.** Set `freshness.window` to the build interval the owner
+  accepts. Past its bound (its `freshness.max`, or twice its window when it
+  declares none) an extract's queries fail (409 `SOURCE_REFUSED`,
+  `load-table-expired`) rather than read old data. Set `freshness.max` only
+  when the owner wants a bound other than twice the window.
+- **What the workload asks.** `simulate` reports the queries that would fail
   (`queries_failing`). It must be 0.
 - **Joins.** Every source those queries join is extracted too, into the same
-  connection. One live source in the join makes the option infeasible.
+  connection.
 - **No warehouse table reads it.** No rollup or stored copy sits on the
-  source, on a source that extends it, or on a source that joins it. Each
-  would be refused (`extract_reader_stored`).
+  source, on a source that extends it, or on one that joins it
+  (`extract_reader_stored`).
 - **Nothing private in the copy.** No selected column has a
-  `#(classification)`. No gate and no given sits inside the copied part; keep
-  them in the `extend` block.
+  `#(classification)`. Gates and givens stay in the `extend` block.
 - **Text columns.** Where the warehouse compares a text column without regard
   to case, the column carries `#(column) compare="exact"`, and no gate or
   filter depends on the old comparison.
-- **Cost.** The warehouse scans less in a day than it does now (`scan_ratio`
-  under 1), and the lake's compute and stored size are inside the limits.
+- **Cost.** `scan_ratio` under 1, and the lake's compute and stored size are
+  inside the limits.
 - **Speed.** A copy of more than a million rows is `predicted` until a confirm
-  replay times it. A large copy has measured slower than the warehouse on
+  replay times it. A large copy can be slower than the warehouse on
   whole-table aggregates.
 
 Put the extract on the first of these that covers the slow queries:
 
-1. **An existing view or named query the workload calls by name.** No model
-   change. Only calls of that view read the copy. Every other query on the
-   source stays live.
-2. **A source already written as a query** (`x -> { select: … } extend { … }`).
-   No model change. Every query on it reads the copy.
-3. **A source written on a table.** It must be rewritten as a query first.
-   That is a change to the model's shape. Propose the rewrite as its own edit,
-   with its column list and the count of queries that would fail, and measure
-   it. It is never kept unattended: a person approves it on its own.
+1. An existing view or named query the workload calls by name. No model
+   change; only calls of that view read the copy.
+2. A source already written as a query (`x -> { select: … } extend { … }`).
+   No model change.
+3. A source written on a table. It must first be rewritten as a query, which
+   changes the model's shape. Propose the rewrite as its own edit, with its
+   column list and the count of queries that would fail. It is never kept
+   unattended: a person approves it.
 
-**`either`: both are allowed.** Prefer the warehouse forms when they meet the
-latency goal: they need no rewrite and they fall back to live. Propose an
-extract instead only when every check above holds and it is faster, or
-equally fast with a lower `scan_ratio`.
+**`either`: both are allowed.** Prefer the warehouse forms: they need no
+rewrite and fall back to live. Propose an extract only when every check above
+holds and it is faster, or equally fast with a lower `scan_ratio`.
 
-**In every mode, never write** `storage=`, `#@ persist` on a source, or
-`#@ preaggregate` (retired: it fails the load). `storage=` is retired: Publisher rewrites it into an
-extract at load, and a host refuses a version that adds it. Improve mode and
-`simulate --candidate` refuse an edit that adds any of the three.
+**In every mode, never write** `storage=` (retired: a host refuses a version
+that adds it), `#@ persist` on a source, or `#@ preaggregate`. Improve mode
+and `simulate --candidate` refuse an edit that adds any of the three.
 
 **When nothing passes, propose nothing.** Say which check failed for each
-option and what would change it: a looser freshness limit, a wider column
-list, a measured read speed.
+option and what would change it.
+
+**You write the annotation; the scripts check it.** The simulation picks the
+tables. You write the annotation into the model, then load it without
+building (`simulate --candidate`, the dry run in
+`../workflows/improve-latency.md` step 5) and fix every error it names before
+the candidate is recorded.
+
+## Time limits, misses and what an option reports
+
+**Three time limits, each for one thing.** `budget_ms` is a replay's: a query
+whose median is over it is over budget, and diagnose names its source
+`SLOW-QUERY`. `slow_query_ms` (1 s) is the simulation's. `tail_ms` (1 s) is a
+domain's target under the `targets` objective: its slowest 5% of runs, each
+report tile and each report's load must be under it.
+
+**Why a query missed a table** is Diagnose's rule (`table_miss` in
+`scripts/boxes/diagnose_rules.py`; the first reason that applies is reported):
+`NOT_LISTED`, `NO_PATH_REPORT`, `OTHER_SOURCE`, `REFUSED`, `NOT_MERGEABLE`,
+`DISTINCT_NOT_IN_GRAIN`, `JOINED_FIELD`, `REFUSED_FIELD`, `GRAIN_TOO_COARSE`,
+`MISSING_FIELD`, `JOIN_NOT_STORED`, `COLLATION_PROBE`, `COLLATION`. Before any
+table is tried, an option can fail a query with `EXTRACT_JOIN_LIVE` or
+`EXTRACT_MISSING_COLUMN`. When no table applied, the reason is
+`NO_TABLE_ON_SOURCE`, `NOT_LISTED` or `NO_TABLE_SERVES`.
 
 **What every option reports**: each query's predicted time before and after,
-the p50 and p95 before and after, the build time of one refresh, the refresh
-cadence, the day's build time against the budget, the stored size, and per
-surface the workload names, its p95, its share of runs over `slow_query_ms`
-and its open time. On a package's own DuckDB, queries run one at a time, so
-a dashboard's open time is the sum of its tiles, not its slowest tile; on a
-warehouse its tiles load in waves on parallel slots.
+the p50 and p95 before and after, one refresh's build time, the cadence, the
+day's build time against the budget, the stored size, and per surface its
+p95, its share over `slow_query_ms` and its open time. On a package's own
+DuckDB, queries run one at a time, so a dashboard opens in the sum of its
+tiles; on a warehouse its tiles load in parallel waves.
 
 **A table earns its place.** `fastest` keeps a table only when, without it,
 some run is back over `slow_query_ms`, the objective is worse by more than
-the noise band, or the workload loses at least `min_table_saved_ms_per_day`
-(10 s) a day. A rollup that shaves 64 ms off queries a copy already serves in
-about 100 ms is not worth a build. `pareto` in the options lists the sets that
-trade speed against table count and build time; choose the smallest that is
-fast enough.
+`min_table_gain` (0.2, not the keep rule's band), or the workload loses at
+least `min_table_saved_ms_per_day` (10 s) a day. `pareto` in the options lists
+the sets that trade speed against table count and build time; choose the
+smallest that is fast enough.
 
-**How a stored copy's time is known.** Publisher cannot simulate a read of a
-stored source: its dry run says whether the table would build and serve, and
-how large it would be, never how long a query on it takes or how long its
-build runs. So the simulator estimates, and a build measures (locally on
-a direct connection, or on the host): a copy of at most a million rows answers in `table_read_ms`; a
-larger one in its rows over a measured read speed
-(`stored_scan_rows_per_second`, and `stored_distinct_rows_per_second` for a
-distinct count, which reads far slower), within 4 times either way. The
-defaults are what one stored copy measured; set both from this target's own
-confirm replay once there is one. Count each source's rows first
-(`simulate --count-rows`): a copy whose rows are not known is never chosen.
+**A stored copy's time is estimated until a build measures it.** Publisher's
+dry run says whether a table would build and how large it would be, never how
+long a read or a build takes. A copy of at most a million rows answers in
+`table_read_ms`; a larger one in its rows over `stored_scan_rows_per_second`
+(`stored_distinct_rows_per_second` for a distinct count), within 4 times
+either way. A build is forecast to take about as long as the slowest live
+query on its source until `--calibrate` measures `build_factor`. Until
+`simulate --check` and `--calibrate` (or eval.toml) replace the defaults with
+this target's own confirm replay, the report says NOT CALIBRATED. Count each
+source's rows first (`simulate --count-rows`): a copy whose rows are not known
+is never chosen.
+
+## Same answers, noise and the band
 
 - **Same answers** is a hard rule: a candidate whose replay changed any rows
-  is refused, however fast.
-- **Same answers means on the same data.** A stored table holds its source as
-  of its last build, so compare the candidate and the baseline on the same
-  data: replay both at the same time, right after a refresh, or compare with
-  a baseline taken when the table was built. Rows that differ because the
-  source's data moved since are not a changed answer: never reject a
-  candidate for that. Each replay counts the rows of every source it read;
-  when the two replays' counts differ for a source, a query on it with
-  different rows is reported as **data moved**: undecided, neither refused
-  nor confirmed, until both are replayed on the same data. When the counts
-  are equal and the rows differ, the answer changed, and the candidate is
-  refused. A count that could not be read is not assumed to have moved.
-- **Noise is measured, not assumed.** Each query is replayed 3 times cold; the
-  spread is its band. A change smaller than the band is "within noise".
-- **Compare like with like.** A confirm run counts only against a baseline
+  is dropped, however fast.
+- **On the same data.** A stored table holds its source as of its last build,
+  so replay the candidate and the baseline at the same time, right after a
+  refresh. Each replay counts the rows of every source it read. When the two
+  counts differ for a source, each query on it is **set aside**: not compared
+  and not timed. When the counts are equal and the rows differ, the answer
+  changed. A count that could not be read is not assumed to have moved.
+- **Timing** (warm-up, repeats, the median, p50 and p95) is in
+  `query-performance.md` section 1.
+- **The band, the floor and the noise.** A query is faster or slower only
+  when its time moved by more than the band (`[performance] latency_band`,
+  default 0.2 of the old time, at most 1), AND by more than the floor
+  (`[performance] min_delta_ms`, default 30 ms), AND, when it ran live, by
+  more than its noise. A smaller move is noise. A query a stored table
+  answered gets no noise allowance: the noise was measured live. A query at
+  0 ms before is slower once it passes the floor and its noise. The rule is
+  `decide_rules.speed`.
+- **A query the change cannot have touched** was answered live before and
+  with the change, and compiled to the same SQL on both sides. It is never
+  faster or slower: its move is the machine's noise, printed and stored as
+  the confirm's control. Each replay row keeps a hash of its query's SQL
+  (`sql_sha`, from Publisher's compile route, since a query's answer carries
+  no SQL). A query with no SQL recorded on a side counts as any live query.
+  The rule is `decide_rules.untouched`.
+- **A query's noise** is the largest of three ranges (largest time minus
+  smallest), each measured with nothing changed: its typical time over every
+  replay of the unchanged model in the workflow run, its timed calls within
+  the base replay, and its timed calls within the confirm replay. A range of
+  one value adds nothing, so a query timed once a replay has only its
+  replays' range. Two or three values a side are too few for a steadier
+  statistic. The rule is `decide_rules.query_noise`; each part and the
+  allowance used are stored in the confirm's Comparison (`latency-data.md`)
+  and printed for each query the rule counted.
+- **The base is replayed beside the candidate.** `R candidate` needs two
+  replays of the unchanged model in the workflow run (`R measure` twice, no
+  candidate open), and the newest is the base. A first replay on a fresh server is often slow from a
+  cold start, so it is never a base alone. A kept candidate's confirm replay
+  is the first replay of the new base. A confirm counts only against a base
   replayed the same way (cold, same workload, same repeats).
 - Every number says how it is known: **exact** (counted), **predicted**
   (estimated by the simulator) or **not knowable** here.
 
+### The keep rule
+
+One rule decides every latency candidate, in R and in the nightly routine
+(`decide_rules.latency_keep`). Read in this order; the first that applies
+decides:
+
+| Test | Result (reason) |
+|---|---|
+| Most calls of the replay failed (`measure_rules.run_status`), or it ran under simulated materialization | undecided (`aborted`, `simulated`) |
+| A query returned other rows on data that did not move, whatever answered it | dropped (`rows_changed`) |
+| A query that answered before now fails, whatever its data did | dropped (`query_failed`) |
+| The host says every query it was aimed at was answered live | undecided (`none_from_storage`) |
+| No comparison with the baseline could be read | undecided (`compare_unreadable`) |
+| A query the change could touch, not set aside, got slower by more than the band, the floor and, when it ran live, its noise | dropped (`slower`) |
+| An answer could not be checked: missing, cut off by the row limit, hashed at another precision, or answered by a stored table and never compared (an undeclared rewrite) | undecided (`answers_unchecked`) |
+| A query it was aimed at was set aside (its data moved) | undecided (`data_moved`) |
+| Nothing was left to compare | undecided (`nothing_compared`) |
+| The host did not say what answered (no table shown, or an aimed query unknown) | undecided (`answerer_unknown`) |
+| Otherwise | kept (`latency_rule_held`) |
+
+Nothing has to get faster: check that the queries it was made for did before
+you propose it. The nightly routine replays twice and keeps a candidate only
+when both replays keep it. The simulation's own keep rule is in `boxes.md`,
+"The replay and the simulation".

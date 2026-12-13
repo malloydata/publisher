@@ -81,10 +81,10 @@ class RunnerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             run = write_run(root, ["q1", "q2", "q3"])
-            out, ledger = root / "out", root / "events.jsonl"
+            out = root / "out"
             rev = fake_reviewer({"faithful": "fail", "refusal": "na"})
             self.assertEqual(self.run_main(
-                ["--out", str(out), "--run", str(run), "--sample", "2", "--ledger", str(ledger)], rev), 0)
+                ["--out", str(out), "--run", str(run), "--sample", "2", "--findings", str(run)], rev), 0)
             self.assertEqual(len(rev.calls), 2)
             self.assertIn("no data tools", rev.calls[0])
             self.assertIn("THE FACTS", rev.calls[0])
@@ -102,11 +102,34 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual([r["cost_usd"] for r in reviews], [0.25, 0.25])
             self.assertEqual(s["costUsd"], 0.5)
             self.assertIn("faithful, owner agent-skill: 2", (out / "summary.md").read_text())
-            issues = [json.loads(x) for x in ledger.read_text().splitlines()]
-            self.assertEqual(len(issues), 1)
-            self.assertEqual(issues[0]["kind"], "issue")
+            issues = [json.loads(x) for x in (run / "findings.jsonl").read_text().splitlines()]
+            self.assertEqual([e["kind"] for e in issues], ["issue", "issue_status"])
+            self.assertEqual(issues[1]["status"], "open")
+            self.assertEqual(issues[0]["subject"], "faithful")
             self.assertEqual(issues[0]["owner"], "agent-skill")
             self.assertEqual(issues[0]["diagnosedBy"], "eval-transcript-review")
+            # Judged from transcripts, never probed: improve.py's prompt tells
+            # the improver to probe an `unknown` claim before editing.
+            self.assertEqual(issues[0]["sufficiency"], "unknown")
+            self.assertIn("You have no golden\nand must not look for one", rev.calls[0])
+            self.assertNotIn("answer key", rev.calls[0])
+
+    def test_the_reviewer_holds_its_files_and_not_the_default_rubric(self):
+        # The rubric goes in the prompt; installing rubric.md beside it sent a
+        # set's own rubric and the default one together.
+        import argparse
+        from unittest import mock
+        import agent_harness
+        seen = {}
+
+        def spawn(prompt, **kw):
+            seen.update(kw)
+            return agent_harness.AgentResult(text="{}")
+        a = argparse.Namespace(mcp_url=None, mcp_server="publisher", model="m", turns=3, timeout=5)
+        with mock.patch.object(agent_harness, "spawn_agent", spawn):
+            rt.spawn_reviewer(a)("p", pathlib.Path("/tmp"))
+        self.assertEqual((list(seen["skills"]), seen["files"]), ([], agent_harness.role_files("reviewer")))
+        self.assertNotIn("eval-transcript-review/rubric.md", seen["files"])
 
     def test_facts_only_spawns_nothing(self):
         with tempfile.TemporaryDirectory() as d:

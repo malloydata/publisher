@@ -1,0 +1,218 @@
+// The targets: every package the list names (record.py's `target` table) and every package with stored history,
+// when each loop last ran, and what needs a person on each. Real Malloy over record.malloy, the same local and
+// hosted.
+import "record.malloy"
+import "set.malloy"
+import "steps.malloy"
+import "changes.malloy"
+import "questions.malloy"
+import "runs.malloy"
+
+#(doc) Each target's newest row on the list (record.py's `target` table): its highest revision, then the row written last.
+source: target_now is target -> {
+  group_by: environment, target, revision, `at`, quality, latency, removed, changed_by
+  calculate: newest is row_number() { partition_by: environment, target; order_by: revision desc, `at` desc }
+} -> {
+  where: newest = 1
+  select: environment, target, `at`, quality, latency, removed, changed_by
+}
+
+#(doc) Every target with stored history: from its workflow runs and its stored questions. Malloy has no union: each kind is joined to its own slot.
+source: history_targets is slots extend {
+  join_many: w is workflow on slot = 1
+  join_many: c is case_now on slot = 2
+} -> {
+  where: (slot = 1 and w.target is not null) or (slot = 2 and c.target is not null)
+  group_by: target is pick w.target when slot = 1 else c.target
+}
+
+#(doc) One row per target: each row of the list, and each target with history the list does not name (its environment is empty).
+source: target_rows is slots extend {
+  join_many: t is target_now on slot = 1
+  join_many: h is history_targets extend {
+    join_one: l is target_now -> { group_by: target } on l.target = target
+  } on slot = 2
+} -> {
+  where: (slot = 1 and t.target is not null) or (slot = 2 and h.target is not null and h.l.target is null)
+  select:
+    target is pick t.target when slot = 1 else h.target
+    environment is pick t.environment when slot = 1 else null
+    on_list is slot = 1
+    quality is pick t.quality when slot = 1 else null
+    latency is pick t.latency when slot = 1 else null
+    removed is pick t.removed when slot = 1 else null
+    changed_by is pick t.changed_by when slot = 1 else null
+    changed_at is pick t.`at` when slot = 1 else null
+}
+
+#(doc) When each target's loops last ran, read from its runs (a workflow step of that kind), never stored, so it cannot go stale; whether a step of each loop is running now (one that started more than two hours ago and never ended is lost, not running); and when its oldest improve run still running started.
+source: target_loops is steps -> {
+  group_by: target
+  aggregate:
+    last_quality_run_at is max(started_at) { where: not command and (kind = 'measure_quality' | 'improve_quality') }
+    last_latency_run_at is max(started_at) { where: not command and (kind = 'measure_latency' | 'improve_latency') }
+    quality_running_steps is count() { where: status = 'running' and (kind = 'measure_quality' | 'improve_quality') }
+    latency_running_steps is count() { where: status = 'running' and (kind = 'measure_latency' | 'improve_latency') }
+    improve_running_since is min(started_at) { where: status = 'running' and (kind = 'improve_quality' | 'improve_latency') }
+}
+
+#(doc) The targets: the listed ones and every package with stored history. A loop is on only for a listed target with that loop switched on. A scheduled run that names no target takes the first row of next_quality or next_latency: a listed target with that loop on, not running now, never run or run longest ago. The app's target picker reads picker.
+source: targets is target_rows extend {
+  primary_key: target_key
+  join_one: l is target_loops on l.target = target
+  dimension:
+    target_key is concat(environment ?? '', '|', target)
+    #(doc) On the list, and not removed from it.
+    listed is on_list and not (removed ?? false)
+    quality_on is (quality ?? false) and not (removed ?? false)
+    latency_on is (latency ?? false) and not (removed ?? false)
+    last_quality_run_at is l.last_quality_run_at
+    last_latency_run_at is l.last_latency_run_at
+    quality_running is (l.quality_running_steps ?? 0) > 0
+    latency_running is (l.latency_running_steps ?? 0) > 0
+    improve_running_since is l.improve_running_since
+    #(doc) The order of the targets for the next quality run: never run first, then the one run longest ago.
+    quality_turn_at is l.last_quality_run_at ?? @1970-01-01 00:00:00
+    #(doc) The order of the targets for the next latency run.
+    latency_turn_at is l.last_latency_run_at ?? @1970-01-01 00:00:00
+    last_run_at is greatest(quality_turn_at, latency_turn_at)
+  view: picker is {
+    select: target, listed, last_run_at
+    order_by: last_run_at desc, target
+    limit: 500
+  }
+  view: listed_targets is {
+    where: listed
+    select: environment, target, quality_on, latency_on, last_quality_run_at, last_latency_run_at,
+      quality_running, latency_running, changed_by, changed_at
+    order_by: target
+    limit: 500
+  }
+  view: next_quality is {
+    where: quality_on and not quality_running
+    select: environment, target, last_quality_run_at, quality_turn_at
+    order_by: quality_turn_at, target
+    limit: 1
+  }
+  view: next_latency is {
+    where: latency_on and not latency_running
+    select: environment, target, last_latency_run_at, latency_turn_at
+    order_by: latency_turn_at, target
+    limit: 1
+  }
+  // The improve runs still running, the one that started first first. Their publishes take turns in this order: a
+  // run publishes its draft only when its own target is the first row, so two publishes never move main under
+  // each other's drafts. A run that started more than two hours ago and never ended is lost, and leaves the queue.
+  view: publish_queue is {
+    where: improve_running_since is not null
+    select: environment, target, improve_running_since
+    order_by: improve_running_since, target
+    limit: 500
+  }
+}
+
+// ---- What needs a person ----
+
+#(doc) Every target with history: from its workflow runs, its stored questions and its runs' kinds of work.
+source: attention_targets is slots extend {
+  join_many: w is workflow on slot = 1
+  join_many: c is case_now on slot = 2
+  join_many: k is kind_status on slot = 3
+} -> {
+  where: (slot = 1 and w.target is not null) or (slot = 2 and c.target is not null) or (slot = 3 and k.target is not null)
+  group_by: target is pick w.target when slot = 1 pick c.target when slot = 2 else k.target
+}
+
+#(doc) Each kind of work's loop: quality, latency, or the set.
+source: kind_loops is kind_status extend {
+  dimension: work_loop is
+    pick 'quality' when kind = 'measure_quality' | 'improve_quality'
+    pick 'latency' when kind = 'measure_latency' | 'improve_latency'
+    pick 'set' when kind = 'review_set'
+    else ''
+}
+
+#(doc) The newest workflow run of each target and loop that finished a kind of work done.
+source: loop_last_done is kind_loops -> {
+  where: status = 'done'
+  group_by: target, work_loop
+  aggregate: last_done_run is max(workflow_run_id)
+}
+
+#(doc) Each target's kinds of work that stopped or recorded no end, by their final outcome (a step stopped and then begun again and finished is not one), and not finished past by a later run of the same loop: that run redid the work.
+source: target_stops is kind_loops extend {
+  join_one: d is loop_last_done on d.target = target and d.work_loop = work_loop
+} -> {
+  where: (status = 'stopped' | 'lost') and (d.last_done_run is null or d.last_done_run <= workflow_run_id)
+  group_by: target
+  aggregate: n is count()
+}
+
+#(doc) What needs a person on each target, counted: goldens to review, selected questions with no usable golden, invalid checks, runs that stopped early and were not run again, and changes a run stopped before deciding.
+source: attention_counts is attention_targets extend {
+  join_one: g is questions -> {
+    where: (effective_status = 'needs_review' | 'repaired') and state = 'selected'
+    group_by: target
+    aggregate: n is count()
+  } on g.target = target
+  join_one: ng is questions -> {
+    where: (effective_status = 'no_golden' | 'provisional' | 'invalid') and state = 'selected'
+    group_by: target
+    aggregate: n is count()
+  } on ng.target = target
+  join_one: ic is check -> {
+    where: result = 'invalid'
+    group_by: target
+    aggregate: n is count()
+  } on ic.target = target
+  join_one: st is target_stops on st.target = target
+  join_one: oc is candidate_status -> {
+    where: undecided
+    group_by: target
+    aggregate: n is count()
+  } on oc.target = target
+}
+
+#(doc) What needs a person, counted: one row per target and kind of thing, with the page that lists it. A run ended because there was nothing to do (`R end --reason nothing_to_do`) ended done: it did not stop early.
+source: attention is slots extend {
+  join_many: t is attention_counts on slot <= 5
+} -> {
+  where: slot <= 5 and t.target is not null
+  select:
+    target is t.target
+    ord is slot
+    what is pick 'goldens' when slot = 1 pick 'no_golden' when slot = 2 pick 'invalid_checks' when slot = 3
+      pick 'stopped' when slot = 4 else 'open_candidates'
+    n is pick t.g.n ?? 0 when slot = 1 pick t.ng.n ?? 0 when slot = 2 pick t.ic.n ?? 0 when slot = 3
+      pick t.st.n ?? 0 when slot = 4 else t.oc.n ?? 0
+} extend {
+  primary_key: attention_key
+  dimension:
+    attention_key is concat(target, '|', what)
+    #(doc) What it counts, in words.
+    label is
+      pick 'Right answers that need a person to review them' when what = 'goldens'
+      pick 'Selected questions with no usable right answer' when what = 'no_golden'
+      pick 'Checks that came out invalid' when what = 'invalid_checks'
+      pick 'Runs that stopped early and were not run again' when what = 'stopped'
+      else 'Changes a run stopped before deciding'
+    #(doc) What a person does about it.
+    todo is
+      pick 'Check each right answer, then accept or reject it.' when what = 'goldens'
+      pick 'Work out a right answer for each, or retire the question.' when what = 'no_golden'
+      pick 'Open the run to see why, then measure again.' when what = 'invalid_checks'
+      pick 'Open each to see why it stopped, then start it again.' when what = 'stopped'
+      else 'Decide each one, or start its run again.'
+    #(doc) The loop it belongs to: quality, or both.
+    `loop` is pick 'quality' when what = 'goldens' | 'no_golden' | 'invalid_checks' else 'both'
+    #(doc) The page that lists them.
+    opens is
+      pick 'questions' when what = 'goldens' | 'no_golden'
+      pick 'runs' when what = 'invalid_checks' | 'stopped'
+      else 'candidates'
+  // In the order the Overview lists them (`ord`).
+  view: needs_person is {
+    select: what, label, todo, `loop`, opens, n, ord
+    order_by: ord
+  }
+}

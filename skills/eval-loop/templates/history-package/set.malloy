@@ -1,0 +1,224 @@
+// The eval set's stored rows: each question's case and golden, newest first or every revision, the reviews of
+// each golden, the set's versions, members and audits, and how the set changed over time. Only modelers can read
+// this package: `goldens` and `golden_history` hold every golden. No column here carries an index tag: a
+// question's or a golden's text never goes to a value index. Real Malloy over record.malloy, the same local and
+// hosted.
+import "record.malloy"
+
+// A revisioned table keeps every revision, and the set's tables every content at one revision too
+// (record.CONTENT_TABLES), so a reader picks the row it wants here: the newest of a question (the highest
+// revision, then the row written last), the newest of each content (a member names a case or golden by its
+// hash), or the newest of each revision.
+#(doc) Every stored case row, ranked three ways: `newest` of its question, `newest_of_content` of its question and content hash, `newest_of_revision` of its question and revision. 1 is the newest: the highest revision, then the row written last.
+source: case_ranked is case_row -> {
+  group_by: `key`, target, qid, revision, workflow_run_id, `at`, question, question_sha, split, state, `source`,
+    family, patterns, tags, extra_json, content_sha
+  calculate:
+    newest is row_number() { partition_by: target, qid; order_by: revision desc, `at` desc }
+    newest_of_content is row_number() { partition_by: target, qid, content_sha; order_by: revision desc, `at` desc }
+    newest_of_revision is row_number() { partition_by: target, qid, revision; order_by: `at` desc }
+}
+
+#(doc) Each question's newest stored case: its highest revision, and at that revision the one written last. `question` is the question as the set asks it.
+source: case_now is case_ranked -> {
+  where: newest = 1
+  select: `key`, target, qid, revision, workflow_run_id, `at`, question, question_sha, split, state, `source`,
+    family, patterns, tags, extra_json, content_sha
+} extend {
+  primary_key: case_key
+  #(doc) The question's key: its target and qid.
+  dimension: case_key is concat(target, '|', qid)
+}
+
+#(doc) The newest stored case of each question and content hash: the row a set member's `case_sha` names.
+source: case_every is case_ranked -> {
+  where: newest_of_content = 1
+  select: `key`, target, qid, revision, workflow_run_id, `at`, question, question_sha, split, state, `source`,
+    family, patterns, tags, extra_json, content_sha
+}
+
+#(doc) Each revision of each question's case, the one written last at that revision.
+source: case_revisions is case_ranked -> {
+  where: newest_of_revision = 1
+  select: target, qid, revision, workflow_run_id, `at`, state, `source`
+}
+
+#(doc) Every stored golden row, ranked as case_ranked ranks the cases.
+source: golden_ranked is golden -> {
+  group_by: `key`, target, qid, revision, workflow_run_id, `at`, kind, status, authority, value_json, canonical_query,
+    verify_query, agree, agreement_note, derived_at, data_as_of, truth_package, needs_review_because, verified_by,
+    golden_json, record_json, content_sha
+  calculate:
+    newest is row_number() { partition_by: target, qid; order_by: revision desc, `at` desc }
+    newest_of_content is row_number() { partition_by: target, qid, content_sha; order_by: revision desc, `at` desc }
+    newest_of_revision is row_number() { partition_by: target, qid, revision; order_by: `at` desc }
+}
+
+#(doc) Each question's newest golden: its value, both derivation queries and what each returned. pull_set.py reads it to build a run's set. The app never reads it.
+source: goldens is golden_ranked -> {
+  where: newest = 1
+  select: `key`, target, qid, revision, workflow_run_id, `at`, kind, status, authority, value_json, canonical_query,
+    verify_query, agree, agreement_note, derived_at, data_as_of, truth_package, needs_review_because, verified_by,
+    golden_json, record_json, content_sha
+} extend {
+  primary_key: `key`
+}
+
+#(doc) The newest stored golden of each question and content hash: the row a set member's `golden_sha` names.
+source: golden_every is golden_ranked -> {
+  where: newest_of_content = 1
+  select: target, qid, revision, `at`, kind, status, authority, agree, derived_at, content_sha
+}
+
+#(doc) Each revision of each question's golden, the one written last at that revision.
+source: golden_revisions is golden_ranked -> {
+  where: newest_of_revision = 1
+  select: target, qid, revision, workflow_run_id, `at`, kind, status, authority, agree, derived_at, data_as_of,
+    value_json, canonical_query, verify_query, agreement_note, truth_package, needs_review_because, verified_by,
+    golden_json, record_json, content_sha
+}
+
+#(doc) Each person's review of a golden revision (R review): accept or reject, by whom, and the golden it read (`golden_sha`). The newest of each question and revision. pull_set.py reads it.
+source: golden_reviews is review -> {
+  group_by: `key`, target, qid, revision, workflow_run_id, decision, reviewer, `at`, golden_sha
+  calculate: newest is row_number() { partition_by: target, qid, revision; order_by: `at` desc }
+} -> {
+  where: newest = 1
+  select: `key`, target, qid, revision, workflow_run_id, decision, reviewer, `at`, golden_sha
+} extend {
+  primary_key: `key`
+}
+
+#(doc) Each target's set settings as stored (set_json): its newest revision. pull_set.py reads it, as `set_meta`.
+source: set_meta_now is set_meta -> {
+  group_by: `key`, target, revision, workflow_run_id, `at`, set_json
+  calculate: newest is row_number() { partition_by: target; order_by: revision desc, `at` desc }
+} -> {
+  where: newest = 1
+  select: `key`, target, revision, workflow_run_id, `at`, set_json
+} extend {
+  primary_key: `key`
+}
+
+#(doc) How often people asked each stored question, from one read of the logs (sample_id): asks, users, and when they were first and last seen.
+source: case_asks is case_ask extend {
+  primary_key: `key`
+}
+
+#(doc) Each target's newest set version: the set the latest run measured.
+source: set_newest is set_version -> {
+  group_by: target, set_sha, `at`
+  calculate: newest is row_number() { partition_by: target; order_by: `at` desc, set_sha desc }
+} -> {
+  where: newest = 1
+  select: target, set_sha
+}
+
+#(doc) Every question of each set version (set_sha): its split and state, and the case and golden it read (by hash). Hashes, never a golden.
+source: set_members is set_member extend {
+  primary_key: `key`
+  view: by_question is {
+    select: set_sha, qid, split, state, case_sha, golden_sha
+    order_by: qid
+    limit: 5000
+  }
+}
+
+#(doc) The set audit R begin ran before each quality run (set_audit.py): the tier and group sizes, its label, its gaps with their fixes, and the reason a person gave to run anyway. Splits and pattern names, never a golden.
+source: set_audits is set_audit extend {
+  primary_key: `key`
+  view: latest is {
+    select: workflow_run_id, `at`, questions, dev, holdout, test, tier, ok, skip_reason, label, gaps_json,
+      checks_json, patterns_json, no_working_json, retrieval_configured, retrieval_previous
+    order_by: `at` desc
+    limit: 50
+  }
+}
+
+#(doc) Every revision of every golden, the review of it, and the golden itself: its value, the canonical and verify queries, and what each returned. For the person who reads the app. An agent that edits the model never queries it: it holds the holdout and test goldens.
+source: golden_history is golden_revisions extend {
+  primary_key: revision_key
+  join_one: r is golden_reviews on r.target = target and r.qid = qid and r.revision = revision
+    and ((r.golden_sha ?? '') = '' or (content_sha ?? '') = '' or r.golden_sha = content_sha)
+  dimension:
+    #(doc) The revision's key: its target, qid and revision.
+    revision_key is concat(target, '|', qid, '|', revision::string)
+    #(doc) When it was stored.
+    stored_at is `at`
+    #(doc) accept or reject, when a person reviewed this revision.
+    review_decision is r.decision
+    #(doc) Who reviewed it.
+    reviewer is r.reviewer
+    #(doc) When it was reviewed.
+    reviewed_at is r.`at`
+  #(doc) One question's golden, newest revision first, filtered by qid.
+  view: revisions is {
+    select: revision, kind, status, authority, agree, derived_at, data_as_of, stored_at, workflow_run_id,
+      review_decision, reviewer, reviewed_at, value_json, canonical_query, verify_query, agreement_note,
+      truth_package, needs_review_because, verified_by, golden_json, record_json
+    order_by: revision desc
+  }
+}
+
+#(doc) Questions stored for the first time (their first revision), by day, workflow run and where they came from.
+source: set_added is case_revisions -> {
+  where: revision = 1 or revision is null
+  group_by: target, on_day is `at`::date, workflow_run_id, source_key is `source` ?? ''
+  aggregate: `source` is max(`source`), n is count()
+}
+
+#(doc) A later revision of a question that changed its state: retired, or selected again, by day and workflow run.
+source: set_state_changed is case_revisions -> {
+  group_by: target, qid, revision, workflow_run_id, `at`, state
+  calculate: state_before is lag(state) { partition_by: target, qid; order_by: revision }
+} -> {
+  where: revision > 1 and (state_before ?? '~') != (state ?? '~')
+  group_by: target, on_day is `at`::date, workflow_run_id,
+    what is pick 'retired' when state = 'retired' else 'selected_again'
+  aggregate: n is count()
+}
+
+#(doc) A golden stored again with a higher revision, by day and workflow run.
+source: set_golden_revised is golden_revisions -> {
+  where: revision > 1
+  group_by: target, on_day is `at`::date, workflow_run_id
+  aggregate: n is count()
+}
+
+#(doc) A person's reviews of goldens, accepted or rejected, by day and workflow run.
+source: set_reviewed is golden_reviews -> {
+  group_by: target, on_day is `at`::date, workflow_run_id,
+    what is pick 'golden_accepted' when decision = 'accept' else 'golden_rejected'
+  aggregate: n is count()
+}
+
+#(doc) The set over time, one row per day, workflow run and kind of change, from the four sources above. Malloy has no union: each kind is joined to its own slot, so each comes back once.
+source: set_event_rows is slots extend {
+  join_many: a is set_added on slot = 1
+  join_many: s is set_state_changed on slot = 2
+  join_many: g is set_golden_revised on slot = 3
+  join_many: r is set_reviewed on slot = 4
+} -> {
+  where: (slot = 1 and a.target is not null) or (slot = 2 and s.target is not null)
+    or (slot = 3 and g.target is not null) or (slot = 4 and r.target is not null)
+  select:
+    target is pick a.target when slot = 1 pick s.target when slot = 2 pick g.target when slot = 3 else r.target
+    on_day is pick a.on_day when slot = 1 pick s.on_day when slot = 2 pick g.on_day when slot = 3 else r.on_day
+    workflow_run_id is pick a.workflow_run_id when slot = 1 pick s.workflow_run_id when slot = 2
+      pick g.workflow_run_id when slot = 3 else r.workflow_run_id
+    what is pick 'added' when slot = 1 pick s.what when slot = 2 pick 'golden_revised' when slot = 3 else r.what
+    `source` is pick a.`source` when slot = 1 else null
+    n is pick a.n when slot = 1 pick s.n when slot = 2 pick g.n when slot = 3 else r.n
+}
+
+#(doc) The set over time: questions added (`added`, their first revision), retired and selected again (`retired`, `selected_again`: a later revision that changed its state), goldens stored again with a higher revision (`golden_revised`) and a person's reviews (`golden_accepted`, `golden_rejected`), by day and workflow run.
+source: set_events is set_event_rows extend {
+  primary_key: event_key
+  #(doc) The row's key: its target, day, workflow run, kind and source.
+  dimension: event_key is concat(target, '|', on_day::string, '|', workflow_run_id ?? '', '|', what, '|', `source` ?? '')
+  view: by_day is {
+    select: on_day, workflow_run_id, what, `source`, n
+    order_by: on_day desc, what
+    limit: 2000
+  }
+}

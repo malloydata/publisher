@@ -187,7 +187,7 @@ TURN_COLUMNS = {"request_id": ("request_id",), "session_id": ("session_id",),
 
 def normalise(rows: list[dict[str, Any]],
               mapping: dict[str, tuple[str, ...]]) -> list[dict[str, Any]]:
-    """Host columns renamed to the keys `log_transcript` takes.
+    """Host columns renamed to the goldens `log_transcript` takes.
 
     A column the host does not have is ABSENT from the result, not None: the
     builder distinguishes "not recorded" from "recorded as nothing", and

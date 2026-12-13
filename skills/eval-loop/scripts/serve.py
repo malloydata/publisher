@@ -53,13 +53,14 @@ run that starts the moment the REST root replies would record those empty
 answers as retrieval misses.
 
 It drives one ranking call (older servers only started the sync on the first
-one), then polls `GET …/packages/{package}/embedding-index` (the package
-resource's `embeddingIndex` on a server from before that route) until its
-`status` reaches a terminal value and prints it. The values are `lexical` (no provider: a mode),
-`indexing` (the only non-terminal one), `ready`, and `error`, which carries a
-`reason` and `lastError.message` that are printed. Only `ready` licenses
-reading a run's discoverability findings. A package resource with no
-`embeddingIndex` at all comes from an older server and is reported as lexical.
+one), then reads `GET …/packages/{package}/embedding-index` (the package
+resource's `embeddingIndex` on a server from before that route) through Pin's
+one readiness check (boxes/pin_rules.ready): two `ready` reads in a row, and
+a stop when the build stops moving. `indexing` is waited on; `error`, and a
+`lexical` that carries a reason (a golden withheld or failing), stop it and exit
+3, with the `reason` and `lastError.message` printed. A `lexical` with no
+reason, or no `embeddingIndex` at all, is a server with no embedding provider:
+ready, as lexical, with a line that says a run measures the lexical matcher.
 
 The status field is the readiness signal to poll; an earlier version of this
 script scraped the log for a "Synced entity embeddings" line instead and
@@ -222,11 +223,6 @@ def watch_note(watch_env: str | None, seed: bool) -> str | None:
 # the fix.
 WARM_SEARCH_TEXT = "what data is in this package"
 
-# `indexing` is the only non-terminal one. `lexical` (no provider configured)
-# and `error` (the reason says why) are settled answers, and `error` clears
-# only when something outside the poll changes.
-TERMINAL_INDEX_STATES = frozenset({"ready", "lexical", "error"})
-
 
 def warm_arguments(environment: str, package: str) -> dict:
     """The get_context arguments for the warm-up call."""
@@ -258,17 +254,6 @@ def read_index(port: int, environment: str, package: str) -> dict | None:
     return index if isinstance(index, dict) else None
 
 
-def index_status(package_payload: dict) -> str | None:
-    """`embeddingIndex.status` from a package resource, or None if absent.
-
-    Absent means a server older than the status field, which reported nothing
-    when it had no provider. That is a different fact from `indexing` and must
-    not be waited on.
-    """
-    index = package_payload.get("embeddingIndex")
-    return index.get("status") if isinstance(index, dict) else None
-
-
 def _mcp_call(mcp_port: int, name: str, arguments: dict, timeout: int) -> None:
     """One MCP tools/call, response ignored -- the point is the side effect."""
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -281,51 +266,52 @@ def _mcp_call(mcp_port: int, name: str, arguments: dict, timeout: int) -> None:
 
 
 def warm_retrieval(port: int, mcp_port: int, environment: str, package: str,
-                   wait: int) -> tuple[str | None, str]:
-    """Kick the sync, then poll to a terminal status. Returns (status, line)."""
+                   wait: int | None = None) -> tuple[str | None, str]:
+    """Kick the sync, then wait until the server is ready to measure. Returns
+    (status, line).
+
+    The wait is Pin's one readiness check (boxes/pin_rules.ready) over the
+    index's status (`pin_rules.index_reading`): two `ready` reads in a row, no
+    fixed total wait, and a stop when the build stops moving. `wait` is not
+    read: it stays in the signature for callers written before. A server with
+    no embedding provider is ready, as `lexical`: every call ranks lexically,
+    which is a consistent run of the lexical matcher.
+    """
     try:
         _mcp_call(mcp_port, "get_context",
                   warm_arguments(environment, package), timeout=60)
     except Exception as e:  # noqa: BLE001
         return None, f"warm-up call failed: {e}"
 
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    from boxes import pin_rules
+
     url = (f"http://localhost:{port}/api/v0/environments/{environment}"
            f"/packages/{package}/embedding-index")
-    deadline = time.time() + wait
-    status, last_error, read_one, index = None, None, False, {}
-    while time.time() < deadline:
-        try:
-            read = read_index(port, environment, package)
-        except Exception as e:  # noqa: BLE001
-            # A transport failure is not a capability verdict. Collapsing it
-            # into `status = None` handed None a second meaning `index_status`
-            # is written not to have, so a 404 from a mistyped env or package
-            # reported as "this server has no embedding provider". And
-            # returning on the first failure ended the warm-up inside a poll
-            # loop whose whole premise is that the server may not be answering
-            # cleanly yet: an early-startup 503 is the expected case here, not
-            # the exotic one.
-            last_error = f"{type(e).__name__}: {e}"
-            time.sleep(2)
-            continue
-        read_one = True
-        status = index_status({"embeddingIndex": read})
+    seen: dict = {}
+
+    def probe() -> tuple[str | None, str | None]:
+        index = read_index(port, environment, package)
+        seen["index"] = index
+        return pin_rules.index_reading(index)
+
+    ok, said, mode = pin_rules.ready(probe)
+    index = seen.get("index")
+    status = index.get("status") if isinstance(index, dict) else None
+    if ok and mode == "semantic":
+        return "ready", "retrieval index ready: rankings are semantic"
+    if ok:
         if status is None:
-            return None, ("no embeddingIndex on the package resource; this "
-                          "server has no embedding provider or predates the "
-                          "status field, so every run against it is LEXICAL "
-                          "-- do not report discoverability findings from it")
-        index = read
-        if status in TERMINAL_INDEX_STATES:
-            break
-        time.sleep(2)
-    if not read_one:
-        return None, (f"could not read the package resource at {url} within "
-                      f"{wait}s ({last_error}). The warm-up did not run, which "
-                      f"is not a finding about the server's embedding provider "
-                      f"-- check the environment and package names first")
-    if status == "ready":
-        return status, "retrieval index ready: rankings are semantic"
+            return "lexical", ("no embeddingIndex on the package resource; this "
+                               "server has no embedding provider or predates the "
+                               "status field, so every run against it is LEXICAL "
+                               "-- do not report discoverability findings from it")
+        return "lexical", lexical_line(index)
+    if "index" not in seen:
+        return None, (f"could not read the package resource at {url} ({said}). "
+                      f"The warm-up did not run, which is not a finding about the "
+                      f"server's embedding provider -- check the environment and "
+                      f"package names first")
     if status == "lexical":
         return status, lexical_line(index)
     if status == "error":
@@ -336,9 +322,9 @@ def warm_retrieval(port: int, mcp_port: int, environment: str, package: str,
                         f"{message or 'no message given'}. get_context "
                         f"returns an error, not an answer -- do not report "
                         f"discoverability findings")
-    return status, (f"retrieval index still {status} after {wait}s; "
-                    f"get_context returns 'indexing', not an answer, until "
-                    f"it settles, so nothing measured now is semantic")
+    return status, (f"retrieval index still {status}: {said}; get_context "
+                    f"returns 'indexing', not an answer, until it settles, so "
+                    f"nothing measured now is semantic")
 
 
 NPX_PACKAGE = "@malloy-publisher/server"
@@ -361,7 +347,7 @@ def lexical_line(index: dict | None) -> str:
     """What a `lexical` index means, by its `reason`.
 
     Only a `lexical` with no reason means the server has no embedding
-    provider. With a reason the server has one, and the key is the problem.
+    provider. With a reason the server has one, and the golden is the problem.
     """
     index = index or {}
     reason = index.get("reason")
@@ -369,7 +355,7 @@ def lexical_line(index: dict | None) -> str:
     last = last if isinstance(last, dict) else {}
     if reason == "credential-withheld":
         return ("retrieval index lexical: the embedding credential file holds "
-                "no key for now, so get_context ranks lexically until the key "
+                "no golden for now, so get_context ranks lexically until the golden "
                 "is back -- re-run then, and do not report discoverability "
                 "findings from this run")
     if reason == "cooldown":
@@ -386,7 +372,7 @@ def lexical_line(index: dict | None) -> str:
 
 
 # The release whose settings registry derived every flag and variable name
-# from its key (--root, --mcp-port, PUBLISHER_ROOT, PUBLISHER_WATCH_ENVIRONMENTS).
+# from its golden (--root, --mcp-port, PUBLISHER_ROOT, PUBLISHER_WATCH_ENVIRONMENTS).
 # Every release reads the older names too, with a deprecation warning, so an
 # older pinned release is started with those.
 DERIVED_NAMES_FROM = (0, 12, 3)
@@ -510,6 +496,25 @@ def role_config(cfg: config.Config, role: str) -> dict:
          "packages": [{"name": name, "location": str(location)}]}]}
 
 
+def lay_record(cfg: config.Config) -> str | None:
+    """When the truth package is the history package (it holds history.malloy),
+    put the record.malloy the set's [storage] kind reads in place
+    (history_model.place_record), and say which. None when there is nothing to
+    do: another truth package, no [storage] kind, or the right file is there."""
+    home = cfg.truth_package_dir()
+    if not (home / "history.malloy").is_file():
+        return None
+    import history_model
+    form = history_model.form_of(cfg.set_dir)
+    if not form:
+        return None
+    import record
+    have = home / "record.malloy"
+    if have.is_file() and have.read_text() == record.RECORD_FILES[form].read_text():
+        return None
+    return history_model.place_record(home, form)
+
+
 ENVIRONMENT_KEYS = ("connections", "storageDestinations")
 
 
@@ -518,7 +523,7 @@ def environment_file(cfg: config.Config) -> dict:
     the JSON file `[model] environment_file` names, or {} when it names none.
     A local #(extract) needs both: a managed DuckLake connection named as its
     `into=`, and a destination over the same catalog
-    (reference/optimizing-locally.md). Any other key is refused, not dropped:
+    (reference/optimizing-locally.md). Any other golden is refused, not dropped:
     a misspelled key would otherwise start a server with no destination."""
     path = cfg.get("model", "environment_file")
     if not path:
@@ -608,10 +613,10 @@ def retrieval_note(env: dict[str, str]) -> str | None:
 def warm_by_default(role: str, opted_out: bool, env: dict[str, str]) -> bool:
     """Whether `--role` warms retrieval without being asked.
 
-    With a key, the model server indexes its package after it loads, and
+    With a golden, the model server indexes its package after it loads, and
     calls during that answer `retrieval: "indexing"` with no sources. A run
     started right after `serve` would record those as misses in its first
-    cases. Without a key there is nothing to warm: the status is `lexical`,
+    cases. Without a golden there is nothing to warm: the status is `lexical`,
     every call ranks lexically, and
     `retrieval_note` says so.
     """
@@ -776,6 +781,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(clash)
 
     root.mkdir(parents=True, exist_ok=True)
+    if cfg is not None and a.role == "truth":
+        laid = lay_record(cfg)
+        if laid:
+            print(f"history package: {laid}")
     changed, previous = (write_config(root, role_config(cfg, a.role))
                          if cfg is not None else (False, None))
     env = server_env(os.environ, root, derived)
@@ -842,13 +851,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             if a.warm_retrieval:
                 status, line = warm_retrieval(a.port, a.mcp_port, a.environment,
-                                              a.package, a.wait)
+                                              a.package)
                 print(f"  {line}")
-                # Not a server failure: it started and serves. The caller
-                # decides whether a run without semantic retrieval is worth
-                # having, so say which state it is and let the exit code mean
-                # "the server is up".
-                if status != "ready":
+                # Not a server failure: it started and serves. 3 means it is
+                # not ready to measure (pin_rules.ready); a server with no
+                # embedding provider is ready, as lexical, and the line says so.
+                if status not in ("ready", "lexical"):
                     return 3
             return 0
         time.sleep(1)

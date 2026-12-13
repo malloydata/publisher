@@ -15,13 +15,13 @@ one to the next). Follow each file as written, with the changes below.
 2. **Enough to improve on?** Count the set's cases that have a golden a
    run can score (`EVAL check --set <set>` prints the counts; read the
    counts, never the cases). Then:
-   - **10 or more:** follow `improve-quality.md` from its step 1. Its
-     baseline check is this run's quality number: report it as
-     `measure-quality` would. Its step 6 rebuilds the history app.
+   - **10 or more:** follow `improve-quality.md` from its step 1, which
+     checks each search edit by search first, for free. Its baseline check
+     is this run's quality number: report it as `measure-quality` would.
+     Its step 6 rebuilds the history app.
    - **Fewer than 10:** follow `measure-quality.md` from its step 2 (skip
      its step 1: the logs were sampled in step 1 here). Try no candidate:
-     too few questions cannot tell a kept edit from noise. Its step 7
-     rebuilds the history app.
+     too few questions cannot tell a kept edit from noise.
 3. Rebuild the history app once, at the end, as the workflow you followed
    in step 2 says. Do not rebuild it after `sample-logs`.
 

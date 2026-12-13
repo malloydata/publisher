@@ -5,8 +5,9 @@
   # the model directory comes from [model] repo in the set's eval.toml
 
 Tier 1 spawns one agent per failed case. Tier 2 spawns one agent over all of
-tier 1's diagnoses to cluster them. Both load `skill:eval-diagnose` natively and
-append to the run's `events.jsonl`.
+tier 1's diagnoses to cluster them. Both load `skill:eval-diagnose` natively.
+The findings go in the run's own `findings.jsonl` (ledger.py owns the file),
+never in its `events.jsonl` or `run.json`, which are Measure's and Score's.
 
 WHAT THIS SCRIPT DOES NOT DO
 
@@ -17,10 +18,13 @@ into a prompt and then restated its rules in Python around it; the two copies
 drift, and the Python copy wins by accident because it is the one that runs.
 
 So the split is: Python assembles evidence and writes events, the skill decides.
-The one exception is `validate()`, which checks the agent stayed inside the
-skill's vocabulary -- and even that parses the codes out of `SKILL.md` rather
-than hardcoding them, so the skill stays the single source of truth and editing
-it cannot silently invalidate the checker.
+The exceptions are Diagnose's rules, which live in
+`eval-loop/scripts/boxes/diagnose_rules.py` and are asked here, never
+restated: `validate()`, which checks a reply stayed inside the skill's
+vocabulary (the codes parsed out of `SKILL.md`, so the skill stays the single
+source of truth), and `check_groups()`, which makes the grouping hold its two
+rules (each question in exactly one group; a group's owner one its members
+hold). A reply that breaks the vocabulary is not grouped.
 
 TWO TIERS, AND WHY NOT ONE
 
@@ -39,7 +43,9 @@ nothing, so the same isolation would only blind it. It gets Read over the model
 directory and the Publisher MCP tools because the skill requires probing --
 "search a distinctive phrase from the entity's own doc", "probe the claim before
 writing the issue" -- and a diagnosis that cannot run a query is guessing at
-exactly the point the skill says not to. It still may not edit.
+exactly the point the skill says not to. It still may not edit, and it may not
+read the set's folder (`set_denied`): a set usually sits under the model
+package, and every other case's key is in it.
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
@@ -50,6 +56,7 @@ import json
 import pathlib
 import re
 import sys
+import threading
 import time
 from collections.abc import Iterable
 from typing import Any
@@ -58,8 +65,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-loop" / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
-from agent_harness import (NO_EDITS, NO_SHELL, default_manifest,  # noqa: E402
-                           manifest_skills, skills_roots, spawn_agent)
+from agent_harness import (NO_EDITS, NO_SHELL, manifest_skills,  # noqa: E402
+                           role_files, skills_roots, spawn_agent)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-improve" / "scripts"))
 import config  # noqa: E402
@@ -68,6 +75,7 @@ import ledger  # noqa: E402
 import slices  # noqa: E402
 import cluster_failures  # noqa: E402
 import golden_rows  # noqa: E402
+from boxes import diagnose_rules, golden_rules  # noqa: E402
 import score_retrieval  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 
@@ -90,55 +98,39 @@ def hosted_diagnose_tools(server: str) -> tuple[str, ...]:
 # `Bash` granted only looks like a fence.
 READ_ONLY = (*NO_EDITS, *NO_SHELL)
 
-# Codes are written in the skill's tables as a backticked SHOUTY-KEBAB token in
-# the first column. Parsed, never copied: a hardcoded list silently stops
-# matching the day someone edits the skill, and then the checker passes
-# vocabulary the skill no longer defines.
-# `A-Z_-`: RULE_UNWRITTEN carries an underscore, and a class of code the
-# regex cannot see is a code the validator silently rejects.
-CODE_IN_TABLE = re.compile(r"^\|\s*`([A-Z][A-Z_-]+)`\s*\|", re.M)
-COMPONENTS = ("dataset", "agent-call", "get_context/model",
-              "get_context/retrieval", "construction", "model-definition")
-OWNERS = ("model", "package-skill", "retrieval", "agent-skill", "dataset")
-SUFFICIENCY = ("sufficient", "insufficient", "unknown")
-SEVERITY = ("low", "medium", "high")
-
-
-def worst(values: Iterable[str | None], vocab: tuple[str, ...],
-          fallback: str) -> str:
-    """The last-listed value present, with anything off-vocabulary read as
-    `fallback`.
-
-    `validate()` says outright that these fields can come back wrong -- it
-    appends them to `bad` -- but `bad` only sets `_invalid`, and the clustering
-    input is filtered on `error`, so an off-vocabulary value reaches the
-    aggregate. A bare `[...].index` then raises, after every per-case call AND
-    the clustering call have been paid for and before a single event is
-    written, so one agent typing "partial" costs the whole diagnose run.
-
-    The fallback is per field rather than "treat it as the worst". An
-    unreadable `sufficiency` must not read as probed, and `unknown` is that.
-    An unreadable `severity` is not evidence of a high one, so it takes the
-    same `low` the missing-value default already takes.
-    """
-    ranked = [v if v in vocab else fallback for v in values]
-    return max(ranked, key=vocab.index) if ranked else fallback
+# Diagnose's vocabulary and its checks, asked from their one home. `worst`
+# survives an off-list value (one agent typing "partial" must not cost the
+# whole run after every call is paid for).
+COMPONENTS = diagnose_rules.COMPONENTS
+OWNERS = diagnose_rules.OWNERS
+SUFFICIENCY = diagnose_rules.SUFFICIENCY
+SEVERITY = diagnose_rules.SEVERITY
+worst = diagnose_rules.worst
 
 
 def skill_codes() -> set[str]:
-    text = (SKILLS_ROOT / "eval-diagnose" / "SKILL.md").read_text()
-    codes = set(CODE_IN_TABLE.findall(text))
-    if not codes:
-        raise SystemExit("parsed zero cause codes from eval-diagnose/SKILL.md; "
-                         "the table format changed and the checker would "
-                         "silently accept anything")
-    return codes
+    """The codes a quality case may carry (the skill's tables, outside
+    `### performance`)."""
+    return {c for c, kind in diagnose_rules.CODES.items() if kind == "quality"}
+
+
+def set_denied(set_dir: pathlib.Path | None) -> tuple[str, ...]:
+    """Permission rules that keep an agent out of the set's folder, where
+    every case's key is. A set usually sits under the model package, the
+    diagnosing agent's working directory, so Read over the model would
+    otherwise reach them. `//` marks an absolute path in a Claude Code
+    permission rule, and the CLI applies a Read rule to Grep and Glob too
+    (its own best effort, not checked here)."""
+    if set_dir is None:
+        return ()
+    return (f"Read(/{pathlib.Path(set_dir).resolve()}/**)",)
 
 
 def evidence_for(qid: str, case: dict[str, Any],
                  events: list[dict[str, Any]],
                  passed_elsewhere: dict[str, Any] | None = None,
-                 set_dir: pathlib.Path | None = None) -> dict[str, Any]:
+                 set_dir: pathlib.Path | None = None,
+                 run_dir: pathlib.Path | None = None) -> dict[str, Any]:
     """Everything the ladder's Step 1 asks for: asked, returned, used.
 
     Assembled here rather than letting the agent read the ledger, for two
@@ -180,7 +172,7 @@ def evidence_for(qid: str, case: dict[str, Any],
         # alone it looked keyless.
         "golden": {"kind": golden.get("kind"),
                    "value": golden_rows.key_value_or_note(golden, set_dir, qid),
-                   "rubric": golden.get("rubric"),
+                   "rubric": golden_rules.rubric_text(golden),
                    "status": golden.get("status")},
         "coverage": case.get("coverage") or golden.get("coverage"),
         "expectedEntities": case.get("expectedEntities"),
@@ -189,6 +181,9 @@ def evidence_for(qid: str, case: dict[str, Any],
         "judgeReasoning": score.get("reason"),
         "judgeConfidence": score.get("confidence"),
         "answerText": (attempt.get("answer_text") or "")[:4000],
+        # Each query that was run, with the source it entered, the fields it read, and whether it failed
+        # (Measure's records, boxes/measure_rules.query_record): the evidence to read first.
+        "queryRecords": query_records(run_dir, qid),
         "queriesRun": attempt.get("queries") or
         ([attempt["final_query"]] if attempt.get("final_query") else []),
         # The runtime parameters the final query ran under. The text alone
@@ -209,8 +204,19 @@ def evidence_for(qid: str, case: dict[str, Any],
     }
 
 
+def query_records(run_dir: pathlib.Path | None, qid: str) -> list[dict[str, Any]] | None:
+    """The records Measure kept for this attempt's queries (boxes/measure_answer.QUERIES_FILE, beside its
+    transcript), each without its query text, which `queriesRun` holds. None when Measure kept none."""
+    try:
+        recs = json.loads((pathlib.Path(run_dir) / "artifacts" / qid / "queries.json").read_text()).get("records")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    return [{k: v for k, v in r.items() if k != "query"} for r in recs if isinstance(r, dict)] \
+        if isinstance(recs, list) else None
+
+
 def golden_case(case: dict[str, Any], set_dir: pathlib.Path | None) -> tuple[Any, str]:
-    """A case's golden as `golden_leak.redact` takes it: (its key, the text
+    """A case's golden as `golden_leak.redact` takes it: (its golden, the text
     its rubric accepts)."""
     g = case.get("golden") or {}
     try:
@@ -225,8 +231,8 @@ def redacted(obj: Any, cases: list[dict[str, Any]], set_dir: pathlib.Path | None
     conductor of an improve loop): every golden value of `cases` replaced. The
     transcripts under artifacts/ keep everything, and are not for that reader.
     Publisher's tool names and the component values are never rewritten: a
-    key may hold a tool name as a value, and `get_context/model` read as
-    `[golden]/model`. A key whose value is a tool name is the cost: that
+    golden may hold a tool name as a value, and `get_context/model` read as
+    `[golden]/model`. A golden whose value is a tool name is the cost: that
     name stays visible."""
     from run_baseline import PUBLISHER_MCP_TOOLS
     return golden_leak.redact_obj(obj, [golden_case(c, set_dir) for c in cases],
@@ -242,55 +248,33 @@ Environment: {environment}
 Package: {package}
 
 The model source is the current directory; read it. The answerer could not.
-You have the {tools_name} MCP tools, and the skill requires probing before you
-commit to a code -- use them. You may not edit anything.{scope_line}
+You have the {tools_name} MCP tools for the probes the skill requires. You may
+not edit anything.{scope_line}
 
 EVIDENCE FROM THE RUN
 {evidence}
 
-In `getContextCalls`, `targets` is what the agent searched for, `scopes` is
-the scope it searched UNDER, and `returnedInRankOrder` is what came back.
-A `returnedInRankOrder` of null means the response was not logged, so what
-came back is unknown: do not read it as a search that returned nothing.
+In `getContextCalls`, `targets` is what the agent searched for, `scopes` the
+scope it searched under, and `returnedInRankOrder` what came back. A null
+`returnedInRankOrder` means the response was not logged, not that it returned
+nothing. `passedInAnotherArm`, when present, is a run of the same model that
+answered this question right.
 
-**If `passedInAnotherArm` is present, start there.** Another run of the SAME
-model answered this question correctly. That is a matched pair: same question,
-same model, one right answer and one wrong one, and the diff between the two
-queries usually names the cause outright. Read `finalQuery` there against
-`queriesRun` here and say what the passing arm did differently. The givens
-each query ran under (`finalGivens` there and here) are part of the query: the
-same text under different givens is a different query.
-
-A case that flips is not noise to be averaged away. It is a case where the
-agent found two paths and the model did not make one of them obviously right,
-which is a MODEL-quality finding: the fix is usually a doc or a name that
-makes the wrong path unattractive, not a change to the agent. On one real set
-five flips over 28 cases read as an 18% churn rate and turned out to be one
-question asked two ways, where the wrong idiom returned 2 rows against the
-right one's 443. If both arms ran the SAME query, the flip is downstream of it
--- the judge, the rubric, or non-determinism in the data -- and that is a
-different finding, worth saying plainly.
-
-**Read `scopes` before you blame retrieval for anything.** A call carrying a
-`source` in its scope is pinned to that source and cannot return an entity from
-another one, however well documented that entity is. A miss under a narrow
-scope is the agent's scoping -- `agent-call` -- not `get_context/retrieval`.
-Not hypothetical: a diagnosis asserted "a single unscoped get_context call"
-about a call scoped to `source: flights`, and charged a missing `airports`
-field to retrieval on that premise. The scope was in the request all along and
-was missing from the evidence; it is there now, so calling a scoped call
-unscoped is a checkable error.
-
-Emit the object defined under `## Per case` in `reference/output-contract.md`
-of the eval-diagnose skill as the LAST thing in your reply. Read that file; it
-is the contract a script parses, and a shape invented here is dropped.
-
-That file defines TWO objects. Yours is the per-case one, with `probes`,
-`component`, `owner`, `sufficiency` and `primary_code` at the top level. The
-clustering object under `## Per run` has a `clusters` array and belongs to a
-different job and a different agent; emitting it here is dropped, however good
-the analysis inside it is.
+Emit the object under `## Per case` in the eval-diagnose skill's
+`reference/output-contract.md` as the LAST thing in your reply. The object
+under `## Per run` belongs to the clustering agent; emitting it here is
+dropped.
 """
+
+
+def estimate(questions: int, events: list[dict[str, Any]]) -> tuple[float, float]:
+    """(expected dollars, default cost cap): one agent per question to
+    diagnose and one for the grouping agent, priced from what one answer of
+    the run cost (measure_rules.diagnose_cost)."""
+    from boxes import measure_rules
+    costs = [float(e.get("cost_usd") or 0) for e in events if e.get("kind") == "attempt"]
+    costs = [x for x in costs if x > 0]
+    return measure_rules.diagnose_cost(questions, sum(costs) / len(costs) if costs else None)
 
 
 def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
@@ -347,14 +331,14 @@ def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
             tools_name="the hosted platform" if platform else "Publisher",
             scope_line=scope_line + correct_line,
             evidence=json.dumps(evidence_for(qid, case, events,
-                                             passed_elsewhere, a.set_dir),
+                                             passed_elsewhere, a.set_dir, getattr(a, "run", None)),
                                 indent=2)[:14000]),
-        skills=["eval-diagnose", *a.role_skills], skills_root=a.roots,
+        skills=[], files=role_files("diagnoser", a.role_skills, getattr(a, "no_role_skills", False)), skills_root=a.roots,
         model=a.model,
         mcp_url=a.mcp_url,
         tools=hosted_diagnose_tools(a.hosted_mcp_server) if platform
         else DIAGNOSE_TOOLS,
-        blocked=READ_ONLY,
+        blocked=(*READ_ONLY, *set_denied(a.set_dir)),
         cwd=a.model_dir, turns=a.max_turns, timeout=a.timeout,
         retries=a.retries, save_transcript=d / "diagnosis.jsonl",
         mcp_server=a.hosted_mcp_server if platform else "publisher")
@@ -389,18 +373,13 @@ def salvage_cluster_shape(obj: dict[str, Any]) -> dict[str, Any] | None:
     to satisfy the validator, because a fabricated field turns a shape error
     into a false claim. `probes` is the field that must never be fabricated:
     it is the record that something was checked, and the clustering shape has
-    no structured probe records. So it stays empty, `sufficiency` reads
-    `unknown`, and `validate` still reports "no probes recorded".
+    no structured probe records. So it stays empty and `sufficiency` reads
+    `unknown` (diagnose_rules.unprobed).
 
-    Be precise about what that buys, because it is easy to overstate.
-    `sufficiency: unknown` is a WARNING carried forward, not a gate: nothing
-    refuses to act on it. `good` in main() filters on `error`, not on
-    `_invalid`, so a salvaged diagnosis still reaches clustering -- which is
-    the point, since without salvage it reached clustering with no owner, no
-    component and no code, and grouped on nothing. From there the cluster's
-    `sufficiency` is aggregated worst-case and travels to the improve step,
-    whose prompt tells the agent to probe a claim itself before editing on it.
-    Enforcement lives there, in an instruction, not in this function.
+    A salvaged reply whose owner, component and code are on the lists is
+    grouped like any other, with sufficiency `unknown`, which the cluster
+    carries worst-case to the improve step. One whose vocabulary is off the
+    lists is not grouped at all (main()).
 
     Returns None when the reply is not cluster-shaped, so a genuinely
     unparseable or empty reply is left exactly as it was.
@@ -435,20 +414,7 @@ def salvage_cluster_shape(obj: dict[str, Any]) -> dict[str, Any] | None:
     return out
 
 
-def validate(obj: dict[str, Any], codes: set[str]) -> list[str]:
-    """Did the agent stay in the skill's vocabulary? Not whether it was right."""
-    bad = []
-    if obj.get("component") not in COMPONENTS:
-        bad.append(f"component={obj.get('component')!r}")
-    if obj.get("owner") not in OWNERS:
-        bad.append(f"owner={obj.get('owner')!r}")
-    if obj.get("sufficiency") not in SUFFICIENCY:
-        bad.append(f"sufficiency={obj.get('sufficiency')!r}")
-    if obj.get("primary_code") not in codes:
-        bad.append(f"primary_code={obj.get('primary_code')!r}")
-    if not obj.get("probes"):
-        bad.append("no probes recorded")
-    return bad
+validate = diagnose_rules.validate
 
 
 def retrieval_finding(case: dict[str, Any], events: list[dict[str, Any]],
@@ -522,54 +488,18 @@ def behaviour_stats(qid: str, events: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def controls_block(controls: list[dict[str, Any]]) -> str:
-    """The CONTROLS section of the clustering prompt, sized to what exists.
-
-    Three cases, because the instruction that is right for twenty passing cases
-    is wrong for one and meaningless for none:
-
-    - **None.** Every case in the run failed, so there is nothing to compare
-      against. Asking the agent to compare rates against an empty list invites
-      it to read `[]` as evidence of absence. Say plainly that no behavioural
-      cluster can be falsified here.
-    - **One or two.** Not a rate. Two passing cases cannot establish that a
-      behaviour is rarer in passes, and treating them as if they could is how a
-      cluster gets confirmed by a coin flip.
-    - **Three or more.** The real comparison.
-    """
+    """The CONTROLS section of the clustering prompt: the passes' measurements,
+    and which of Step 5's three cases applies (none, one or two, three or
+    more). How to read each is Step 5's, not this prompt's."""
     n = len(controls)
     if not n:
-        return ("CONTROLS: none. Every scored case in this run failed.\n\n"
-                "There is nothing to compare a behaviour against, so a cluster\n"
-                "whose root cause is a BEHAVIOUR -- how much the agent\n"
-                "retrieved, how it phrased its targets, how many queries it ran\n"
-                "-- cannot be falsified from this run. Mark every such cluster\n"
-                "`unfalsified` and say why. Do NOT read the absence of controls\n"
-                "as evidence that the behaviour is causal. A cluster resting on\n"
-                "a MODEL fact -- a missing entity, a wrong measure, an\n"
-                "undocumented convention -- is unaffected: those are checked\n"
-                "against the model, not against other cases.")
+        return ("CONTROLS: none. Every scored case in this run failed, so Step 5's case for a run "
+                "with no controls applies.")
     head = (f"CONTROLS: the same measurements on the {n} case(s) that PASSED "
             f"this run\n\n" + json.dumps(controls, indent=2) + "\n\n")
     if n < 3:
-        return head + (
-            f"{n} passing case(s) is NOT a rate. It is enough to notice that a\n"
-            "behaviour you called causal also appears in a passing case, which\n"
-            "is worth saying; it is not enough to establish that the behaviour\n"
-            "is rarer in passes. Do not compute a percentage from it. If the\n"
-            "behaviour appears here too, mark the cluster `contributing` rather\n"
-            "than `primary`; if it does not, the cluster stays weakly supported\n"
-            "and say so.")
-    return head + (
-        "These are the falsifier for any cluster whose root cause is a\n"
-        "BEHAVIOUR -- how much the agent retrieved, how it phrased its targets,\n"
-        "how many queries it ran, which skills it opened. Diagnosis only ever\n"
-        "looks at failures, so a behaviour common to both looks causal here and\n"
-        "is not.\n\n"
-        "Before you claim a behaviour explains a cluster, compare it against\n"
-        "these rows. If it occurs at a similar rate in the passes, say so and\n"
-        "mark that cluster `contributing` rather than `primary`; a cluster\n"
-        "whose behaviour does not separate the two groups must not be routed to\n"
-        "a skill or model edit as the root cause.")
+        return head + f"Only {n} passing case(s): Step 5's case for one or two passes applies."
+    return head + "Step 5's test of a behavioural cluster against the passes applies."
 
 
 CLUSTER_PROMPT = """Apply Step 5 of the eval-diagnose skill across a whole run.
@@ -581,21 +511,9 @@ DIAGNOSED ISSUES
 
 {controls}
 
-Emit the object defined under `## Per run, clustering` in
-`reference/output-contract.md` of the eval-diagnose skill as the LAST thing in
-your reply. Read that file; it is the contract a script parses, and a shape
-invented here is dropped.
-
-That file defines TWO objects. Yours is the clustering one, a `clusters` array
-with a `reasoning` string beside it. The per-case object under `## Per case`
-belongs to the agent that diagnosed each case individually; that work is
-already done and is your input, not your output.
-
-Each `cluster_id` names the DEFECT, never a remedy. `index-values-not-whole`
-names what is wrong; `index-measures-missing-rounding` names a fix, and picks
-it before anyone has weighed the alternatives. An id containing `missing`,
-`should`, `add`, `fix` or `use` is a prescription, and choosing the remedy is
-the improve step's job, not yours.
+Emit the object under `## Per run, clustering` in the eval-diagnose skill's
+`reference/output-contract.md` as the LAST thing in your reply. The object
+under `## Per case` is your input, not your output.
 """
 
 
@@ -604,12 +522,12 @@ def cluster(issues: list[dict[str, Any]], a: argparse.Namespace,
             controls: list[dict[str, Any]] | None = None,
             cases: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     keep = ("qid", "component", "primary_code", "contributing_codes", "owner",
-            "sufficiency", "severity", "diagnosis", "sharedWith")
+            "sufficiency", "severity", "diagnosis", "subject", "sharedWith")
     compact = [{k: v for k, v in i.items() if k in keep} for i in issues]
     r = spawn_agent(
         CLUSTER_PROMPT.format(issues=json.dumps(compact, indent=2),
                               controls=controls_block(controls or [])),
-        skills=["eval-diagnose", *a.role_skills], skills_root=a.roots,
+        skills=[], files=role_files("cluster", a.role_skills, getattr(a, "no_role_skills", False)), skills_root=a.roots,
         model=a.cluster_model,
         # 14, not 8. The output contract moved into
         # reference/output-contract.md, and FETCHING it costs turns before the
@@ -617,7 +535,7 @@ def cluster(issues: list[dict[str, Any]], a: argparse.Namespace,
         # output contract now." -- text, so no retry fired, and the run
         # recorded zero clusters. A turn budget tuned for a pasted prompt is
         # too tight the moment the prompt stops carrying everything.
-        mcp_url=None, blocked=READ_ONLY, turns=14, timeout=a.timeout,
+        mcp_url=None, blocked=(*READ_ONLY, *set_denied(a.set_dir)), turns=14, timeout=a.timeout,
         retries=a.retries, save_transcript=out / "clustering.jsonl")
     (out / "clustering.md").write_text(redacted(r.text or "", cases or [], a.set_dir))
     res = redacted(r.json or {"clusters": [], "reasoning": r.error or "unparseable"}, cases or [], a.set_dir)
@@ -804,12 +722,14 @@ def gap_issues(events: list[dict[str, Any]], cases: dict[str, dict[str, Any]],
                run_name: str) -> list[dict[str, Any]]:
     """One `UNDEFINED-TERM` issue per term the judge named in `model_gap`.
 
-    Mechanical, with no agent: the judge already named the term and the source,
-    and the fix is always the model's, to define it. Written whatever the
-    verdict, because an answer that said "the model does not define summer"
-    passes and still leaves the gap. Dev cases only, and never a contaminated
-    attempt, for the reasons `select_cases` gives. The diagnosis quotes the
-    judge's few words and nothing from the golden, so the conductor can read it.
+    Mechanical, with no agent: the judge named the term, and the owner is the
+    model's. No probe checked it, so its sufficiency is `unknown`, like any
+    other finding with no probe. Written whatever the verdict, because an
+    answer that said "the model does not define summer" passes and still
+    leaves the gap. Dev cases only, and never a contaminated attempt, for the
+    reasons `select_cases` gives. The diagnosis quotes the judge's few words
+    and nothing from the golden, so the conductor can read it. It names the
+    cause, not a fix.
     """
     by_term: dict[str, dict[str, Any]] = {}
     for e in events:
@@ -832,10 +752,9 @@ def gap_issues(events: list[dict[str, Any]], cases: dict[str, dict[str, Any]],
             "issue", issue_id=issue_id, qids=item["qids"],
             primary_code="UNDEFINED-TERM", contributing_codes=["UNDEFINED-TERM"],
             component="get_context/model", owner="model", severity="medium",
-            confidence="high", sufficiency="sufficient", traceIds=[],
-            diagnosis=(f"The model does not define \"{item['term']}\", or defines it in "
-                       f"competing versions, and the answer depended on it. Define it: a "
-                       f"dimension, a filter, or a doc that names the default."),
+            confidence="high", sufficiency="unknown", traceIds=[], subject=item["term"],
+            diagnosis=(f"The judge named \"{item['term']}\" as a term the answer depended on "
+                       f"and the model does not define as one thing."),
             evidence=[f"the judge named this gap on {len(item['qids'])} answer(s)"],
             diagnosedBy="judge model_gap"))
         out.append(ledger.event("issue_status", issue_id=issue_id,
@@ -843,13 +762,32 @@ def gap_issues(events: list[dict[str, Any]], cases: dict[str, dict[str, Any]],
     return out
 
 
-def write_gap_issues(run: pathlib.Path, gaps: list[dict[str, Any]]) -> None:
-    """Replace this run's model-gap issues with `gaps`, leaving every other issue."""
-    ledger.replace_events(
-        run / "events.jsonl",
-        keep=lambda e: (e.get("kind") not in ("issue", "issue_status")
-                        or not str(e.get("issue_id", "")).startswith(f"{run.name}:model-gap-")),
-        new=gaps)
+def write_gap_issues(run: pathlib.Path, gaps: list[dict[str, Any]], only: set[str] = frozenset()) -> None:
+    """Replace this run's model-gap issues with `gaps`, leaving every other
+    issue; with `only`, only those about these questions."""
+    ledger.replace_findings(
+        run, keep=kept_findings(run, ledger.read_findings(run), only, gaps_only=True), new=gaps)
+
+
+def kept_findings(run: pathlib.Path, events: list[dict[str, Any]], diagnosed: set[str],
+                  gaps_only: bool = False) -> Any:
+    """Which of the run's findings a diagnosis keeps when it writes its own:
+    every finding of another run, and, when the call was narrowed to
+    `diagnosed` (empty: a whole call, which keeps none of this run's), this
+    run's findings about other questions. A narrow call adds to the run's
+    findings; it never deletes the ones about questions it did not look at.
+    `gaps_only`: only the judge's model-gap issues are replaced."""
+    mine = f"{run.name}:"
+    qids = {e.get("issue_id"): set(e.get("qids") or []) for e in events if e.get("kind") == "issue"}
+
+    def keep(e: dict[str, Any]) -> bool:
+        if e.get("kind") not in ("issue", "issue_status"):
+            return True
+        iid = str(e.get("issue_id", ""))
+        if not iid.startswith(mine) or (gaps_only and not iid.startswith(f"{mine}model-gap-")):
+            return True
+        return bool(diagnosed) and not (qids.get(iid) or set()) & diagnosed
+    return keep
 
 
 def both_arms(failed: list[str], passed: list[str], retrieval_only: list[str],
@@ -858,22 +796,14 @@ def both_arms(failed: list[str], passed: list[str], retrieval_only: list[str],
               only: str | None = None) -> tuple[list[str], list[str], list[str], list[str]]:
     """Widen `select_cases` to the other run of the same model (--both-arms).
 
-    A dev case that was near_match in both runs joins the failures: a stable
-    near_match is a finding, a one-armed one is the judge hedging. A dev case
-    that passed here and failed there is diagnosed from that run's evidence
-    (`other_only`). Updates `excluded` in place.
-    Returns (failed, passed, retrieval_only, other_only).
+    A dev case that passed here and did not pass there (a fail in
+    `want_verdicts`) is diagnosed from that run's evidence (`other_only`): the
+    question is unstable, which is a failure too (eval-diagnose, "A question
+    unstable across tries"). Returns (failed, passed, retrieval_only, other_only).
     """
     dev = {q for q, c in cases.items() if c.get("split") == "dev"}
-    key = "near_match, not in --verdicts"
-    near = excluded.get(key, [])
-    both_near = [q for q in near if q in dev and (theirs.get(q) or {}).get("verdict") == "near_match"]
-    if both_near:
-        failed = failed + [q for q in both_near if q not in failed]
-        excluded[key] = [q for q in near if q not in both_near]
-        if not excluded[key]:
-            del excluded[key]
-    other_only = [q for q in passed if q in dev and (theirs.get(q) or {}).get("verdict") in want_verdicts]
+    other_only = [q for q in passed if q in dev
+                  and (theirs.get(q) or {}).get("verdict") in want_verdicts]
     if only:
         want = {x.strip() for x in only.split(",")}
         other_only = [q for q in other_only if q in want]
@@ -883,7 +813,8 @@ def both_arms(failed: list[str], passed: list[str], retrieval_only: list[str],
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", required=True, type=pathlib.Path)
+    ap.add_argument("--run", required=True, type=pathlib.Path,
+                    help="the run folder; eval.py diagnose takes --label L instead, for <workdir>/runs/L")
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--model-dir", type=pathlib.Path, default=None,
                     help="the Malloy package under test; the agent's cwd. A "
@@ -912,12 +843,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", default=None, help="comma-separated qids")
     slices.add_arguments(ap)
     ap.add_argument("--verdicts", default="no_match",
-                    help="comma-separated verdicts to diagnose. A near_match "
-                         "that is STABLE across two arms is a coverage "
-                         "finding, not judge noise, and repairing the rubric "
-                         "will not close it -- take the stable list from "
-                         "flip_table.py and pass --verdicts near_match. Never "
-                         "diagnose a one-armed near_match; that is noise.")
+                    help="comma-separated verdicts to diagnose (no_match, "
+                         "needs_human).")
     ap.add_argument("--no-retrieval-misses", action="store_true",
                     help="do not diagnose a case that answered correctly but "
                          "never received a required entity. Those are real "
@@ -936,8 +863,8 @@ def main(argv: list[str] | None = None) -> int:
                          "run never reaches improve, so it is holding them "
                          "back from nothing. Refused when the run already "
                          "carries a candidate edit.")
-    ap.add_argument("--compare-run", type=pathlib.Path, default=None,
-                    help="another arm of the SAME model. A case this run "
+    ap.add_argument("--compare-run", type=pathlib.Path, action="append", default=[],
+                    help="another arm of the SAME model; give it once per arm. A case this run "
                          "failed and that arm PASSED is a matched pair -- same "
                          "question, same model, one right answer and one wrong "
                          "one -- and the diff between the two queries usually "
@@ -947,12 +874,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--both-arms", action="store_true",
                     help="with --compare-run: also diagnose the dev cases that "
                          "failed only in that arm (from its own evidence, with "
-                         "this run's pass as the matched pair), and the dev "
-                         "cases that were near_match in both. The improve loop "
-                         "reads both runs of its baseline check this way")
+                         "this run's pass as the matched pair). The improve "
+                         "loop reads both runs of its baseline check this way")
     ap.add_argument("--limit", type=int, default=None,
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--no-cluster", action="store_true")
+    ap.add_argument("--max-cost-usd", type=float, default=None,
+                    help="start no diagnosing agent once the agents have cost this much; the questions "
+                         "not diagnosed are named, nothing is grouped, and it exits 1 (default: "
+                         "measure_rules.calls_cap over the questions to diagnose and the grouping agent)")
     ap.add_argument("--target", choices=("local", "platform"), default="local",
                     help="platform: probe through a hosted MCP server "
                          "(cached OAuth) instead of a local Publisher")
@@ -973,30 +903,26 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--force", action="store_true",
                     help="re-diagnose cases that already have a diagnosis")
     ap.add_argument("--manifest", default=None,
-                    help="shipped manifest whose skills the diagnosing agents "
-                         "load, on top of skill:eval-diagnose. Modeling by "
-                         "default: deciding that a doc is ambiguous or a "
-                         "measure is missing needs the vocabulary of a good "
-                         "model, and without it diagnosis is biased away from "
-                         "model-owned causes. Deliberately NOT the answerer's "
-                         "manifest -- a diagnoser fluent in the answerer's own "
-                         "playbook over-attributes to how the query was built")
+                    help="a shipped manifest group whose skills the diagnosing "
+                         "agents also load, whole, on top of their files "
+                         "(agent_harness.ROLE_FILES, which already hold the "
+                         "modeling doctrine they need). None by default")
     ap.add_argument("--skills-root", default=None,
                     help="checkout holding skills/ and manifests/ for the role "
                          "skills (a Publisher checkout); this checkout still "
                          "supplies the eval-* skills. Also EVAL_SKILLS_ROOT")
     ap.add_argument("--no-role-skills", action="store_true",
-                    help="load only skill:eval-diagnose, as runs before "
-                         "2026-09-01 did")
+                    help="install only the eval-* files of the role, no "
+                         "malloy-* skill")
     a = ap.parse_args(argv)
     cfg = config.load(a.set_dir)
     a.skills_root = a.skills_root or cfg.get("paths", "skills_root")
     a.roots = skills_roots(a.skills_root)
     repo = a.roots[0].parent if a.skills_root else SKILLS_ROOT.parent
-    if not a.manifest:
-        a.manifest = default_manifest("modeling", repo)
-    a.role_skills = ([] if a.no_role_skills
-                     else manifest_skills(a.manifest, repo))
+    # The diagnoser's and the cluster agent's files are agent_harness.ROLE_FILES;
+    # a manifest group is installed on top only when one is named.
+    a.role_skills = (manifest_skills(a.manifest, repo)
+                     if a.manifest and not a.no_role_skills else [])
 
     # A diagnosis of version X whose probes hit latest describes a model no one
     # measured. Take the scope and version from the run unless told otherwise,
@@ -1043,11 +969,10 @@ def main(argv: list[str] | None = None) -> int:
     # Dev failures only. A holdout case the improve step never saw is the only
     # thing that makes the acceptance check mean anything, and a diagnosis describes the fix.
     want_verdicts = {v.strip() for v in a.verdicts.split(",") if v.strip()}
-    unknown = want_verdicts - {"no_match", "near_match", "needs_human"}
+    unknown = want_verdicts - {"no_match", "needs_human"}
     if unknown:
         raise SystemExit(f"--verdicts: {', '.join(sorted(unknown))} is not a "
-                         f"diagnosable verdict (no_match, near_match, "
-                         f"needs_human)")
+                         f"diagnosable verdict (no_match, needs_human)")
     # Holdout exists so the acceptance check has something the improve step
     # never saw. A run that will never reach improve is holding it back from
     # nothing -- but the harness cannot take that on trust, so it checks: a run
@@ -1073,34 +998,43 @@ def main(argv: list[str] | None = None) -> int:
     # why did the model not deliver what the answer needed. They are told
     # apart on the way in, so the prompt can say the answer was right, and on
     # the way out, so a reader never mistakes one for a wrong number.
-    before = (read_jsonl(a.compare_run / "events.jsonl")
-              if a.compare_run and (a.compare_run / "events.jsonl").is_file() else None)
+    # Each other arm's events. The first is the yardstick for effort; a case
+    # that failed only in an arm is diagnosed from that arm's (`arm_of`).
+    arms = [(r, read_jsonl(r / "events.jsonl")) for r in a.compare_run if (r / "events.jsonl").is_file()]
+    before = arms[0][1] if arms else None
     other_only: list[str] = []
+    arm_of: dict[str, tuple[pathlib.Path, list[dict[str, Any]]]] = {}
     if a.both_arms:
         if before is None:
             raise SystemExit("--both-arms needs --compare-run naming the other run of the same model")
         import flip_table
-        failed, passed, retrieval_only, other_only = both_arms(
-            failed, passed, retrieval_only, excluded, cases, flip_table.verdicts(a.compare_run),
-            want_verdicts, a.only)
+        for arm, arm_events in arms:
+            failed, passed, retrieval_only, more = both_arms(
+                failed, passed, retrieval_only, excluded, cases, flip_table.verdicts(arm), want_verdicts, a.only)
+            for q in more:
+                arm_of.setdefault(q, (arm, arm_events))
+            other_only += [q for q in more if q not in other_only]
     effort = {} if a.no_effort or a.limit is not None or a.only else effortful(events, passed, before)
     effort = {q: v for q, v in effort.items() if q not in retrieval_only
               and (cases.get(q) or {}).get("split") not in ("test", "holdout")}
     effort = {q: v for q, v in effort.items() if q not in other_only}
     to_diagnose = failed + other_only + retrieval_only + sorted(effort)
-    gaps = [] if a.only or a.limit is not None else gap_issues(events, cases, a.run.name)
+    # A call narrowed by --only writes the judge's gaps for its own questions; one cut by --limit writes none.
+    only = {q.strip() for q in (a.only or "").split(",") if q.strip()}
+    gaps = [] if a.limit is not None else gap_issues(
+        [e for e in events if not only or e.get("qid") in only], cases, a.run.name)
     if gaps:
         print(f"{len(gaps) // 2} term(s) the model does not define, from the judge's model_gap "
               f"(one UNDEFINED-TERM issue each, owner model):")
         # The issue id and its questions only. The diagnosis quotes the term
-        # as the judge named it, and the judge holds the key: this console is
+        # as the judge named it, and the judge holds the golden: this console is
         # the conductor's, so the text stays in the issue event.
         for g in gaps:
             if g["kind"] == "issue":
                 print(f"  {g['issue_id']}  {', '.join(g['qids'])}")
     if not to_diagnose:
         if gaps:
-            write_gap_issues(a.run, gaps)
+            write_gap_issues(a.run, gaps, only)
         print("no diagnosable failures in this run")
         # An empty clusters.jsonl records "diagnosed, nothing to cluster", so
         # the report builder does not refuse a run where everything passed.
@@ -1127,49 +1061,79 @@ def main(argv: list[str] | None = None) -> int:
     # never make from a single run: same question, same model, two outcomes.
     other_arm: dict[str, dict[str, Any]] = {}
     if a.compare_run:
-        try:
-            import flip_table
-            theirs = flip_table.verdicts(a.compare_run)
-        except Exception as exc:                                # noqa: BLE001
-            raise SystemExit(f"--compare-run: could not read "
-                             f"{a.compare_run}: {exc}")
-        label = (json.loads((a.compare_run / "run.json").read_text())
-                 .get("label") if (a.compare_run / "run.json").exists()
-                 else a.compare_run.name)
+        import flip_table
         mine = flip_table.verdicts(a.run)
         for q in other_only:
             v = mine.get(q) or {}
             other_arm[q] = {"arm": a.run.name, "verdict": v.get("verdict"),
                             "finalQuery": v.get("final_query"), "finalGivens": v.get("final_givens")}
-        for q in to_diagnose:
-            v = theirs.get(q)
-            if v and v.get("passed") and q not in other_only:
-                other_arm[q] = {"arm": label, "verdict": v["verdict"],
-                                "finalQuery": v.get("final_query"),
-                                "finalGivens": v.get("final_givens")}
-        print(f"  --compare-run {label}: {len(other_arm)} of "
-              f"{len(to_diagnose)} case(s) passed there, so they are "
-              f"diagnosed as matched pairs")
+        for arm in a.compare_run:
+            try:
+                theirs = flip_table.verdicts(arm)
+            except Exception as exc:                                # noqa: BLE001
+                raise SystemExit(f"--compare-run: could not read "
+                                 f"{arm}: {exc}")
+            label = (json.loads((arm / "run.json").read_text())
+                     .get("label") if (arm / "run.json").exists()
+                     else arm.name)
+            paired = 0
+            for q in to_diagnose:
+                v = theirs.get(q)
+                if v and v.get("passed") and q not in other_only and q not in other_arm:
+                    other_arm[q] = {"arm": label, "verdict": v["verdict"],
+                                    "finalQuery": v.get("final_query"),
+                                    "finalGivens": v.get("final_givens")}
+                    paired += 1
+            print(f"  --compare-run {label}: {paired} of "
+                  f"{len(to_diagnose)} case(s) passed there, so they are "
+                  f"diagnosed as matched pairs")
 
     issues: list[dict[str, Any]] = []
+    # The cost cap: no agent starts once the agents have cost it (an agent
+    # already running finishes), as run_baseline's --max-cost-usd stops answerers.
+    expected, default = estimate(len(to_diagnose), events)
+    cap = a.max_cost_usd if a.max_cost_usd is not None else default
+    from boxes import measure_rules
+    print(f"  {len(to_diagnose) + 1} agent call(s): expected about ${expected:.2f}, each at "
+          f"{measure_rules.DIAGNOSE_CALL_ANSWERS:g} times what one answer of this run cost; cost cap ${cap:g}")
+    too_much = measure_rules.over_cap(expected, cap, len(to_diagnose) + 1, "agent call", "--limit")
+    if too_much:
+        # --limit counts questions; the grouping agent is one more call.
+        fixes = [f"--limit {max(int(f.split()[1]) - 1, 0)}" if f.startswith("--limit") else f for f in too_much[1]]
+        fixes = [f for f in fixes if f != "--limit 0"]
+        print(f"refused: the diagnosis {too_much[0]}. Fix: run it again with {' or '.join(fixes)}", file=sys.stderr)
+        return 2
+    spent, not_started, gate = [0.0], [], threading.Lock()
+
+    def one(q: str) -> dict[str, Any] | None:
+        with gate:
+            if spent[0] >= cap:
+                not_started.append(q)
+                return None
+        obj = diagnose_one(q, cases[q], arm_of[q][1] if q in arm_of else events, a, art,
+                           answered_correctly=q in retrieval_only, effort=effort.get(q),
+                           passed_elsewhere=other_arm.get(q))
+        with gate:
+            spent[0] += float(obj.get("cost_usd") or 0)
+        return obj
     with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
-        fut = {ex.submit(diagnose_one, q, cases[q], before if q in other_only else events, a, art,
-                         answered_correctly=q in retrieval_only,
-                         effort=effort.get(q),
-                         passed_elsewhere=other_arm.get(q)): q
-               for q in to_diagnose}
+        fut = {ex.submit(one, q): q for q in to_diagnose}
         for i, f in enumerate(futures.as_completed(fut), 1):
             q = fut[f]
             try:
                 obj = f.result()
             except Exception as exc:
                 obj = {"qid": q, "error": f"{type(exc).__name__}: {exc}"[:200]}
+            if obj is None:
+                continue
             issues.append(obj)
             if obj.get("error"):
                 print(f"  [{i}/{len(to_diagnose)}] ! {q} {obj['error']}",
                       flush=True)
             else:
-                obj["_invalid"] = validate(obj, codes)
+                obj["_invalid"] = validate(obj)
+                if not obj["_invalid"]:
+                    obj.update(diagnose_rules.unprobed(obj))
                 tag = "=" if obj.get("_cached") else ("!" if obj["_invalid"] else ".")
                 mark = (" (answered correctly)" if q in retrieval_only
                         else " (right, far more effort)" if q in effort else "")
@@ -1179,8 +1143,30 @@ def main(argv: list[str] | None = None) -> int:
                       + (f"  [{'; '.join(obj['_invalid'])}]"
                          if obj["_invalid"] else ""), flush=True)
 
-    good = [i for i in issues if not i.get("error")]
+    # A reply off the skill's vocabulary is not grouped: its owner, component
+    # or code is not one the skill defines, so a group built on it would carry
+    # a cause nobody stated. It stays in the coverage account below, as
+    # selected and not diagnosed.
+    good = [i for i in issues if not i.get("error") and not i.get("_invalid")]
+    invalid = [i for i in issues if not i.get("error") and i.get("_invalid")]
     clusters: dict[str, Any] = {"clusters": []}
+    if not_started:
+        print(f"\nstopped at the cost cap: the diagnosing agents have cost ${spent[0]:.2f}, at or over "
+              f"--max-cost-usd {cap:g}, so {len(not_started)} question(s) were not diagnosed "
+              f"({', '.join(sorted(not_started))}) and the diagnoses were not grouped. Fix: eval.py diagnose "
+              f"again with a larger --max-cost-usd; a question already diagnosed is read back, not paid for again")
+        # A part of a diagnosis is not stored as findings: the run's earlier
+        # findings and clusters stay as they were. Its spend is recorded.
+        (a.run / "diagnoses.jsonl").write_text("".join(json.dumps(i) + "\n" for i in issues))
+        ledger.append_findings(a.run, [ledger.event(
+            "diagnoser", model=a.model, manifest=a.manifest if a.role_skills else None,
+            cost_usd=round(spent[0], 4), at=ledger.now())])
+        print(f"cost ${spent[0]:.2f}")
+        return 1
+    if good and a.no_cluster:
+        # Not grouped: each diagnosis is a finding of its own (diagnose_rules.check_groups makes a group of one
+        # for a question no group names), so the loop can act on it.
+        clusters["clusters"], _ = diagnose_rules.check_groups([], good)
     if good and not a.no_cluster:
         # The control group. Diagnosis only ever reads failures, so any
         # behaviour common to the whole run looks causal from inside it. On one
@@ -1202,8 +1188,13 @@ def main(argv: list[str] | None = None) -> int:
               f"{a.cluster_model} ({how})")
         clusters = cluster(good, a, a.run, controls=controls,
                            cases=[cases[i["qid"]] for i in good if i.get("qid") in cases])
+        # Each diagnosed question in exactly one group, and each group's
+        # owner one its members hold (diagnose_rules.check_groups).
+        clusters["clusters"], grouping = diagnose_rules.check_groups(clusters.get("clusters") or [], good)
+        for line in grouping:
+            print(f"  ! grouping: {line}")
         # Count, id and owner only. A root cause is written by an agent that
-        # held the keys, and a figure-only redaction let one through (a key's
+        # held the goldens, and a figure-only redaction let one through (a golden's
         # date window) on this line. The conductor reads this console.
         for c in clusters.get("clusters", []):
             print(f"  {len(c.get('qids', [])):>2} cases  {c.get('cluster_id')} "
@@ -1225,6 +1216,10 @@ def main(argv: list[str] | None = None) -> int:
         issue_id = f"{a.run.name}:{c.get('cluster_id') or f'cluster-{n}'}"
         new.append(ledger.event(
             "issue", issue_id=issue_id, qids=qids,
+            # What the cause is about (a field, a term, a source): with the
+            # code, it names the same finding in every run
+            # (diagnose_rules.finding_key).
+            subject=c.get("subject") or c.get("cluster_id") or f"cluster-{n}",
             primary_code=max(set(codes_seen), key=codes_seen.count),
             contributing_codes=sorted(
                 {x for m in members
@@ -1243,19 +1238,17 @@ def main(argv: list[str] | None = None) -> int:
                               SUFFICIENCY, "unknown"),
             traceIds=[], diagnosis=c.get("rootCause"),
             evidence=c.get("evidence"),
+            # Whether the passes left this the cause; propose_rules reads it.
+            standing=diagnose_rules.standing(c),
             diagnosedBy=a.model, clusteredBy=a.cluster_model,
         ))
         new.append(ledger.event("issue_status", issue_id=issue_id,
                                 status="open", at=ledger.now()))
 
-    ledger.replace_events(
-        a.run / "events.jsonl",
-        keep=lambda e: (e.get("kind") not in ("issue", "issue_status")
-                        or not str(e.get("issue_id", ""))
-                        .startswith(f"{a.run.name}:")),
-        new=new + gaps)
-    ledger.update_run(a.run, diagnoserModel=a.model,
-                      diagnoserManifest=a.manifest if a.role_skills else None)
+    # A narrowed call (--only, --limit) adds to the run's findings and keeps the ones about other questions.
+    narrowed = set(to_diagnose) | only if (a.only or a.limit is not None) else set()
+    ledger.replace_findings(
+        a.run, keep=kept_findings(a.run, ledger.read_findings(a.run), narrowed), new=new + gaps)
     (a.run / "diagnoses.jsonl").write_text(
         "".join(json.dumps(i) + "\n" for i in issues))
 
@@ -1271,7 +1264,12 @@ def main(argv: list[str] | None = None) -> int:
     # under one name, with the column's own doc matching neither.
     where = cluster_failures.WHERE_BY_OWNER
     lever = cluster_failures.LEVER_BY_OWNER
+    earlier = [] if not narrowed or not (a.run / "clusters.jsonl").is_file() else [
+        line for line in (a.run / "clusters.jsonl").read_text().splitlines()
+        if line.strip() and not set(json.loads(line).get("qids") or []) & narrowed]
     with (a.run / "clusters.jsonl").open("w") as fh:
+        for line in earlier:
+            fh.write(line + "\n")
         for n, c in enumerate(clusters.get("clusters", []), 1):
             qids = [q for q in c.get("qids", []) if q in by_qid]
             if not qids:
@@ -1288,12 +1286,13 @@ def main(argv: list[str] | None = None) -> int:
                 "proposedEdit": "", "confidence": c.get("confidence"),
                 "source": "diagnose",
             }) + "\n")
-    ev_path = a.run / "events.jsonl"
+    ev_path = ledger.findings_path(a.run)
 
-    invalid = [i for i in good if i.get("_invalid")]
     spend = sum(i.get("cost_usd") or 0 for i in issues) + \
         (clusters.get("_cost_usd") or 0)
-    ledger.update_run(a.run, diagnoseCostUsd=round(spend, 4))
+    ledger.append_findings(a.run, [ledger.event(
+        "diagnoser", model=a.model, manifest=a.manifest if a.role_skills else None,
+        cost_usd=round(spend, 4), at=ledger.now())])
     print(f"\n{len(good)}/{len(to_diagnose)} diagnosed, "
           f"{len(clusters.get('clusters', []))} clusters, "
           f"{len(new) // 2} issues in {ev_path}")
@@ -1329,7 +1328,8 @@ def main(argv: list[str] | None = None) -> int:
         undiagnosed = len(failed) - len(good_failures)
         if undiagnosed:
             print(f"  {undiagnosed:>3} selected but not diagnosed (the "
-                  f"diagnoser errored or its reply did not parse)")
+                  f"diagnoser errored, its reply did not parse, or it broke the "
+                  f"skill's vocabulary)")
     # Below the coverage block and never inside its denominator: these PASSED.
     # Reported all the same, because "2 passing cases carried a retrieval miss
     # and you told me not to look at them" is a thing a reader should see.
@@ -1337,12 +1337,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{len(qids)} passing case(s) kept out of diagnosis -- {why}: "
               f"{', '.join(sorted(qids))}")
     if invalid:
-        print(f"{len(invalid)} broke the skill's vocabulary "
+        print(f"{len(invalid)} broke the skill's vocabulary and were not grouped "
               f"(see `_invalid` in diagnoses.jsonl)")
-    # Both owners are fixable in the model repo, so both are what improve may
-    # touch. Counted separately because they license different edits and the
-    # acceptance check treats them differently.
-    fixable = ("model", "package-skill")
+    # The owners an edit in the model repo may act on (Propose's rule).
+    # Counted separately because they license different edits.
+    from boxes import propose_rules
+    fixable = propose_rules.ACTIONABLE_OWNERS
     actionable = sum(len(c.get("qids", []))
                      for c in clusters.get("clusters", [])
                      if c.get("owner") in fixable)

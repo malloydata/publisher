@@ -1,0 +1,518 @@
+{
+ "check_tests": {
+  "abandoned": "it was abandoned",
+  "doubted_goldens": "the judge doubted too many goldens",
+  "quick": "it is one measurement, not two",
+  "run_failed": "a flip came from a failed run",
+  "triage_skipped": "its flips were not classified (skipped)",
+  "unclassified_flips": "its flips were not classified",
+  "unscored": "too many answers had no verdict",
+  "voided": "an answer had no verdict because its run failed, ran out of turns or was contaminated"
+ },
+ "flip_classes": {
+  "answerer_slip": "the answerer ignored what the model says",
+  "golden_wrong": "the golden is wrong",
+  "model_ambiguous": "the model allows two readings",
+  "question_or_rubric": "the question or rubric is open",
+  "run_failed": "a run failed"
+ },
+ "framework": {
+  "answer_search": {
+   "complete": {
+    "label": "found",
+    "words": "search returned every field of one way to answer it, on that way's source"
+   },
+   "not_checkable": {
+    "label": "not checked",
+    "words": "nobody has written how to answer the question on this model version, or its searches were not recorded, so what search returned was not checked"
+   },
+   "nothing_to_find": {
+    "label": "nothing to find",
+    "words": "the model does not define a term the question rests on, so there is no field for search to return"
+   },
+   "short": {
+    "label": "missed",
+    "words": "for every way to answer it, search did not return a field it needs on its source"
+   },
+   "stale_routes": {
+    "label": "the routes are stale",
+    "words": "a route written for this question on this model version no longer gives the golden's value, or no longer runs because it names a field the model no longer has. That is a finding against the set, never a search miss"
+   }
+  },
+  "authorities": {
+   "attested_value": "An attested value",
+   "business_definition": "A business definition that is not in the model",
+   "data": "The data",
+   "model_definition": "The model's definition",
+   "nobody": "Nobody"
+  },
+  "awaiting_signoff": "awaiting sign-off: its golden's fixed part changed since the run began",
+  "default_unclear_policy": "answer_and_state",
+  "failure_groups": {
+   "X1": "Search did not return a field that exists",
+   "X10": "Two definitions or two descriptions conflict",
+   "X11": "A description teaches something that fails",
+   "X12": "A fix that fits only the question asked",
+   "X13": "The golden is wrong, stale or unstructured",
+   "X14": "The judge is inconsistent",
+   "X15": "The right field from the wrong source",
+   "X2": "A value is not searchable",
+   "X3": "Picked the wrong one of several defined terms",
+   "X4": "Went around a definition",
+   "X5": "Composed defined pieces wrongly",
+   "X6": "A rule every query needs is not in the model",
+   "X7": "A business definition is missing from the model",
+   "X8": "An unclear question handled against the set's policy",
+   "X9": "A wrong route is reachable"
+  },
+  "kinds_of_edit": {
+   "curate": "Curate",
+   "define": "Define",
+   "describe": "Describe",
+   "index": "Index",
+   "structure": "Structure"
+  },
+  "overfit": {
+   "held": "a sibling question was right at the final check",
+   "no_check": "no overfit check: this kind of edit adds no definition and builds no field",
+   "not_checked": "not checked for overfit",
+   "overfit": "overfit: a sibling question failed at the final check"
+  },
+  "rests_on": {
+   "attested": "Definition from the question list",
+   "missing": "The model does not define this term",
+   "model": "The model defines it",
+   "nobody": "Nobody defines this term"
+  },
+  "right_outcomes": [
+   "right",
+   "right_other_route",
+   "followed_policy"
+  ],
+  "route_checks": {
+   "expected": "the final query read a route's fields on that route's source",
+   "forbidden": "the final query used a field the golden says must not be used",
+   "no_route": "no route to check: the model lacks a definition the question rests on",
+   "other": "the final query read no route's fields on its source",
+   "unchecked": "no route to compare with: the golden has no routes for this model version, or the final query's fields are unknown"
+  },
+  "route_state_order": [
+   "reproduces",
+   "differs",
+   "fails"
+  ],
+  "route_states": {
+   "differs": "It runs on this model version and gives another value",
+   "fails": "It does not compile or run on this model version",
+   "reproduces": "It runs on this model version and gives the reading's value"
+  },
+  "series": {
+   "changing_routes": "Right every time by changing routes",
+   "some_tries": "Right on some tries",
+   "steady_other_route": "Steady right by another route",
+   "steady_right": "Steady right",
+   "steady_wrong": "Steady wrong"
+  },
+  "series_failures": [
+   "some_tries",
+   "steady_wrong"
+  ],
+  "series_of": {
+   "followed_policy": "steady_right",
+   "followed_policy+right": "steady_right",
+   "followed_policy+right+right_other_route": "changing_routes",
+   "followed_policy+right+right_other_route+wrong": "some_tries",
+   "followed_policy+right+wrong": "some_tries",
+   "followed_policy+right_other_route": "changing_routes",
+   "followed_policy+right_other_route+wrong": "some_tries",
+   "followed_policy+wrong": "some_tries",
+   "right": "steady_right",
+   "right+right_other_route": "changing_routes",
+   "right+right_other_route+wrong": "some_tries",
+   "right+wrong": "some_tries",
+   "right_other_route": "steady_other_route",
+   "right_other_route+wrong": "some_tries",
+   "wrong": "steady_wrong"
+  },
+  "signers": {
+   "person": "A person",
+   "review_agent": "A review agent that a person turned on"
+  },
+  "try_outcomes": {
+   "followed_policy": "Handled an unclear question as the set asks",
+   "right": "Right",
+   "right_other_route": "Right, by another route",
+   "wrong": "Wrong"
+  },
+  "unattested": {
+   "gate": "source_missing",
+   "words": "No attested source: flagged for a person to confirm"
+  },
+  "unclear_policies": {
+   "answer_and_state": "Answer, and state the assumption",
+   "ask": "Do not answer, and ask",
+   "every_reading": "Give every reading"
+  },
+  "wrong_tags": {
+   "another_definition": "Another definition",
+   "another_population": "Another population",
+   "outside_tolerance": "Just outside the tolerance",
+   "statement_left_out": "A required statement left out"
+  }
+ },
+ "gates": {
+  "curate_workload": "a curate edit not shown to leave the queries people ran working",
+  "define_outside_model": "a define edit that changes no model file",
+  "doubted_target": "a target whose golden the judge doubted in the baseline check",
+  "judge_mixed": "more than 10% of answers got mixed verdicts in the judge check",
+  "leaked_golden": "an edit that states a working question's answer",
+  "max_repairs": "more than 2 repairs in one workflow run",
+  "max_tries": "more than 3 candidates that cost an answer check in one workflow run",
+  "mixed_target": "a target the judge check gave mixed verdicts",
+  "no_judge_check": "no judge check of this set version",
+  "not_actionable": "a target in no open finding owned by the model or a package skill",
+  "repeat_repair": "a second repair of the same question in one workflow run",
+  "repeated_edit": "an edit that repeats one already dropped",
+  "right_target": "a target an earlier kept edit aimed at, which the base now gets right on every try",
+  "search_first": "an edit search cannot test, before the search phase ended",
+  "search_open": "the answer check of the kept edits, while search findings were open",
+  "search_unreached": "an edit whose new route the searches already sent do not reach",
+  "source_missing": "a define edit that names no attested source, flagged for a person",
+  "unkept_model": "a base replay of a model other than the one this run keeps"
+ },
+ "kept_words": {
+  "latency": "a stored table answered the queries it was aimed at, every answer held, and no query the change could touch got slower beyond the band, the floor and its own measured noise"
+ },
+ "keys": {
+  "needs_review_because": {
+   "disagreed": "two ways of working out the answer give different values; both are kept until someone says which is right, and why",
+   "held": "the repair agent could not settle it during a run",
+   "unchecked": "no truth model checked it"
+  },
+  "scored": [
+   "verified",
+   "repaired"
+  ]
+ },
+ "kinds": [
+  {
+   "is_column": true,
+   "kind": "measure_quality",
+   "kind_label": "Measure quality",
+   "ord": 0
+  },
+  {
+   "is_column": true,
+   "kind": "improve_quality",
+   "kind_label": "Improve quality",
+   "ord": 1
+  },
+  {
+   "is_column": true,
+   "kind": "measure_latency",
+   "kind_label": "Measure latency",
+   "ord": 2
+  },
+  {
+   "is_column": true,
+   "kind": "improve_latency",
+   "kind_label": "Improve latency",
+   "ord": 3
+  },
+  {
+   "is_column": false,
+   "kind": "report",
+   "kind_label": "Report",
+   "ord": 4
+  },
+  {
+   "is_column": false,
+   "kind": "review_set",
+   "kind_label": "Review the set",
+   "ord": 5
+  }
+ ],
+ "latency_objective": {
+  "aims": [
+   "slow_share",
+   "p95",
+   "p50"
+  ],
+  "slow_query_ms": 1000.0
+ },
+ "left_out": {
+  "data_moved": "its source's data moved between the replays",
+  "not_timed": "it has no time on one side",
+  "undecided": "its text changed, or it failed before the change, so its answer was not compared",
+  "unstable": "its rows differ from call to call: the query is not deterministic",
+  "unverifiable": "its answer could not be checked"
+ },
+ "numbers": {
+  "churn_lost_per_net": 1,
+  "explanation_min_chars": 20,
+  "judge_mixed_max": 0.1,
+  "latency_band": 0.2,
+  "max_candidates": 3,
+  "max_rerun_rounds": 2,
+  "min_delta_ms": 30.0,
+  "min_tries": 3,
+  "min_tries_one_target": 5,
+  "regression_fails": 2,
+  "regression_tries": 6,
+  "reruns": 3,
+  "stable_base_tries": 3,
+  "timed_repeats": 3,
+  "void_share_limit": 0.5
+ },
+ "outcomes": {
+  "dropped": "tried, not kept",
+  "kept": "kept",
+  "undecided": "undecided"
+ },
+ "owners": {
+  "agent-skill": "The agent\u2019s guidance (a skill)",
+  "dataset": "A person: the question, its golden or its rubric",
+  "model": "The model",
+  "package-skill": "The package\u2019s guide, in the model\u2019s repository",
+  "platform": "A tool or the agent\u2019s host, which failed",
+  "publisher": "Publisher itself",
+  "retrieval": "The search tool"
+ },
+ "reasons": {
+  "aborted": {
+   "result": "undecided",
+   "words": "most calls of its After replay failed"
+  },
+  "aimed_items_improve": {
+   "result": "dropped",
+   "words": "search did not get better for the questions it was aimed at"
+  },
+  "aimed_not_compared": {
+   "result": "undecided",
+   "words": "nothing it aimed at could be compared: each was set aside or held for repair and no other rule failed"
+  },
+  "aimed_unmeasured": {
+   "result": "undecided",
+   "words": "an aimed-at question could not be measured: it had no verdict on any try with the edit so more runs were not asked and an agent reads why each was void"
+  },
+  "answerer_unknown": {
+   "result": "undecided",
+   "words": "the server did not say what answered the calls it was aimed at"
+  },
+  "answers_unchecked": {
+   "result": "undecided",
+   "words": "an answer could not be checked: a call was missing or cut off or hashed at another precision or answered by a stored table and never compared"
+  },
+  "both_splits": {
+   "result": "dropped",
+   "words": "the runs did not answer both working and holdout questions"
+  },
+  "cannot_check": {
+   "result": "undecided",
+   "words": "the acceptance check could not read its runs"
+  },
+  "check_invalid": {
+   "result": "undecided",
+   "words": "a measurement it was decided on was not valid"
+  },
+  "compare_unreadable": {
+   "result": "undecided",
+   "words": "there was no comparison with its baseline replay to read"
+  },
+  "confirm_held": {
+   "result": "kept",
+   "words": "with every kept edit the score rose on every question and no held-out question broke"
+  },
+  "constraint": {
+   "result": "dropped",
+   "words": "it broke a constraint"
+  },
+  "data_moved": {
+   "result": "undecided",
+   "words": "the data under a call it was aimed at moved since the baseline"
+  },
+  "doubted_golden": {
+   "result": "undecided",
+   "words": "the judge doubted the golden of a question the decision hinges on: a person must check that golden before the candidate can be decided"
+  },
+  "every_item_judged": {
+   "result": "undecided",
+   "words": "search could not judge a question on both sides"
+  },
+  "exact_recall_holds": {
+   "result": "dropped",
+   "words": "search returned fewer of the fields the questions need under their own names"
+  },
+  "golden_read": {
+   "result": "undecided",
+   "words": "not measured: an agent of the run read a held-out golden"
+  },
+  "keep_rule_held": {
+   "result": "kept",
+   "words": "its targets passed and the working questions passed more often with it and no rule failed"
+  },
+  "latency_rule_held": {
+   "result": "kept",
+   "words": "a stored table answered the calls it was aimed at and every answer held and no call the change could touch got slower beyond the band and the floor and its own measured noise"
+  },
+  "lost_at_confirm": {
+   "result": "dropped",
+   "words": "kept at search but its answer check lost a question that passed before"
+  },
+  "lost_with_search_edits": {
+   "result": "dropped",
+   "words": "its answer check also measured edits kept at search and lost a question that passed before: nothing tells which edit lost it"
+  },
+  "more_runs": {
+   "result": "undecided",
+   "words": "more tries are needed before the keep rule can say"
+  },
+  "needs_reason": {
+   "result": "undecided",
+   "words": "a trigger asked for a written reason and nobody was there to write it"
+  },
+  "no_found_item_lost": {
+   "result": "dropped",
+   "words": "a question search found before was missed with it"
+  },
+  "no_held_out_question_broke": {
+   "result": "dropped",
+   "words": "a held-out question that passed every try before failed with it"
+  },
+  "no_table_serves": {
+   "result": "dropped",
+   "words": "no table serves the calls"
+  },
+  "none_from_storage": {
+   "result": "undecided",
+   "words": "no stored table answered the calls it was aimed at"
+  },
+  "nothing_compared": {
+   "result": "undecided",
+   "words": "no call ran in both replays with the same text"
+  },
+  "one_change": {
+   "result": "dropped",
+   "words": "something besides the model changed between the runs"
+  },
+  "other": {
+   "result": "dropped",
+   "words": "another reason (see the pull request or notes)"
+  },
+  "query_failed": {
+   "result": "dropped",
+   "words": "a call that answered before failed with its tables"
+  },
+  "regressions": {
+   "result": "undecided",
+   "words": "a question that passed every try before was not measured enough to tell"
+  },
+  "reruns_not_served": {
+   "result": "undecided",
+   "words": "nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml"
+  },
+  "rows_changed": {
+   "result": "dropped",
+   "words": "a call returned other rows with its tables"
+  },
+  "rows_held": {
+   "result": "dropped",
+   "words": "the replay returned different rows"
+  },
+  "score_rises": {
+   "result": "dropped",
+   "words": "the working questions did not pass more often with it: net was 0 or less"
+  },
+  "search_gain_held": {
+   "result": "kept",
+   "words": "kept at search for what search gained and its answer check lost no question"
+  },
+  "search_rule_held": {
+   "result": "kept",
+   "words": "kept at the search check: search got better for the questions it was aimed at and lost nothing it had found"
+  },
+  "search_undecided": {
+   "result": "undecided",
+   "words": "the search check could not decide it"
+  },
+  "serving_rule": {
+   "result": "dropped",
+   "words": "it stores a table where the [performance] serving setting does not allow"
+  },
+  "simulated": {
+   "result": "undecided",
+   "words": "its After replay ran under simulated materialization which builds no table"
+  },
+  "slower": {
+   "result": "dropped",
+   "words": "a call the change could touch was slower with its tables by more than the band and the floor and its own measured noise"
+  },
+  "targets_tried": {
+   "result": "undecided",
+   "words": "its targets had too few tries"
+  },
+  "trade": {
+   "result": "dropped",
+   "words": "the agent running the loop judged that it only traded which questions pass"
+  },
+  "twice": {
+   "result": "dropped",
+   "words": "fewer than two runs of the candidate"
+  },
+  "worse_than_predicted": {
+   "result": "dropped",
+   "words": "the replay was slower than predicted"
+  }
+ },
+ "score_line": {
+  "none_decided": "no answer was right or wrong, so no rate",
+  "parts": [
+   "{right} of {asked} right",
+   "the rate is {right} of {decided} ({rate})",
+   "left out of the rate: {unsure} unsure"
+  ],
+  "tries": "over its {tries} tries, {unsure} unsure were left out of the rate"
+ },
+ "search": {
+  "bar": {
+   "gain_items": 2,
+   "gain_points": 5.0
+  },
+  "dropped_in_a_row": 3,
+  "found": [
+   "ready",
+   "shaky"
+  ],
+  "max_candidates": 10,
+  "statuses": {
+   "miss": {
+    "label": "missed",
+    "words": "for every way to answer it, a field it needs did not come back on its source"
+   },
+   "nothing_to_find": {
+    "label": "nothing to find",
+    "words": "the model does not define a term the question rests on, so there is no field for search to return"
+   },
+   "ready": {
+    "label": "found",
+    "words": "every field of one way to answer it came back on that way's source, and each search's first result was one of them"
+   },
+   "shaky": {
+    "label": "shaky",
+    "words": "every field of one way to answer it came back on that way's source, but a search's first result was a field it does not need. It counts as found"
+   },
+   "undecided": {
+    "label": "not judged",
+    "words": "the search failed, or nobody has written how to answer the question on this model, so search could not be judged"
+   }
+  }
+ },
+ "triggers": {
+  "critical_lost": "it lost a question tagged critical",
+  "easy_lost": "it lost a question that passed every try before",
+  "easy_neither": "a question that passed every try before was neither right nor wrong on two or more tries with it",
+  "flip": "it undoes an earlier kept change",
+  "movement": "a lot of movement: it lost at least as many questions as its net, so the reason defends each lost question by its id"
+ },
+ "unstable_at_base": "unstable before the edit: the base passed it on some tries and not others, so it counts as neither gained nor lost unless it passes every try with the edit"
+}

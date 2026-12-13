@@ -1,0 +1,95 @@
+// Each measurement with its numbers, defined once: an answer run's answers and a replay's times. Real Malloy over
+// record.malloy, the same local and hosted.
+import "record.malloy"
+import "measurements.malloy"
+import "answers.malloy"
+import "replays.malloy"
+
+#(doc) Each answer run's answers counted: questions, passed, scored (pass or fail), unsure, and what they took in turns and tokens (the answerer's: everything it read, cache included, and everything it wrote).
+source: answer_totals is answer -> {
+  group_by: run_id
+  aggregate:
+    questions is count(qid)
+    passed is count() { where: outcome_code = 'pass' }
+    decided is count() { where: scored }
+    unsure is count() { where: outcome_code = 'unsure' }
+    turns_counted is count() { where: turns is not null }
+    turns_sum is sum(turns)
+    answers_with_tokens is count() { where: input_tokens is not null }
+    input_sum is sum(input_tokens)
+    output_counted is count() { where: output_tokens is not null }
+    output_sum is sum(output_tokens)
+} extend {
+  primary_key: run_id
+}
+
+#(doc) Each try of a check measured in several parts, its parts' passes and questions added up: the whole try.
+source: try_answer_totals is measurement_named extend {
+  join_one: a is answer_totals on a.run_id = run_id
+} -> {
+  group_by: workflow_run_id, check_key is check_n ?? -1, side_key is side ?? ''
+  aggregate: try_passed is a.passed.sum(), try_questions is a.questions.sum(), answered_parts is count(a.run_id)
+}
+
+#(doc) One row per measurement the workflow named, with its headline numbers. An answer run: its questions, passed, decided (pass or fail), not scored, unsure, turns and tokens; a try that measured the set in parts also carries the whole try (`try_passed` of `try_questions`). A replay, in per-query numbers, each query counted as often as the workload says it runs: the typical query (`p50_ms`), the slowest 5% (`p95_ms`), the shares under 1 second and over 5 seconds, the bytes the warehouse read, and whether it is usable (`usable_replay`: complete, timed, not voided). Its `label` says which model it measured, in words.
+source: measurement_totals is measurement_as_stored extend {
+  join_one: a is answer_totals on a.run_id = run_id
+  join_one: t is replay_totals on t.run_id = run_id
+  join_one: ta is try_answer_totals on ta.workflow_run_id = workflow_run_id and ta.check_key = (check_n ?? -1)
+    and ta.side_key = (side ?? '')
+  dimension:
+    #(doc) Which questions it answered: `all` for a row that stored none.
+    selection is pick stored_selection when (stored_selection ?? '') != '' else 'all'
+    #(doc) Its kind in words (record.KIND_LABEL).
+    kind_label is
+      pick 'Measure quality' when kind = 'quality'
+      pick 'Measure latency' when kind = 'latency'
+      else concat('measure_', kind)
+    #(doc) Which questions it answered, in words (record.SELECTION_LABEL).
+    selection_label is
+      pick 'every question in the set' when selection = 'all'
+      pick 'the targets of a candidate, and a guard of questions that passed the baseline' when selection = 'focus'
+      pick 'the questions the keep rule asked to rerun' when selection = 'rerun'
+      else selection
+    #(doc) Why its selection fell back, in words (record.FALLBACK_LABEL).
+    selection_reason_label is
+      pick null when (selection_reason ?? '') = ''
+      pick 'the set has fewer than 30 questions' when selection_reason = 'small_set'
+      pick 'the candidate names fewer than 3 targets' when selection_reason = 'few_targets'
+      pick 'no holdout question passed both runs of the baseline check' when selection_reason = 'no_holdout_stable_pass'
+      pick 'No holdout: this set has one group, so every question is answered' when selection_reason = 'no_holdout'
+      pick 'the candidate it builds on was measured on every question' when selection_reason = 'base_kept_on_all'
+      else selection_reason
+    #(doc) A measurement of a package other than its target (a candidate published as a test package beside the untouched one), in words; null otherwise.
+    test_package_words is pick concat('test package ', `package`,
+        pick concat(' ', base_version) when (base_version ?? '') != '' else '')
+      when (`package` ?? '') != '' and `package` != target else null
+    #(doc) How long it took.
+    `seconds` is seconds(started_at to ended_at)
+    questions is a.questions
+    passed is a.passed
+    decided is a.decided
+    not_scored is a.questions - a.decided
+    unsure is a.unsure
+    turns_total is pick a.turns_sum when a.turns_counted > 0 else null
+    input_tokens is pick a.input_sum::number when a.answers_with_tokens > 0 else null
+    output_tokens is pick a.output_sum::number when a.output_counted > 0 else null
+    answers_with_tokens is a.answers_with_tokens
+    #(doc) A try measured in parts: its parts' passes added up.
+    try_passed is pick ta.try_passed when parts > 1 and ta.answered_parts > 0 else null
+    #(doc) A try measured in parts: its parts' questions added up.
+    try_questions is pick ta.try_questions when parts > 1 and ta.answered_parts > 0 else null
+    queries is t.queries
+    total_ms is t.total_ms
+    failed is t.failed
+    p50_ms is t.p50_ms
+    p95_ms is t.p95_ms
+    share_instant is t.share_instant
+    share_slow is t.share_slow
+    bytes_once is t.bytes_once
+    bytes_weighted is t.bytes_weighted
+    bytes_recorded is t.bytes_recorded
+    from_storage is t.from_storage
+    #(doc) A replay that measured something: complete (Measure's run status, too many failed queries included), with a typical time, not voided.
+    usable_replay is (kind = 'latency' and status = 'complete' and t.p50_ms is not null and not voided) ?? false
+}

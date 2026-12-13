@@ -16,12 +16,15 @@ CASE FORMAT (a line of the set's cases.jsonl; `reference/retrieval-replay.md`)
 
   {"qid": "...", "question": "...", "tags": ["..."],
    "searchTargets": [{"target_type": "measure", "search_text": "total revenue",
-                      "expectedEntities": {"required": ["measure:order_items:total_sales"]}}],
-   "expectedEntities": {...}}                                     # optional
+                      "expectedEntities": {"required": ["measure:order_items:total_sales"]}}]}
 
-A case's labels are its own `expectedEntities` plus every target's, merged.
-`required` ids, `requiredAnyOf` groups and `acceptable` ids mean what they mean
-for an answer run (eval-answer's ledger-schema.md). A target may also say
+A case's labels are every target's own label (what that one search should
+return), merged, plus what the question's answer needs: the needs of its
+closest route on the served model version, when the set holds routes for it
+(golden_routes.py; score_rules.route_search, whose status is on the row as
+`route_search`). A case's own `expectedEntities` is not read: what an answer
+needs is the routes'. `required` ids, `requiredAnyOf` groups and `acceptable`
+ids mean what eval-answer's ledger-schema.md says. A target may also say
 `"absent": true` (nothing in the model answers it; `closest` lists the near
 misses a response may offer), and a case may carry its own `scope`, sent in
 place of the set's, so one set can span packages and pinned sources. A case's
@@ -34,11 +37,12 @@ its best pick is a required answer, and whether an `absent` target came back
 empty. These pool over targets, not cases, in `summary.json` `per_target`.
 
 SCORING is `score_retrieval.score_case`, the code that scores an answer run, on
-a `tool_call` event this script writes. So `precision` and the credited
-`recall` are the same numbers an answer run reports. `recall_exact` counts a
-need only when an id it names came back exactly; it is the headline, because
-the credited `recall` also accepts the same field name under another source,
-or a name mentioned in a returned source's docs.
+a `tool_call` event this script writes. So `precision` and `recall` are the
+same numbers an answer run reports. `recall_exact` counts a need only when an
+id it names came back exactly; it is the headline. `recall` counts a need
+that came back on its own source (score_rules.delivered): the same field name
+under another source, or a name only in a returned source's docs, does not
+count.
 
 OUTPUT, in <workdir>/runs/<label>/ unless --out says otherwise:
   run.json       the run's pins (ledger.run_config), phase `replay`
@@ -54,7 +58,6 @@ import hashlib
 import json
 import pathlib
 import sys
-import time
 import urllib.error
 from typing import Any
 
@@ -69,13 +72,14 @@ import rules  # noqa: E402
 import slices  # noqa: E402
 import run_baseline as rb  # noqa: E402
 from import_cases import search_target_findings  # noqa: E402
-from mcp_payload import (doc_tokens, entity_hits, entity_ids,  # noqa: E402
-                         search_targets, search_terms, target_shapes)
-from score_retrieval import groups, score_case  # noqa: E402
+# The request, the call and its event are the Measure box's (boxes/measure_search.py),
+# lifted from here; the names stay importable from this module.
+from boxes.measure_search import PHASE, ask, call_event, request_for  # noqa: E402,F401
+from score_retrieval import score_case  # noqa: E402
+# Ready and not stale, which questions go in, and the pins are Pin's; the
+# timeout, the void share and whether the check finished are Measure's.
+from boxes import measure_rules, pin_rules  # noqa: E402
 import target_outcomes  # noqa: E402
-
-PHASE = "replay"
-LABEL_KEYS = ("required", "requiredAnyOf", "acceptable")
 
 
 # --------------------------------------------------------------------------- inputs
@@ -119,7 +123,6 @@ def case_problems(case: dict[str, Any]) -> list[str]:
     for key in ("givens", "filter_params"):
         if case.get(key) is not None and not isinstance(case[key], dict):
             out.append(f"{qid}: {key} must be an object of name to value, as get_context takes it")
-    out += label_problems(case.get("expectedEntities"), f"{qid}: expectedEntities")
     return out
 
 
@@ -160,15 +163,18 @@ def read_cases(set_dir: pathlib.Path, only: list[str] | None) -> tuple[list[dict
     return with_targets, len(cases) - len(with_targets)
 
 
-def labels_of(case: dict[str, Any]) -> dict[str, Any]:
-    """The case's own `expectedEntities` merged with every target's.
+def labels_of(case: dict[str, Any], needs: list[str] | None = None) -> dict[str, Any]:
+    """Every target's own label, merged with `needs`: what the question's
+    answer needs, which is its closest route's needs on the served model
+    version (`route_needs`), or nothing when the set holds no route for it.
+    The case's own `expectedEntities` is not read.
 
     A need named twice (the same id under two targets, or the same any-of
     group) counts once, and a one-member group that repeats a required id is
     dropped, so a repeated label cannot weigh a case twice.
     """
-    parts = [case.get("expectedEntities") or {}] + [t.get("expectedEntities") or {}
-                                                    for t in case["searchTargets"]]
+    parts = [{"required": list(needs or [])}] + [t.get("expectedEntities") or {}
+                                                 for t in case["searchTargets"]]
     required = list(dict.fromkeys(e for p in parts for e in p.get("required") or []))
     any_of: list[list[str]] = []
     for p in parts:
@@ -182,67 +188,7 @@ def labels_of(case: dict[str, Any]) -> dict[str, Any]:
     return {"required": required, "requiredAnyOf": any_of, "acceptable": acceptable}
 
 
-def request_for(case: dict[str, Any], scope: dict[str, str]) -> dict[str, Any]:
-    """The get_context arguments for one case. The question goes along as
-    `user_prompt`, which the server records and does not match on."""
-    sent = []
-    for t in case["searchTargets"]:
-        target = {"target_type": t["target_type"]}
-        if t.get("search_text"):
-            target["search_text"] = t["search_text"]
-        sent.append(target)
-    # A case's own scope replaces the set's: a set built from real requests
-    # spans packages, model files and pinned sources.
-    args: dict[str, Any] = {"search_targets": sent}
-    # `"scopes": []` on a case is a call that names no scope at all: the host
-    # searches everything the caller can read. It is sent with no `scopes` field.
-    if case.get("scopes") != []:
-        args["scopes"] = list(case.get("scopes") or [case.get("scope") or scope])
-    if isinstance(case.get("question"), str) and case["question"].strip():
-        args["user_prompt"] = case["question"]
-    # Values a host needs to read a source's rows: a model that scopes its data
-    # by a given returns no stored values without it.
-    for key in ("givens", "filter_params"):
-        if case.get(key):
-            args[key] = case[key]
-    return args
-
-
 # --------------------------------------------------------------------------- scoring
-
-def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None) -> dict[str, Any]:
-    """The `tool_call` ledger event for one replayed request, shaped as an answer run writes it."""
-    ranked = None
-    if error is None:
-        ids = entity_ids(payload or {})
-        ranked = {"entityIds": ids, "hits": entity_hits(payload or {}), "resultCount": len(ids),
-                  "docTokens": doc_tokens(payload or {}), "cards": cards_of(payload or {})}
-    mode = payload.get("retrieval") if isinstance(payload, dict) else None
-    warnings = payload.get("warnings") if isinstance(payload, dict) else None
-    extra: dict[str, Any] = {}
-    if isinstance(warnings, list):
-        extra["warnings"] = [str(w) for w in warnings]
-    if args.get("givens"):
-        extra["givens"] = args["givens"]
-    if isinstance(payload, dict) and isinstance(payload.get("returned"), int) and isinstance(payload.get("total_available"), int):
-        extra["paging"] = {"returned": payload["returned"], "total_available": payload["total_available"]}
-    return ledger.event("tool_call", qid=qid, sample=None, phase=PHASE, tool="get_context",
-                        targets=search_terms(args), target_shapes=target_shapes(args),
-                        search_targets=search_targets(args),
-                        scopes=args.get("scopes") or [], retrieval_mode=mode, rankedSummary=ranked,
-                        error=error, **extra)
-
-
-def cards_of(payload: Any) -> list[list[Any]]:
-    """Each source card of the response as [source, package, model path], in order. Kept because the entity
-    ids are deduplicated: the same source returned on two cards shows only here."""
-    out = []
-    for node in (payload.get("sources") if isinstance(payload, dict) else None) or []:
-        rid = ((node.get("source_info") or {}).get("resource_id") or {}) if isinstance(node, dict) else {}
-        if rid.get("source"):
-            out.append([rid["source"], rid.get("package"), rid.get("model_path")])
-    return out
-
 
 def response_checks(event: dict[str, Any], targets: list[dict[str, Any]]) -> dict[str, Any]:
     """Promises that hold for every response, whatever the labels say. Each
@@ -290,30 +236,42 @@ def response_checks(event: dict[str, Any], targets: list[dict[str, Any]]) -> dic
     return out
 
 
-def recall_exact(labels: dict[str, Any], route: dict[str, str]) -> float | None:
-    """Share of needs with a member returned under its exact id; None when the case names no need."""
-    needs = groups(labels)
-    if not needs:
-        return None
-    return sum(1 for g in needs if any(route.get(e) == "exact" for e in g)) / len(needs)
+def route_needs(routes: dict[str, Any] | None, event: dict[str, Any]) -> tuple[list[str], dict[str, Any] | None]:
+    """(the needs of the question's closest route, Score's reading of them)
+    for one response: score_rules.route_search over what came back. `routes`
+    is the question's routes line for the served model version, None when the
+    set holds none (a request with no question behind it, or a version the
+    golden agent has not written routes for): then no need, and no reading."""
+    if routes is None:
+        return [], None
+    from boxes import score_rules
+    rs = score_rules.route_search(routes, (event.get("rankedSummary") or {}).get("entityIds") or [])
+    return list(rs["needs"]), rs
 
 
-def score(case: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
-    """One case's row. An errored request has no score: it is counted, never averaged."""
+def score(case: dict[str, Any], event: dict[str, Any], routes: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One case's row. An errored request has no score: it is counted, never averaged.
+    `routes` is the question's routes line for the served model version (route_needs)."""
     qid = case["qid"]
     base = {"qid": qid, "tags": list(case.get("tags") or [])}
     if event.get("error"):
         return {**base, "error": event["error"], "recall": None, "recall_exact": None,
                 "precision": None, "n_returned": None}
-    labels = labels_of(case)
+    needs, rs = route_needs(routes, event)
+    labels = labels_of(case, needs)
     row = score_case({"qid": qid, "coverage": case.get("coverage"), "expectedEntities": labels},
                      [event], (qid, None, PHASE), verdict=None)
     keep = ("recall", "precision", "n_required", "n_returned", "delivery", "missing", "noise")
     out = {**base, "error": None, **{k: row[k] for k in keep}}
     out["scope"] = case.get("scopes") or case.get("scope")
-    out["recall_exact"] = None if row["recall"] is None else recall_exact(labels, row["delivery"])
+    # Score's status of the question's routes on this response (found, miss,
+    # nothing_to_find, no_routes), with its note; None for a case with no routes line.
+    out["route_search"] = rs and {k: rs[k] for k in ("status", "missing", "note")}
+    # The headline: exact recall, by Score's one rule (score_retrieval.score_case
+    # reads score_rules.delivered); the credited `recall` is beside it.
+    out["recall_exact"] = row["recall_exact"]
     out["returned"] = event["rankedSummary"]["entityIds"]
-    # Per target: what each search returned against that target's own key.
+    # Per target: what each search returned against that target's own golden.
     # Every target is sent as written, so each one is asked; a target with no
     # key of its own has no recall here and still counts in the case's labels.
     out["targets"] = target_outcomes.outcomes(case, event)
@@ -352,6 +310,7 @@ def pooled(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "recall": mean([r["recall"] for r in scored]),
         "precision": mean([r["precision"] for r in scored]),
         "complete": sum(1 for r in scored if r["recall_exact"] == 1.0),
+        "target_recall_exact": mean([t.get("recall_exact") for r in scored for t in r.get("targets") or []]),
         "target_recall": mean([t["recall"] for r in scored for t in r.get("targets") or []]),
         "empty_responses": sum(1 for r in scored if r["n_returned"] == 0),
         "mean_returned": mean([r["n_returned"] for r in scored]),
@@ -372,6 +331,10 @@ def summarize(rows: list[dict[str, Any]], skipped: int) -> dict[str, Any]:
         **pooled(rows),
     }
     out["per_target"] = per_target(rows)
+    # Score's status of each question's routes (score_rules.ROUTE_SEARCH), counted;
+    # empty when no case has a routes line on the served model version.
+    statuses = [r["route_search"]["status"] for r in ok if r.get("route_search")]
+    out["routes"] = {k: statuses.count(k) for k in dict.fromkeys(statuses)}
     out["checks"] = {}
     for name in ("not_found_says_so", "pinned_source_only", "one_card_per_source", "cut_says_so"):
         seen = [(r["qid"], r["checks"][name]) for r in ok if (r.get("checks") or {}).get(name) is not None]
@@ -498,11 +461,15 @@ def print_report(rows: list[dict[str, Any]], s: dict[str, Any], mode: str) -> No
           f"precision {fmt(s['precision'])}   complete {s['complete']}/{s['scored']}   "
           f"returned/case {fmt(s['mean_returned'])}   empty {s['empty_responses']}")
     def target_line(pt: dict[str, Any]) -> str:
-        return (f"recall {fmt(pt['recall'])} of {pt['required_answers']} required answers "
+        return (f"recall {fmt(pt.get('recall_exact'))} exact, {fmt(pt['recall'])} credited, "
+                f"of {pt['required_answers']} required answers "
                 f"(anywhere in the response {fmt(pt['recall_anywhere'])})   "
                 f"precision {fmt(pt['precision'])} of {pt['returned']} returned   "
                 f"best pick {fmt(pt['best_pick'])} of {pt['best_pick_targets']}   "
                 f"not found {fmt(pt['not_found'])} of {pt['not_found_targets']}")
+    if s.get("routes"):
+        print("routes on this model version (what each question's answer needs): "
+              + ", ".join(f"{k} {n}" for k, n in s["routes"].items()))
     pt = s["per_target"]
     print(f"per target ({pt['labelled']} labelled of {pt['targets']}): {target_line(pt)}")
     print(f"latency p50 {fmt(s['latency_p50_s'])} s   p90 {fmt(s.get('latency_p90_s'))} s   p95 {fmt(s['latency_p95_s'])} s")
@@ -574,14 +541,32 @@ def resolve(a: argparse.Namespace) -> config.Config:
     return cfg
 
 
+def routes_of_served(a: argparse.Namespace) -> dict[str, dict[str, Any]]:
+    """{qid: its routes line} for the model version the server serves now
+    (golden_routes.routes_for, by the package's content hash). Empty when the
+    version cannot be read (a platform target, a bare REST endpoint) or the
+    set holds no routes for it: then each case is scored by its targets' own
+    labels alone."""
+    if a.target == "platform" or a.get_context_url or not getattr(a, "publisher", None):
+        return {}
+    sha = pin_rules.served_pins(a.publisher, a.environment, a.package)["packageSha"]
+    if not sha:
+        return {}
+    import golden_routes
+    return golden_routes.routes_for(a.set_dir, sha)
+
+
 def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     picked = None
     if a.slice or a.tag:
         picked = slices.narrow(a, a.set_dir, ledger.read_cases(a.set_dir),
                                joined=False)
     cases, skipped = read_cases(a.set_dir, a.only)
-    if a.limit:
+    # `is not None`, as in an answer run: 0 means no case, never every case.
+    if a.limit is not None:
         cases = cases[: a.limit]
+        if not cases:
+            raise SystemExit(f"no cases selected (--limit {a.limit})")
     if not cases:
         raise SystemExit(f"{a.set_dir / 'cases.jsonl'}: no case carries searchTargets, so there is "
                          "nothing to replay. Add searchTargets (reference/retrieval-replay.md).")
@@ -609,42 +594,47 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         raise SystemExit(f"--case-scopes: {len(unscoped)} case(s) carry no scope, first {unscoped[0]}.")
     started = ledger.now()
 
+    # Pin's one readiness check (pin_rules.ready): a stale model is refused
+    # where the server has a status route to ask, and search must answer the
+    # way it will for the whole check.
+    model = pin_rules.model_state(a.publisher, a.environment, a.package) \
+        if a.target != "platform" and getattr(a, "publisher", None) else None
+    ok, said, _ = pin_rules.ready(None, model=model, where=(a.publisher, a.environment, a.package))
+    if not ok:
+        raise SystemExit(said)
     if a.get_context_url:
         # No readiness call exists on a bare REST endpoint; an unready index
         # shows as errors or as `retrieval: indexing` on the first cases.
         gate = "not checked (--get-context-url)"
     else:
-        try:
-            ready, gate = rb.wait_retrieval_ready(a, stall_window=a.ready_stall, pause=a.ready_pause)
-        except rb.AuthRequired as e:
-            raise SystemExit(f"{e}: the MCP server wants credentials. Fix: pass them with "
-                             "--mcp-header 'Authorization: Bearer <token>'.")
+        # The probe names a package. Under --case-scopes no flag does, so it
+        # asks with the first case's own scope.
+        probe_ns = a
+        if not (a.environment and a.package):
+            first = cases[0].get("scope") or next(iter(cases[0].get("scopes") or []), {})
+            probe_ns = argparse.Namespace(**{**vars(a), "environment": first.get("environment"),
+                                             "package": first.get("package")})
+        ready, gate, _ = pin_rules.ready(lambda: rb.retrieval_probe(probe_ns), stall_window=a.ready_stall,
+                                         pause=a.ready_pause)
         if not ready:
-            raise SystemExit(f"retrieval is not ready: {gate}")
+            raise SystemExit(f"retrieval is not ready: {gate}"
+                             + (". Fix: pass credentials with --mcp-header 'Authorization: Bearer <token>'."
+                                if "sign-in" in gate else ""))
     print(f"retrieval gate: {gate}", flush=True)
 
+    def send(args: dict[str, Any]) -> Any:
+        if a.get_context_url:
+            return rest_call(a.get_context_url, args, a.timeout, a.mcp_headers)
+        return rb.mcp_call(a.mcp_url, "get_context", args, timeout=a.timeout, headers=a.mcp_headers)
+
+    routes = routes_of_served(a)
     events, rows = [], []
     for i, case in enumerate(cases, 1):
         args = request_for(case, scope)
-        payload, error = None, None
-        t0 = time.time()
-        try:
-            if a.get_context_url:
-                payload = rest_call(a.get_context_url, args, a.timeout, a.mcp_headers)
-            else:
-                payload = rb.mcp_call(a.mcp_url, "get_context", args, timeout=a.timeout,
-                                      headers=a.mcp_headers)
-            state = payload.get("retrieval") if isinstance(payload, dict) else None
-            if state in ("indexing", "error"):
-                # No ranking happened, so there is nothing to score; a zero here would read as a miss.
-                error = f"retrieval {state} mid-run ({payload.get('retrieval_reason') or 'no reason given'})"
-        except (OSError, ValueError, urllib.error.URLError) as e:
-            error = f"{type(e).__name__}: {str(e)[:300]}"
-        latency = round(time.time() - t0, 3)
+        payload, error, latency = ask(args, send)
         ev = call_event(case["qid"], args, payload, error)
         events.append(ev)
-        row = score(case, ev)
-        # Timed around the request alone, so it is the server's latency as a caller sees it.
+        row = score(case, ev, routes.get(case["qid"]))
         row["latency_s"] = latency
         rows.append(row)
         if i % 10 == 0 or i == len(cases):
@@ -653,14 +643,20 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     moved = rb.version_moved(a, version)
     mode, calls = rb.retrieval_summary([{"calls": events}])
     summary = summarize(rows, skipped)
-    # A replay in which every request errored measured nothing (query_replay's
-    # rule). Marked complete, it could become the record the next replay
-    # compares with.
-    aborted = bool(rows) and summary["errors"] == summary["cases"]
+    # Measure's one rule (measure_rules.run_status): a check in which too many
+    # requests errored measured the harness, not search. Marked complete, it
+    # could become the record the next check compares with.
+    status = measure_rules.run_status(stopped=False, moved=moved, items=summary["cases"],
+                                      void=summary["errors"])
+    served = (pin_rules.served_pins(a.publisher, a.environment, a.package,
+                                    rb.served_model_path(a.publisher, a.environment, a.package, a.model_path)
+                                    if a.model_path else None)
+              if a.target != "platform" and getattr(a, "publisher", None) else
+              pin_rules.served_pins(None, None, None))
     pins: dict[str, Any] = {
         "runId": a.out.name, "label": a.label, "target": a.target, "answererModel": None,
         "phase": PHASE, "mode": "retrieval", "started": started,
-        "status": "aborted" if aborted else "incomplete" if moved else "complete",
+        "status": status, **served,
         "packageVersion": version, "targetVersion": a.target_version,
         "setName": a.set_meta.get("name") or cfg.set_name,
         "datasetVersion": a.set_meta.get("datasetVersion"),
@@ -679,7 +675,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         pins["setVersion"] = a.set_version
     if a.set_manifest:
         pins["setManifestSha256"] = file_sha256(a.set_manifest)
-    (a.out / "run.json").write_text(json.dumps(ledger.run_config(**pins), indent=1) + "\n")
+    pin_rules.write_pins(a.out, pins)
     ledger.write_events(a.out / "events.jsonl", events)
     ledger.write_events(a.out / "results.jsonl", rows)
     summary["run"] = {k: pins.get(k) for k in ("label", "setName", "datasetVersion", "datasetSha",
@@ -692,9 +688,11 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         print(f"\n! latest moved from {version['id']} to {moved} during this replay, so its "
               "results mix two package versions. Re-run with nothing publishing.")
         return 1
-    if aborted:
-        print("! every request errored, so nothing was measured. The run is marked aborted: it is "
-              "not a record and is not shared. Fix the first error above and replay again.")
+    if status != "complete":
+        print(f"! {summary['errors']} of {summary['cases']} requests errored, more than "
+              f"{measure_rules.VOID_SHARE_LIMIT:.0%} of them, so search was not measured. The run is "
+              f"marked {status}: it is not a record and is not shared. Fix the first error above and "
+              f"replay again.")
         return 1
     if mode in ("mixed", "unavailable"):
         print(f"WARNING: retrieval was {mode} during this run ({calls}); its means mix "
@@ -735,11 +733,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="that version's manifest file; its sha256 is recorded in run.json")
     ap.add_argument("--only", action="append", default=None, metavar="QID", help="replay only this case (repeatable)")
     slices.add_arguments(ap)
-    ap.add_argument("--limit", type=int, default=0, help="the first N cases only (smoke test)")
-    ap.add_argument("--timeout", type=int, default=120, help="seconds per get_context call")
-    ap.add_argument("--ready-stall", type=float, default=rb.STALL_WINDOW_SECONDS,
+    ap.add_argument("--limit", type=int, default=None,
+                    help="the first N cases only (smoke test); 0 selects none, as in an answer run")
+    ap.add_argument("--timeout", type=int, default=measure_rules.SEARCH_TIMEOUT_S,
+                    help="seconds per get_context call")
+    ap.add_argument("--ready-stall", type=float, default=pin_rules.STALL_WINDOW_S,
                     help="seconds the index may stop embedding before the gate gives up")
-    ap.add_argument("--ready-pause", type=float, default=10.0)
+    ap.add_argument("--ready-pause", type=float, default=pin_rules.PROBE_PAUSE_S)
     a = ap.parse_args(argv)
     a.mcp_headers = dict(parse_header(h) for h in a.mcp_header)
     try:

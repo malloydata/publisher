@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for flip_table's gates: the retriever pair, the stable near_match
-list, and the calibration block a band has to be quoted against."""
+"""Tests for flip_table's gates: the retriever pair and the calibration
+block a band has to be quoted against."""
 import contextlib
 import io
 import json
@@ -162,6 +162,38 @@ class Main(unittest.TestCase):
         b = write_run(self.tmp, "aa-2", s)
         self.assertEqual(self.run_main("--a", str(a), "--b", str(b)), 0)
 
+    def test_two_query_replays_set_aside_a_query_whose_data_moved_as_the_replay_does(self):
+        from query_replay_test import result
+
+        def replay(name, rows, counts, compare=None):
+            d = self.tmp / name
+            d.mkdir()
+            (d / "run.json").write_text(json.dumps({"phase": "query-replay", "latencyBand": 0.2}))
+            (d / "results.jsonl").write_text("".join(json.dumps({"served_from": ["none"], **r}) + "\n" for r in rows))
+            (d / "summary.json").write_text(json.dumps({"source_rows": counts,
+                                                         **({"compare": compare} if compare else {})}))
+            return d
+        a = replay("p-1", [result("q1", 100, "s1", source="orders"), result("q2", 100, "s1", source="users")],
+                   {"orders": 500, "users": 9})
+        b = replay("p-2", [result("q1", 100, "s2", source="orders"), result("q2", 100, "s1", source="users")],
+                   {"orders": 520, "users": 9})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.run_main("--a", str(a), "--b", str(b))
+        # orders moved, so q1's other rows are set aside, not a changed answer.
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("source's data moved between the two replays", out.getvalue())
+        # A replay compared with this one as it ran: its recorded comparison is the one shown.
+        c = replay("p-3", [], {}, compare={"baseline": "p-1", "compared": 0, "rows_changed": [], "broke": [],
+                                           "unstable": [], "query_changed": [], "faster": [], "slower": [],
+                                           "within_band": 0, "band": 0.2, "min_delta_ms": 10.0,
+                                           "blocked": True})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.run_main("--a", str(a), "--b", str(c))
+        self.assertEqual(rc, 1)
+        self.assertIn("the comparison recorded when the newer replay ran", out.getvalue())
+
     def test_a_retrieval_mismatch_exits_two(self):
         s = {"q1": "match"}
         a = write_run(self.tmp, "r-1", s)
@@ -261,18 +293,16 @@ class Calibration(unittest.TestCase):
                "answererModel": "sonnet", "judgeModel": "sonnet",
                "answererManifest": "analysis-plugin", "datasetSha": "d1",
                "retrievalMode": "semantic"}
-        block = ft.calibration_block(cfg, cfg, "aa-1", "aa-2", 45, 46, 47, 2,
-                                     ["q9"])
+        block = ft.calibration_block(cfg, cfg, "aa-1", "aa-2", 45, 46, 47, 2)
         for pin in ft.COMPARABLE:
             self.assertIn(pin, block)
         self.assertIn("Flips: 2", block)
         self.assertIn("47 cases", block)
-        self.assertIn("q9", block)
 
     def test_a_differing_pin_shows_both_values(self):
         block = ft.calibration_block({"judgeModel": "sonnet"},
                                      {"judgeModel": "opus"},
-                                     "a", "b", 1, 1, 1, 0, [])
+                                     "a", "b", 1, 1, 1, 0)
         self.assertIn("sonnet / opus", block)
 
 
@@ -332,14 +362,23 @@ class CompletenessNote(unittest.TestCase):
         # The caveat that is actually true: the dropped cases are the long ones.
         self.assertIn("BECAUSE it ran long", body)
 
-    def test_a_near_match_is_named_and_not_blamed_on_truncation(self):
-        A = self.verdicts(q1=("match", True), q2=("near_match", None))
+    def test_a_failed_answer_is_named_as_failed(self):
+        # The third void (measure_rules.voided_in_run), not "unscored".
+        A = self.verdicts(q1=("match", True), q2=(None, None))
+        B = self.verdicts(q1=("match", True), q2=("no_match", False))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ft.completeness_note({"failed": ["q2"]}, {}, "arm-a", "arm-b", A, B)
+        self.assertIn("(1 failed): q2", out.getvalue())
+
+    def test_an_unsure_answer_is_named_and_not_blamed_on_truncation(self):
+        A = self.verdicts(q1=("match", True), q2=("needs_human", None))
         B = self.verdicts(q1=("match", True), q2=("match", True))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             ft.completeness_note({}, {}, "arm-a", "arm-b", A, B)
         body = out.getvalue()
-        self.assertIn("(1 near_match): q2", body)
+        self.assertIn("(1 needs_human): q2", body)
         self.assertNotIn("truncates", body)
 
     def test_the_answerer_model_is_already_a_pin(self):
@@ -351,8 +390,8 @@ class CompletenessNote(unittest.TestCase):
 
 
 class Outcome(unittest.TestCase):
-    def test_near_match_is_neither(self):
-        self.assertEqual(ft.outcome("near_match"), "neither")
+    def test_unsure_is_neither(self):
+        self.assertEqual(ft.outcome("needs_human"), "neither")
 
     def test_an_unknown_verdict_is_never_a_fail(self):
         self.assertEqual(ft.outcome("invented"), "neither")
@@ -362,23 +401,23 @@ class CountsTowardScore(unittest.TestCase):
 
     `run_baseline.py` dropped a `verified_wrong` golden before counting and
     `eval_run.malloy` did not, while the package's own doc comment on
-    `gold_status` said it did. On a real 13-case run with one such golden the
+    `judge_doubt` said it did. On a real 13-case run with one such golden the
     printed rate read 91.67% and the notebook's `pass_rate` read 92.31%, off
     the same rows, with nothing to say which was right.
     """
 
     def test_a_verified_wrong_golden_leaves_the_aggregates(self):
-        self.assertFalse(ft.counts_toward_score("verified_wrong"))
+        self.assertFalse(ft.counts({"judge_doubt": "verified_wrong"}))
 
     def test_every_other_status_counts(self):
         for s in ("verified", "verified_benign", "suspect", "provisional",
                   "ambiguous", "invalid"):
             with self.subTest(status=s):
-                self.assertTrue(ft.counts_toward_score(s))
+                self.assertTrue(ft.counts({"judge_doubt": s}))
 
     def test_an_absent_status_counts(self):
-        # A run predating gold_status must not silently lose every case.
-        self.assertTrue(ft.counts_toward_score(None))
+        # A run predating judge_doubt must not silently lose every case.
+        self.assertTrue(ft.counts({"judge_doubt": None}))
 
     def test_run_baseline_reads_this_rule_rather_than_restating_it(self):
         src = (pathlib.Path(__file__).resolve().parent
@@ -387,20 +426,20 @@ class CountsTowardScore(unittest.TestCase):
         # test in that file is a different question -- whether a case is
         # scorable at all, from the golden's own status, before an attempt --
         # and is correctly separate.
-        self.assertIn('counts_toward_score(v.get("gold_status"))', src)
-        self.assertNotIn('v.get("gold_status") == "verified_wrong"', src)
+        # Now score_rules.tally, which reads score_rules.counts.
+        self.assertIn("score_rules.tally(", src)
+        self.assertNotIn('v.get("judge_doubt") == "verified_wrong"', src)
 
     def test_the_flattener_writes_it_as_a_column(self):
         src = (pathlib.Path(__file__).resolve().parent
                / "build_run_package.py").read_text()
-        self.assertIn('"counts": counts_toward_score(', src)
+        self.assertIn('"counts": counts(s)', src)
         self.assertIn('"counts", "reason"', src)
 
     def test_the_malloy_measures_filter_on_that_column(self):
         malloy = (pathlib.Path(__file__).resolve().parent.parent
                   / "templates" / "eval-run-package" / "eval_run.malloy.tmpl").read_text()
-        for m in ("confident_count", "passed", "failed", "near_matches",
-                  "needs_human"):
+        for m in ("confident_count", "passed", "failed", "needs_human"):
             line = next(l for l in malloy.splitlines()
                         if l.strip().startswith(f"{m} is count()"))
             self.assertIn("counts::string = 'true'", line, f"{m} does not exclude it")

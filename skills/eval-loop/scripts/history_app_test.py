@@ -23,8 +23,15 @@ BOUNDED = {
 }
 
 
+def model_text() -> str:
+    """The model's text: history.malloy's template, and the static files it imports (their braces single)."""
+    static = [(history_model.PACKAGE_TEMPLATE / n).read_text().replace("{", "{{").replace("}", "}}")
+              for n in history_model.STATIC_MODELS]
+    return "\n".join([history_model.MALLOY, *static])
+
+
 def view_body(source: str, view: str) -> str | None:
-    block = re.search(rf"^source: {source} is .*?(?=^source: |\Z)", history_model.MALLOY, re.M | re.S)
+    block = re.search(rf"^source: {source} is .*?(?=^source: |\Z)", model_text(), re.M | re.S)
     if not block:
         return None
     m = re.search(rf"^  view: {view} is \{{\{{(.*?)^  \}}\}}", block.group(0), re.M | re.S)

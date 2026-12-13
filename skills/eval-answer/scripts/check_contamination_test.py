@@ -18,6 +18,18 @@ class ContaminationTests(unittest.TestCase):
         self.assertFalse(out["contaminated"])
         self.assertEqual(out["reasons"], [])
 
+    def test_path_rules_apply_to_file_tools_only(self):
+        # A search for a "gold" tier and a field named "evals" are inputs the
+        # server answers, not reads of the golden; the same text read by a file
+        # tool is.
+        mcp = {"toolUses": [
+            {"name": "mcp__publisher__get_context",
+             "input": {"search_targets": [{"target_type": "dimension", "search_text": "gold/silver tier"}]}},
+            {"name": "mcp__publisher__execute_query", "input": {"query": "run: s -> { group_by: evals/ }"}}]}
+        self.assertEqual(check(mcp)["reasons"], [])
+        read = {"toolUses": [{"name": "Grep", "input": {"pattern": "x", "path": "repo/evals/set"}}]}
+        self.assertEqual(check(read)["reasons"], ["Grep touched evals/"])
+
     def test_read_gold_csv(self):
         log = {
             "toolUses": [
@@ -91,7 +103,7 @@ class ContaminationTests(unittest.TestCase):
 
     def test_custom_gold_paths_extend_defaults(self):
         # The historical bug: passing glob patterns REPLACED the default
-        # needles, and since matching is substring-only, the gold check
+        # needles, and since matching is substring-only, the golden check
         # became a no-op. Custom paths must extend, never replace.
         log = {
             "toolUses": [

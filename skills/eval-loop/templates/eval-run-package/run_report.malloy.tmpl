@@ -49,17 +49,18 @@ then where the failures are, then what to do about them.
 ##|(markdown) the_headline
 ## 1. The headline
 
-Pass rate over **decided** verdicts -- `match` against `no_match`. Two things are
-excluded rather than counted as failures, because a verdict the judge would not
+Pass rate over **decided** verdicts -- `match` against `no_match`. One thing is
+excluded rather than counted as a failure, because a verdict the judge would not
 stand behind is not evidence either way and burying it in the denominator
-quietly depresses every arm:
+quietly depresses every arm: `needs_human`, where the judge had too little
+confidence to say.
 
-- `needs_human`, where the judge had too little confidence to say.
-- `near_match`, which means *defensibly different* rather than nearly right.
+Close is wrong. An answer that nearly matches is `no_match`, and its `wrong_tag`
+says how it was wrong: another definition, another population, a required
+statement left out, or just outside the tolerance.
 
 Read `confident_count` alongside the rate: two arms are only comparable when they
-answered the same cases. Read `near_matches` too. It is the leading indicator of
-rubrics going vague, and it moves before the pass rate does.
+answered the same cases.
 |##
 
 ##|(markdown) is_the_headline_trustworthy

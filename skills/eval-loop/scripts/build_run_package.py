@@ -46,7 +46,8 @@ import config  # noqa: E402
 import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 from score_retrieval import delivery, groups, score_case  # noqa: E402
-from flip_table import counts_toward_score, outcome  # noqa: E402  (same directory)
+from boxes.score_rules import counts, outcome  # noqa: E402  (Score's rules, one home)
+from boxes import golden_rules, score_rules  # noqa: E402
 
 
 def read_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
@@ -91,7 +92,7 @@ def attempt_key(run_id: str, e: dict[str, Any]) -> str:
 
     attempts, scores and retrieval are one-to-one at (run, case, sample), but
     joining on the parts breaks the moment a case is sampled twice, and breaks
-    quietly -- as a fan-out that inflates every count. One key makes the grain
+    quietly -- as a fan-out that inflates every count. One golden makes the grain
     declarable as a primary key instead.
     """
     return f"{run_id}|{e.get('qid')}|{e.get('sample')}|{e.get('phase')}"
@@ -142,7 +143,7 @@ _IDENT = re.compile(r"(?<![A-Za-z0-9_])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![A-Za-z0-
 # its detail and no result count. run_baseline.result_text reads the file back
 # when it is still there; when it is gone the note stays, and the summary the
 # ledger recorded (none, for an unmeasured call) is what the viewer shows.
-from run_baseline import result_text as _result_text  # noqa: E402  (same directory)
+from boxes.measure_answer import result_text as _result_text  # noqa: E402  (same directory)
 
 
 def _payload(text: str) -> Any:
@@ -254,6 +255,25 @@ def walk_transcript(path: pathlib.Path) -> tuple[list[dict[str, Any]], str]:
     return steps, "\n".join(docs)
 
 
+def try_columns(s: dict[str, Any], case: dict[str, Any], set_dir: pathlib.Path) -> dict[str, Any]:
+    """One try's outcome and, when wrong, its tag, each with the words a
+    reader sees: Score's rule (score_rules.try_outcome) over what the run
+    folder holds. The judge's tag and policy reply are on the score event; a
+    script's veto is a forbidden field. The route is not in a run folder (the
+    record keeps it), so a right answer reads plain right here, as the rule
+    says of a route nobody checked. The words are Score's lists, so the page
+    types none."""
+    from boxes import score_answer
+    golden = case.get("golden") if isinstance(case.get("golden"), dict) else {}
+    try_out, tag = score_rules.try_outcome(
+        s.get("verdict"), counts=counts(s), route="forbidden" if s.get("must_not_use_hits") else "unchecked",
+        policy_applies=score_answer.policy_for_judge(golden, set_dir)[0], policy=s.get("policy"),
+        tag=s.get("wrong_tag"))
+    words = {o["name"]: o["words"] for o in score_rules.TRY_OUTCOMES.values()}
+    return {"try_outcome": try_out, "try_outcome_words": words.get(try_out),
+            "wrong_tag": tag, "wrong_tag_words": score_rules.WRONG_TAGS.get(tag)}
+
+
 def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
           out: pathlib.Path) -> dict[str, int]:
     data = out / "data"
@@ -283,7 +303,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
             "golden_display": golden_display(g, file_rows),
             "golden_value": json.dumps(shown)[:40000]
             if shown is not None else "",
-            "rubric": (g.get("rubric") or "")[:2000],
+            "rubric": golden_rules.rubric_text(g)[:2000],
             "must_state": g.get("mustState"),
             "n_required": len(exp.get("required") or []),
             "required_entities": sorted(exp.get("required") or []),
@@ -339,13 +359,13 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
         # event has neither: the schema gives it `qids` (a LIST of affected
         # cases) and keeps status in separate `issue_status` events whose
         # latest wins for an issue_id (both in ledger-schema-events.md).
-        # Copying the raw event left both columns blank, i.e. the backlog with
-        # no case linkage and no open/closed state.
+        # Both are in the run's findings.jsonl (ledger.read_findings).
+        findings = ledger.read_findings(rd)
         latest_status: dict[str, str] = {}
-        for e in events:
+        for e in findings:
             if e.get("kind") == "issue_status" and e.get("issue_id"):
                 latest_status[e["issue_id"]] = e.get("status")
-        for e in events:
+        for e in findings:
             if e.get("kind") != "issue":
                 continue
             row = {"run_id": run_id, **e,
@@ -390,8 +410,9 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
                            # the same function run_baseline.py uses before it
                            # prints one. Written as a column so the measures
                            # read the rule rather than restating it.
-                           "counts": counts_toward_score(s.get("gold_status")),
-                           **s})
+                           "counts": counts(s),
+                           **s,
+                           **try_columns(s, case, set_dir)})
 
             mine = tool_calls.get(kk, [])
             for i, t in enumerate(mine, 1):
@@ -451,7 +472,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
             # storefront set's twelve cases carry such a group.
             RANK = {"exact": 0, "alias": 1, "in_docs": 2, "missing": 3}
             for g in sorted(required_groups, key=lambda g: sorted(g)[0]):
-                best = min(((delivery(e, set(got), tokens), e) for e in g),
+                best = min(((delivery(e, set(got)), e) for e in g),
                            key=lambda p: RANK.get(p[0], 3))
                 status, eid = best
                 required_rows.append({
@@ -471,7 +492,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
                 # in the same export -- inflating the missing counts and the
                 # backlog built from them.
                 roles += [(eid, "missing") for eid in sorted(required)
-                          if delivery(eid, set(got), tokens) == "missing"]
+                          if delivery(eid, set(got)) == "missing"]
                 roles += [(eid, "noise") for eid in sorted(got.keys() - acceptable)]
             for eid, role in roles:
                 kind, src, name = split_entity(eid)
@@ -535,8 +556,9 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
         "attempt_key", "run_id", "qid", "entity_id", "status"])
     write_csv(data / "scores.csv", scores, [
         "attempt_key", "run_id", "qid", "sample", "phase", "verdict", "outcome",
+        "try_outcome", "try_outcome_words", "wrong_tag", "wrong_tag_words",
         "counts", "reason", "confidence",
-        "judge_version", "rubric_sha", "golden_revision", "gold_status",
+        "judge_version", "rubric_sha", "golden_revision", "judge_doubt",
         "contaminated", "judge_verdict", "must_not_use_hits", "artifactPath"])
     write_csv(data / "retrieval.csv", retr, [
         "attempt_key", "run_id", "qid", "sample", "phase", "coverage", "verdict", "failed",
@@ -597,7 +619,7 @@ def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
     """The registration command and both URLs, which are in different path spaces.
 
     Registered on the truth server when the set has one. The package holds the
-    answer key, and the truth server is the one the answerer has no route to.
+    golden, and the truth server is the one the answerer has no route to.
     With no truth server the only Publisher is the answerer's, so the command
     is printed only when asked for, and with the DELETE that must follow it.
     """
@@ -608,7 +630,7 @@ def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
     if not base and not on_model_server:
         return [f"# not registered: {cfg.file_hint} has no [truth] section, so the",
                 "# only Publisher is the model server, and this package holds the",
-                "# answer key. Registered there, the next run's answerer can read it.",
+                "# golden. Registered there, the next run's answerer can read it.",
                 "# Fix: add [truth] and start it with `eval.py serve truth`, then",
                 "# package again. Or pass --on-model-server for the command, and",
                 "# DELETE the package before the next run."]
@@ -616,7 +638,7 @@ def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
     if not base:
         base = run.get("publisher") or cfg.model_publisher()
         env = run.get("environment") or cfg.get("model", "environment") or "<env>"
-        note = ["# this is the MODEL server: the package holds the answer key,",
+        note = ["# this is the MODEL server: the package holds the golden,",
                 "# so delete it before the next run answers from this server"]
         tail = [f"curl -sS -X DELETE {base}/api/v0/environments/{env}/packages/{name}"]
     body = json.dumps({"name": name, "location": str(out.resolve())})
@@ -652,7 +674,8 @@ def register(base: str, env: str, out: pathlib.Path) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", action="append", required=True, type=pathlib.Path,
-                    help="run directory with events.jsonl; repeat for an A/B")
+                    help="run directory with events.jsonl; repeat for an A/B. eval.py package takes "
+                         "--label L instead, for <workdir>/runs/L")
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--out", type=pathlib.Path, default=None,
                     help="default: <workdir>/packages/eval-<run>, outside the "

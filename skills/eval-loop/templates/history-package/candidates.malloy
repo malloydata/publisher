@@ -1,0 +1,116 @@
+// What was decided about each candidate, read from its stored events (record.py EVENTS): the newest outcome
+// stands, and a reopening sets aside every decision before it. The words are the app's (rules.json).
+import "record.malloy"
+
+#(doc) When each candidate was last reopened: no decision before that stands.
+source: candidate_reopened is candidate_event -> {
+  where: event = 'reopened'
+  group_by: candidate_id
+  aggregate: reopened_at is max(`at`)
+}
+
+#(doc) Each candidate's events that still stand: every event since its last reopening, and its `open`.
+source: candidate_standing_event is candidate_event extend {
+  join_one: ro is candidate_reopened on ro.candidate_id = candidate_id
+  where: event != 'reopened' and (ro.reopened_at is null or `at` >= ro.reopened_at or event = 'open')
+}
+
+#(doc) Each candidate's newest outcome (kept, dropped or undecided) since its last reopening, and its reason code.
+source: candidate_outcome is candidate_standing_event -> {
+  where: event = 'kept' | 'dropped' | 'undecided'
+  group_by: candidate_id, event, `at`, reason
+  calculate: nth is row_number() { partition_by: candidate_id; order_by: `at` desc }
+} -> {
+  where: nth = 1
+  select: candidate_id, outcome is event, decided_at is `at`, outcome_reason is reason
+}
+
+#(doc) Whether each candidate was kept: its newest outcome is kept, or it was never decided and a release step (a pull request, a merge, a publish) followed it.
+source: candidate_kept is candidate_standing_event -> {
+  group_by: candidate_id
+  aggregate: releases is count() { where: event = 'pr_opened' | 'merged' | 'published' }
+} extend {
+  primary_key: candidate_id
+  join_one: o is candidate_outcome on o.candidate_id = candidate_id
+  #(doc) Its change is in the model people use.
+  dimension: kept is o.outcome = 'kept' or (o.outcome is null and releases > 0)
+}
+
+#(doc) Each candidate the history shows: one the boxes recorded (it names its base Subject) only once a full measurement of it exists.
+source: candidate_shown is candidate extend {
+  join_one: cr is candidate_run -> { group_by: candidate_id } on cr.candidate_id = candidate_id
+  where: (base_subject_id ?? '') = '' or cr.candidate_id is not null
+}
+
+#(doc) The candidates the history shows, with the stored number and title under stored names (`stored_n`, `stored_title`). The source that reports a candidate's status declares `n` and `title` for what a page shows. The rename is here and not beside those declarations because Publisher refuses a document that moves a column aside and declares its old name in one text.
+source: candidate_as_stored is candidate_shown extend {
+  rename: stored_n is n
+  rename: stored_title is title
+}
+
+#(doc) What the app calls each candidate: its kind and its place among the target's candidates of that kind, in the order they were tried (a candidate id starts with its run's start time): "Quality change 2". Numbered within the target, so two runs' first candidates have different names.
+source: candidate_named is candidate_shown -> {
+  group_by: candidate_id, target, kind, workflow_run_id, own_title is title
+  calculate: n is row_number() { partition_by: target, kind; order_by: candidate_id }
+} extend {
+  primary_key: candidate_id
+  #(doc) "Quality change 2", "Latency change 1".
+  dimension: name is concat(pick 'Latency change ' when kind = 'latency' else 'Quality change ', n::string)
+  #(doc) Its name with its own title, when it has one: "Latency change 2: store checklists".
+  dimension: full_title is concat(name, pick concat(': ', own_title) when (own_title ?? '') != '' else '')
+}
+
+#(doc) The first change each workflow run tried of each kind: what names the run's baseline ("before Quality change 3").
+source: first_change is candidate_named -> {
+  group_by: workflow_run_id, kind, candidate_id, name
+  calculate: k is row_number() { partition_by: workflow_run_id, kind; order_by: candidate_id }
+} -> {
+  where: k = 1
+  select: workflow_run_id, kind, first_change is name
+}
+
+#(doc) Each event of a candidate's life (record.py EVENTS): its outcome's reason code (rules.json reasons has its words), a prediction's numbers, its pull request and version.
+source: candidate_events is candidate_event extend {
+  primary_key: `key`
+  #(doc) One candidate's life, oldest first, filtered by candidate_id.
+  view: life is {
+    select: event, `at`, reason, metric, `before`, `after`, basis, pr_number, pr_url, version
+    order_by: `at`
+  }
+}
+
+#(doc) Each time the keep rule read a quality candidate's runs (`R decide`), or the search check decided on one: its result, reason, the statistic it decided on, the failures on each side, the questions gained and lost, and the conductor's explanation. A latency confirm's decisions are read through its Comparison (query_pairs). The app reads these, never working the rule out again.
+source: decisions is decision extend {
+  where: instrument = 'answer' | 'search'
+  primary_key: `key`
+  #(doc) One candidate's rounds, filtered by candidate_id.
+  view: by_round is {
+    select: `round`, `at`, result, statistic, failed_rules, base_failed, base_attempts, candidate_failed,
+      candidate_attempts, gained, lost, net, regressions, explain_triggers, explanation
+    order_by: `round`
+  }
+}
+
+#(doc) The edit that undoes each earlier edit: the first candidate whose edit names it in `undoes`.
+source: edit_undone_by is model_edit -> {
+  where: undoes is not null
+  group_by: undoes, target
+  aggregate: undone_by is min(candidate_id)
+}
+
+#(doc) Each change to the model's files (record.py model_edit): a candidate's edit, or a change the run did not make (a flaw planted for a demo), with the candidate whose change undoes it (`undone_by`). A box candidate's edit is left out until the history shows that candidate (candidate_shown).
+source: model_edits is model_edit extend {
+  primary_key: edit_id
+  join_one: u is edit_undone_by on u.undoes = edit_id and u.target = target
+  join_one: stored is candidate on stored.candidate_id = candidate_id
+  join_one: shown is candidate_shown on shown.candidate_id = candidate_id
+  where: stored.candidate_id is null or shown.candidate_id is not null
+  dimension: undone_by is u.undone_by
+  #(doc) Filtered by candidate_id (with undone_by, the change it undoes), or by workflow_run_id. One row a candidate: small enough to read whole.
+  view: every is {
+    select: edit_id, candidate_id, workflow_run_id, kind, `at`, base_commit, `commit`, branch, pr_url, undoes,
+      undone_by, caveat, files, added, removed, diff, diff_bytes, truncated
+    order_by: `at`
+    limit: 2000
+  }
+}

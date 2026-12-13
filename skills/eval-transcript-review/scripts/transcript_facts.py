@@ -22,12 +22,15 @@ the reviewer spends its turns on the judgement:
   pinned more than one).
 - **after_poor**: each error, empty or thin result, and the call that came
   next (or "answered" when the agent stopped there).
-- **names_not_returned**: identifiers an execute_query used that appear in no
-  get_context result in the transcript, nor in any other tool result. A
-  heuristic: a name the query defines itself (`x is count()`) and Malloy's
-  keywords are left out, so each one is a lead for the reviewer, never a
-  finding. **names_from_files** are the ones the agent could only have learned
-  from a file it read, grepped or compiled, not from search.
+- **names_not_returned**: the source and fields an execute_query read, as the
+  served model reports them (eval-loop's one query reader,
+  boxes/measure_rules.query_record, from the records Measure kept beside the
+  transcript in queries.json), that appear in no get_context result in the
+  transcript, nor in any other tool result. A field the query defines itself
+  is recorded as the fields it reads. Each one is a lead for the reviewer,
+  never a finding. **names_from_files** are the ones the agent could only have
+  learned from a file it read, grepped or compiled, not from search. Both are
+  None when no record says what the queries read.
 - **unmatched_figures**: figures the final answer states that no tool result
   holds, at the precision written. Uses eval-answer's `quoted_figures`, so
   years, small counts and short rates are not figures. A sum, difference or
@@ -54,27 +57,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 from verify_goldens import figure_matches, quoted_figures  # noqa: E402
 
-# Malloy words and common functions a query uses that no model ever returns.
-MALLOY_WORDS = set("""
-run source query extend is group_by aggregate where having order_by limit nest
-select calculate project index top by desc asc and or not null true false
-count sum avg min max pick when then else end case now day week month quarter
-year hour minute second to on join_one join_many join_cross with view dimension
-measure rename accept except all exclude ungrouped as timestamp date string
-number boolean cast filter if in like ilike coalesce concat lower upper round
-floor ceil abs length trim substr replace starts_with ends_with regexp_extract
-day_of_week day_of_year percent_of_total sql table this primary_key internal each
-partition_by days hours minutes seconds weeks months quarters years lag lead row_number
-rank dense_rank first_value last_value avg_moving sum_moving bar_chart line_chart
-scatter_chart shape_map big_value dashboard sparkline label percent currency duration
-list list_detail pivot transpose size format
-public private include declare timezone sample distinct last first
-""".split())
-
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
-DEFINED = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s+is\b")
 DATE_LIKE = re.compile(r"(19|20)\d\d(0[1-9]|1[0-2])([0-2]\d|3[01])?")
-STRINGS = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`|@\S+|//[^\n]*|--[^\n]*")
 
 
 # Earlier Publisher releases named the tools in camel case under a `malloy_`
@@ -200,19 +184,6 @@ def list_incomplete(text: str) -> bool:
     return bool(re.search(r"\b(truncated|were cut|more results)\b", text[:20000], re.I))
 
 
-def query_names(malloy: str) -> set[str]:
-    """Identifiers a Malloy query uses, less the names it defines itself."""
-    text = STRINGS.sub(" ", malloy or "")
-    defined = set(DEFINED.findall(text))
-    names = set()
-    for tok in IDENT.findall(text):
-        for part in tok.split("."):
-            if part.lower() in MALLOY_WORDS or part in defined or part.isdigit():
-                continue
-            names.add(part)
-    return names
-
-
 def numbers_in(text: str) -> list[float]:
     out = []
     for m in re.finditer(r"-?\d[\d,]*\.?\d*(?:[eE][-+]?\d+)?", text):
@@ -248,7 +219,11 @@ def _scopes(tool: str, inp: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-def facts(events: list[dict[str, Any]], question: str = "") -> dict[str, Any]:
+def facts(events: list[dict[str, Any]], question: str = "",
+          records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The transcript's facts. `records` are its queries' records in the order
+    the transcript ran them (boxes/measure_rules.query_record); None when no
+    record says what the queries read, which leaves the name leads unknown."""
     uses: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     for e in events:
@@ -318,16 +293,12 @@ def facts(events: list[dict[str, Any]], question: str = "") -> dict[str, Any]:
                                "next": "answered" if nxt is None else
                                f"#{nxt['n']} {nxt['tool']}" + (" (same input)" if same else "")})
 
-    not_returned: dict[str, list[int]] = {}
-    from_files: dict[str, list[int]] = {}
-    for c, cid in zip(calls, order):
-        if c["tool"] != "execute_query":
-            continue
-        inp = uses[cid]["input"]
-        used = query_names(inp.get("query") or "")
-        for k in ("sourceName", "queryName", "source"):
-            if isinstance(inp.get(k), str):
-                used.add(inp[k])
+    not_returned: dict[str, list[int]] | None = None if records is None else {}
+    from_files: dict[str, list[int]] | None = None if records is None else {}
+    runs = [c for c in calls if c["tool"] == "execute_query"]
+    for c, rec in zip(runs, records or []):
+        used = {p for f in rec.get("fields") or [] for p in str(f).split(".")}
+        used |= {x for x in (rec.get("source"), rec.get("view")) if x}
         for name in sorted(used - returned):
             target = from_files if name in elsewhere else not_returned
             target.setdefault(name, []).append(c["n"])
@@ -371,8 +342,10 @@ def facts(events: list[dict[str, Any]], question: str = "") -> dict[str, Any]:
         "listing": listing,
         "scopes": scopes,
         "after_poor": after_poor,
-        "names_not_returned": [{"name": k, "calls": v} for k, v in sorted(not_returned.items())],
-        "names_from_files": [{"name": k, "calls": v} for k, v in sorted(from_files.items())],
+        "names_not_returned": None if not_returned is None else
+        [{"name": k, "calls": v} for k, v in sorted(not_returned.items())],
+        "names_from_files": None if from_files is None else
+        [{"name": k, "calls": v} for k, v in sorted(from_files.items())],
         "answer_figures": len(quoted_figures(answer)),
         "unmatched_figures": unmatched,
         "answer_chars": len(answer),
@@ -381,7 +354,16 @@ def facts(events: list[dict[str, Any]], question: str = "") -> dict[str, Any]:
 
 
 def facts_for(path: pathlib.Path, question: str = "") -> dict[str, Any]:
-    return facts(read_events(path), question)
+    return facts(read_events(path), question, records_beside(path))
+
+
+def records_beside(path: pathlib.Path) -> list[dict[str, Any]] | None:
+    """The query records eval-loop's Measure kept beside a transcript (queries.json's `records`), or None."""
+    try:
+        recs = json.loads((pathlib.Path(path).parent / "queries.json").read_text()).get("records")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return recs if isinstance(recs, list) else None
 
 
 def render(f: dict[str, Any]) -> str:
@@ -393,10 +375,11 @@ def render(f: dict[str, Any]) -> str:
     lines.append(f"listing-mode get_context calls: {f['listing'] or 'none'}")
     lines.append(f"scopes named: {f['scopes'] or 'none'}")
     lines.append(f"after an error, empty or thin result: {f['after_poor'] or 'none'}")
+    unknown = "not known: no record of what the queries read"
     lines.append(f"names a query used that no get_context result named (leads): "
-                 f"{f['names_not_returned'] or 'none'}")
+                 f"{unknown if f['names_not_returned'] is None else f['names_not_returned'] or 'none'}")
     lines.append(f"names a query used that only a file read or other tool showed: "
-                 f"{f['names_from_files'] or 'none'}")
+                 f"{unknown if f['names_from_files'] is None else f['names_from_files'] or 'none'}")
     lines.append(f"answer figures: {f['answer_figures']}; in no tool result (leads): "
                  f"{f['unmatched_figures'] or 'none'}")
     if not f["has_answer"]:

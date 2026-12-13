@@ -426,7 +426,7 @@ class QuestionDrift(unittest.TestCase):
             asked="the reach frequency distribution")])
         self.assertEqual(len(got), 1)
         self.assertIn("questionSha", got[0])
-        self.assertIn("new qid", got[0])
+        self.assertIn("R repair --question", got[0])
 
     def test_a_non_string_stamp_is_a_finding_not_a_crash(self):
         # `len(stamp)` on a number raised TypeError, and the top-level handler
@@ -727,6 +727,13 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         self.write_ledger(**{"measure:s:m": "agrees"})
         r = verify(self.tmp, None, "samples", quiet=True, definitions=self.led,
                    promote=True)
+        # A verification note alone is no derivation: the two must have run.
+        self.assertEqual(r["promoted"], [])
+        (self.tmp / "gold").mkdir()
+        (self.tmp / "gold" / "q1.json").write_text(json.dumps(
+            {"truthRows": [{"v": 1}], "verifyRows": [{"v": 1.0}]}))
+        r = verify(self.tmp, None, "samples", quiet=True, definitions=self.led,
+                   promote=True)
         self.assertEqual(r["promoted"], ["q1"])
         g = json.loads((self.tmp / "cases.jsonl").read_text())["golden"]
         self.assertEqual(g["status"], "verified")
@@ -758,24 +765,49 @@ class Promotion(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def case(self, **golden):
-        g = {"status": "provisional", "kind": "scalar", "value": 42}
+        # The data is the authority unless a test says otherwise: two raw
+        # derivations that agree verify it (golden_rules.verified_blocker).
+        g = {"status": "provisional", "kind": "scalar", "value": 42, "authority": "data"}
         g.update(golden)
         return {"qid": "q1", "question": "x", "golden": g}
 
     def write(self, case):
         (self.tmp / "cases.jsonl").write_text(json.dumps(case) + "\n")
 
+    def second_route(self):
+        """try_query for the verifyQuery: the same rows, unless a test
+        patched it already with its own."""
+        if isinstance(verify_goldens.try_query, unittest.mock.Mock):
+            return contextlib.nullcontext()
+        return unittest.mock.patch.object(verify_goldens, "try_query",
+                                          return_value=([{"x": 42}], None))
+
     def run_promote(self, case, value_status="ok"):
         self.write(case)
         with unittest.mock.patch.object(
                 verify_goldens, "check_value",
-                return_value=(value_status, "", [{"x": 42}])):
+                return_value=(value_status, "", [{"x": 42}])), self.second_route():
             r = verify(self.tmp, "http://truth", "samples", promote=True,
                        quiet=True)
         stored = json.loads((self.tmp / "cases.jsonl").read_text())
         return r, stored
 
-    SECOND = {"verification": {"primaryAxis": "day", "variesAxis": "region"}}
+    # A second derivation that is run: its verifyQuery returns the same rows.
+    SECOND = {"verification": {"primaryAxis": "day", "variesAxis": "region",
+                               "verifyQuery": "run: t -> other_route"}}
+
+    def write_record(self, truth, second):
+        (self.tmp / "gold").mkdir(exist_ok=True)
+        (self.tmp / "gold" / "q1.json").write_text(json.dumps(
+            {"truthRows": truth, "verifyRows": second}))
+
+    def test_a_verification_note_with_no_query_and_no_rows_does_not_promote(self):
+        # It names the axes of a second route nobody ran. It used to count.
+        r, stored = self.run_promote(self.case(
+            verification={"primaryAxis": "day", "variesAxis": "region"}))
+        self.assertEqual(r["promoted"], [])
+        self.assertEqual(stored["golden"]["status"], "provisional")
+        self.assertIn("no second derivation", r["promotionNotes"][0])
 
     def test_a_re_derived_golden_with_a_second_derivation_promotes(self):
         r, stored = self.run_promote(self.case(**self.SECOND))
@@ -813,7 +845,7 @@ class Promotion(unittest.TestCase):
         self.assertEqual(r["promoted"], [])
 
     def test_invalid_and_ambiguous_never_promote(self):
-        # Judgements about the key that a re-derivation cannot make. They go
+        # Judgements about the golden that a re-derivation cannot make. They go
         # through the golden side door and a person settles them.
         for status in ("invalid", "ambiguous"):
             with self.subTest(status):
@@ -848,6 +880,8 @@ class Promotion(unittest.TestCase):
                       promotion_blocker(
                           {"qid": "q1", "golden": {"status": "provisional",
                                                    "kind": "criteria"}}, s))
+        self.assertIn("no second derivation", promotion_blocker(self.case(**self.SECOND), s))
+        self.write_record([{"x": 42}], [{"x": 42}])
         self.assertIsNone(promotion_blocker(self.case(**self.SECOND), s))
 
 
@@ -920,7 +954,11 @@ class RowsAgree(unittest.TestCase):
         self.assertIn("rev", note)
 
     def test_no_shared_column_and_a_row_count_mismatch_do_not_agree(self):
-        self.assertFalse(verify_goldens.rows_agree([{"a": 1}], [{"b": 1}])[0])
+        # With no name shared, columns pair by position only when the rows are
+        # the same width and no value column is required by name.
+        self.assertFalse(verify_goldens.rows_agree([{"a": 1}], [{"b": 1, "c": 2}])[0])
+        self.assertFalse(verify_goldens.rows_agree([{"a": 1}], [{"b": 1}], required=["a"])[0])
+        self.assertTrue(verify_goldens.rows_agree([{"a": 1}], [{"b": 1}])[0])
         self.assertFalse(verify_goldens.rows_agree([{"a": 1}], [{"a": 1}, {"a": 2}])[0])
 
 
@@ -988,20 +1026,22 @@ class VerifiedOnArrival(Promotion):
 
 
 class Attestation(Promotion):
-    """The human path. A person vouches for a re-derived value that has no
-    second derivation, and the record says a person did, not a query."""
+    """The human path, for a golden whose authority is an attested value
+    (golden_rules.VERIFIED_BY_AUTHORITY). A person vouches, and the record
+    says a person did, not a query. For any other authority --attest
+    verifies nothing."""
 
     def attest(self, case, value_status="ok", text="jane, 2026-09-14, rows checked by hand"):
         self.write(case)
         with unittest.mock.patch.object(
                 verify_goldens, "check_value",
-                return_value=(value_status, "", [{"x": 42}])):
+                return_value=(value_status, "", [{"x": 42}])), self.second_route():
             r = verify(self.tmp, "http://truth", "samples", promote=True,
                        quiet=True, attest=text)
         return r, json.loads((self.tmp / "cases.jsonl").read_text())
 
     def test_attestation_promotes_and_records_who(self):
-        r, stored = self.attest(self.case())
+        r, stored = self.attest(self.case(authority="attested_value"))
         self.assertEqual(r["promoted"], ["q1"])
         self.assertEqual(r["attested"], ["q1"])
         g = stored["golden"]
@@ -1011,18 +1051,23 @@ class Attestation(Promotion):
         self.assertIn("attestation", g["verification"])
 
     def test_attestation_never_covers_a_drifted_value(self):
-        r, stored = self.attest(self.case(), value_status="diff")
+        r, stored = self.attest(self.case(authority="attested_value"), value_status="diff")
         self.assertEqual(r["promoted"], [])
         self.assertEqual(stored["golden"]["status"], "provisional")
 
     def test_a_real_second_derivation_is_not_marked_attested(self):
-        r, stored = self.attest(self.case(**self.SECOND))
+        r, stored = self.attest(self.case(authority="data", **self.SECOND))
         self.assertEqual(r["promoted"], ["q1"])
         self.assertEqual(r["attested"], [])
         self.assertEqual(stored["golden"]["verifiedBy"], "verify_goldens.py --promote")
 
+    def test_attesting_a_golden_the_data_settles_verifies_nothing(self):
+        r, stored = self.attest(self.case(authority="data"))
+        self.assertEqual(r["promoted"], [])
+        self.assertIn("no second derivation", r["promotionNotes"][0])
+
     def test_without_attest_the_note_names_the_flag(self):
-        r, _ = self.run_promote(self.case())
+        r, _ = self.run_promote(self.case(authority="attested_value"))
         self.assertIn("--attest", r["promotionNotes"][0])
 
 
@@ -1091,7 +1136,7 @@ class RubricFigures(unittest.TestCase):
         # correct answer failed against prose one re-derivation out of date --
         # is NOT closed here. It is closed in the judge prompt, which is told
         # that where the rubric and the golden disagree about a figure, the
-        # golden is the key. That rule holds at any precision and needs no
+        # golden is the golden. That rule holds at any precision and needs no
         # regex. This test exists so nobody re-opens the floor without
         # re-measuring.
         f = verify_goldens.rubric_number_findings(self.case(
@@ -1279,8 +1324,26 @@ class NumericRendering(unittest.TestCase):
         # an exact compare rather than being guessed at.
         self.assertFalse(close_enough("C: 75.70", "C: 75.7", None))
 
+    def test_a_half_percent_key_does_not_match_one_point_six(self):
+        # The 0.011 absolute floor this replaced matched them.
+        self.assertFalse(close_enough(0.005, 0.016, None))
+        self.assertFalse(close_enough("0.005", 0.016, None))
+
+    def test_a_key_matches_to_half_its_last_stated_place(self):
+        # The floor's one real case: a golden written to fewer places than the
+        # query returns.
+        self.assertTrue(close_enough(75.7, 75.74, None))
+        self.assertFalse(close_enough(75.7, 75.76, None))
+        self.assertTrue(close_enough("12.34", 12.3449, None))
+        self.assertFalse(close_enough(12.35, 12.36, None))
+        self.assertTrue(close_enough(12.3, 12.31, 1))    # `round` states the places
+
+    def test_an_integer_key_is_exact_up_to_the_relative_tolerance(self):
+        self.assertFalse(close_enough(91, 91.4, None))
+        self.assertTrue(close_enough(1830000, 1830000.5, None))   # within 1e-6 of the larger
+
 class VerifyQuotedFigures(unittest.TestCase):
-    """Query the numbers a prose answer key quotes, and keep the query.
+    """Query the numbers a prose golden quotes, and keep the query.
 
     The case this exists for: a criteria golden's note said "by order count it
     is Amelia Cohen (80 orders)". 80 was three customers who share a name,
@@ -1359,6 +1422,36 @@ class VerifyQuotedFigures(unittest.TestCase):
         self.assertEqual(out[0]["verdict"], "unverifiable")
         self.assertEqual(out[0]["why"],
                          "confirmed without the query that computed it")
+
+    def reply(self, verdict, computed):
+        return self.cli(json.dumps({"verdict": verdict, "query": "q", "computed": computed,
+                                    "why": "w"}))
+
+    def test_the_script_compares_the_number_not_the_checker(self):
+        # Before: the prompt said `confirmed` "only when your query produced
+        # this figure" and named no tolerance, so each checker chose its own.
+        case = self.case("The total was 8,817.56 last year.")
+        for said, computed, want in (("confirmed", "8817.561", "confirmed"),
+                                     ("contradicted", "8817.559", "confirmed"),
+                                     ("confirmed", "8817.62", "contradicted"),
+                                     ("confirmed", 9000, "contradicted"),
+                                     ("contradicted", "8,817.56", "confirmed")):
+            with self.subTest(said=said, computed=computed):
+                out = verify_goldens.verify_figures(case, self.args(), run=self.reply(said, computed))
+                self.assertEqual(out[0]["verdict"], want)
+                if said != want:
+                    self.assertIn("golden_rules.close_enough", out[0]["why"])
+
+    def test_a_confirmation_with_no_number_is_unverifiable(self):
+        out = verify_goldens.verify_figures(self.case("We sold 12,345 units."), self.args(),
+                                            run=self.reply("confirmed", "about twelve thousand"))
+        self.assertEqual(out[0]["verdict"], "unverifiable")
+        self.assertEqual(out[0]["why"], "confirmed without a number the script can compare")
+
+    def test_the_prompt_names_no_tolerance_and_asks_for_the_unit(self):
+        self.assertIn("A script compares `computed` with the figure", verify_goldens.FIGURE_JUDGE)
+        self.assertIn("in the unit the sentence uses", verify_goldens.FIGURE_JUDGE)
+        self.assertNotIn("only when your query produced this figure", verify_goldens.FIGURE_JUDGE)
 
     def test_a_verdict_outside_the_vocabulary_is_unverifiable(self):
         out = verify_goldens.verify_figures(

@@ -1,10 +1,12 @@
-"""record.local_load: one batch copied into the local store.
+"""record.local_load: batches merged into the local store's Parquet files.
 
-The history model reads every `<table>/*.csv` in the store, so a batch must
-appear whole or not at all. (Other local-store tests are in record_test.py.)
+The history model reads each `<table>.parquet` in the store while R writes it,
+so a file must be replaced whole or not at all. (Other local-store tests are in
+record_test.py, PushTest.) Needs DuckDB, as the writer does.
 """
 import contextlib
 import io
+import os
 import pathlib
 import shutil
 import sys
@@ -18,25 +20,27 @@ import record  # noqa: E402
 
 class LocalLoad(unittest.TestCase):
     def setUp(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI: the local store is Parquet")
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(self.tmp / "batches", "case", "s", [{"target": "t", "qid": "a", "revision": 1}])
-        self.src = self.tmp / "batches" / "opt_case__s.csv"
+            record.write(self.tmp / "batches", "case", "u", [{"target": "t", "qid": "b", "revision": 1}])
         self.store = self.tmp / "store"
+        record.local_load(self.store, [self.tmp / "batches" / "opt_case__s.csv"])
 
-    def test_a_copy_that_fails_part_way_leaves_no_batch_behind(self):
-        def half(src, dst):
-            pathlib.Path(dst).write_text(pathlib.Path(src).read_text()[:10])
-            raise OSError("disk full")
-        with mock.patch("shutil.copyfile", half), self.assertRaises(OSError):
-            record.local_load(self.store, self.src)
-        self.assertEqual([f.name for f in (self.store / "case").iterdir()], [f"{0:016d}__empty.csv"])
+    def test_a_replace_that_fails_leaves_the_stored_file_and_no_temp_file(self):
+        before = (self.store / "case.parquet").read_bytes()
+        with mock.patch("os.replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            record.local_load(self.store, [self.tmp / "batches" / "opt_case__u.csv"])
+        self.assertEqual((self.store / "case.parquet").read_bytes(), before)
+        self.assertEqual([f.name for f in self.store.iterdir() if f.name.startswith(".")], [])
 
-    def test_a_copy_lands_whole_under_its_ordered_name(self):
-        name = record.local_load(self.store, self.src)
-        self.assertEqual((self.store / name).read_text(), self.src.read_text())
-        self.assertEqual(len(list((self.store / "case").iterdir())), 2)
+    def test_a_merge_lands_whole(self):
+        self.assertEqual(record.local_load(self.store, [self.tmp / "batches" / "opt_case__u.csv"]), ["case"])
+        self.assertEqual(sorted(r["qid"] for r in record.parquet_rows(self.store / "case.parquet")), ["a", "b"])
+        self.assertEqual(len(list(self.store.glob("*.parquet"))), len(record.SCHEMA))
 
 
 if __name__ == "__main__":

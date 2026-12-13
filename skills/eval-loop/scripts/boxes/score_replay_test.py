@@ -1,0 +1,306 @@
+"""The replay through the boxes: R measure --confirm's outcome on each referee
+case (Compare, then decide_rules.latency_keep over the lists decide.replay_lists
+reads back), with its result and reason code, and its rows kept when stored.
+The outcomes are the ones query_replay.compare gave before it was removed."""
+import pathlib
+import tempfile
+import unittest
+
+import boxes  # noqa: F401
+from boxes import compare, decide, decide_rules, measure_replay, score_replay, values
+from boxes.store import Store, decision_reason
+
+from query_replay_test import result  # noqa: E402
+
+BAND, FLOOR = 0.2, 10.0
+
+
+def row(qid, ms, sha="s1", source="orders", by="live", **kw):
+    """query_replay_test's replay row, with what a real row also carries:
+    what answered it (`by`: live, a table kind such as rollup, or None when
+    the server did not say)."""
+    return result(qid, ms, sha, source=source, served_by={"kind": by} if by else None,
+                  served_from=(["none"] if by == "live" else ["storage"] if by else []), **kw)
+
+
+def items_of(rows):
+    return [{"qid": r["qid"], "query": r["query"], "givens": r["givens"], "modelPath": "m.malloy", "count": 1}
+            for r in rows]
+
+
+def boxes_outcome(old, new, before=None, after=None, readable=True, aims=(), rewritten=None, expected=None,
+                  noise=None):
+    """Measure (from the rows), Score, Compare and Decide: (result, reason code), and the Decision.
+    `noise`: the rows of other replays of the base's model (one list, or a list of lists)."""
+    w = values.Workload(set_name="t", version="v1", items=items_of(old))
+    base = measure_replay.measurement_of(w.items, old, before or {}, "sb-base", w.id, "t0", "t1")
+    cand = measure_replay.measurement_of(items_of(new), new, after or {}, "sb-cand", w.id, "t2", "t3")
+    k = score_replay.goldens(base if readable else None, w.id)
+    bsc = score_replay.score(base, k, w)
+    c = compare.compare(bsc, score_replay.score(cand, k, w, rewritten=rewritten, expected=expected))
+    if noise is not None:
+        lists = noise if noise and isinstance(noise[0], list) else [noise]
+        others = [score_replay.score(measure_replay.measurement_of(w.items, rows, before or {}, "sb-base", w.id,
+                                                                   f"t{4 + n}", f"t{5 + n}"), k, w)
+                  for n, rows in enumerate(lists)]
+        csc = score_replay.score(cand, k, w, rewritten=rewritten, expected=expected)
+        c = compare.with_noise(c, bsc, others, csc, runs=[f"n{n}" for n in range(len(lists))])
+    d = decide.decide(c, decide.replay_rule(BAND, FLOOR), list(aims), "cd-1")
+    return (d.result, decision_reason(d) or None), d
+
+
+BASE = [row("a", 100), row("b", 200), row("c", 300, source="users")]
+T = "rollup"  # a stored table answered it
+CASES = {
+    "confirmed": (BASE, [row("a", 50, by=T), row("b", 205), row("c", 300, source="users")], None, None),
+    "slower": (BASE, [row("a", 50, by=T), row("b", 400), row("c", 300, source="users")], None, None),
+    "answers changed, and slower": (BASE, [row("a", 50, "s2", by=T), row("b", 400), row("c", 300, source="users")],
+                                    None, None),
+    "a query now fails": (BASE, [row("a", None, None, error="HTTP 500"), row("b", 200, by=T),
+                                 row("c", 300, source="users")], None, None),
+    "a query went missing": (BASE, [row("a", 100, by=T), row("b", 200)], None, None),
+    # a's source moved: a is set aside, and b, on a source that did not
+    # move, is still found slower.
+    "data moved under one query, and another slower": (
+        [row("a", 100), row("b", 200, source="users"), row("c", 300, source="users")],
+        [row("a", 50, "s2", by=T), row("b", 400, source="users"), row("c", 300, source="users")],
+        {"orders": 500, "users": 9}, {"orders": 520, "users": 9}),
+    # a's source moved and its rows held: a is still set aside, so its slower
+    # time is not read (Score marks it data_moved).
+    "data moved under a query whose rows held": (
+        [row("a", 100), row("b", 200, source="users"), row("c", 300, source="users")],
+        [row("a", 400, by=T), row("b", 200, source="users"), row("c", 300, source="users")],
+        {"orders": 500, "users": 9}, {"orders": 520, "users": 9}),
+    # Every query ran live: no stored table answered anything.
+    "no stored table answered": (BASE, [row("a", 50), row("b", 200), row("c", 300, source="users")], None, None),
+    # The server said nothing about what answered.
+    "the server did not say what answered": (
+        BASE, [row("a", 50, by=None), row("b", 200, by=None), row("c", 300, source="users", by=None)], None, None),
+}
+# Cases with more inputs: (old, new, before, after, aims, rewritten, expected).
+MORE = {
+    # The candidate rewrote a's caller on purpose: compared across the rewrite.
+    "a declared rewrite": (BASE, [{**row("a", 50, by=T), "query": "run: s -> a_stored"}, row("b", 200),
+                                  row("c", 300, source="users")], None, None, (), {"a"}, None),
+    # The same rewrite, not declared: its answer cannot be compared.
+    "an undeclared rewrite": (BASE, [{**row("a", 50, by=T), "query": "run: s -> a_stored"}, row("b", 200),
+                                     row("c", 300, source="users")], None, None, (), None, None),
+    # A replay narrowed to a and b: c, which it did not set out to run, is not missing.
+    "a narrowed replay": (BASE, [row("a", 50, by=T), row("b", 200)], None, None, (), None, {"a", "b"}),
+    # Aimed at b, which ran live: no stored table answered what it was aimed at.
+    "aimed at a query that ran live": (BASE, [row("a", 50, by=T), row("b", 200), row("c", 300, source="users")],
+                                       None, None, ("b",), None, None),
+    "aimed at a query a table answered": (BASE, [row("a", 50, by=T), row("b", 200), row("c", 300, source="users")],
+                                          None, None, ("a",), None, None),
+}
+
+
+class Referee(unittest.TestCase):
+    def test_each_case_reaches_todays_outcome(self):
+        got = {}
+        for name, (old, new, before, after) in CASES.items():
+            got[name] = boxes_outcome(old, new, before, after)[0]
+        new = [row("a", 50, by=T), *BASE[1:]]
+        got["undecided: the comparison could not be read"] = boxes_outcome(BASE, new, readable=False)[0]
+        for name, (old, new, before, after, aims, rewritten, expected) in MORE.items():
+            got[name] = boxes_outcome(old, new, before, after, aims=aims, rewritten=rewritten, expected=expected)[0]
+        want = {
+            "confirmed": ("kept", "latency_rule_held"),
+            "slower": ("dropped", "slower"),
+            "answers changed, and slower": ("dropped", "rows_changed"),
+            "a query now fails": ("dropped", "query_failed"),
+            "a query went missing": ("undecided", "answers_unchecked"),
+            "data moved under one query, and another slower": ("dropped", "slower"),
+            "data moved under a query whose rows held": ("kept", "latency_rule_held"),
+            "no stored table answered": ("undecided", "none_from_storage"),
+            "the server did not say what answered": ("undecided", "answerer_unknown"),
+            "undecided: the comparison could not be read": ("undecided", "compare_unreadable"),
+            "a declared rewrite": ("kept", "latency_rule_held"),
+            # Its text changed (query_changed), so it was never compared, and a
+            # stored table answered it: the owner's ruling L3, undecided.
+            "an undeclared rewrite": ("undecided", "answers_unchecked"),
+            "a narrowed replay": ("kept", "latency_rule_held"),
+            "aimed at a query that ran live": ("undecided", "none_from_storage"),
+            "aimed at a query a table answered": ("kept", "latency_rule_held")}
+        self.assertEqual(got, want)
+
+    def test_the_comparison_carries_what_answered_the_rewrite_and_the_narrowing(self):
+        old, new = MORE["a declared rewrite"][:2]
+        w = values.Workload(set_name="t", version="v1", items=items_of(old))
+        base = measure_replay.measurement_of(w.items, old, {}, "sb-base", w.id, "t0", "t1")
+        k = score_replay.goldens(base, w.id)
+
+        def cand(rows, **kw):
+            m = measure_replay.measurement_of(items_of(rows), rows, {}, "sb-cand", w.id, "t2", "t3")
+            return compare.compare(score_replay.score(base, k, w), score_replay.score(m, k, w, **kw))
+        c = cand(new, rewritten={"a"})
+        self.assertEqual((c.candidate_totals["answered"], c.candidate_totals["rewritten"],
+                          c.candidate_totals["narrowed_to"]),
+                         ({"a": "table", "b": "live", "c": "live"}, ["a"], None))
+        c = cand(MORE["a narrowed replay"][1], expected={"a", "b"})
+        self.assertEqual(([(i["qid"], i["candidate_status"]) for i in c.items], c.candidate_totals["narrowed_to"]),
+                         ([("a", "same"), ("b", "same"), ("c", "undecided")], ["a", "b"]))
+
+    def test_a_failed_or_simulated_replay_is_undecided_on_the_box_path_too(self):
+        # The owner's ruling U6: as R measure --confirm decides it.
+        broke = [row(q, None, None, error="HTTP 500") for q in ("a", "b")] + [row("c", 300, source="users", by=T)]
+        self.assertEqual(boxes_outcome(BASE, broke)[0], ("undecided", "aborted"))
+        sim = [{**row("a", 50, by=T), "served_by": {"kind": T, "mode": "simulated", "measuredOn": "live"}},
+               row("b", 200), row("c", 300, source="users")]
+        self.assertEqual(boxes_outcome(BASE, sim)[0], ("undecided", "simulated"))
+
+    def test_a_live_query_moving_less_than_its_own_noise_is_not_slower(self):
+        # FeederWatch run 1: a query no table answered moved 155 -> 192 ms
+        # with the tables, and 155 -> 331 ms between two replays of the
+        # unchanged model. It dropped a 25x speedup.
+        old = [row("a", 5000), row("drill", 155), row("c", 300, source="users")]
+        new = [row("a", 20, by=T), row("drill", 192), row("c", 300, source="users")]
+        noise = [row("a", 5200), row("drill", 331), row("c", 290, source="users")]
+        self.assertEqual(boxes_outcome(old, new)[0], ("dropped", "slower"))
+        got, d = boxes_outcome(old, new, noise=noise)
+        self.assertEqual(got, ("kept", "latency_rule_held"))
+        self.assertEqual(d.lost, [])
+        # Beyond its noise it is still slower.
+        self.assertEqual(boxes_outcome(old, [*new[:1], row("drill", 600), new[2]], noise=noise)[0],
+                         ("dropped", "slower"))
+
+    def test_a_query_s_noise_counts_every_base_replay_and_each_side_s_timed_calls(self):
+        # FeederWatch run 2, candidate 1: state-season-top3 moved 6374 -> 8529
+        # ms with the tables, 968 ms between the two base replays, and its
+        # three timed calls in the confirm ranged 7487 to 10421 ms.
+        def calls(qid, ms, lo, hi, **kw):
+            return row(qid, ms, min_ms=lo, max_ms=hi, **kw)
+        old = [row("a", 5000), calls("top3", 6374, 6301, 6423), row("c", 300, source="users")]
+        new = [row("a", 20, by=T), calls("top3", 8529, 7487, 10421), row("c", 300, source="users")]
+        first = [row("a", 5200), calls("top3", 5406, 5009, 5822), row("c", 290, source="users")]
+        got, d = boxes_outcome(old, new, noise=first)
+        self.assertEqual(got, ("kept", "latency_rule_held"))
+        # widespread-species: 2124 -> 2747 ms, base calls 2065 to 2660 (595),
+        # replays 2311 and 2124 (187): slower than all of them by 28 ms.
+        old = [row("a", 5000), calls("wide", 2124, 2065, 2660), row("c", 300, source="users")]
+        new = [row("a", 20, by=T), calls("wide", 2747, 2670, 2810), row("c", 300, source="users")]
+        first = [row("a", 5200), calls("wide", 2311, 2263, 2331), row("c", 290, source="users")]
+        self.assertEqual(boxes_outcome(old, new, noise=first)[0], ("dropped", "slower"))
+        # A third replay of the unchanged model that ran it at 2830 ms widens it.
+        third = [row("a", 5100), calls("wide", 2830, 2800, 2860), row("c", 300, source="users")]
+        self.assertEqual(boxes_outcome(old, new, noise=[first, third])[0], ("kept", "latency_rule_held"))
+
+    def test_a_query_a_table_answered_gets_no_noise_allowance(self):
+        # The guard against a table making an answered query slower is the
+        # band and the floor alone: noise measured live says nothing of it.
+        old = [row("a", 100), row("b", 200), row("c", 300, source="users")]
+        new = [row("a", 50, by=T), row("b", 300, by=T), row("c", 300, source="users")]
+        noise = [row("a", 100), row("b", 400), row("c", 300, source="users")]
+        self.assertEqual(boxes_outcome(old, new, noise=noise)[0], ("dropped", "slower"))
+        # Nor does the spread of its own timed calls.
+        new[1] = row("b", 300, by=T, min_ms=100, max_ms=500)
+        self.assertEqual(boxes_outcome(old, new, noise=noise)[0], ("dropped", "slower"))
+
+    def test_items_lost_are_the_queries_the_rule_counted(self):
+        # Run 1 said "items lost (5)" when one query was slower beyond the band:
+        # Compare's raw moves counted every query a few ms slower.
+        new = [row("a", 50, by=T), row("b", 400), row("c", 320, source="users")]
+        d = boxes_outcome(BASE, new)[1]
+        self.assertEqual(d.lost, ["b"])
+        self.assertTrue(d.reason.endswith("items lost (1): b"), d.reason)
+
+    def test_each_decision_says_why(self):
+        reasons = {name: boxes_outcome(*case)[1].reason for name, case in CASES.items()}
+        self.assertEqual(reasons["no stored table answered"],
+                         "undecided: no stored table answered the calls it was aimed at: a, b, c")
+        self.assertEqual(reasons["slower"],
+                         "dropped: a call the change could touch was slower with its tables by more than the band "
+                         "and the floor and its own measured noise (20% and 10 ms; noise not measured): b 200 -> "
+                         "400 ms; no SQL recorded on a side, so counted as touched: b; items lost (1): b")
+        self.assertEqual(reasons["answers changed, and slower"],
+                         "dropped: a call returned other rows with its tables: a; items lost (2): a, b")
+        self.assertEqual(reasons["a query went missing"],
+                         "undecided: an answer could not be checked: a call was missing or cut off or hashed at "
+                         "another precision or answered by a stored table and never compared: c")
+        self.assertEqual(boxes_outcome(BASE, [row("a", 50, by=T), *BASE[1:]], readable=False)[1].reason,
+                         "undecided: there was no comparison with its baseline replay to read")
+
+
+class Untouched(unittest.TestCase):
+    """The owner's ruling L5: a query answered live whose compiled SQL is the
+    same before and with the change cannot drop it; its move is the noise.
+    FeederWatch run 2, candidate 1: widespread-species, answered live, ran
+    2124 -> 2747 ms with the tables and dropped a 300x speedup."""
+    OLD = [row("a", 5000, sql_sha="qa"), row("wide", 2124, sql_sha="qw", min_ms=2065, max_ms=2660),
+           row("c", 300, source="users", sql_sha="qc")]
+
+    def new(self, wide_sql="qw", wide_by="live", wide_sha="s1"):
+        return [row("a", 20, by=T, sql_sha="qa-table"),
+                row("wide", 2747, wide_sha, by=wide_by, sql_sha=wide_sql, min_ms=2670, max_ms=2810),
+                row("c", 300, source="users", sql_sha="qc")]
+
+    def test_a_live_query_with_the_same_sql_that_reads_slower_is_the_noise(self):
+        got, d = boxes_outcome(self.OLD, self.new(), noise=[])
+        self.assertEqual(got, ("kept", "latency_rule_held"))
+        self.assertEqual(d.lost, [])
+        self.assertTrue(d.reason.endswith("; 2 queries the change cannot have touched moved by up to 623 ms: "
+                                          "the machine's noise"), d.reason)
+
+    def test_the_control_is_stored_with_the_noise_and_never_moves(self):
+        w = values.Workload(set_name="t", version="v1", items=items_of(self.OLD))
+        base = measure_replay.measurement_of(w.items, self.OLD, {}, "sb-base", w.id, "t0", "t1")
+        cand = measure_replay.measurement_of(items_of(self.new()), self.new(), {}, "sb-cand", w.id, "t2", "t3")
+        k = score_replay.goldens(base, w.id)
+        bsc, csc = score_replay.score(base, k, w), score_replay.score(cand, k, w)
+        c = compare.with_noise(compare.compare(bsc, csc), bsc, [], csc)
+        self.assertEqual(c.base_totals["noise"]["control"], {"wide": 623.0, "c": 0.0})
+        c = decide.with_moves(c, bsc, csc, BAND, FLOOR)
+        self.assertEqual({i["qid"]: i["move"] for i in c.items}, {"a": "faster", "wide": "within", "c": "within"})
+
+    def test_the_same_query_with_changed_sql_still_counts(self):
+        self.assertEqual(boxes_outcome(self.OLD, self.new(wide_sql="qw-2"), noise=[])[0], ("dropped", "slower"))
+
+    def test_a_query_a_table_answered_that_got_slower_still_drops_it(self):
+        old = [*self.OLD[:1], row("wide", 200, sql_sha="qw"), self.OLD[2]]
+        new = [*self.new()[:1], row("wide", 300, by=T, sql_sha="qw"), self.new()[2]]
+        self.assertEqual(boxes_outcome(old, new, noise=[])[0], ("dropped", "slower"))
+
+    def test_a_changed_answer_still_drops_it(self):
+        self.assertEqual(boxes_outcome(self.OLD, self.new(wide_sha="s2"), noise=[])[0], ("dropped", "rows_changed"))
+
+    def test_with_no_sql_recorded_on_a_side_a_live_query_counts_as_before(self):
+        # A replay from before rows kept their SQL: nothing says the SQL is
+        # the same, so the query is not assumed untouched.
+        old = [{k: v for k, v in r.items() if k != "sql_sha"} for r in self.OLD]
+        got, d = boxes_outcome(old, self.new(), noise=[])
+        self.assertEqual(got, ("dropped", "slower"))
+        self.assertIn("no SQL recorded on a side, so counted as touched: wide", d.reason)
+
+
+class Verdicts(unittest.TestCase):
+    def test_each_query_is_judged_against_its_key_row_and_timed(self):
+        w = values.Workload(set_name="t", version="v1", items=items_of(BASE))
+        base = measure_replay.measurement_of(w.items, BASE, {}, "sb", w.id, "t0", "t1")
+        new = [row("a", 50, "s2"), row("b", 200, result_cache="every call")]
+        cand = measure_replay.measurement_of(items_of(new), new, {}, "sb2", w.id, "t2", "t3")
+        sc = score_replay.score(cand, score_replay.goldens(base, w.id), w)
+        self.assertEqual([(v["qid"], v["status"], v["score"]) for v in sc.items],
+                         [("a", "changed", None), ("b", "same", None), ("c", "missing", None)])
+        self.assertEqual({k: sc.totals[k] for k in ("items", "same", "changed", "missing", "compared",
+                                                    "weighted_ms", "goldens_from")},
+                         {"items": 3, "same": 1, "changed": 1, "missing": 1, "compared": 2, "weighted_ms": 250.0,
+                          "goldens_from": base.id})
+
+    def test_a_scorecard_and_its_measurement_read_back_equal(self):
+        w = values.Workload(set_name="t", version="v1", items=items_of(BASE))
+        m = measure_replay.measurement_of(w.items, [{**r, "rows": [{"n": 1}]} for r in BASE], {"orders": 5}, "sb",
+                                          w.id, "t0", "t1")
+        sc = score_replay.score(m, score_replay.goldens(m, w.id), w)
+        with tempfile.TemporaryDirectory() as t:
+            st = Store(pathlib.Path(t), "p")
+            s = values.Subject(content_hash="c", environment="e", package="p", model_path="m.malloy", mcp_url="",
+                               publisher="http://localhost:1", search_mode="")
+            st.write_measurement(m, s, w)
+            st.write_scorecard(sc)
+            self.assertEqual(st.measurement(m.id), m)
+            self.assertEqual(st.scorecard(sc.id), sc)
+            self.assertEqual(st.rows("measurement", run_id=m.id)[0]["kind"], "latency")
+
+
+if __name__ == "__main__":
+    unittest.main()

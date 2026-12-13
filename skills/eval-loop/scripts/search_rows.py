@@ -17,10 +17,12 @@ Four tables, one answer (run, qid, attempt) at a time:
                    what matched no target, such as a source card when no
                    source target was sent, so every returned source has a row.
                    `matched` says the same in a column readers can test: 1
-                   under a target, 0 for target 0 (the index is in the key,
+                   under a target, 0 for target 0 (the index is in the golden,
                    so it cannot be null).
-  retrieval_need   each entity the key needs (a group of alternatives is one
-                   need): whether search delivered it and, when not, why.
+
+`needs` gives each entity the golden needs (a group of alternatives is one
+need): whether search delivered it and, when not, why. The answer run's
+Score stores them under its Scorecard (search_need).
 
 Which target a hit belongs to is `score_retrieval.target_hits`, and whether a
 need was delivered is `score_retrieval.score_case`, the rules every retrieval
@@ -30,13 +32,17 @@ Ranks are positions, never scores: get_context sends no score, and the
 response order is the ranking (sources best first, each card's entities best
 first).
 
-`miss_reason` on a need search did not deliver:
+`miss_reason` on a need search did not deliver, by `score_rules.miss_cause`,
+the rule score_retrieval's attribution reads too:
 
+  no_coverage  coverage was measured as a gap: the model has nothing to
+               return.
   never_asked  no target of that entity's kind was sent, so nothing of that
                kind could come back. Certain.
   undecided    a target of the right kind was sent and the entity did not come
-               back. The response cannot say whether the model's docs or the
-               agent's wording is at fault; a person decides on the page.
+               back, or coverage was never measured. The response cannot say
+               whether the model's docs or the agent's wording is at fault; a
+               person decides on the page.
 
 A call whose response was not recorded (a result spilled to a file) is a
 `tool_call` row with `unmeasured` set and no hits. A need is then not called
@@ -52,9 +58,10 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 import score_retrieval as sr  # noqa: E402
+from boxes import score_rules  # noqa: E402
 
 MODES = ("ranked", "enumerated", "listing", "")
-MISS_REASONS = ("never_asked", "undecided", "")
+MISS_REASONS = ("never_asked", "undecided", "", "no_coverage")
 
 
 def targets_of(e: dict[str, Any]) -> list[dict[str, Any]]:
@@ -152,7 +159,7 @@ def hit_row(index: int, h: dict[str, Any], source_rank: dict[str, int], rank: in
 
 
 def needs(case: dict[str, Any], events: list[dict[str, Any]], key: tuple) -> list[dict[str, Any]]:
-    """One row per need the key names, scored by score_retrieval."""
+    """One row per need the golden names, scored by score_retrieval."""
     exp = case.get("expectedEntities") or {}
     req_groups = sr.groups(exp)
     if not req_groups or case.get("coverage") == "absent":
@@ -165,24 +172,26 @@ def needs(case: dict[str, Any], events: list[dict[str, Any]], key: tuple) -> lis
     for g in req_groups:
         routes = [route.get(e, "missing") for e in g]
         found = any(r != "missing" for r in routes)
-        best = next((r for r in ("exact", "alias", "in_docs") if r in routes), "missing")
+        best = "exact" if found else "missing"
         kinds = sorted({sr.split_entity(e)[0] for e in g})
         if found:
             reason, f = "", True
         elif unknown:
             reason, f, best = "", None, ""
         else:
-            reason, f = ("undecided" if set(kinds) & asked else "never_asked"), False
+            # The kinds of every member, as score_retrieval's attribution
+            # reads them, so the two say the same of one miss.
+            cause = score_rules.miss_cause(scored["coverage"], kinds, asked)
+            reason, f = {"never_asked": "never_asked", "no_coverage": "no_coverage"}.get(cause, "undecided"), False
         out.append({"need": " | ".join(g), "kind": ",".join(kinds), "found": f, "delivery": best,
                     "miss_reason": reason, "unmeasured": bool(unknown)})
     return out
 
 
 def rows(events: list[dict[str, Any]], cases: dict[str, dict]) -> dict[str, list[dict[str, Any]]]:
-    """Every answer's rows of the four tables, keyed by table, each row with
+    """Every answer's rows of the three tables, keyed by table, each row with
     `qid` and `attempt` and none of the run columns."""
-    out: dict[str, list[dict[str, Any]]] = {"tool_call": [], "search_target": [], "search_hit": [],
-                                             "retrieval_need": []}
+    out: dict[str, list[dict[str, Any]]] = {"tool_call": [], "search_target": [], "search_hit": []}
     seq: dict[tuple, int] = {}
     keys: dict[tuple, tuple] = {}
     for e in events:
@@ -205,11 +214,4 @@ def rows(events: list[dict[str, Any]], cases: dict[str, dict]) -> dict[str, list
         targets, hits = call_hits(e, required)
         out["search_target"] += [{**who, "seq": n, **t} for t in targets]
         out["search_hit"] += [{**who, "seq": n, **h} for h in hits]
-    for e in events:
-        if e.get("kind") != "attempt":
-            continue
-        key = sr.attempt_key(e)
-        case = cases.get(e.get("qid")) or {}
-        who = {"qid": e.get("qid"), "attempt": e.get("sample") or 0}
-        out["retrieval_need"] += [{**who, **r} for r in needs(case, events, key)]
     return out
