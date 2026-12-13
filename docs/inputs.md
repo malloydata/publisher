@@ -754,8 +754,8 @@ case for a handle.
 **Model info.** `modelInfoOf` compiles every query to SQL only to read its output schema. It
 compiles through the contract-backed connection, as the load does.
 
-**Two settings carry the rollout.** Both are proposed in #2372, which adds them to the settings
-registry, on by default:
+**Two settings carry the rollout.** This change (#2501) adds both to the settings registry, on by
+default:
 
 - `strictPublish` (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`): a publish, and a configured
   package's first load on a fresh server root, load strictly, refusing on an error-severity finding
@@ -764,9 +764,11 @@ registry, on by default:
 - `refuseOnDrift` (`PUBLISHER_REFUSE_ON_DRIFT`, `--refuse-on-drift`): a published version whose
   binding check fails on a later load refuses only the sources the failure breaks, with
   `SOURCE_REFUSED`, and serves the rest. Drift never refuses a file: `MODEL_REFUSED` is only for a
-  compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)). Off restores today's behaviour: such a load fails, and a
-  manifest bind keeps serving the last compiled model. It is the switch that turns drift refusal
-  off if it misbehaves.
+  compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)). Off is
+  observe mode (decided item 36): the version compiles live, as before contracts, and the check
+  only reports its findings; nothing is refused. It is the switch that turns drift refusal off if
+  it misbehaves. It is independent of `strictPublish`: a strict publish refuses on an error finding
+  either way.
 
 **What #2372 brings, and what it drops.** #2372 is re-scoped by this design (I9). It keeps:
 
