@@ -138,7 +138,9 @@ entity's `#(doc)`, put it there instead.
 
 Make the correct thing the default: a caveat ("pair with X") is retrieved, read
 and declined; a parameter or measure that is already the safe scope is not. Doc
-length trades against the entity's own rank. A declared join is invisible to
+length trades against the entity's own rank. Keep a description edit to a few
+words: a longer one can push other questions' fields down, and the search check
+drops it. A declared join is invisible to
 retrieval: put the rule on the entities agents search for. Follow the
 `malloy-gotchas-modeling` skill (installed for the improver).
 
