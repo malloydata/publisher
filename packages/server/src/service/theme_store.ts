@@ -4,11 +4,12 @@
 import { Mutex } from "async-mutex";
 import { getInstanceTheme, sanitizeTheme, Theme } from "../config";
 import { logger } from "../logger";
-import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
-import type { CatalogDatabase } from "./environment_ports";
+import type { CatalogDriver } from "../storage/catalog_driver";
 
 /** Where the theme row lives: the catalog database, and whether it is open yet. */
-export interface ThemeStorage extends CatalogDatabase {
+export interface ThemeStorage {
+   /** The catalog's database, where the theme row lives. */
+   getCatalogDriver(): CatalogDriver;
    isInitialized(): boolean;
 }
 
@@ -32,8 +33,8 @@ export class ThemeStore {
       private serverRoot: string,
    ) {}
 
-   private get db(): DuckDBConnection {
-      return this.storage.getDuckDbConnection();
+   private get db(): CatalogDriver {
+      return this.storage.getCatalogDriver();
    }
 
    /** Whether the theme's storage is open; before then get() and set() throw. */

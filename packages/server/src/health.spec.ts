@@ -316,6 +316,37 @@ describe("readiness while the memory governor is stuck", () => {
       ]);
    });
 
+   it("fails plain and strict readiness while the catalog is unreachable, leaves liveness up, and passes again once it is back", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      let reachable = true;
+      health.setCatalogReachableProbe(() => reachable);
+      const app = appFor(health, { loadProblems: () => [] });
+      expect(await probes(app)).toEqual({
+         health: [200, "UP"],
+         liveness: [200, "UP"],
+         readiness: [200, "UP"],
+      });
+
+      reachable = false;
+      expect(await probes(app)).toEqual({
+         health: [200, "DOWN"],
+         liveness: [200, "UP"],
+         readiness: [503, "DOWN"],
+      });
+      const plain = await request(app).get("/health/readiness");
+      expect(plain.body.reason).toBe("CATALOG_UNREACHABLE");
+      const strict = await request(app).get("/health/readiness?strict=true");
+      expect([strict.status, strict.body.reason]).toEqual([
+         503,
+         "CATALOG_UNREACHABLE",
+      ]);
+
+      reachable = true;
+      expect((await request(app).get("/health/readiness")).status).toBe(200);
+      health.setCatalogReachableProbe(null);
+   });
+
    it("passes again once the governor is no longer stuck", async () => {
       const health = await freshHealth();
       health.markReady();

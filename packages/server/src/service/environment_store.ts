@@ -724,6 +724,7 @@ export class EnvironmentStore
          duckdb: {
             path: path.join(serverRootPath, "publisher.db"),
          },
+         catalogUrl: settings.get("catalog.url") || undefined,
       };
       this.storageManager =
          deps.storageManager ?? new StorageManager(storageConfig);

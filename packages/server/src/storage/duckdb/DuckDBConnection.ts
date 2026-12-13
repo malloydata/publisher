@@ -97,6 +97,7 @@ export class StoreCloseIncompleteError extends Error {
 }
 
 export class DuckDBConnection implements CatalogDriver {
+   readonly dialect = "duckdb";
    private instance: DuckDBInstance | null = null;
    private connection: NeoConnection | null = null;
    private dbPath: string;

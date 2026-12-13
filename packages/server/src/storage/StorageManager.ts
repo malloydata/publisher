@@ -17,12 +17,22 @@ import { createDuckDBRepository } from "./duckdb/DuckDBRepository";
 import { MaterializationRepository } from "./duckdb/MaterializationRepository";
 import { initializeSchema } from "./duckdb/schema";
 import { createRunLeasePolicy, RunLeasePolicy } from "./duckdb/run_lease";
+import type { CatalogDriver } from "./catalog_driver";
+import { isConnectionFailure } from "./postgres/catalog_health";
+import { PostgresCatalogDriver } from "./postgres/PostgresCatalogDriver";
 
 export interface StorageConfig {
    type: "duckdb";
    duckdb?: {
       path?: string;
    };
+   /**
+    * `catalog.url`: a Postgres catalog. Unset, the catalog is the DuckDB file
+    * above; set, that file keeps only what is rebuilt from the models.
+    */
+   catalogUrl?: string;
+   /** How often the Postgres catalog is pinged (5s); a spec's own pace. */
+   catalogPingMs?: number;
 }
 
 /**
@@ -36,7 +46,7 @@ export interface StorageConfig {
  * version's archive or delete.
  */
 export async function failInterruptedMaterializations(
-   connection: DuckDBConnection,
+   connection: CatalogDriver,
    lease?: RunLeasePolicy,
 ): Promise<Materialization[]> {
    const settled = await new MaterializationRepository(
@@ -156,6 +166,43 @@ function recordOpen(previous: PreviousClose): void {
  */
 export class StorageManager {
    private connection: DuckDBConnection | null = null;
+   /** Where the catalog's records live: `connection`, or a Postgres catalog. */
+   private catalog: CatalogDriver | null = null;
+   private stopCatalogPing: (() => void) | null = null;
+
+   /**
+    * Migrate the Postgres catalog, waiting out an outage: while the server
+    * cannot reach it, the boot retries with backoff (1s, doubling, at most
+    * 30s), not ready meanwhile and alive, and goes on once it answers. Any
+    * other failure (a refused password, a store too new) fails the boot as
+    * before, and so does a close while it waits.
+    */
+   private async initializeRemoteCatalog(
+      remote: PostgresCatalogDriver,
+      reinit: boolean,
+   ): Promise<void> {
+      for (let delayMs = 1_000; ; delayMs = Math.min(delayMs * 2, 30_000)) {
+         try {
+            await initializeSchema(remote, reinit);
+            return;
+         } catch (error) {
+            if (!isConnectionFailure(error) || this.closing) throw error;
+         }
+         await new Promise((resolve) => setTimeout(resolve, delayMs));
+         if (this.closing) {
+            throw new Error(
+               "Storage closed while waiting for the Postgres catalog",
+            );
+         }
+      }
+   }
+
+   /** Whether the catalog answers: always, for the DuckDB file; for Postgres, its last query or ping. */
+   catalogReachable(): boolean {
+      return this.catalog instanceof PostgresCatalogDriver
+         ? this.catalog.reachability.reachable
+         : true;
+   }
    private repository: ResourceRepository | null = null;
    private stopLeaseSweep: (() => void) | null = null;
 
@@ -214,10 +261,29 @@ export class StorageManager {
          throw error;
       }
 
+      let catalog: CatalogDriver = connection;
+      if (this.config.catalogUrl) {
+         const remote = new PostgresCatalogDriver(this.config.catalogUrl);
+         remote.reachability.observe();
+         try {
+            await this.initializeRemoteCatalog(remote, reinit);
+         } catch (error) {
+            await remote.close().catch(() => undefined);
+            await connection.close().catch(() => undefined);
+            throw error;
+         }
+         catalog = remote;
+         this.stopCatalogPing = remote.startHealthPing(
+            this.config.catalogPingMs,
+         );
+         logger.info("Catalog: Postgres (catalog.url)");
+      }
+
       this.connection = connection;
+      this.catalog = catalog;
       if (previous) recordOpen(previous);
       const lease = this.leases.policy ?? createRunLeasePolicy();
-      this.repository = createDuckDBRepository(connection, lease);
+      this.repository = createDuckDBRepository(catalog, lease);
 
       // Skipped under simulated materialization (`materialize.simulate`),
       // which makes no materialization write: the runs a previous server
@@ -237,7 +303,7 @@ export class StorageManager {
       let openSweepDone = false;
       try {
          this.deliverSwept(
-            await failInterruptedMaterializations(connection, lease),
+            await failInterruptedMaterializations(catalog, lease),
          );
          openSweepDone = true;
       } catch (error) {
@@ -248,7 +314,7 @@ export class StorageManager {
          );
       }
       this.startLeaseSweep(
-         connection,
+         catalog,
          lease,
          () => openSweepDone,
          () => {
@@ -268,7 +334,7 @@ export class StorageManager {
     * tick is counted, logged and retried at the next.
     */
    private startLeaseSweep(
-      connection: DuckDBConnection,
+      connection: CatalogDriver,
       lease: RunLeasePolicy,
       openSweepDone: () => boolean,
       markOpenSweepDone: () => void,
@@ -329,6 +395,14 @@ export class StorageManager {
          throw new Error("Storage not initialized");
       }
       return this.connection;
+   }
+
+   /** The catalog's database: the DuckDB file, or the Postgres catalog. */
+   getCatalogDriver(): CatalogDriver {
+      if (!this.catalog) {
+         throw new Error("Storage not initialized");
+      }
+      return this.catalog;
    }
 
    getRepository(): ResourceRepository {
@@ -394,6 +468,13 @@ export class StorageManager {
          const error = this.startupCloseError;
          this.startupCloseError = undefined;
          throw error;
+      }
+      this.stopCatalogPing?.();
+      this.stopCatalogPing = null;
+      const remote = this.catalog !== this.connection ? this.catalog : null;
+      this.catalog = null;
+      if (remote) {
+         await (remote as PostgresCatalogDriver).close();
       }
       if (this.connection) {
          await this.connection.close();

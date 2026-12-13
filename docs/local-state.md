@@ -147,6 +147,25 @@ A run holds a lease in `publisher.db` (`materializations.lease_owner`, `<hostnam
 
 The lease guards only its own renewal: a run's status writes are conditional on its status, not on `lease_owner`. That is safe while one process opens a store (DuckDB's file lock). A reconciler in another process, as the v1 plan describes, first needs every status write to check the lease.
 
+## A catalog on Postgres
+
+With `catalog.url` (`PUBLISHER_CATALOG_URL`) set to a `postgres://` URL, the catalog's records live in that
+database instead of `publisher.db`: environments, connections, storage destinations, packages, versions, runs and
+the theme, in the connecting role's default schema, with their own `schema_migrations` ledger. Nothing is written to
+both. What is rebuilt from the models (the search index, embeddings and dimension values) stays in `publisher.db`,
+and package files stay under `publisher_data/`, so a server on a Postgres catalog still keeps its root.
+
+- **The role** needs to create tables in its default schema. At each boot the shape check also creates and drops a
+  scratch schema (`publisher_shape_<pid>_<time>`) to build the declared shape in.
+- **One process per catalog,** as with the file: two servers on one Postgres catalog is not supported.
+- **Readiness follows the database.** A boot that cannot reach Postgres waits, not ready and alive, retrying with
+  backoff until it answers; a refused password or a store too new fails the boot as before. While serving, a lost
+  connection fails readiness (`503`, `reason: CATALOG_UNREACHABLE`) until the catalog answers again, seen within
+  a few seconds by a `SELECT 1` ping; liveness stays `200`. `publisher_catalog_reachable` and
+  `publisher_catalog_unreachable_total` count it (configuration.md).
+- **Backups** of the records are the database's own (a dump or snapshot of that schema). `publisher.db` then holds
+  only what the models rebuild.
+
 ## What a backup must include
 
 Stop the server, then copy, as one set:

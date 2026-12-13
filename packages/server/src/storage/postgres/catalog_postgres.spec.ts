@@ -1,0 +1,230 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The catalog on a real Postgres, through StorageManager as the server opens it
+// (catalog.url): migrations and the shape check, the repositories' records, a
+// boot during an outage and an outage while running. Opt-in: set
+// PUBLISHER_TEST_POSTGRES_URL to a superuser URL; the spec creates a database
+// of its own and drops it. A TCP proxy stands between the server and Postgres
+// so the spec can take the database away and bring it back.
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as net from "net";
+import * as os from "os";
+import * as path from "path";
+import { Client } from "pg";
+import { StorageManager } from "../StorageManager";
+import { readLedger } from "../migrations/runner";
+import { MIGRATIONS } from "../migrations/index";
+
+const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
+
+/** A proxy to Postgres that can stop answering and come back on the same port. */
+class OnOffProxy {
+   private server: net.Server | null = null;
+   private readonly sockets = new Set<net.Socket>();
+   constructor(
+      readonly port: number,
+      private readonly target: { host: string; port: number },
+   ) {}
+
+   async open(): Promise<void> {
+      this.server = net.createServer((client) => {
+         const upstream = net.connect(this.target.port, this.target.host);
+         for (const s of [client, upstream]) {
+            this.sockets.add(s);
+            s.on("close", () => this.sockets.delete(s));
+            s.on("error", () => s.destroy());
+         }
+         client.pipe(upstream).pipe(client);
+      });
+      await new Promise<void>((resolve) =>
+         this.server!.listen(this.port, "127.0.0.1", resolve),
+      );
+   }
+
+   /** Stop listening and cut every connection, as a database that went away. */
+   async close(): Promise<void> {
+      for (const s of this.sockets) s.destroy();
+      this.sockets.clear();
+      await new Promise<void>((resolve) =>
+         this.server ? this.server.close(() => resolve()) : resolve(),
+      );
+      this.server = null;
+   }
+}
+
+async function freePort(): Promise<number> {
+   const probe = net.createServer();
+   await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
+   const port = (probe.address() as net.AddressInfo).port;
+   await new Promise<void>((r) => probe.close(() => r()));
+   return port;
+}
+
+async function until(
+   condition: () => boolean,
+   timeoutMs = 10_000,
+): Promise<void> {
+   const deadline = Date.now() + timeoutMs;
+   while (!condition()) {
+      if (Date.now() > deadline) throw new Error("condition not reached");
+      await new Promise((r) => setTimeout(r, 50));
+   }
+}
+
+describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
+   const database = `catalog_spec_${Date.now()}`;
+   let proxy: OnOffProxy;
+   let catalogUrl: string;
+   const managers: StorageManager[] = [];
+   const dirs: string[] = [];
+
+   async function admin<T>(fn: (c: Client) => Promise<T>): Promise<T> {
+      const c = new Client({ connectionString: PG_URL });
+      await c.connect();
+      try {
+         return await fn(c);
+      } finally {
+         await c.end();
+      }
+   }
+
+   function manager(): StorageManager {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "catalog-pg-"));
+      dirs.push(dir);
+      const m = new StorageManager({
+         type: "duckdb",
+         duckdb: { path: path.join(dir, "publisher.db") },
+         catalogUrl,
+         catalogPingMs: 100,
+      });
+      managers.push(m);
+      return m;
+   }
+
+   beforeAll(async () => {
+      await admin((c) => c.query(`CREATE DATABASE ${database}`));
+      const target = new URL(PG_URL!);
+      proxy = new OnOffProxy(await freePort(), {
+         host: target.hostname,
+         port: Number(target.port || 5432),
+      });
+      await proxy.open();
+      const url = new URL(PG_URL!);
+      url.host = `127.0.0.1:${proxy.port}`;
+      url.pathname = `/${database}`;
+      catalogUrl = url.toString();
+   });
+
+   afterEach(async () => {
+      for (const m of managers.splice(0))
+         await m.close().catch(() => undefined);
+   });
+
+   afterAll(async () => {
+      await proxy?.close();
+      await admin((c) =>
+         c.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`),
+      );
+      for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+   });
+
+   it("migrates an empty catalog, verifies its shape, and a second boot applies nothing", async () => {
+      const first = manager();
+      await first.initialize();
+      expect(first.catalogReachable()).toBe(true);
+      const ledger = await readLedger(first.getCatalogDriver());
+      expect(ledger.map((row) => row.version)).toEqual(
+         MIGRATIONS.map((m) => m.id),
+      );
+      await first.close();
+
+      const second = manager();
+      await second.initialize();
+      expect(await readLedger(second.getCatalogDriver())).toHaveLength(
+         MIGRATIONS.length,
+      );
+   });
+
+   it("keeps the records on Postgres, not in publisher.db", async () => {
+      const m = manager();
+      await m.initialize();
+      const repo = m.getRepository();
+      const env = await repo.createEnvironment({
+         name: `env_${Date.now()}`,
+         path: "/tmp/env",
+      });
+      await repo.createConnection({
+         environmentId: env.id,
+         name: "pg",
+         type: "postgres",
+         config: { host: "db" },
+      });
+      await repo.createPackage({
+         environmentId: env.id,
+         name: "pkg",
+         manifestPath: "/tmp/env/pkg",
+      });
+      const run = await repo.createMaterialization(env.id, "pkg", "PENDING", {
+         trigger: "scheduler",
+      });
+      expect((await repo.getEnvironmentByName(env.name))?.id).toBe(env.id);
+      expect((await repo.listConnections(env.id)).map((c) => c.name)).toEqual([
+         "pg",
+      ]);
+      expect((await repo.listPackages(env.id)).map((p) => p.name)).toEqual([
+         "pkg",
+      ]);
+      expect((await repo.getMaterializationById(run.id))?.status).toBe(
+         "PENDING",
+      );
+      const local = await m.getDuckDbConnection().all<{
+         n: number | bigint;
+      }>("SELECT count(*) AS n FROM environments WHERE name = ?", [env.name]);
+      expect(Number(local[0].n)).toBe(0);
+   });
+
+   it("--initialize-storage resets the Postgres catalog", async () => {
+      const m = manager();
+      await m.initialize();
+      await m.getRepository().createEnvironment({
+         name: "to_reset",
+         path: "/tmp/reset",
+      });
+      await m.close();
+      const again = manager();
+      await again.initialize(true);
+      expect(
+         await again.getRepository().getEnvironmentByName("to_reset"),
+      ).toBeNull();
+   });
+
+   it("waits for a catalog that is down at boot, and opens once it answers", async () => {
+      await proxy.close();
+      const m = manager();
+      let opened = false;
+      const opening = m.initialize().then(() => {
+         opened = true;
+      });
+      await new Promise((r) => setTimeout(r, 1_500));
+      expect(opened).toBe(false);
+      await proxy.open();
+      await opening;
+      expect(opened).toBe(true);
+      expect(m.catalogReachable()).toBe(true);
+   }, 30_000);
+
+   it("is unreachable while the database is gone, and reachable again when it is back", async () => {
+      const m = manager();
+      await m.initialize();
+      expect(m.catalogReachable()).toBe(true);
+      await proxy.close();
+      await until(() => !m.catalogReachable());
+      await proxy.open();
+      await until(() => m.catalogReachable());
+      // And the catalog serves again.
+      expect(await m.getRepository().listEnvironments()).toBeDefined();
+   }, 30_000);
+});

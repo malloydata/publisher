@@ -10,7 +10,7 @@
 // through the API. Only a store with `projects` and no `environments` is one.
 
 import { logger } from "../../logger";
-import { tableExists } from "./guards";
+import { tableExists } from "./introspect";
 import type { Migration } from "./migration";
 
 export const dropProjectsSchema: Migration = {

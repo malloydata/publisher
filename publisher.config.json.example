@@ -98,6 +98,9 @@
   "store": {
     "onUnusable": "refuse"
   },
+  "catalog": {
+    "url": null
+  },
   "materialization": {
     "schedulerEnabled": false,
     "schedulerIntervalMs": 60000

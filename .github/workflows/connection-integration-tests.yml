@@ -77,6 +77,7 @@ on:
       # out of these paths or of every Postgres job below).
       - "packages/server/src/controller/connection.controller.metadata.spec.ts"
       - "packages/server/src/service/*_postgres.spec.ts"
+      - "packages/server/src/storage/**"
       - "packages/server/tests/component/chained_build_upstream_drift.component.spec.ts"
       - "packages/server/tests/component/current_time_access_reads_runs.component.spec.ts"
       - "packages/server/tests/component/database_query_filter_collation_alter.component.spec.ts"
@@ -116,8 +117,9 @@ on:
       - "packages/server/package.json"
       - "bun.lock"
       - ".github/workflows/connection-integration-tests.yml"
+  # Any base, not only main: a pull request stacked on another one (its base is
+  # that one's branch) runs these jobs too.
   pull_request:
-    branches: [main]
     paths:
       - "packages/server/src/service/connection.ts"
       - "packages/server/src/service/connection.spec.ts"
@@ -189,6 +191,7 @@ on:
       # out of these paths or of every Postgres job below).
       - "packages/server/src/controller/connection.controller.metadata.spec.ts"
       - "packages/server/src/service/*_postgres.spec.ts"
+      - "packages/server/src/storage/**"
       - "packages/server/tests/component/chained_build_upstream_drift.component.spec.ts"
       - "packages/server/tests/component/current_time_access_reads_runs.component.spec.ts"
       - "packages/server/tests/component/database_query_filter_collation_alter.component.spec.ts"
@@ -451,6 +454,17 @@ jobs:
         run: |
           cd packages/server
           bun test --timeout 600000 ./tests/integration/postgres_session_budget
+
+      # The catalog on Postgres (catalog.url): the driver, migrations and the
+      # shape check, the repositories' records, and readiness through a boot
+      # during an outage and an outage while running. Each spec makes and
+      # drops a database of its own.
+      - name: Run catalog on Postgres tests
+        env:
+          PUBLISHER_TEST_POSTGRES_URL: "postgresql://postgres:postgres@localhost:5432/postgres"
+        run: |
+          cd packages/server
+          bun test --timeout 300000 ./src/storage/postgres
 
       # Raw SQL on a Postgres connection (POST .../sqlQuery) returns the rows
       # the database returned, on this job's Postgres.

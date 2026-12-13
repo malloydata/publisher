@@ -24,13 +24,13 @@ const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
  * as SQL over a `materializations` row.
  */
 const VERSION_OWNED_RUN =
-   "version IS NOT NULL AND coalesce(json_extract_string(metadata, '$.scope'), '') = 'version'";
+   "version IS NOT NULL AND coalesce(metadata->>'scope', '') = 'version'";
 
 /**
  * A version-owned auto-run: the runs whose tables a version's reclaim drops
  * when it is archived or deleted.
  */
-export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(json_extract_string(metadata, '$.mode'), '') = 'auto'`;
+export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(metadata->>'mode', '') = 'auto'`;
 
 /**
  * A version's run still going. No delete of a version or a package removes

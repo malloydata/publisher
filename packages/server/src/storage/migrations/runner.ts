@@ -7,8 +7,8 @@
 
 import { logger } from "../../logger";
 import type { CatalogDriver } from "../catalog_driver";
+import { freshCatalogShape, readCatalogShape } from "../catalog_shape";
 import {
-   readShape,
    shapeDifferences,
    shapeOfFreshStore,
    type StoreShape,
@@ -268,19 +268,25 @@ export async function assertDeclaredShape(
    migrations: readonly Migration[] = MIGRATIONS,
 ): Promise<void> {
    const differences = shapeDifferences(
-      await declaredShape(migrations),
-      await readShape(db),
+      await declaredShape(migrations, db),
+      await readCatalogShape(db),
    );
    if (differences.length > 0) {
       throw new StoreSchemaMismatchError(differences);
    }
 }
 
-/** The shape `migrations` build in an empty in-memory database. */
+/**
+ * The shape `migrations` build in an empty store of `db`'s kind: an
+ * in-memory DuckDB, or a scratch schema on the same Postgres server.
+ */
 export async function declaredShape(
    migrations: readonly Migration[] = MIGRATIONS,
+   db?: CatalogDriver,
 ): Promise<StoreShape> {
-   return shapeOfFreshStore(async (scratch) => {
+   const fresh = (create: (scratch: CatalogDriver) => Promise<void>) =>
+      db ? freshCatalogShape(db, create) : shapeOfFreshStore(create);
+   return fresh(async (scratch) => {
       for (const migration of migrations) {
          await scratch.transaction(async (tx) => {
             const applyStatements = async () => {
@@ -300,7 +306,7 @@ export async function declaredShape(
 
 async function hasTable(db: CatalogDriver, table: string): Promise<boolean> {
    const rows = await db.all<{ name: string }>(
-      "SELECT table_name AS name FROM duckdb_tables() WHERE schema_name = 'main' AND database_name = current_database() AND table_name = ?",
+      "SELECT table_name AS name FROM information_schema.tables WHERE table_catalog = current_database() AND table_schema = current_schema() AND table_name = ?",
       [table],
    );
    return rows.length > 0;
@@ -308,11 +314,7 @@ async function hasTable(db: CatalogDriver, table: string): Promise<boolean> {
 
 /** The ledger, oldest first; [] when the store has none. */
 export async function readLedger(db: CatalogDriver): Promise<LedgerRow[]> {
-   const present = await db.all<{ name: string }>(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-      [LEDGER_TABLE],
-   );
-   if (present.length === 0) {
+   if (!(await hasTable(db, LEDGER_TABLE))) {
       return [];
    }
    return db.all<LedgerRow>(

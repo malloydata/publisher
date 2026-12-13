@@ -7,8 +7,9 @@ import { entityEmbeddingsFacet } from "../migrations/0011_entity_embeddings_face
 import { keyphrasesAndSummaries } from "../migrations/0012_keyphrases_and_summaries";
 import { retrievalCatalog } from "../migrations/0014_retrieval_catalog";
 import { declaredShape, LEDGER_TABLE, migrate } from "../migrations/runner";
-import { DuckDBConnection } from "./DuckDBConnection";
-import { readShape, shapeDifferences, tableShape } from "./schema_shape";
+import { readCatalogShape } from "../catalog_shape";
+import type { CatalogDriver } from "../catalog_driver";
+import { shapeDifferences, tableShape } from "./schema_shape";
 
 export {
    type ColumnShape,
@@ -30,7 +31,7 @@ export {
  * store whose shape no migration explains.
  */
 export async function initializeSchema(
-   db: DuckDBConnection,
+   db: CatalogDriver,
    force: boolean = false,
 ): Promise<void> {
    if (force) {
@@ -44,20 +45,20 @@ export async function initializeSchema(
  * build only these. Production stores get them from `migrate`.
  */
 export async function createSourceSummariesTable(
-   db: DuckDBConnection,
+   db: CatalogDriver,
 ): Promise<void> {
    await db.run(keyphrasesAndSummaries.statements[1]);
 }
 
 export async function createEntityKeyphrasesTable(
-   db: DuckDBConnection,
+   db: CatalogDriver,
 ): Promise<void> {
    await db.run(keyphrasesAndSummaries.statements[0]);
 }
 
 /** Also drops a pre-`facet` copy of the table, as migration 0011 does. */
 export async function createEntityEmbeddingsTable(
-   db: DuckDBConnection,
+   db: CatalogDriver,
 ): Promise<void> {
    await db.transaction(async (tx) => {
       await entityEmbeddingsFacet.run!(tx, async () => {
@@ -68,7 +69,7 @@ export async function createEntityEmbeddingsTable(
    });
 }
 
-export async function createCatalogTables(db: DuckDBConnection): Promise<void> {
+export async function createCatalogTables(db: CatalogDriver): Promise<void> {
    for (const statement of [
       ...retrievalCatalog.statements,
       ...dimensionValueReads.statements,
@@ -103,7 +104,7 @@ export const RETRIEVAL_CACHE_TABLES = [
  * the API, so nothing else would remove them, and some hold warehouse values.
  */
 export async function deleteUnconfiguredRetrievalRows(
-   db: DuckDBConnection,
+   db: CatalogDriver,
    configured: { environment: string; packages: string[] }[],
 ): Promise<void> {
    const pairs = configured.flatMap((e) =>
@@ -135,12 +136,14 @@ export async function deleteUnconfiguredRetrievalRows(
  * relic such as `build_manifests`) goes too. Children before parents: DuckDB
  * refuses to drop a table another table references.
  */
-async function dropAllTables(db: DuckDBConnection): Promise<void> {
+async function dropAllTables(db: CatalogDriver): Promise<void> {
    const keep = new Set<string>(RETRIEVAL_CACHE_TABLES);
    let remaining = (
       await db.all<{ table_name: string }>(
-         `SELECT table_name FROM duckdb_tables()
-          WHERE schema_name = 'main' AND database_name = current_database()`,
+         `SELECT table_name FROM information_schema.tables
+          WHERE table_catalog = current_database()
+            AND table_schema = current_schema()
+            AND table_type = 'BASE TABLE'`,
       )
    )
       .map((row) => row.table_name)
@@ -173,9 +176,9 @@ async function dropAllTables(db: DuckDBConnection): Promise<void> {
  * table a newer release changed, say): the migrations then recreate it, and
  * its rows are rebuilt from the models, which is all a cache costs.
  */
-async function dropDriftedRetrievalCaches(db: DuckDBConnection): Promise<void> {
-   const declared = await declaredShape();
-   const onDisk = await readShape(db);
+async function dropDriftedRetrievalCaches(db: CatalogDriver): Promise<void> {
+   const declared = await declaredShape(undefined, db);
+   const onDisk = await readCatalogShape(db);
    const present = new Set(onDisk.columns.map((c) => c.table_name));
    for (const table of RETRIEVAL_CACHE_TABLES) {
       if (!present.has(table)) continue;

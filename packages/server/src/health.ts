@@ -33,13 +33,27 @@ export function setMemoryStuckProbe(probe: (() => boolean) | null): void {
    memoryStuck = probe ?? (() => false);
 }
 
+/** False while a Postgres catalog (catalog.url) cannot be reached. */
+let catalogReachable: () => boolean = () => true;
+
+/**
+ * Let readiness fail while the catalog cannot be reached
+ * (`StorageManager.catalogReachable`), so the orchestrator routes elsewhere
+ * until it answers again; liveness stays up, since restarting does not bring
+ * the database back. `null` detaches it.
+ */
+export function setCatalogReachableProbe(probe: (() => boolean) | null): void {
+   catalogReachable = probe ?? (() => true);
+}
+
 /** When a throwing stuck probe was last logged; probes poll every few seconds. */
 let lastStuckProbeFailureLoggedAt = 0;
 const STUCK_PROBE_FAILURE_LOG_INTERVAL_MS = 60_000;
 
-/** Ready, and not held unready by a stuck memory governor. */
+/** Ready, and not held unready by a stuck memory governor or an unreachable catalog. */
 function isReady(): boolean {
    if (!ready) return false;
+   if (!catalogReachable()) return false;
    try {
       return !memoryStuck();
    } catch (err) {
@@ -546,6 +560,15 @@ export function registerHealthEndpoints(
       }
       if (!ready) {
          res.status(503).json({ status: "DOWN" });
+         return;
+      }
+      if (!catalogReachable()) {
+         res.status(503).json({
+            status: "DOWN",
+            reason: "CATALOG_UNREACHABLE",
+            details:
+               "The Postgres catalog (catalog.url) cannot be reached; readiness passes again once it answers. The server log says why (catalog_unreachable).",
+         });
          return;
       }
       // Stuck on memory it cannot release: out of rotation, and liveness

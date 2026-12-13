@@ -8,7 +8,7 @@
 
 export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0001_drop_projects_schema":
-      "f6cfbd42403fcc7e2858f80f8e705bcb441e0ac90df54e5da5107986e0412d81",
+      "ca4b7e93689bac4a2c26a5a288fdf2caa5ddfdb1610b49b382fe068dc29e596f",
    "0002_environments_packages_connections":
       "5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa",
    "0003_materializations":
@@ -24,11 +24,11 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0008_incremental_ledger":
       "82567a44789f9f9f3d938e77030aa4d855ba784cf10d0adc84e9d6a84596b9ca",
    "0009_incremental_ledger_by_table":
-      "58ebfd1a33748d3e966c6693b9afcb5d074f427da376942c0c7d38eebe4a7d92",
+      "74b70fa7a6e22e9d2ad3d727817f9c1b6efb1651d22250d4e04f09ff8927a4de",
    "0010_incremental_ledger_by_destination":
-      "07a2f694e02f4be88f84a8c129ac958ffbf9c9562a7e1340d0121e37826a2bdf",
+      "3bff95578dfd74cab03a2c077f81899f8e799dc766bfcfc6ab4a9ce20166ae84",
    "0011_entity_embeddings_facet":
-      "c68bb8c019d434355627e75a42da08bc00bd83a82e05598f59dc415bc5a632d2",
+      "595fdbaa23b4ba4b5eb6185f652f4aaf0fed8ff2fc9acafe793efbef6b628acf",
    "0012_keyphrases_and_summaries":
       "c096dbb70498160159d28fb3beeb1674141089192223f7d7a12c2772c0ed9016",
    "0013_package_versions":
@@ -38,7 +38,7 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0015_workload_log":
       "ccd9d2d98ae923f0c3e5a4dd0fadb43c3ffbe259a667ef39dbfd9f8142ed8f3a",
    "0016_versions_host_owned":
-      "359c649a48872ae6b32674b4a408376dc7e26c8f1381a93a46db016c0251bfce",
+      "f7f4a7bb920d1a102d66ac3124cb6306285090fb905ed1e84242fcfbe112d005",
    "0017_dimension_value_reads":
       "cff367b4cc83158ead5dbfed2e57ca2b98eaee7e6103c0736d51b33192307c79",
    "0018_drop_workload_log":
@@ -59,4 +59,20 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
 // recognizes it.
 export const MIGRATION_PREVIOUS_CHECKSUMS: Readonly<
    Record<string, readonly string[]>
-> = {};
+> = {
+   "0001_drop_projects_schema": [
+      "f6cfbd42403fcc7e2858f80f8e705bcb441e0ac90df54e5da5107986e0412d81",
+   ],
+   "0009_incremental_ledger_by_table": [
+      "58ebfd1a33748d3e966c6693b9afcb5d074f427da376942c0c7d38eebe4a7d92",
+   ],
+   "0010_incremental_ledger_by_destination": [
+      "07a2f694e02f4be88f84a8c129ac958ffbf9c9562a7e1340d0121e37826a2bdf",
+   ],
+   "0011_entity_embeddings_facet": [
+      "c68bb8c019d434355627e75a42da08bc00bd83a82e05598f59dc415bc5a632d2",
+   ],
+   "0016_versions_host_owned": [
+      "359c649a48872ae6b32674b4a408376dc7e26c8f1381a93a46db016c0251bfce",
+   ],
+};

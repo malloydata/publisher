@@ -2224,6 +2224,33 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKDB_THREADS"),
       },
    ],
+   "catalog.url": [
+      {
+         name: "unset keeps the catalog in publisher.db",
+         expect: value(undefined),
+      },
+      {
+         name: "PUBLISHER_CATALOG_URL",
+         env: { PUBLISHER_CATALOG_URL: "postgres://u:p@h:5432/catalog" },
+         expect: value("postgres://u:p@h:5432/catalog"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_CATALOG_URL: " " },
+         expect: value(undefined),
+      },
+      {
+         name: "the file refuses the URL itself: a secret there is a ${VAR} reference",
+         file: { catalog: { url: "postgres://h/catalog" } },
+         expect: fails("a secret in the file must be one ${VAR} reference"),
+      },
+      {
+         name: "the file, as a ${VAR} reference",
+         env: { CATALOG_DB_URL: "postgres://h/catalog" },
+         file: { catalog: { url: "${CATALOG_DB_URL}" } },
+         expect: value("postgres://h/catalog"),
+      },
+   ],
    "store.onUnusable": [
       { name: "unset", expect: value("refuse") },
       {

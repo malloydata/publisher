@@ -1,0 +1,18 @@
+{
+  "release": "0.24.0",
+  "builtAt": "2026-12-12",
+  "how": "npm @malloy-publisher/server@0.24.0 on an empty root: environment cfg (package cfgpkg) from publisher.config.json, environment apienv created and package apipkg published through the API, then a clean stop (SIGTERM); publisher.db copied with no .wal beside it",
+  "served": {
+    "status": "serving",
+    "createEnv": {
+      "status": 200
+    },
+    "publish": {
+      "status": 200
+    },
+    "versions": [
+      "1.0.0"
+    ]
+  },
+  "ledger": "0001-0021, with the checksums 0.24.0 recorded"
+}

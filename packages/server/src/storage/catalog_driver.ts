@@ -20,6 +20,8 @@ export interface CatalogQueries {
  * interface, so a second backend implements it rather than the repositories.
  */
 export interface CatalogDriver extends CatalogQueries {
+   /** Which database this is, for the few reads whose SQL differs (the shape check). */
+   readonly dialect: "duckdb" | "postgres";
    /**
     * Run `fn` as one transaction: every statement it issues through `tx`
     * commits together, or none does, and nothing else on this driver runs

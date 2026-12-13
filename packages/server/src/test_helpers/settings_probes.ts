@@ -206,6 +206,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       return getDuckDBBulkDeallocationFlushThreshold();
    },
    "store.onUnusable": () => settings.get("store.onUnusable"),
+   // As EnvironmentStore reads it: blank keeps the catalog in publisher.db.
+   "catalog.url": () => settings.get("catalog.url") || undefined,
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();
