@@ -29,6 +29,7 @@ import {
    buildSourceName,
    pairKeyChecks,
    givenReadTerms,
+   storedJoinCycles,
    type SourceDefLike,
    type FieldLike,
 } from "./build_file_generator";
@@ -94,6 +95,7 @@ import {
    type KeyTypeProbe,
    type ChainMode,
    type StoredParent,
+   type JoinedStoredSide,
 } from "../domain/table_plans";
 import {
    optsOutOwn,
@@ -1862,7 +1864,37 @@ export function planModelMaterialize(
    );
    const chained = chainExtensionTables(plans, map, unbuilt);
    refused.push(...chained.refused);
-   return { plans: chained.plans, refused };
+   recordJoinedStored(chained.plans, map);
+   const cycles = storedJoinCycleRefusals(chained.plans);
+   refused.push(...cycles);
+   const onCycle = new Set(cycles.map((r) => r.sourceID));
+   return {
+      plans: chained.plans.filter((p) => !onCycle.has(p.sourceID)),
+      refused,
+   };
+}
+
+/**
+ * A refusal, `stored_join_cycle`, of each plan whose build reads, through
+ * the parent it extends and the stored sources it joins, a table built from
+ * its own ({@link storedJoinCycles}): no order builds any of them first, so
+ * each is answered live. Its message lists the cycle.
+ */
+export function storedJoinCycleRefusals(
+   plans: readonly MaterializePlan[],
+): MaterializeRefusal[] {
+   return [...storedJoinCycles(plans)].map(([sourceID, cycle]) => ({
+      sourceName: plans.find((p) => p.sourceID === sourceID)
+         ?.sourceName as string,
+      sourceID,
+      reason:
+         `its build reads stored sources that read its own table ` +
+         `(${cycle.map(quotedName).join(" reads ")}), so no order builds ` +
+         `any of them first; it is not built and is answered live. Break ` +
+         `the cycle: drop #(materialize) from one of them, or stop reading ` +
+         `one through a join`,
+      outcome: { refused: { reason: "stored_join_cycle", tier: "database" } },
+   }));
 }
 
 /** What planning one source reads beyond the source itself. */
@@ -2903,6 +2935,117 @@ function chainExtensionTables(
    }
    const ids = new Set(refused.map((r) => r.sourceID));
    return { plans: plans.filter((p) => !ids.has(p.sourceID)), refused };
+}
+
+/** How deep {@link recordJoinedStored} follows joins of joined sources. */
+const MAX_JOIN_DEPTH = 16;
+
+/**
+ * Give each plan the planned sources its build reaches through a join, at
+ * any depth (`joinedStored`), so its build copy re-roots each on its build
+ * source and the build reads that side's table rather than recomputing it
+ * from its origin. The joins a build reads are {@link joinsTheBuildReads}'s;
+ * a join it does not read is no input of its build, so its side neither
+ * orders the build nor moves its address. Within a
+ * join it reads, every join of the joined side counts. A side is recorded
+ * when it is planned, declared in the
+ * plan's own file (the copy re-roots it in that file's text), not the plan
+ * itself or the parent it builds over (re-rooted already), not a pair table
+ * (whose re-root puts its join back, which only an extension's leaf check
+ * covers), and joined without arguments. A cross-file extension's copy
+ * re-roots only its parent, so it records none. Every other join is read
+ * from its origin, as before.
+ */
+function recordJoinedStored(plans: MaterializePlan[], map: SourceMap): void {
+   const byID = new Map(plans.map((p) => [p.sourceID, p]));
+   for (const plan of plans) {
+      delete plan.joinedStored;
+      if (plan.buildsOver?.crossFile) continue;
+      const own = declarationOf(map.node(plan.sourceID)?.def as SourceDefLike);
+      if (!own) continue;
+      const sides = new Map<string, JoinedStoredSide>();
+      // A side any join reads with arguments stays on its origin for every
+      // join of it: the copy re-roots its whole declaration, so a join with
+      // arguments would read the table built with the defaults.
+      const withArguments = new Set<string>();
+      const seen = new Set<SourceJoin>();
+      const visit = (joins: readonly SourceJoin[], depth: number) => {
+         if (depth > MAX_JOIN_DEPTH) return;
+         for (const join of joins) {
+            if (seen.has(join)) continue;
+            seen.add(join);
+            visit(map.joinedReadsOf(join).joins, depth + 1);
+            const side =
+               join.sourceID === undefined
+                  ? undefined
+                  : byID.get(join.sourceID);
+            if (side && Object.keys(join.arguments).length > 0) {
+               withArguments.add(side.sourceID);
+            }
+            if (
+               !side ||
+               side.sourceID === plan.sourceID ||
+               side.sourceID === plan.buildsOver?.sourceID ||
+               side.pair !== undefined ||
+               side.pairBlocks !== undefined ||
+               Object.keys(join.arguments).length > 0 ||
+               sides.has(side.sourceID)
+            ) {
+               continue;
+            }
+            const declaration = declarationOf(
+               map.node(side.sourceID)?.def as SourceDefLike,
+            );
+            if (!declaration || declaration.url !== own.url) continue;
+            sides.set(side.sourceID, {
+               sourceID: side.sourceID,
+               sourceName: side.sourceName,
+               declaration,
+            });
+         }
+      };
+      visit(joinsTheBuildReads(plan, map), 0);
+      for (const id of withArguments) sides.delete(id);
+      if (sides.size > 0) plan.joinedStored = [...sides.values()];
+   }
+}
+
+/**
+ * The joins `plan`'s build reads. A query source's build runs its query, so
+ * it reads the joins of the source its query reads from (its input), and
+ * of the joins its trailing `extend` adds only those it stores (`inline=`)
+ * or its own `where:` reads, since a query over its table reads the rest; an input written in place is
+ * not read for joins, and its joined sides stay on their origins. Any other source's build reads the
+ * joins its stored columns read through (`inline=`) and those its `where:`
+ * reads, or all of its joins when the compiler did not record what its
+ * `where:` reads.
+ */
+function joinsTheBuildReads(
+   plan: MaterializePlan,
+   map: SourceMap,
+): readonly SourceJoin[] {
+   const joins = map.joinsOf(plan.sourceID);
+   const stored = new Set([
+      ...(plan.inline ?? []).map((path) => path.split(".")[0]),
+      ...plan.columns.flatMap((c) =>
+         c.join === undefined ? [] : [c.path?.[0] ?? c.join],
+      ),
+   ]);
+   const node = map.node(plan.sourceID);
+   const filtered = map.filterJoinsOf(plan.sourceID);
+   if (node?.base?.hop === "query") {
+      const input = node.base.sourceID;
+      // The build runs the source's own `where:` too, so a join it reads is
+      // read by the build.
+      const read = new Set([...(filtered?.joins ?? []), ...stored]);
+      return [
+         ...(input !== undefined && map.node(input) ? map.joinsOf(input) : []),
+         ...joins.filter((j) => read.has(j.name)),
+      ];
+   }
+   if (!filtered) return joins;
+   const read = new Set([...filtered.joins, ...stored]);
+   return joins.filter((j) => read.has(j.name));
 }
 
 /**

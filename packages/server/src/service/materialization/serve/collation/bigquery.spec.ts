@@ -391,7 +391,7 @@ const COPY = [
 
 /** A bind holding `contract` for the copy at `h`. */
 const boundCopy = (contract: ColumnContract) =>
-   makeSnapshot([], {}, undefined, undefined, new Map([["h", contract]]));
+   makeSnapshot([], {}, undefined, new Map([["h", contract]]));
 
 function runnable(connection: Connection, query: string): QueryMaterializer {
    return new SingleConnectionRuntime({ connection })
@@ -779,13 +779,7 @@ describe("a BigQuery database table, looked up", () => {
          ],
          authorRunnable: materializer.loadQuery(query),
          reads: STRING_READS,
-         bind: makeSnapshot(
-            [],
-            {},
-            undefined,
-            undefined,
-            new Map([["h", contract]]),
-         ),
+         bind: makeSnapshot([], {}, undefined, new Map([["h", contract]])),
       });
    };
 
@@ -1437,7 +1431,6 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
                      { tableName: `proj.ds.${t.address}_t` },
                   ]),
                ) as never,
-               undefined,
                Object.fromEntries(bound.map((t) => [t.address, t.key ?? S1P])),
                new Map([
                   ["h", SQL_COPY],
@@ -1757,7 +1750,6 @@ source: scoped is words extend {
             bind: makeSnapshot(
                [],
                {},
-               undefined,
                undefined,
                new Map([
                   [

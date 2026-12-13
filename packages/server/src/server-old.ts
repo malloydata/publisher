@@ -49,6 +49,7 @@ import {
    assertNoDropTables,
    limitParam,
    offsetParam,
+   optionalBooleanParam,
    versionRefOf,
 } from "./route_params";
 import { processStorageDestinationsOrThrow } from "./service/connection_config";
@@ -392,6 +393,7 @@ export function registerLegacyRoutes(
          const _package = await packageController.addPackage(
             req.params.projectName,
             req.body,
+            optionalBooleanParam(req, "strict"),
          );
          // As the /environments route: a publish also answers what the
          // version reads and the contract it captured (docs/inputs.md, §2).

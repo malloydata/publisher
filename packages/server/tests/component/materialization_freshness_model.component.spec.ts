@@ -9,9 +9,11 @@
  *
  *  - a standalone run stamps each table's declared window, fallback and data
  *    anchor on its manifest entry, as a host stamps the manifest it binds;
- *  - a table inside its window answers; past it, `fallback="live"` answers
- *    live (the path report says `STALE`) and `fallback="stale_ok"` keeps
- *    answering from the table, with the same rows either way;
+ *  - a table inside its window answers; past it and within its bound (twice
+ *    the window) it keeps answering from the table, marked stale, whatever
+ *    its fallback; past the bound `fallback="live"` answers live (the path
+ *    report says `STALE`) and `fallback="refuse"` refuses, 409
+ *    `SOURCE_REFUSED` with `load-table-expired` (docs/inputs.md, §5);
  *  - the next standalone run rebuilds a table past its window rather than
  *    carrying it forward;
  *  - a host's run stamps nothing: the host's manifest decides.
@@ -54,7 +56,7 @@ const WINDOW_SECONDS = 6;
 // Each test runs a build.
 setDefaultTimeout(120_000);
 
-type Fallback = "live" | "stale_ok";
+type Fallback = "live" | "refuse";
 
 /** One source per mechanism, each declaring the same window and fallback. */
 function modelOf(fallback: Fallback): string {
@@ -134,7 +136,7 @@ describe("one freshness model for every mechanism, on a standalone server", () =
    let restore: () => void;
    const PACKAGES: { name: string; fallback: Fallback }[] = [
       { name: "database_live", fallback: "live" },
-      { name: "database_ok", fallback: "stale_ok" },
+      { name: "database_ok", fallback: "refuse" },
    ];
 
    beforeAll(async () => {
@@ -285,23 +287,43 @@ describe("one freshness model for every mechanism, on a standalone server", () =
             }
          });
 
+         it("keeps answering every query from its table past the window and within its bound, marked stale", async () => {
+            const anchor = Object.values(entriesOf(first))[0].dataAsOf!;
+            passTo(anchor, WINDOW_SECONDS * 1000 + 500);
+            for (const name of NAMES) {
+               const answer = await ask(p.name, name);
+               expect(answer.rows).toEqual(LIVE_ROWS[name]);
+               expect(answer.servedBy.kind).not.toBe("live");
+               expect((answer.servedBy as { stale?: boolean }).stale).toBe(
+                  true,
+               );
+            }
+         });
+
          it(
             p.fallback === "live"
-               ? "answers every query live past the window, saying STALE"
-               : "keeps answering every query from its table past the window",
+               ? "answers every query live past the bound, saying STALE"
+               : "refuses every query past the bound, SOURCE_REFUSED load-table-expired",
             async () => {
                const anchor = Object.values(entriesOf(first))[0].dataAsOf!;
-               passTo(anchor, WINDOW_SECONDS * 1000 + 500);
+               passTo(anchor, 2 * WINDOW_SECONDS * 1000 + 500);
                for (const name of NAMES) {
-                  const answer = await ask(p.name, name);
-                  expect(answer.rows).toEqual(LIVE_ROWS[name]);
                   if (p.fallback === "live") {
+                     const answer = await ask(p.name, name);
+                     expect(answer.rows).toEqual(LIVE_ROWS[name]);
                      expect(answer.servedBy.kind).toBe("live");
                      expect(answer.considered.map((c) => c.reason)).toContain(
                         "STALE",
                      );
                   } else {
-                     expect(answer.servedBy.kind).not.toBe("live");
+                     const refused = await ask(p.name, name).then(
+                        () => undefined,
+                        (e: unknown) => e,
+                     );
+                     expect(
+                        (refused as { finding?: { code?: string } })?.finding
+                           ?.code,
+                     ).toBe("load-table-expired");
                   }
                }
             },
@@ -366,19 +388,22 @@ describe("one freshness model for every mechanism, on a standalone server", () =
    });
 
    // Both declare: the model a window, the host its own facts on the
-   // manifest it binds (`manifestLocation`). The host's facts are bound as
-   // written, whichever way they disagree with the model's.
-   for (const [what, hostWindow, declared, expected] of [
+   // manifest it binds (`manifestLocation`). The host's window is bound as
+   // written, whichever way it disagrees with the model's, but the bound
+   // never passes twice the model's declared window: a host only tightens.
+   for (const [what, hostWindow, declared, ageMs, expected] of [
       [
          "the host's window has passed while the model's has not",
          3600,
          "1d",
+         7200_000,
          "live",
       ],
       [
          "the model's window has passed while the host's has not",
          86_400,
          "1h",
+         5400_000,
          "table",
       ],
    ] as const) {
@@ -414,7 +439,7 @@ source: daily is duckdb.sql("""
                entries: {
                   [entry.sourceEntityId]: {
                      ...entry,
-                     dataAsOf: new Date(Date.now() - 7200_000).toISOString(),
+                     dataAsOf: new Date(Date.now() - ageMs).toISOString(),
                      freshnessWindowSeconds: hostWindow,
                      freshnessFallback: "live",
                   },

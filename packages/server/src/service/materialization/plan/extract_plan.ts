@@ -23,7 +23,7 @@ import {
    extractsInBuildOrder,
    type PlannedExtract,
 } from "../domain/extract_generation";
-import { neverLiveField } from "../domain/never_live";
+import { EXTRACT_FALLBACK, neverLiveOf } from "../domain/never_live";
 
 type BuildPlan = components["schemas"]["BuildPlan"];
 type PersistSourcePlan = components["schemas"]["PersistSourcePlan"];
@@ -63,7 +63,9 @@ export function withExtractPlan(
             reason: "extract_finding",
             message: `${finding.code}: ${finding.message}`,
             extractFinding: finding,
-            ...neverLiveField(true),
+            // An extract resolves to `refuse`: it has no live answer.
+            freshness: { fallback: EXTRACT_FALLBACK },
+            ...neverLiveOf({ fallback: EXTRACT_FALLBACK }),
          };
          refusedSources[p.sourceID] = refused;
          continue;
@@ -78,17 +80,21 @@ export function withExtractPlan(
          sql: p.sql,
          columns: p.columns.map((c) => ({ name: c.name, type: c.type })),
          refresh: p.incremental ? "incremental" : null,
-         freshness:
-            p.freshnessWindow !== undefined
+         // Resolved as every entry's: its window, and `refuse`, fixed, since
+         // an extract has no live answer.
+         freshness: {
+            ...(p.freshnessWindow !== undefined
                ? { window: p.freshnessWindow }
-               : null,
+               : {}),
+            fallback: EXTRACT_FALLBACK,
+         },
          ...(p.freshnessMaxSeconds !== undefined
             ? { freshnessMaxSeconds: p.freshnessMaxSeconds }
             : {}),
          modelPath: p.modelPath,
          extract: extractPlanWire(p),
-         ...neverLiveField(true),
       };
+      Object.assign(entry, neverLiveOf(entry.freshness));
       sources[p.sourceID] = entry;
       // It waits for each extract and each stored table it reads.
       const dependsOn = [

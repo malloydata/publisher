@@ -129,7 +129,10 @@ import {
 } from "./persist_source_fields";
 import { emptyStorageOf, readNotes, readRouteIfAny } from "./declaration";
 import { Annotations } from "@malloydata/malloy";
-import type { DeclaredFreshness } from "../domain/freshness";
+import {
+   maxShorterThanWindow,
+   type DeclaredFreshness,
+} from "../domain/freshness";
 import {
    mergeRollupFreshness,
    readFreshnessGroup,
@@ -712,6 +715,19 @@ export function planSourceRollups(
          continue;
       }
       const freshness = rollupSourceFreshness(merged.freshness, baseFreshness);
+      // The pair the table is held to, once its measures' declarations and
+      // its base's are merged: a max one declares under a window another
+      // gives would expire the table before it is ever stale.
+      const shorter = maxShorterThanWindow(freshness?.window, freshness?.max);
+      if (shorter !== undefined) {
+         refused.push({
+            outcome: "malformed",
+            code: ROLLUP_INVALID_CODE,
+            message: `rollups of source "${sourceName}" at the grain [${group.decl.grain.join(", ")}] ${shorter}; the window may come from another measure or the base`,
+            sourceName,
+         });
+         continue;
+      }
       plans.push({
          ...rollupPlanOf(group, node, facts, ctx),
          ...(freshness ? { freshness } : {}),
