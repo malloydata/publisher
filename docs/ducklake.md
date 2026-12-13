@@ -98,7 +98,10 @@ Two consequences for models:
   schema can read an unlisted one, its catalog-held rows and statistics included (the storage scope
   still stops its files). List only schemas whose views read listed schemas. An extract's
   copy, which its storage destination writes in its own `destinationSchema`, is read through that
-  destination's session.
+  destination's session. A model's own text reads a destination's schema more narrowly than raw SQL
+  does: only its package's extracts, through their targets, and those of a package its
+  publisher.json lists in `reads`, and no table at a version its package does not bind
+  (`extract-read-out-of-scope`, [extracts.md](extracts.md#reading-another-packages-extract)).
 
 A catalog with nothing to scope to, a config with no `bucketUrl` whose catalog records no data path, is
 not attached: the attach fails naming the catalog, and the next lookup retries it. A `publisher` proxy
