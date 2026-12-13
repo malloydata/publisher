@@ -141,12 +141,6 @@ the parent by delta only when it defines the watermark as the parent does.
 | An incremental extension whose computed watermark has its incremental parent's name, but which the extension defines differently: it declares the field again with another expression (`loaded_at is event_time` over the parent's `loaded_at is ingest_time`), or redefines a field, join or join key the watermark reads | Refreshed by delta from the parent's start, a value of the parent's column: the rows the parent restated were not re-read, and a late row below the extension's own start was missed | **Builds differently:** rebuilt in full over the parent's table whenever that table changed, with the package warning `materialize-extension-full-refresh` ("has the name of the parent's watermark but not its definition"). Its address is unchanged | Rows a delta already missed stay missing from its table until its next full rebuild, which runs the next time the parent's table changes. To recover them at once, rebuild it once with `reseed`. On a server that builds its own tables, run `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`: it also rebuilds in full the incremental sources the extension is built over, its parent among them (without `--source`, every incremental source in the package). A host that builds the package's tables sets `BuildInstruction.reseed` on that source alone; the CLI's local run is refused for a package bound to a host manifest. To refresh it by delta again, make its watermark read as the parent's does: inherit the watermark, and the fields and joins it reads, as the parent defines them, keeping any other computation under another name |
 | An extension that inherits the parent's computed watermark unchanged, or declares it again with the same definition, or a watermark that is a plain column of the same name | Delta | Delta, unchanged | Nothing |
 
-### An extract on a Trino connection (#2288)
-
-| Written | 0.24.x | 0.25.0 | What to do |
-| --- | --- | --- | --- |
-| An extract (`#(extract)`, or a `storage=` declaration rewritten to one) whose query reads a `trino` connection | Refused, `extract-origin-unsupported` (a rewritten `storage=` declaration failed its load) | Described on the coordinator and built. A column no copy holds exactly is refused at load (`map`, `varbinary`, `json`, an unnamed row field: `extract-type-unmapped`; `char(n)`: `extract-collation-unacknowledged`), and a timestamp or time finer than the microsecond fails its build (`extract-precision-lost`) | Nothing, unless a column is refused: cast it as the finding's fix says. Naive `timestamp` and string watermarks are still refused |
-
 ### A BigQuery build that reads two dataset locations (#2452)
 
 | Written | 0.24.x | 0.25.0 | What to do |
@@ -171,6 +165,12 @@ the parent by delta only when it defines the watermark as the parent does.
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
 | An `#(extract)` whose query reads a Databricks connection | Refused, `extract-origin-unsupported` | Described with `DESCRIBE QUERY` and built: a table read must name its catalog and schema (`extract-table-unqualified` otherwise), a type no extract column holds is refused with the expression that maps it (`extract-type-unmapped`), and a collation that changes equality needs `compare="exact"`. A connection with `setupSQL` has no extract identity, so its extracts are refused: a statement there (a `USE`, `SET TIME ZONE`, an ANSI-mode setting) can change what a query reads without changing the extract's table name. A date or timestamp outside years 1 to 9999 fails the build (`extract-precision-lost`). The build reads on a session of its own, refused unless its time zone reads back as UTC ([extracts.md](extracts.md#origins)) | Nothing, unless a finding names a fix. On a connection with `setupSQL`, set `defaultCatalog` and `defaultSchema` instead, or extract from a connection without it |
+
+### An extract on a Trino connection (#2288)
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| An extract (`#(extract)`, or a `storage=` declaration rewritten to one) whose query reads a `trino` connection | Refused, `extract-origin-unsupported` (a rewritten `storage=` declaration failed its load) | Described on the coordinator and built. A column no copy holds exactly is refused at load (`map`, `varbinary`, `json`, an unnamed row field: `extract-type-unmapped`; `char(n)`: `extract-collation-unacknowledged`), and a timestamp or time finer than the microsecond fails its build (`extract-precision-lost`) | Nothing, unless a column is refused: cast it as the finding's fix says. Naive `timestamp` and string watermarks are still refused |
 
 ## 2. API clients and hosts
 

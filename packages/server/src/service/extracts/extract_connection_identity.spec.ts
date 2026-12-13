@@ -589,6 +589,10 @@ describe("an extract's connection identity", () => {
       );
       expect(gatewayA).not.toBe(trino({ server: "https://gw.internal" }));
       expect(trino({ server: "https://gw.internal/clusterA/" })).toBe(gatewayA);
+      // A port set apart names the same route as one in the URL.
+      expect(
+         trino({ server: "https://gw.internal/clusterA", port: 8443 }),
+      ).toBe(trino({ server: "https://gw.internal:8443/clusterA" }));
       // Trailing slashes are read as the session reads them: one route.
       expect(trino({ server: "https://gw.internal/clusterA//" })).toBe(
          gatewayA,

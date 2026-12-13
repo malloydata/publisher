@@ -404,6 +404,22 @@ describe("trinoPages", () => {
       expect(cancelled).toBe(2);
    });
 
+   it("posts beneath a gateway's path when its port is set apart, as the driver and the address read it", async () => {
+      const urls: string[] = [];
+      const fetchImpl = (async (url: string) => {
+         urls.push(url);
+         return new Response(FINISHED);
+      }) as unknown as typeof fetch;
+      await trinoQuery(
+         trinoSessionOf(
+            trino({ server: "https://gw.internal/clusterA", port: 8443 }),
+         ),
+         "SELECT 1",
+         { fetchImpl },
+      );
+      expect(urls).toEqual(["https://gw.internal:8443/clusterA/v1/statement"]);
+   });
+
    it("never follows a redirect", async () => {
       let redirect: RequestRedirect | undefined;
       const fetchImpl = (async (_url: string, init: RequestInit) => {

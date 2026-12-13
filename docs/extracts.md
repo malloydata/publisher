@@ -553,8 +553,8 @@ Origin rules the type mapping and the collation reads carry:
   its full precision (`PARAMETRIC_DATETIME`; Trino otherwise writes them to the millisecond).
   A table is named in at most three parts, `catalog.schema.table`; a fourth is refused
   (`extract-table-unqualified`), its dotted part to be quoted. A Peaka key (an extra credential)
-  is sent only over https, and a session that carries a secret never follows a next page to
-  another origin.
+  is sent only over https, and a next page on another origin, or outside the server URL's path,
+  is refused whether or not a secret is set.
 - **Nested results.** A `nest:` in the target's output is refused (`extract-type-unmapped`).
   An origin column that is an array or a record is copied as a list or a struct, under the rules
   above.

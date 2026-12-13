@@ -455,13 +455,13 @@ export async function* trinoPages(
             }
             break;
          }
-         response = await nextPage(next);
+         response = await nextPage(new URL(next, session.base).href);
       }
       finished = true;
    } finally {
       if (!finished && next !== undefined) {
          // Best effort, unbounded by the caller's signal, which may have fired.
-         void fetchImpl(next, {
+         void fetchImpl(new URL(next, session.base).href, {
             method: "DELETE",
             headers: session.headers,
             redirect: "error",
