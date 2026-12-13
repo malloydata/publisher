@@ -182,13 +182,13 @@ export async function readUpstreamSchemas(args: {
                );
             }
             out[key] = keep ? remembered : (last ?? remembered);
-         } else if (args.refresh || !isFailedRead(remembered.unread)) {
-            // What the catalog holds (a table gone, `not_found`), or a
-            // refresh's read: answered as itself, never the table's last
-            // columns.
+         } else if (!isFailedRead(remembered.unread)) {
+            // What the catalog holds (a table gone, `not_found`): answered
+            // as itself, never the table's last columns, refresh or not.
             out[key] = remembered;
          } else {
-            // A failed read: the last reading stands in, as for a read.
+            // A failed read: the last reading stands in, as for a read,
+            // a refreshing one included.
             out[key] = keepLast && last ? last : remembered;
          }
          continue;
