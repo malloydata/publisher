@@ -791,3 +791,74 @@ source: latency_history is latency_states extend {
     limit: 5000
   }
 }
+
+#(doc) The candidates the history shows (candidate_shown), each with its target questions comma-joined for a person to read, and its run's caveat.
+source: candidate_listed is candidate_shown extend {
+  join_one: w is workflow on w.workflow_run_id = workflow_run_id
+  join_one: t is candidate_target -> {
+    group_by: candidate_id
+    aggregate: target_qids is string_agg(qid, ',') { order_by: qid }
+  } on t.candidate_id = candidate_id
+  dimension:
+    #(doc) Its target questions, comma-joined.
+    target_qids is t.target_qids
+    #(doc) Its run's caveat, when the run recorded one.
+    run_caveat is pick null when trim(w.caveat) = '' else trim(w.caveat)
+}
+
+#(doc) Each candidate the history shows, with where it got to (candidate_status): what the Changes page and each change's page read.
+source: candidates is candidate_listed extend {
+  primary_key: candidate_id
+  join_one: candidate_status on candidate_id = candidate_status.candidate_id
+  dimension:
+    status is candidate_status.status
+  measure:
+    candidate_count is count()
+  #(doc) What the app calls each candidate: its title.
+  view: labels is {
+    group_by: candidate_id, workflow_run_id, candidate_status.title
+    limit: 5000
+  }
+  #(doc) Each candidate with where it got to and its effect: the Changes page's rows, newest first.
+  view: candidate_row is {
+    group_by: candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
+      target_qids, status, summary, gates, why, run_caveat,
+      candidate_status.title, candidate_status.titled, candidate_status.n,
+      candidate_status.undecided, candidate_status.stop_reason_label,
+      candidate_status.base_a, candidate_status.base_b, candidate_status.cand_a, candidate_status.cand_b,
+      candidate_status.out_of, candidate_status.screened_on_focus,
+      candidate_status.status_label, candidate_status.kind_label, candidate_status.pr_number,
+      candidate_status.pr_url, candidate_status.version, candidate_status.reason,
+      candidate_status.reason_words, candidate_status.last_event_at,
+      candidate_status.predicted_basis, candidate_status.predicted_metric,
+      candidate_status.effect_kind, candidate_status.effect_from, candidate_status.effect_unit,
+      candidate_status.effect_before, candidate_status.effect_before_of,
+      candidate_status.effect_after, candidate_status.effect_after_of,
+      candidate_status.baseline_p50_ms, candidate_status.baseline_p95_ms,
+      candidate_status.confirm_p50_ms, candidate_status.confirm_p95_ms,
+      candidate_status.confirm_test_package_words, candidate_status.confirm_run_id,
+      candidate_status.side_baseline_run_id, candidate_status.baseline_basis,
+      candidate_status.latency_band, candidate_status.min_delta_ms,
+      candidate_status.baseline_tokens_per_answer, candidate_status.candidate_tokens_per_answer,
+      candidate_status.token_change, candidate_status.token_rise_large
+    order_by: last_event_at desc, candidate_id desc
+    // The newest candidates: the app says how many of status_counts' total it lists.
+    limit: 500
+  }
+  #(doc) Every candidate counted by where it got to, for a headline that never depends on how many rows candidate_row lists. `kept` is kept or further (a pull request, merged, published, confirmed); `predicted` is proposed.
+  view: status_counts is {
+    aggregate:
+      candidate_total is candidate_count
+      kept_total is count() { where: status = 'kept' or status = 'pr_opened' or status = 'merged'
+        or status = 'published' }
+      proposed_total is count() { where: status = 'predicted' }
+      dropped_total is count() { where: status = 'dropped' }
+      undecided_total is count() { where: candidate_status.undecided or status = 'undecided' }
+  }
+  #(doc) Candidates tried and not kept, with the reason that stopped them, for the next agent. Their notes are in each workflow's notes folder.
+  view: dropped_candidates is {
+    where: status = 'dropped'
+    group_by: candidate_id, target, kind, option_id, target_qids, candidate_status.reason, base_version
+    order_by: candidate_id desc
+  }
+}

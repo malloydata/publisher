@@ -1,0 +1,127 @@
+// The keep rule's evidence for each candidate, as R decide stored it: its reading of each question (decision_item)
+// and the tries its Comparison pooled on each side, never worked out again here. Real Malloy over record.malloy.
+import "record.malloy"
+import "set.malloy"
+import "answers.malloy"
+
+#(doc) Each candidate's latest round that read its questions.
+source: latest_decided_round is decision_item -> {
+  group_by: candidate_id
+  aggregate: last_round is max(`round`)
+}
+
+#(doc) When each candidate's base was first measured: the first start of its baseline runs (its base check, before any rerun).
+source: base_measured is candidate_run extend {
+  join_one: m is measurement on m.run_id = run_id
+} -> {
+  where: role = 'baseline'
+  group_by: candidate_id
+  aggregate: base_measured_at is min(m.started_at)
+}
+
+#(doc) Each candidate's newest wrong answer to each question, with its judge's reason: one of the candidate's own runs.
+source: failed_answer is candidate_run extend {
+  join_many: a is answer on a.run_id = run_id
+} -> {
+  where: role = 'candidate' and a.outcome_code = 'fail'
+  group_by: candidate_id, qid is a.qid, run_id, failed_answer_key is a.`key`, failed_judge_reason is a.judge_reason
+  calculate: nth is row_number() { partition_by: candidate_id, qid; order_by: run_id desc }
+} -> {
+  where: nth = 1
+  select: candidate_id, qid, failed_answer_key, failed_judge_reason
+}
+
+#(doc) Each question of a candidate's latest decided round, with the decision's time and the base's.
+source: decided_question is decision_item extend {
+  join_one: lr is latest_decided_round on lr.candidate_id = candidate_id
+  join_one: k is decision on k.candidate_id = candidate_id and k.`round` = `round` and k.instrument = 'answer'
+  join_one: bm is base_measured on bm.candidate_id = candidate_id
+} -> {
+  where: `round` = lr.last_round
+  select: candidate_id, `round`, qid, target, decided_at is k.`at`, base_measured_at is bm.base_measured_at
+}
+
+#(doc) Each decided question's golden as the decision read it: the newest revision stored no later than the decision (`golden_revision_decided`), and when a revision repaired by an agent was stored after the base was first measured and no later than the decision (`golden_repaired_at`): then some of the base's tries were judged under an earlier golden than the candidate's.
+source: decided_golden is decided_question extend {
+  join_many: g is golden on g.target = target and g.qid = qid
+} -> {
+  group_by: candidate_id, qid
+  aggregate:
+    golden_revision_decided is max(g.revision) { where: g.`at` <= decided_at }
+    golden_repaired_at is max(g.`at`) { where: g.status = 'repaired' and g.`at` > base_measured_at and g.`at` <= decided_at }
+}
+
+#(doc) For each candidate and question of its latest decided round: the keep rule's evidence as R decide stored it: failures out of tries on the base and with the candidate (`*_failed` every try that did not pass, `*_fails` the tries that failed; a near match or judges not sure is neither), the question's role (DECISION_ROLES), what it did in the score (`moved`), the earlier kept edit it undoes (`flip`), how it changed (`change`, compare_rules.question_change, decided with the decision), that round's decision, and the candidate's newest wrong answer to it with its judge's reason.
+source: candidate_evidence is decision_item extend {
+  primary_key: evidence_key
+  join_one: lr is latest_decided_round on lr.candidate_id = candidate_id
+  join_one: i is comparison_item on i.comparison_id = comparison_id and i.qid = qid
+  join_one: k is decision on k.candidate_id = candidate_id and k.`round` = `round` and k.instrument = 'answer'
+  join_one: c is case_now on c.target = target and c.qid = qid
+  join_one: f is failed_answer on f.candidate_id = candidate_id and f.qid = qid
+  join_one: dg is decided_golden on dg.candidate_id = candidate_id and dg.qid = qid
+  where: `round` = lr.last_round
+  dimension:
+    evidence_key is concat(candidate_id, '|', qid)
+    question is c.question
+    split is pick null when i.split = '' else i.split
+    base_failed is i.base_tries - i.base_passes
+    base_attempts is i.base_tries
+    candidate_failed is i.candidate_tries - i.candidate_passes
+    candidate_attempts is i.candidate_tries
+    base_fails is i.base_fails
+    candidate_fails is i.candidate_fails
+    is_target is role = 'target'
+    regression is role = 'regression'
+    lost is moved = 'lost'
+    decision_statistic is k.statistic
+    decision_result is k.result
+    decision_gained is k.gained
+    decision_lost is k.lost
+    decision_net is k.net
+    decision_triggers is k.explain_triggers
+    decision_explanation is k.explanation
+    failed_answer_key is f.failed_answer_key
+    failed_judge_reason is f.failed_judge_reason
+    #(doc) The newest golden revision stored no later than the decision: the golden the candidate's side was judged under.
+    golden_revision_decided is dg.golden_revision_decided
+    #(doc) When an agent's repair of the golden was stored, after the base was first measured and no later than the decision: some of the base's tries were judged under an earlier golden. Null when none was.
+    golden_repaired_at is dg.golden_repaired_at
+  #(doc) One candidate's targets, regressions, lost questions and every question that failed on it, filtered by candidate_id.
+  view: by_question is {
+    where: is_target or regression or lost or candidate_failed > 0
+    select: qid, question, split, role, is_target, regression, moved, flip, flip_title, base_failed, base_fails,
+      base_attempts, candidate_failed, candidate_fails, candidate_attempts, failed_answer_key, failed_judge_reason,
+      decision_statistic, golden_revision_decided, golden_repaired_at
+    order_by: is_target desc, regression desc, candidate_failed desc, qid
+    limit: 2000
+  }
+  #(doc) How many questions of each split one candidate's decision compared, filtered by candidate_id: the split the keep rule ran on, which a later rescore of the runs does not change.
+  view: splits is {
+    group_by: split
+    aggregate: questions is count()
+    order_by: split
+  }
+  #(doc) Every candidate's targets, regressions and lost questions, with its decision's gained, lost and net and the conductor's explanation: what the candidates list writes its "why" from.
+  view: story is {
+    where: is_target or regression or lost
+    select: candidate_id, qid, question, is_target, regression, lost, flip, flip_title, base_failed, base_fails,
+      base_attempts, candidate_failed, candidate_fails, candidate_attempts, decision_statistic, decision_result, decision_gained, decision_lost,
+      decision_net, decision_triggers, decision_explanation
+    order_by: candidate_id, qid
+    limit: 5000
+  }
+  #(doc) Every question the keep rule read for one candidate, with how it changed, filtered by candidate_id.
+  view: by_change is {
+    where: role != 'held' and role != 'set_aside'
+    select: qid, change
+    order_by: qid
+    limit: 5000
+  }
+  #(doc) The candidates that targeted one question, filtered by qid.
+  view: by_candidate is {
+    where: is_target
+    select: candidate_id, base_failed, base_attempts, candidate_failed, candidate_attempts
+    order_by: candidate_id
+  }
+}

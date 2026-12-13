@@ -143,12 +143,13 @@ SERVER: history_server.Served | None = None
 WF = ""
 LOST_WF = ""
 DECIDED = ""
+DECIDED_R = ""
 
 
 def setUpModule():
     """One Publisher for every test here, serving: the search loop's record while its kept change waits for its
     answer check (`wait`) and after it (`done`), and history_model_test's fixtures (target `t`)."""
-    global TMP, SERVER, WF, LOST_WF, DECIDED
+    global TMP, SERVER, WF, LOST_WF, DECIDED, DECIDED_R
     history_server.need_server(unittest.TestCase)
     TMP = pathlib.Path(tempfile.mkdtemp())
     loop = _Loop()
@@ -167,6 +168,8 @@ def setUpModule():
     decided.setUp()
     try:
         DECIDED = decided.make(TMP / "out-decided")
+        DECIDED_R = DECIDED
+        repaired_golden(TMP / "out-decided", TMP / "out-repaired")
     finally:
         decided.tearDown()
     two = _TwoMeasures()
@@ -177,7 +180,8 @@ def setUpModule():
         two.tearDown()
     packages = {"wait": package(TMP / "out-wait", TMP / "wait"), "done": package(TMP / "out-done", TMP / "done"),
                 "two": package(TMP / "out-two", TMP / "two"), "lost": package(TMP / "out-lost", TMP / "lost"),
-                "decided": package(TMP / "out-decided", TMP / "decided")}
+                "decided": package(TMP / "out-decided", TMP / "decided"),
+                "repaired": package(TMP / "out-repaired", TMP / "repaired")}
     for name, writers in FIXTURES.items():
         packages[name] = package(fixture(name, *writers), TMP / name, FIXTURE_TARGETS.get(name, "t"))
     packages["types"] = package(fixture("types", typed_rows), TMP / "types", "t")
@@ -286,6 +290,25 @@ class _Decided(record_test.Base):
         self.R("decide")
         shutil.copytree(self.out, dest)
         return self.state()["candidates"]["1"]["id"]
+
+
+def repaired_golden(src: pathlib.Path, dest: pathlib.Path) -> None:
+    """The decided record, with q1's golden repaired by an agent a second before the last decision: after the
+    base's first run, which started a minute before it (the fake answerer records no start)."""
+    import csv
+    import datetime
+    shutil.copytree(src, dest)
+    last = max((r for f in dest.glob(f"{record.PREFIX}decision__*.csv") for r in csv.DictReader(f.open())),
+               key=lambda r: int(r["round"]))
+    at = datetime.datetime.fromisoformat(last["at"].replace("Z", "+00:00")) - datetime.timedelta(seconds=1)
+    started = (at - datetime.timedelta(seconds=59)).isoformat()
+    for f in dest.glob(f"{record.PREFIX}measurement__*.csv"):
+        rows = list(csv.DictReader(f.open()))
+        record.write_csv(f, list(rows[0]), [{**r, "started_at": r["started_at"] or started} for r in rows])
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.write(dest, "golden", "repaired", [{"target": last["target"], "qid": "q1", "revision": 2,
+                                                   "status": "repaired", "at": at.isoformat(), "kind": "value",
+                                                   "value_json": "{}"}], strict=False)
 
 
 def edits(d: pathlib.Path) -> None:
@@ -782,6 +805,20 @@ class ChangeFamily(Served):
             q3 = next(r for r in self.run_view("decided", "candidate_evidence", view, f"candidate_id = '{DECIDED}'")
                       if r["qid"] == "q3")
             self.assertEqual((q3["candidate_failed"], q3["candidate_fails"], q3["base_fails"]), (2, 1, 0), view)
+        # How each question changed, as R decide stored it with its last round.
+        got = {r["qid"]: r["change"] for r in self.run_view("decided", "candidate_evidence", "by_change",
+                                                            f"candidate_id = '{DECIDED}'")}
+        self.assertEqual((got["q1"], got["q3"]), ("fixed", "regressed"))
+
+    def test_a_golden_repaired_between_the_bases_first_run_and_the_decision_is_named(self):
+        """paid run 5: a change's page mixed two goldens. A golden stored as repaired after the base's first run and
+        no later than the decision is named on the question's evidence, with the revision the decision read."""
+        (q1,) = [r for r in self.run_view("repaired", "candidate_evidence", "by_question", f"candidate_id = '{DECIDED_R}'")
+                 if r["qid"] == "q1"]
+        self.assertIsNotNone(q1["golden_repaired_at"])
+        self.assertEqual(q1["golden_revision_decided"], 2)
+        others = [r for r in self.run_view("decided", "candidate_evidence", "by_question", f"candidate_id = '{DECIDED}'")]
+        self.assertTrue(all(r["golden_repaired_at"] is None for r in others))
 
     def test_decisions_are_the_answer_rule_s_and_the_search_check_s(self):
         """A latency confirm's decision is read through its Comparison (query_pairs), never here."""

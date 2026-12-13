@@ -862,7 +862,10 @@ function candidateLeadBlock(id) {
       put(body, runCaveat(c.run_caveat), why ? h('p', { class: 'lead2__say' }, c.kind === 'latency' ? why : firstThenMore(why)) : null)
       if (c.kind === 'quality') {
         const targets = arr(evidence).filter((e) => e.is_target)
+        // A golden an agent repaired between the base's first run and the decision: its two sides were judged under two goldens.
+        const repaired = arr(evidence).filter((e) => e.golden_repaired_at)
         put(body, c.base_a != null && c.cand_a != null ? h('p', { class: 'asked', text: `Right over every question, two tries each: ${c.base_a} and ${c.base_b ?? '?'} before, ${c.cand_a} and ${c.cand_b ?? '?'} with it.` }) : null,
+          repaired.length ? h('p', { class: 'asked', text: `${repaired.length === 1 ? `The golden of “${repaired[0].question || questionText(repaired[0].qid)}” was` : `The goldens of ${repaired.length} questions were`} repaired after the base was first measured, so some tries before the change were judged under an earlier golden than the tries with it.` }) : null,
           targets.length ? part(targets.length === 1 ? 'The question it aimed to fix' : `The ${targets.length} questions it aimed to fix`,
             // Why more tries here than the two full runs (readthrough T-14): the keep rule asks its targets again.
             targets[0].base_attempts > 2 || targets[0].candidate_attempts > 2 ? h('p', { class: 'lead2__say', text: `The keep rule asked each of them ${targets[0].base_attempts} times without the change and ${targets[0].candidate_attempts} times with it: the two full tries, and reruns of just these questions.` }) : null,

@@ -75,7 +75,9 @@ they return:
   candidates -> candidate_row, status_counts; candidate_evidence -> by_question, by_candidate;
   candidate_events -> life; candidate_runs -> of_candidate
                                     each candidate, the keep rule's evidence, its life and
-                                    its measurements
+                                    its measurements. Real Malloy in the template's changes.malloy
+                                    (candidates) and evidence.malloy (candidate_evidence, read from
+                                    the decision_item rows R decide stores)
   model_edits -> every              what each change did to the model's files: its diff,
                                     commits, branch and pull request. Real Malloy in the template's
                                     candidates.malloy, with candidate_events and decisions
@@ -143,7 +145,6 @@ import record  # noqa: E402
 from record import (EVENTS, OUTCOMES, RELEASE_EVENTS, KIND_LABEL, KINDS, KINDS_NO_COLUMN,  # noqa: E402
                     FALLBACK_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
                     TEST_LABEL, WILSON_Z, RECORD_OF_KIND, record_tables)
-from boxes.compare_rules import REGRESSION_TRIES as REGRESSION_ATTEMPTS  # noqa: E402
 from boxes import decide_rules  # noqa: E402
 from boxes.decide_rules import KEPT_REPLAYED_WORDS, REASON_WORDS  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
@@ -1023,66 +1024,6 @@ LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked
     left join (select sample_id, count(distinct qid) as questions, sum(asks)::bigint as asks
                from ({case_ask}) group by sample_id) c using (sample_id)"""
 
-# Each question a quality decision read, in the columns the decision_question
-# table had: the decision's reading of it (its role, how it moved in the
-# score, the earlier kept edit it undoes), stored on the decision row as
-# JSON, and its tries on each side from the Comparison the decision names.
-# A try that did not pass is in `*_failed`; one that failed is in `*_fails`.
-DECISION_QUESTION_FROM_VALUES = """select q.candidate_id || '|' || q."round" || '|' || q.qid as "key",
-      q.candidate_id, q.workflow_run_id, q.target, q."round", q.qid, nullif(i.split, '') as split,
-      q.role, (i.base_tries - i.base_passes)::integer as base_failed, i.base_tries::integer as base_attempts,
-      (i.candidate_tries - i.candidate_passes)::integer as candidate_failed,
-      i.candidate_tries::integer as candidate_attempts, q.moved, q.flip, q.flip_title,
-      i.base_fails::integer as base_fails, i.candidate_fails::integer as candidate_fails
-    from (select k.candidate_id, k.workflow_run_id, k.target, k."round", k.comparison_id,
-                 json_extract_string(u.q, '$.qid') as qid, nullif(json_extract_string(u.q, '$.role'), '') as role,
-                 nullif(json_extract_string(u.q, '$.moved'), '') as moved,
-                 nullif(json_extract_string(u.q, '$.flip'), '') as flip,
-                 nullif(json_extract_string(u.q, '$.flip_title'), '') as flip_title
-          from ({decision}) k, (select unnest(json_extract(k.questions_json, '$[*]')) as q) u
-          where k.instrument = 'answer' and nullif(k.questions_json, '') is not null) q
-    left join ({comparison_item}) i on i.comparison_id = q.comparison_id and i.qid = q.qid"""
-
-# For each candidate and question: the keep rule's evidence as its latest
-# round stored it (DECISION_QUESTION_FROM_VALUES), never worked out again
-# here: failures out of attempts on the base and on the candidate, and the
-# question's role, and what it did in the score (`moved`: gained, lost or
-# same) and the earlier kept edit it undoes (`flip`). `decision_statistic`
-# (the rise in the pass rate over every working question), `decision_result`, and the round's
-# gained, lost and net counts, the triggers that asked the conductor for
-# judgement and the conductor's explanation, are that round's.
-# The failed answer and its judge's reason come from the candidate's runs.
-CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_key, c.question,
-      d.role = 'target' as is_target, d.role = 'regression' as regression, d.moved = 'lost' as lost,
-      -- the question by question comparison, over passes and fails (a near
-      -- match or judges not sure is a try that is neither): fixed (failed and
-      -- never passed before, passed and never failed with it, or an unstable
-      -- target that passed at least compare_rules.REGRESSION_TRIES tries with
-      -- it and failed none), regressed (the keep rule's regression), unstable
-      -- (passed some tries and failed others, on either side), or same
-      case when d.role = 'regression' then 'regressed'
-           when d.base_fails > 0 and d.base_attempts - d.base_failed = 0
-                and d.candidate_fails = 0 and d.candidate_attempts - d.candidate_failed > 0 then 'fixed'
-           when d.role = 'unstable' and d.candidate_fails = 0
-                and d.candidate_attempts - d.candidate_failed >= {stable_tries} then 'fixed'
-           when (d.base_fails > 0 and d.base_attempts - d.base_failed > 0)
-                or (d.candidate_fails > 0 and d.candidate_attempts - d.candidate_failed > 0) then 'unstable'
-           else 'same' end as change,
-      k.statistic as decision_statistic, k.result as decision_result,
-      k.gained as decision_gained, k.lost as decision_lost, k.net as decision_net,
-      k.explain_triggers as decision_triggers, k.explanation as decision_explanation,
-      f.failed_answer_key, f.failed_judge_reason
-    from (select * from ({decision_question})
-          qualify "round" = max("round") over (partition by candidate_id)) d
-    left join ({decision}) k on k.candidate_id = d.candidate_id and k."round" = d."round"
-      and k.instrument = 'answer'
-    left join ({case}) c on c.qid = d.qid and c.target = d.target
-    left join (select cr.candidate_id, a.qid, arg_max(a."key", a.run_id) as failed_answer_key,
-                      arg_max(a.judge_reason, a.run_id) as failed_judge_reason
-               from ({candidate_run}) cr join ({answer}) a on a.run_id = cr.run_id
-               where cr.role = 'candidate' and a.outcome = 'fail'
-               group by all) f on f.candidate_id = d.candidate_id and f.qid = d.qid"""
-
 # Every number the runs table shows for one workflow run, computed once.
 # A quality number counts only from a VALID check of every question (a focus
 # check answered fewer); the baseline check of an improve run is carried
@@ -1503,6 +1444,7 @@ import "steps.malloy"
 import "replays.malloy"
 import "measured.malloy"
 import "changes.malloy"
+import "evidence.malloy"
 import "latency.malloy"
 
 // The eval set. Only modelers can read this package: `goldens` holds every
@@ -1821,54 +1763,6 @@ source: recently_asked is {db}.sql(\"\"\"{recently_asked}\"\"\") extend {{
 
 
 
-// The keep rule's evidence: for a candidate and a question, failures out of
-// attempts on the base and on the candidate, pooled over every run of each.
-source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend {{
-  primary_key: evidence_key
-  // One candidate's targets, regressions, lost questions and every question
-  // that failed on it, filtered by candidate_id.
-  view: by_question is {{
-    where: is_target or regression or lost or candidate_failed > 0
-    select: qid, question, split, role, is_target, regression, moved, flip, flip_title, base_failed, base_fails,
-      base_attempts, candidate_failed, candidate_fails, candidate_attempts, failed_answer_key, failed_judge_reason,
-      decision_statistic
-    order_by: is_target desc, regression desc, candidate_failed desc, qid
-    limit: 2000
-  }}
-  // How many questions of each split one candidate's decision compared,
-  // filtered by candidate_id: the split the keep rule ran on, which a later
-  // rescore of the runs does not change.
-  view: splits is {{
-    group_by: split
-    aggregate: questions is count()
-    order_by: split
-  }}
-  // Every candidate's targets, regressions and lost questions, with its
-  // decision's gained, lost and net and the conductor's explanation: what
-  // the candidates list writes its "why" from.
-  view: story is {{
-    where: is_target or regression or lost
-    select: candidate_id, qid, question, is_target, regression, lost, flip, flip_title, base_failed, base_fails,
-      base_attempts, candidate_failed, candidate_fails, candidate_attempts, decision_statistic, decision_result, decision_gained, decision_lost,
-      decision_net, decision_triggers, decision_explanation
-    order_by: candidate_id, qid
-    limit: 5000
-  }}
-  // Every question the keep rule read for one candidate, with how it
-  // changed, filtered by candidate_id.
-  view: by_change is {{
-    where: role != 'held' and role != 'set_aside'
-    select: qid, change
-    order_by: qid
-    limit: 5000
-  }}
-  // The candidates that targeted one question, filtered by qid.
-  view: by_candidate is {{
-    where: is_target
-    select: candidate_id, base_failed, base_attempts, candidate_failed, candidate_attempts
-    order_by: candidate_id
-  }}
-}}
 
 
 
@@ -1876,63 +1770,6 @@ source: candidate_targets is {db}.sql(\"\"\"{candidate_target}\"\"\") extend {{
   primary_key: `key`
 }}
 
-source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
-  primary_key: candidate_id
-  join_one: candidate_status on candidate_id = candidate_status.candidate_id
-  dimension:
-    status is candidate_status.status
-  measure:
-    candidate_count is count()
-  // What the app calls each candidate: its title.
-  view: labels is {{
-    group_by: candidate_id, workflow_run_id, candidate_status.title
-    limit: 5000
-  }}
-  view: candidate_row is {{
-    group_by: candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
-      target_qids, status, summary, gates, why, run_caveat,
-      candidate_status.title, candidate_status.titled, candidate_status.n,
-      candidate_status.undecided, candidate_status.stop_reason_label,
-      candidate_status.base_a, candidate_status.base_b, candidate_status.cand_a, candidate_status.cand_b,
-      candidate_status.out_of, candidate_status.screened_on_focus,
-      candidate_status.status_label, candidate_status.kind_label, candidate_status.pr_number,
-      candidate_status.pr_url, candidate_status.version, candidate_status.reason,
-      candidate_status.reason_words, candidate_status.last_event_at,
-      candidate_status.predicted_basis, candidate_status.predicted_metric,
-      candidate_status.effect_kind, candidate_status.effect_from, candidate_status.effect_unit,
-      candidate_status.effect_before, candidate_status.effect_before_of,
-      candidate_status.effect_after, candidate_status.effect_after_of,
-      candidate_status.baseline_p50_ms, candidate_status.baseline_p95_ms,
-      candidate_status.confirm_p50_ms, candidate_status.confirm_p95_ms,
-      candidate_status.confirm_test_package_words, candidate_status.confirm_run_id,
-      candidate_status.side_baseline_run_id, candidate_status.baseline_basis,
-      candidate_status.latency_band, candidate_status.min_delta_ms,
-      candidate_status.baseline_tokens_per_answer, candidate_status.candidate_tokens_per_answer,
-      candidate_status.token_change, candidate_status.token_rise_large
-    order_by: last_event_at desc, candidate_id desc
-    // The newest candidates: the app says how many of status_counts' total it lists.
-    limit: 500
-  }}
-  // Every candidate counted by where it got to, for a headline that never
-  // depends on how many rows candidate_row lists. `kept` is kept or further
-  // (a pull request, merged, published, confirmed); `predicted` is proposed.
-  view: status_counts is {{
-    aggregate:
-      candidate_total is candidate_count
-      kept_total is count() {{ where: status = 'kept' or status = 'pr_opened' or status = 'merged'
-        or status = 'published' }}
-      proposed_total is count() {{ where: status = 'predicted' }}
-      dropped_total is count() {{ where: status = 'dropped' }}
-      undecided_total is count() {{ where: candidate_status.undecided or status = 'undecided' }}
-  }}
-  // Candidates tried and not kept, with the rules or reason that stopped
-  // them, for the next agent. Their notes are in each workflow's notes folder.
-  view: dropped_candidates is {{
-    where: status = 'dropped'
-    group_by: candidate_id, target, kind, option_id, target_qids, candidate_status.reason, base_version
-    order_by: candidate_id desc
-  }}
-}}
 
 
 
@@ -2349,7 +2186,7 @@ def build(form: str, materialize: bool = False) -> str:
 # which is laid down in one of its two forms (place_record).
 STATIC_MODELS = ("set.malloy", "search.malloy", "measurements.malloy", "candidates.malloy", "checks.malloy",
                  "answers.malloy", "steps.malloy", "replays.malloy", "measured.malloy", "changes.malloy",
-                 "latency.malloy")
+                 "evidence.malloy", "latency.malloy")
 
 
 def form_of(set_dir: pathlib.Path | None) -> str | None:
@@ -2474,9 +2311,6 @@ def sources(refs: dict[str, str]) -> dict[str, str]:
          days=str(RECENT_DAYS), low=wilson_sql("passed", "n")[0], high=wilson_sql("passed", "n")[1],
          all_low=all_low, all_high=all_high, test_low=test_low, test_high=test_high)
     part("log_samples", LOG_SAMPLES, "log_sample case_ask")
-    part("decision_question", DECISION_QUESTION_FROM_VALUES, "decision comparison_item")
-    part("candidate_evidence", CANDIDATE_EVIDENCE, "decision_question decision candidate_run answer case",
-         stable_tries=REGRESSION_ATTEMPTS)
     part("workflow_named", WORKFLOW_NAMED, "workflow steps", task_label=label("task", TASK_LABEL))
     part("run_facts", RUN_FACTS, "workflow check_labelled measurement_counted flip steps log_sample option")
     part("names", NAMES, "workflow_named measurement_labelled case candidate", candidate_title=CANDIDATE_TITLE)
