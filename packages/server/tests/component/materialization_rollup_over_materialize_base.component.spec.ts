@@ -57,6 +57,7 @@ import {
    disposeTempStorage,
 } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
+import * as addressing from "../../src/service/materialization/plan/addressing";
 
 setDefaultTimeout(120_000);
 
@@ -436,6 +437,42 @@ describe("a database rollup over a database #(materialize) base", () => {
       );
       const served = await answer(queryAt("cat"));
       expect(served.servedBy).toBe("rollup");
+   });
+
+   it("refuses a rollup whose base's table has no address the run can read, never building it from the warehouse", async () => {
+      await setUp();
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const rollupName = Object.values(pkg.getBuildPlan()!.sources).find(
+         (s) => s.origin === "rollup" && s.name.startsWith("orders__"),
+      )!.name;
+      const first = await build({ sourceNames: ["orders"] });
+      expect(first.status).toBe("MANIFEST_FILE_READY");
+      // The base's address withheld, only where the rollup's build asks
+      // for the table it reads.
+      const plannedAddressOf = addressing.plannedAddressOf;
+      const withheld = spyOn(addressing, "plannedAddressOf").mockImplementation(
+         ((...args: Parameters<typeof plannedAddressOf>) => {
+            if (new Error().stack?.includes("readableRollupBase")) {
+               throw new Error("address withheld");
+            }
+            return plannedAddressOf(...args);
+         }) as never,
+      );
+      statements.length = 0;
+      let second: Materialization;
+      try {
+         second = await build({ sourceNames: [rollupName] });
+      } finally {
+         withheld.mockRestore();
+      }
+      expect(
+         statements.filter(
+            (s) => /\bCREATE\b/i.test(s) && s.includes(RAW_MARK),
+         ),
+      ).toEqual([]);
+      expect(JSON.stringify(second.error ?? second.manifest)).toContain(
+         "its table has no address this run can read",
+      );
    });
 
    it("builds a rollup over a base that is not materialized from the warehouse", async () => {

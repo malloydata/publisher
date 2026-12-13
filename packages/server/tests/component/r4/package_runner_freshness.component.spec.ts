@@ -6,7 +6,7 @@
  * table's declared freshness on its manifest entry as a standalone run does
  * (freshness_stamp.ts), so a fixture's table lapses past its window and a
  * freshness probe through the runner answers as a server would: past the
- * window, `fallback="live"` answers live and `fallback="stale_ok"` keeps
+ * window, `fallback="live"` answers live and `fallback="refuse"` keeps
  * the table; a table that declares no window never lapses.
  */
 
@@ -33,7 +33,7 @@ source: raw is duckdb.sql("""
 #(materialize) name="db_live" freshness.window="1h" freshness.fallback="live"
 source: db_live is raw -> { group_by: cat; aggregate: total is amt.sum() }
 
-#(materialize) name="db_ok" freshness.window="1h" freshness.fallback="stale_ok"
+#(materialize) name="db_ok" freshness.window="1h" freshness.fallback="refuse"
 source: db_ok is raw -> { group_by: cat; aggregate: total is amt.sum() }
 
 #(materialize) name="mz_live" freshness.window="1h" freshness.fallback="live"
@@ -81,7 +81,7 @@ describe("the package runner stamps declared freshness", () => {
       );
       expect(byName.db_ok).toMatchObject({
          freshnessWindowSeconds: 3600,
-         freshnessFallback: "stale_ok",
+         freshnessFallback: "refuse",
       });
       const anchor = Date.parse(String(byName.db_ok.dataAsOf));
       expect(anchor).toBeGreaterThanOrEqual(builtBefore - 1000);
@@ -104,14 +104,33 @@ describe("the package runner stamps declared freshness", () => {
             by: "materialized",
          });
       }
-      setSystemTime(new Date(builtAfter + 2 * 3600_000));
+      // Past the window (1h), within the bound (2h): every table serves.
+      setSystemTime(new Date(builtAfter + 1.5 * 3600_000));
+      const within: Record<string, string> = {};
+      for (const s of SOURCES) {
+         within[s] = servedBy(await fixture.run("m.malloy", query(s)));
+      }
+      expect(within).toEqual({
+         db_live: "materialized",
+         db_ok: "materialized",
+         mz_live: "materialized",
+         plain: "materialized",
+      });
+      // Past the bound: live answers live, refuse refuses.
+      setSystemTime(new Date(builtAfter + 2 * 3600_000 + 60_000));
       const past: Record<string, string> = {};
       for (const s of SOURCES) {
-         past[s] = servedBy(await fixture.run("m.malloy", query(s)));
+         const o = await fixture.run("m.malloy", query(s));
+         past[s] =
+            "error" in o
+               ? /past its freshness bound/.test(o.error)
+                  ? "refused"
+                  : o.error
+               : o.answer.servedBy;
       }
       expect(past).toEqual({
          db_live: "live",
-         db_ok: "materialized",
+         db_ok: "refused",
          mz_live: "live",
          plain: "materialized",
       });

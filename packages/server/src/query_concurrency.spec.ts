@@ -1,21 +1,24 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { EventEmitter } from "events";
 import type { NextFunction, Request, Response } from "express";
 
 import { ServiceUnavailableError } from "./errors";
+import { logger } from "./logger";
 import {
    LoadSlots,
    meterQuerySlots,
    QuerySlots,
    resetQueryConcurrencyTelemetryForTesting,
+   slotHoldBoundMs,
 } from "./query_concurrency";
 import {
    startMetricsHarness,
    type MetricsHarness,
 } from "./test_helpers/metrics_harness";
+import { raceStatementAbort } from "./service/statement_cancel";
 import { installSettings } from "./test_helpers/settings_env";
 
 /** The pool under test; each case starts from a fresh one. */
@@ -102,6 +105,261 @@ describe("QuerySlots.middleware", () => {
       // Crucially: the counter stays at zero so opt-out really is
       // opt-out — not "still tracks, just never rejects".
       expect(slots.active).toBe(0);
+   });
+
+   it("keeps counting a query as running after its client disconnects, until the handler ends the response", () => {
+      setCap("2");
+      const res = makeRes();
+      callMiddleware(makeReq(), res);
+      res.fireClose();
+      // The slot is back; the handler is still working.
+      expect([slots.active, slots.running]).toEqual([0, 1]);
+      res.end();
+      expect([slots.active, slots.running]).toEqual([0, 0]);
+   });
+
+   it("releases the running count when a guarded handler settles without ending the response", async () => {
+      setCap("2");
+      const res = makeRes();
+      let handlerDone!: () => void;
+      const done = new Promise<void>((resolve) => (handlerDone = resolve));
+      const guarded = slots.guard(async () => {
+         await done;
+         // Returns without ending the response, as after a client went away.
+      });
+      callMiddleware(makeReq(), res);
+      res.fireClose();
+      const settled = guarded(makeReq(), res, () => undefined);
+      expect(slots.running).toBe(1);
+      handlerDone();
+      await settled;
+      expect(slots.running).toBe(0);
+   });
+
+   it("passes a guarded handler's failure to next, and still releases", async () => {
+      setCap("2");
+      const res = makeRes();
+      callMiddleware(makeReq(), res);
+      let passed: unknown;
+      await slots.guard(async () => {
+         throw new Error("boom");
+      })(makeReq(), res, (err?: unknown) => {
+         passed = err;
+      });
+      expect((passed as Error).message).toBe("boom");
+      expect(slots.running).toBe(0);
+   });
+
+   describe("database work answered before it settles", () => {
+      /**
+       * A gated request whose handler races a driver call that ignores its
+       * signal (a `sqlSource` describe off DuckDB), as the controllers do.
+       * Answers what the handler answered and how to settle the call.
+       */
+      function raceUncancellable(res: Response): {
+         controller: AbortController;
+         answered: Promise<unknown>;
+         settle: (ok: boolean) => void;
+      } {
+         const controller = new AbortController();
+         let settle!: (ok: boolean) => void;
+         const call = new Promise<string>((resolve, reject) => {
+            settle = (ok) => (ok ? resolve("rows") : reject(new Error("db")));
+         });
+         let answered!: Promise<unknown>;
+         slots.middleware(makeReq(), res, () => {
+            answered = Promise.resolve(
+               slots.guard(async (_req, response) => {
+                  try {
+                     await raceStatementAbort(controller.signal, () => call);
+                  } finally {
+                     response.end();
+                  }
+               })(makeReq(), res, () => undefined),
+            ).then(() => "done");
+         });
+         return { controller, answered, settle };
+      }
+
+      it("keeps the slot and the running count held after a disconnect answers, until the call settles", async () => {
+         setCap("1");
+         const res = makeRes();
+         const { controller, answered, settle } = raceUncancellable(res);
+         controller.abort(new Error("client gone"));
+         res.fireClose();
+         await answered;
+         // Answered, and the client gone, but the database is still working.
+         expect([slots.active, slots.running]).toEqual([1, 1]);
+         // So the cap still counts it.
+         expect(
+            callMiddleware(makeReq(), makeRes()).error.value,
+         ).toBeInstanceOf(ServiceUnavailableError);
+         settle(true);
+         await Bun.sleep(0);
+         expect([slots.active, slots.running]).toEqual([0, 0]);
+      });
+
+      it("releases once a held call fails, with the cap off too", async () => {
+         setCap("0");
+         const res = makeRes();
+         const { controller, answered, settle } = raceUncancellable(res);
+         controller.abort(new Error("query timeout"));
+         await answered;
+         res.fireFinish();
+         res.fireClose();
+         expect([slots.active, slots.running]).toEqual([0, 1]);
+         settle(false);
+         await Bun.sleep(0);
+         expect([slots.active, slots.running]).toEqual([0, 0]);
+      });
+
+      it("releases at the answer when the call settled first", async () => {
+         setCap("1");
+         const res = makeRes();
+         const { answered, settle } = raceUncancellable(res);
+         settle(true);
+         await answered;
+         expect([slots.active, slots.running]).toEqual([0, 0]);
+      });
+
+      it("lets a call that never settles go at twice the query timeout, and warns", async () => {
+         restoreCap();
+         restoreSettings = installSettings({
+            env: {
+               PUBLISHER_QUERY_MAX_CONCURRENT: "1",
+               PUBLISHER_QUERY_TIMEOUT_MS: "20",
+            },
+         }).restore;
+         expect(slotHoldBoundMs()).toBe(40);
+         const warn = spyOn(logger, "warn");
+         try {
+            const res = makeRes();
+            const controller = new AbortController();
+            let answered!: Promise<unknown>;
+            slots.middleware(makeReq(), res, () => {
+               answered = Promise.resolve(
+                  slots.guard(async (_req, response) => {
+                     try {
+                        await raceStatementAbort(
+                           controller.signal,
+                           () => new Promise(() => {}),
+                           "postgres",
+                        );
+                     } finally {
+                        response.end();
+                     }
+                  })(makeReq(), res, () => undefined),
+               );
+            });
+            controller.abort(new Error("client gone"));
+            res.fireClose();
+            await answered;
+            expect([slots.active, slots.running]).toEqual([1, 1]);
+            await Bun.sleep(100);
+            expect([slots.active, slots.running]).toEqual([0, 0]);
+            const released = (warn.mock.calls as unknown as unknown[][]).find(
+               ([msg]) => String(msg).includes("has not settled"),
+            );
+            expect(released?.[1]).toMatchObject({
+               route: "/api/v0/test",
+               dialect: "postgres",
+               boundMs: 40,
+            });
+         } finally {
+            warn.mockRestore();
+         }
+      });
+
+      it("caps the hold at the longest delay a timer keeps, so a large query timeout cannot let it go at once", async () => {
+         restoreCap();
+         restoreSettings = installSettings({
+            env: {
+               PUBLISHER_QUERY_MAX_CONCURRENT: "1",
+               PUBLISHER_QUERY_TIMEOUT_MS: String(2 ** 30),
+            },
+         }).restore;
+         expect(slotHoldBoundMs()).toBe(2 ** 31 - 1);
+         const res = makeRes();
+         const controller = new AbortController();
+         let answered!: Promise<unknown>;
+         slots.middleware(makeReq(), res, () => {
+            answered = Promise.resolve(
+               slots.guard(async (_req, response) => {
+                  try {
+                     await raceStatementAbort(
+                        controller.signal,
+                        () => new Promise(() => {}),
+                     );
+                  } finally {
+                     response.end();
+                  }
+               })(makeReq(), res, () => undefined),
+            );
+         });
+         controller.abort(new Error("client gone"));
+         res.fireClose();
+         await answered;
+         await Bun.sleep(20);
+         // An overflowing delay would have fired after 1 ms.
+         expect([slots.active, slots.running]).toEqual([1, 1]);
+      });
+
+      it("never starts a call whose request disconnected before it began, so nothing runs on unheld", async () => {
+         setCap("1");
+         const res = makeRes();
+         const controller = new AbortController();
+         let started = false;
+         let answered!: Promise<unknown>;
+         slots.middleware(makeReq(), res, () => {
+            answered = Promise.resolve(
+               slots.guard(async (_req, response) => {
+                  try {
+                     // The client goes while the connection is looked up.
+                     await Bun.sleep(0);
+                     await raceStatementAbort(controller.signal, () => {
+                        started = true;
+                        return new Promise(() => {});
+                     });
+                  } catch {
+                     // answered with the abort
+                  } finally {
+                     response.end();
+                  }
+               })(makeReq(), res, () => undefined),
+            );
+         });
+         controller.abort(new Error("client gone"));
+         res.fireClose();
+         await answered;
+         expect(started).toBe(false);
+         expect([slots.active, slots.running]).toEqual([0, 0]);
+      });
+
+      it("holds nothing outside a gated request", async () => {
+         const controller = new AbortController();
+         controller.abort(new Error("gone"));
+         await expect(
+            raceStatementAbort(controller.signal, () => new Promise(() => {})),
+         ).rejects.toThrow("gone");
+         expect([slots.active, slots.running]).toEqual([0, 0]);
+      });
+   });
+
+   it("counts running queries with the cap on and off, for the memory governor", () => {
+      setCap("0");
+      const uncapped = makeRes();
+      callMiddleware(makeReq(), uncapped);
+      expect([slots.active, slots.running]).toEqual([0, 1]);
+      setCap("2");
+      const capped = makeRes();
+      callMiddleware(makeReq(), capped);
+      expect([slots.active, slots.running]).toEqual([1, 2]);
+      capped.fireFinish();
+      capped.fireClose();
+      expect([slots.active, slots.running]).toEqual([0, 1]);
+      uncapped.fireFinish();
+      uncapped.fireClose();
+      expect([slots.active, slots.running]).toEqual([0, 0]);
    });
 
    it("admits the first request under the cap and increments the gauge", () => {

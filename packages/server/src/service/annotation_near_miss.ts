@@ -20,7 +20,8 @@
  * A note on the `#(column)` route is checked here too, on every field
  * (service/column_note.ts): one that does not parse, sets a key other than
  * `compare=`, or sets another value fails the load. On a query's or view's
- * output field only `#(column)` and its near misses are checked.
+ * output field only `#(column)` and its near misses are checked, with retired
+ * routes and a bare tag named for a route (`# dbt …` in a view's stage).
  *
  * A note that reaches for the dimension index is held to the index rule
  * (service/index_note.ts): only `#(index)`, with its own keys, is read, and
@@ -56,6 +57,7 @@ import {
    isSourceDef,
 } from "@malloydata/malloy";
 import {
+   deprecatedRouteCode,
    editDistance,
    foldRouteName,
    governanceRouteOf,
@@ -145,7 +147,9 @@ const OWNED_ROUTES: readonly string[] = Object.entries(PUBLISHER_ROUTES)
    .filter(
       ([route, spec]) =>
          !isReservedRoute(route) &&
-         ((!spec.aliasOf && !spec.replacedBy) || spec.retired === true),
+         ((!spec.aliasOf && !spec.replacedBy) ||
+            spec.retired === true ||
+            spec.retiredFor !== undefined),
    )
    .map(([route]) => route)
    .sort();
@@ -153,6 +157,7 @@ const OWNED_ROUTES: readonly string[] = Object.entries(PUBLISHER_ROUTES)
 /** The route to write for `route`: the one a retired spelling was retired for. */
 function currentRoute(route: string): string {
    const spec = PUBLISHER_ROUTES[route];
+   if (spec?.retiredFor !== undefined) return spec.retiredFor;
    return spec?.aliasOf !== undefined &&
       (spec.retired === true || spec.deprecation === "fail")
       ? spec.aliasOf
@@ -217,8 +222,9 @@ interface ScannedNote extends PlacedNote {
    /** The source, or `source.field`, the note is on, when known. */
    subject?: string;
    /**
-    * On a query's or view's output field, where only the `#(column)` route
-    * is checked: the scan of every other route stops at a source's fields.
+    * On a query's or view's output field, where only the `#(column)` route,
+    * retired routes and bare route-word tags are checked: the scan of every
+    * other route stops at a source's fields.
     */
    output?: true;
    /**
@@ -238,6 +244,11 @@ interface Intended {
    glued?: true;
    /** Written as a bare tag opening with the route's name: `# doc …`. */
    bare?: true;
+   /**
+    * A retired route (`retiredFor` in the registry) in another case or
+    * separator (`#(DBT)`): its retired finding, not a near miss.
+    */
+   retiredSpelling?: true;
 }
 
 /**
@@ -260,6 +271,16 @@ function misspelledOwnedRoute(name: string): Intended | undefined {
       }
    }
    if (best) {
+      if (
+         PUBLISHER_ROUTES[best.route]?.retiredFor !== undefined &&
+         foldRouteName(best.route) === folded
+      ) {
+         return {
+            spelling: `#(${best.route})`,
+            route: best.route,
+            retiredSpelling: true,
+         };
+      }
       const route = currentRoute(best.route);
       return { spelling: `#(${route})`, route };
    }
@@ -326,7 +347,11 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
          BARE_ROUTE_WORDS.has(opening) &&
          !/^##?\|/.test(trimmed)
       ) {
-         const route = currentRoute(opening);
+         // A route retired for another (`# dbt …`) has its own finding.
+         const route =
+            PUBLISHER_ROUTES[opening]?.retiredFor !== undefined
+               ? opening
+               : currentRoute(opening);
          return { spelling: `#(${route})`, route, bare: true };
       }
       // `# (doc) …`: a bracketed route word after a space.
@@ -535,9 +560,13 @@ export function annotationNearMisses(
       }
       const intended = intendedRoute(note.text);
       if (intended === undefined) continue;
+      // On an output field, `#(column)`'s near misses and a bare tag named
+      // for a route (`# dbt …`, `# doc …` in a view's stage) are checked:
+      // the bare tag does nothing there as anywhere else.
       if (
          note.output &&
-         (intended === "malformed" || intended.route !== "column")
+         (intended === "malformed" ||
+            (intended.route !== "column" && !intended.bare))
       ) {
          continue;
       }
@@ -545,9 +574,23 @@ export function annotationNearMisses(
       if (intended !== "malformed" && intended.bare) {
          const level = note.text.trimStart().startsWith("##") ? "##" : "#";
          const spelled = `${level}(${intended.route})`;
+         // A retired route with no route to spell in its place (`# dbt …`,
+         // retired for `#(pipeline) dbt=…`): its own code and rewrite.
+         const spec = PUBLISHER_ROUTES[intended.route];
+         if (spec?.deprecation === "fail" && spec.replacedBy !== undefined) {
+            findings.push({
+               route: intended.route,
+               outcome: "malformed",
+               code: deprecatedRouteCode(intended.route),
+               message: `\`${written}\` uses the retired route word \`${intended.route}\``,
+               rewrite: `${spec.replacedBy}; or rename your tag`,
+               ...where,
+            });
+            continue;
+         }
          // A reserved route is read by nothing yet: the message says so, and
          // offers renaming the tag beside the route.
-         if (PUBLISHER_ROUTES[intended.route]?.reserved) {
+         if (spec?.reserved) {
             findings.push({
                route: intended.route,
                outcome: "malformed",
@@ -586,6 +629,18 @@ export function annotationNearMisses(
                `so no reader sees it`,
             rewrite:
                "write `# …` (with the space) for a tag, or `#(name)` for an app route",
+            ...where,
+         });
+         continue;
+      }
+      if (intended.retiredSpelling) {
+         findings.push({
+            route: intended.route,
+            outcome: "malformed",
+            code: deprecatedRouteCode(intended.route),
+            message: `\`${written}\` is \`${intended.spelling}\` in another case, which is retired`,
+            rewrite:
+               PUBLISHER_ROUTES[intended.route]?.replacedBy ?? "remove it",
             ...where,
          });
          continue;

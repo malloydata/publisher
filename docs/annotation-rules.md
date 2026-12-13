@@ -42,11 +42,12 @@ one line in its registry entry.
 | A key a closed route does not take | `<route>-unknown-key` | fails the load |
 | A deletion (`-key`) of a key the route neither takes nor has retired (`#(index) -bogus`, `# drill { -bogus }`); deleting a key it takes or has retired (`#(materialize) -storage`, `-sharing`) declares nothing | as that key: `<route>-unknown-key` | as that key: fails the load, or warns on a route or owned tag that warns |
 | A plain `key=` (or a bare `key`) written after a `-key` deleted it on the same route of the same object, on a route Publisher reads (on the `#` route, a tag it owns; never a render tag). Malloy keeps the deletion, so the key stays deleted; only `key:=` sets it again, and a key written into a deleted group (`-freshness`, then `freshness.window=`) is set | `annotation-deleted-key-reset`, naming both lines | warns |
-| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filter`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`, `preaggregate-retired`) | warns, or fails the load |
+| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filter`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`, `preaggregate-retired`, `dbt-retired`, `ingest-retired`) | warns, or fails the load |
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
 | `namespace=` on `#(rollup)`, in any case | `rollup-retired-key`, with the `name=` to write | fails the load |
-| A bare `#` or `##` tag whose first word is an owned route, reserved routes (`test`, `dbt`, `ingest`, `contract`) and the `text` alias included: `# doc Revenue`, `# index`, `# authorize …` | `<route>-invalid`, with the bracketed rewrite | fails the load |
+| A bare `#` or `##` tag whose first word is an owned route, reserved routes (`test`, `pipeline`, `contract`) and the `text` alias included: `# doc Revenue`, `# index`, `# authorize …` | `<route>-invalid`, with the bracketed rewrite | fails the load |
+| A bare `#` or `##` tag whose first word is `dbt` or `ingest`, routes retired for `#(pipeline)` | `dbt-retired`, `ingest-retired`, with the `#(pipeline) dbt=…` or `#(pipeline) dlt=…` rewrite | fails the load |
 | `# persist` and `# preaggregate` (a bare tag for a `#@` directive) | `materialization-near-miss` | fails the load |
 | A route note before a statement (`dimension:`, `measure:`, `join_one:`, `view:`, `rename:`, `select:`, `group_by:`, `aggregate:`, `calculate:`, `nest:`, …) or an include list (`public:`, `private:`, `internal:`) that covers two or more fields | `<route>-invalid` | fails the load |
 | The same note before a statement or list that covers one field (`#(column) compare="exact"` before a one-field `select:` included) | none: it is that field's note | read |
@@ -56,10 +57,12 @@ one line in its registry entry.
 | An old key form: a comma-string `merge_key=`, `queryMetadata.*` (and `## materialization.queryMetadata.*`), keys inside `#@ persist { }`, a quoted number, a word-unit duration | `annotation-old-key-form`, with the rewrite | fails the load |
 | A `query_metadata` property that is not a plain name with a string value (a number, a boolean or a date), on `#(materialize)`, `#(extract)`, `##`, `#@` or in publisher.json | `query-metadata-invalid`, with the value quoted exactly as written on a `##` or `#@` line | fails the load |
 | `#(index_values)`, the retired spelling of `#(index)` | `index-values-retired`, with the rewrite to `#(index)` | fails the load |
+| A note on `#(dbt)` or `#(ingest)`, wherever it is written and in any case (`#(DBT)`): reserved routes retired for `#(pipeline)`, which dbt and dlt share, each by its own key | `dbt-retired`, `ingest-retired`, with the rewrite to `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | fails the load |
+| A near miss of `#(dbt)` or `#(ingest)` (`#(dbtt)`) | `annotation-near-miss`, pointing at `#(pipeline)` | warns |
 | The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `refresh=`, `freshness.window=` and `freshness.fallback=`; a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
-| `freshness.fallback` other than `live` or `stale_ok` (`"fail"` is retired), or a `freshness.window` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
+| `freshness.fallback` other than `live` or `refuse` (`"fail"` is retired; the retired `stale_ok` is still read, as `refuse`, with the warning `freshness-stale-ok-retired`), or a `freshness.window` or `freshness.max` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
 | `#@ persist` with a Publisher key (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a view or named query | `persist-retired-key`, with the `#(materialize)` rewrite | fails the load |
 | The same keyed `#@ persist` on a source | `deprecated-persist-keys`, with the rewrite and a note that the source rebuilds once | warns; will fail the load in a future release |
 | A bare `#@ persist` | none | read, everywhere |
@@ -138,13 +141,21 @@ which spelling the Console's given control renders today.
 | What | Casing | Examples | Where |
 |---|---|---|---|
 | A code an author or agent reads: a package warning's `code`, a load line's `[code]`, an `ExtractFinding.code`, a check problem's `code` | kebab-case | `persist-unknown-key`, `extract-origin-unreachable`, `annotation-old-key-form` | `codesOfLines` in `annotation_reader.ts` reads a load line's trailing `[code]` as `[a-z][a-z0-9-]*`, so a code spelled any other way is not carried into `loadErrors[].codes`; `extract_findings.ts` states the same for extract findings |
-| An HTTP error `reason`, a path-report reason, and every v1 enum | SCREAMING_SNAKE | `EXTRACT_AWAITING_BUILD`, `PACKAGE_IS_VERSIONED`, `MANIFEST_UNAVAILABLE`, `READ_FAILED`, `STALE` (`SkipReason`), v1's `EXTRACT_READER_STORED` | `errors.ts`; `SkipReason` in `api-doc.yaml`; enums in `api-doc.v1.yaml` |
-| A v0 refusal reason, a state, an enum value an author writes, a log code | lower_snake | `free_parameter`, `extract_reader_stored` (`RefusedSource.reason`), `awaiting_build`, `bound`, `stale_ok`, `live_fallback`, `ducklake_catalog_unavailable` | `RefusedSource` in `api-doc.yaml` |
+| An HTTP error `reason`, a path-report reason, and every v1 `reason` | SCREAMING_SNAKE | `EXTRACT_AWAITING_BUILD`, `PACKAGE_IS_VERSIONED`, `MANIFEST_UNAVAILABLE`, `READ_FAILED`, `STALE` (`SkipReason`), v1's `EXTRACT_READER_STORED` | `errors.ts`; `SkipReason` in `api-doc.yaml`; reasons in `api-doc.v1.yaml` |
+| A v0 refusal reason, a state, an enum value an author writes, a log code, a v1 enum value other than a `reason` (but see publisher-v1.md A31's exceptions), and, as an exception to the kebab-case row, a `SourceFailure.code` | lower_snake | `free_parameter`, `extract_reader_stored` (`RefusedSource.reason`), `awaiting_build`, `bound`, `stale_ok`, `live_fallback`, `ducklake_catalog_unavailable`, `table_owned_elsewhere` (`SourceFailure.code`) | `RefusedSource` and `SourceFailure` in `api-doc.yaml`; the enum rule in [publisher-v1.md](publisher-v1.md) (decision A31) |
 
 A reason has one spelling per API: v0 spells a refusal reason lower_snake and v1 spells the same
 reason SCREAMING_SNAKE (`extract_reader_stored` / `EXTRACT_READER_STORED`, as
-[extracts.md](extracts.md#findings) lists them side by side). Codes shipped in snake_case as a
-`SourceFailure.code` keep their spelling; every new code is kebab-case.
+[extracts.md](extracts.md#findings) lists them side by side). v1's other enum values are
+lowercase snake_case, with the exceptions [publisher-v1.md](publisher-v1.md) names.
+
+**A value added to an existing enum follows that enum's case.** An existing enum is one field's set
+of values, such as `SourceFailure.code`; a new family is a new field or a new value set. One enum
+never mixes two casings, so a new value takes the spelling its enum's older values share, even
+where the table above would choose another. `SourceFailure.code`'s values shipped in snake_case
+and keep that spelling, so a new value such as `tests_failed` is snake_case too (not
+`tests-failed`). Kebab-case is the rule for a code that starts a new family, not for a value
+joining an existing one.
 
 ## 3. Keys and values
 
@@ -205,7 +216,7 @@ in [materialization.md](materialization.md#fails-the-load-or-refused-alone) list
 
 The rule runs one way. A code with one of these suffixes always has its outcome, but a code without
 one is not therefore a warning: `annotation-old-key-form`, `annotation-walk-incomplete`,
-`materialization-near-miss`, `materialization-table-collision`, `persist-not-materializable`,
+`materialization-near-miss`, `materialization-table-collision`,
 `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable` and `extract-and-stored` fail
 the load too. A `-near-miss` code has both outcomes: `materialization-near-miss` fails the load and
 `annotation-near-miss` warns.
@@ -220,7 +231,7 @@ about, and for some findings by whether a generation is already bound, not by it
 - An author's or configuration's finding fails the load whether or not a generation is bound.
 - An origin-state finding (`extract-origin-unreachable`, `extract-type-unmapped`,
   `extract-origin-incompatible` and the others in that row) refuses that extract alone when nothing
-  is bound (409 `EXTRACT_REFUSED`), and the rest of the package serves. With a generation bound it
+  is bound (409 `SOURCE_REFUSED`, `detail.legacyReason` `EXTRACT_REFUSED`), and the rest of the package serves. With a generation bound it
   holds: it keeps serving that generation, warned. Whether its next build is attempted, and what a
   run then serves, is in [extracts.md](extracts.md#findings). A query that cannot compile against its
   origin, with no generation bound at its address, fails the load instead when a file reads its

@@ -187,7 +187,11 @@ function destinationRun(type: string): Run | undefined {
 
 let restoreSettings: () => void;
 beforeAll(() => {
-   restoreSettings = installSettings().restore;
+   // A fixed memory ceiling, so the derived memory limit each attach's
+   // session takes is the same on every host.
+   restoreSettings = installSettings({
+      env: { PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30) },
+   }).restore;
 });
 afterAll(() => restoreSettings());
 

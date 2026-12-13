@@ -13,9 +13,14 @@ import {
    notBuiltMessage,
    plannedSourceNamed,
 } from "../../../test_helpers/materialization_fixture";
-import { Runtime } from "@malloydata/malloy";
+import { Manifest, Runtime } from "@malloydata/malloy";
 import { duckdbTestConnections } from "../../../test_helpers/incremental_test_harness";
-import { addressSQL, buildSQLOf, computeSourceEntityId } from "./addressing";
+import {
+   addressSQL,
+   buildSQLOf,
+   compilerBuildId,
+   computeSourceEntityId,
+} from "./addressing";
 import {
    compilePackageBuildPlan,
    computePackageBuildPlan,
@@ -396,7 +401,7 @@ source: b is raw -> { select: id, org_id } extend {
       );
 
       it(
-         "refuses a source whose build reads a #@ persist source, rather than plan that source twice",
+         "leaves the term out of a source whose build reads a #@ persist source, as over a #(materialize) source",
          async () => {
             const { c } =
                await packages.plan(`##! experimental { givens persistence }
@@ -407,15 +412,36 @@ source: base is raw -> { select: org_id, s }
 #(materialize)
 source: orders is base -> { select: org_id, s } extend { where: org_id = $ORG_ID }
 `);
-            expect(Object.keys(materializePlansIn(c) ?? {})).toEqual([]);
-            const nodes = c.builds.flatMap((b) => b.order);
+            // `#@ persist` on base is `#(materialize)`'s synonym, which the
+            // build copy never declares a second time.
             expect(
-               nodes.every((id) => !id.includes(".materialize-build.")),
-            ).toBe(true);
-            expect(nodes.every((id) => sourcesIn(c)[id] !== undefined)).toBe(
-               true,
+               Object.values(materializePlansIn(c) ?? {})
+                  .map((p) => p.sourceName)
+                  .sort(),
+            ).toEqual(["base", "orders"]);
+            expect(notBuilt(c, "orders")).toBeUndefined();
+            // `orders`' build leaves its given term out: every caller's rows.
+            const ids = Object.fromEntries(
+               Object.entries(sourcesIn(c)).map(([id, s]) => [s.name, id]),
             );
-            expect(notBuilt(c, "orders")).toContain("#@ persist source (base)");
+            // Rendered with base's table in the manifest: the build reads
+            // that table, and still filters no organization.
+            const base = sourcesIn(c)[ids.base];
+            const manifest = new Manifest();
+            manifest.update(computeSourceEntityId(base, c.connectionDigests), {
+               tableName: "rt_base_table",
+            });
+            manifest.update(compilerBuildId(base), {
+               tableName: "rt_base_table",
+            });
+            const sql = buildSQLOf(
+               sourcesIn(c)[ids.orders],
+               manifest.buildManifest,
+               targetsIn(c)?.[ids.orders],
+            );
+            expect(sql).toContain("rt_base_table");
+            expect(sql).toContain("org_id");
+            expect(sql).not.toMatch(/"org_id"\s*=\s*1/);
          },
          { timeout: 30000 },
       );

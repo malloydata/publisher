@@ -985,6 +985,12 @@ def dims(shape: dict[str, Any] | None) -> set[str]:
 NAMED_VIEW = re.compile(r"->\s*[A-Za-z_]\w*")
 
 
+# covers()'s two reasons that say only that a table is not for this query.
+# score() prefers any other table's reason, and words these for the option.
+OTHER_SOURCE = "another source"
+NOT_ANSWERED = "not among the queries it answers"
+
+
 def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None]:
     """Would `table` answer this query? (yes, why not). The router's rule for a
     rollup: same source, grain holds every grouped and filtered field, every
@@ -999,7 +1005,7 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
         # A table a model change adds answers the queries the change rewrote
         # to read it, which the person names: the grain rule cannot see them.
         return (row.get("qid") in table["answers"],
-                None if row.get("qid") in table["answers"] else "not among the queries it answers")
+                None if row.get("qid") in table["answers"] else NOT_ANSWERED)
     shape = row.get("shape")
     if table["kind"] == "rollup" and row.get("unmergeable"):
         return False, "NOT_MERGEABLE: " + "; ".join(row["unmergeable"])
@@ -1010,7 +1016,7 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
     if not shape:
         return False, "no path report for this query, so its shape is unknown"
     if shape.get("sourceName") != table["source"]:
-        return False, "another source"
+        return False, OTHER_SOURCE
     if table["kind"] in costmodel.STORED_KINDS:
         # An extract answers only what its columns hold; score() fails the
         # rest (extracts.fails), and they never fall back to live.
@@ -1573,11 +1579,11 @@ def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Pat
     verdicts = {v.get("sourceName"): v for v in d.get("serveVerdicts") or []}
     tables = []
     if not isinstance(d.get("buildPlan"), dict):
-        # Loaded, with no plan: Publisher's dry run sends one only when the
-        # package declares a persist source (package.controller.ts,
-        # `getBuildPlan() && getServedBuildPlan()`), so a package that
-        # declares only extracts comes back with none. That says nothing
-        # about its extracts, which is not "no table serves".
+        # Loaded, with no plan: Publisher's dry run sends none when the plan
+        # could not be derived or plans no table (package.controller.ts;
+        # releases before 0.25.0 also sent none for a package declaring only
+        # extracts). That says nothing about its extracts, which is not
+        # "no table serves".
         for src in declared_tables(location)["extracts"]:
             tables.append({"name": src, "kind": extracts.KIND, "source": src, "grain": [], "measures": [],
                            "tier": "dry-run", "verdict": "not_checkable", "unreported": True,
@@ -1979,7 +1985,14 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                 break
             # A stored result answers only its own queries: say why the
             # other tables pass this one over instead.
-            why = why or (w if w not in ("another source", "not among the queries it answers") else None)
+            why = why or (w if w not in (OTHER_SOURCE, NOT_ANSWERED) else None)
+        if not (fail or hit or why) and routed:
+            # Every table passed it over only for being on another source or
+            # for not naming it, so say that for the option. An option with
+            # no tables (the baseline) has nothing to say and stays empty.
+            why = (f"no table in this option reads {src}"
+                   if src and all(t.get("source") != src for t in routed)
+                   else "not among the queries its tables answer")
         why = fail or why
         if not serving and tables:
             why = "; ".join(f"{t.get('name')}: {t.get('verdict_message') or t.get('verdict')}"

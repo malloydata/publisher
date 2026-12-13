@@ -167,11 +167,11 @@ export class ModelController {
  */
 function servedPlanIfAvailable(p: {
    isBuildPlanUnavailable(): boolean;
-   getServedBuildPlan(): components["schemas"]["BuildPlan"];
+   getBuildPlan(): components["schemas"]["BuildPlan"];
 }): components["schemas"]["BuildPlan"] | undefined {
    if (p.isBuildPlanUnavailable()) return undefined;
    try {
-      return p.getServedBuildPlan();
+      return p.getBuildPlan();
    } catch (error) {
       if (error instanceof BuildPlanRefreshingError) return undefined;
       throw error;

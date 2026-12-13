@@ -11,6 +11,7 @@ import {
    mock,
    spyOn,
 } from "bun:test";
+import { EventEmitter } from "events";
 import express from "express";
 import { readFileSync } from "fs";
 import { Server } from "http";
@@ -19,6 +20,7 @@ import request from "supertest";
 import { markStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { __setPackageLoadPoolForTests } from "./package_load/package_load_pool";
+import { PackageMemoryGovernor } from "./service/package_memory_governor";
 
 type Health = typeof import("./health");
 
@@ -255,6 +257,195 @@ describe("operational state and probes", () => {
    });
 });
 
+describe("readiness while the memory governor is stuck", () => {
+   /** A governor back-pressured on native memory, idle, with a hand-set clock. */
+   function stuckGovernor() {
+      const state = { now: 0, rss: 900, inFlight: 0 };
+      const governor = new PackageMemoryGovernor(
+         {
+            maxMemoryBytes: 1000,
+            highWaterFraction: 0.8,
+            lowWaterFraction: 0.7,
+            checkIntervalMs: 5_000,
+            backpressureEnabled: true,
+            stuckReadinessAfterMs: 60_000,
+            stuckExitAfterMs: 0,
+         },
+         () => state.rss,
+         {
+            heapUsedSampler: () => 100,
+            now: () => state.now,
+            inFlight: () => state.inFlight,
+         },
+      );
+      const at = (ms: number) => {
+         state.now += ms;
+         governor.tick();
+      };
+      return { state, governor, at };
+   }
+
+   it("fails plain and strict readiness and /health's readinessState, and leaves liveness up", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const { governor, at } = stuckGovernor();
+      health.setMemoryStuckProbe(() => governor.isStuck());
+      const app = appFor(health, { loadProblems: () => [] });
+
+      at(0);
+      expect(governor.isBackpressured()).toBe(true);
+      expect(await probes(app)).toEqual({
+         health: [200, "UP"],
+         liveness: [200, "UP"],
+         readiness: [200, "UP"],
+      });
+
+      at(60_000);
+      expect(governor.isStuck()).toBe(true);
+      expect(await probes(app)).toEqual({
+         health: [200, "DOWN"],
+         liveness: [200, "UP"],
+         readiness: [503, "DOWN"],
+      });
+      const plain = await request(app).get("/health/readiness");
+      expect(plain.body.reason).toBe("MEMORY_STUCK");
+      const strict = await request(app).get("/health/readiness?strict=true");
+      expect([strict.status, strict.body.reason]).toEqual([
+         503,
+         "MEMORY_STUCK",
+      ]);
+   });
+
+   it("passes again once the governor is no longer stuck", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const { state, governor, at } = stuckGovernor();
+      health.setMemoryStuckProbe(() => governor.isStuck());
+      const app = appFor(health);
+      at(0);
+      at(60_000);
+      expect((await request(app).get("/health/readiness")).status).toBe(503);
+      state.inFlight = 1;
+      at(5_000);
+      expect((await request(app).get("/health/readiness")).status).toBe(200);
+   });
+
+   it("is plain readiness with no governor attached, or one that throws", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      health.setMemoryStuckProbe(null);
+      expect(
+         (await request(appFor(health)).get("/health/readiness")).status,
+      ).toBe(200);
+      const warned: unknown[][] = [];
+      (
+         logger.warn as unknown as { mockImplementation: (f: unknown) => void }
+      ).mockImplementation((...args: unknown[]) => {
+         warned.push(args);
+         return logger;
+      });
+      health.setMemoryStuckProbe(() => {
+         throw new Error("broken");
+      });
+      expect(
+         (await request(appFor(health)).get("/health/readiness")).status,
+      ).toBe(200);
+      expect(
+         (await request(appFor(health)).get("/health/readiness")).status,
+      ).toBe(200);
+      // Logged with its code, once: probes poll, the log must not flood.
+      const probeFailures = warned.filter(([msg]) =>
+         String(msg).includes("stuck probe failed"),
+      );
+      expect(probeFailures).toHaveLength(1);
+      expect(probeFailures[0][1]).toEqual({ code: "Error" });
+   });
+});
+
+describe("whenListening: when a stuck exit is armed", () => {
+   it("resolves only once every server has bound", async () => {
+      const health = await freshHealth();
+      const pending = Object.assign(new EventEmitter(), { listening: false });
+      const bound = Object.assign(new EventEmitter(), { listening: true });
+      let armed = false;
+      void health
+         .whenListening([bound, pending] as never)
+         .then(() => (armed = true));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(armed).toBe(false);
+      pending.emit("listening");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(armed).toBe(true);
+   });
+});
+
+describe("exitStuckProcess: a stuck memory governor's exit", () => {
+   it("runs the graceful shutdown, with a backstop past its wait that exits with the same code", async () => {
+      const health = await freshHealth();
+      const timers: { ms: number; fn: () => void }[] = [];
+      const exits: number[] = [];
+      let shutdowns = 0;
+      const exitCodes: number[] = [];
+      let exitCodesAtShutdown: number[] | undefined;
+      health.exitStuckProcess(
+         1,
+         15,
+         async () => {
+            shutdowns += 1;
+            exitCodesAtShutdown = [...exitCodes];
+         },
+         {
+            exit: (code) => exits.push(code),
+            setTimer: (fn, ms) => timers.push({ fn, ms }),
+            setExitCode: (code) => exitCodes.push(code),
+         },
+      );
+      expect(shutdowns).toBe(1);
+      // Set before the shutdown starts, so no early exit can read 0.
+      expect(exitCodesAtShutdown).toEqual([1]);
+      expect(exitCodes).toEqual([1]);
+      expect(exits).toEqual([]);
+      expect(timers.map((t) => t.ms)).toEqual([(15 + 60) * 1000]);
+      timers[0].fn();
+      expect(exits).toEqual([1]);
+   });
+
+   it("clamps the backstop to the largest delay a timer takes, never firing it at once", async () => {
+      const health = await freshHealth();
+      const timers: number[] = [];
+      health.exitStuckProcess(1, 3_000_000, async () => undefined, {
+         exit: () => undefined,
+         setTimer: (_fn, ms) => timers.push(ms),
+         setExitCode: () => undefined,
+      });
+      expect(timers).toEqual([2 ** 31 - 1]);
+   });
+
+   it("leaves a shutdown already under way to finish", async () => {
+      const health = await freshHealth();
+      const timers: number[] = [];
+      let shutdowns = 0;
+      health.exitStuckProcess(
+         1,
+         0,
+         async () => {
+            shutdowns += 1;
+         },
+         {
+            draining: () => true,
+            exit: () => {
+               throw new Error("must not exit");
+            },
+            setTimer: (_fn, ms) => timers.push(ms),
+            setExitCode: () => {
+               throw new Error("must not set an exit code");
+            },
+         },
+      );
+      expect([shutdowns, timers]).toEqual([0, []]);
+   });
+});
+
 describe("SIGTERM: drain, then refuse, then shut down", () => {
    it("fails readiness at once, refuses app routes only after the drain, and closes both servers", async () => {
       const health = await freshHealth();
@@ -281,8 +472,16 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
          0,
       );
       expect(onSigterm).toBeDefined();
+      // A shutdown-begin hook (the scheduler's stop) runs as SIGTERM's
+      // shutdown begins, before the drain; one that throws stops nothing.
+      const began: Array<string | undefined> = [];
+      health.onShutdownBegin(() => {
+         throw new Error("hook failed");
+      });
+      health.onShutdownBegin(() => began.push(health.getOperationalState()));
 
       const shutdown = onSigterm!();
+      const beganAtOnce = [...began];
 
       // Observed during the drain window, asserted once shutdown has settled
       // so a failure here cannot leave it running into the next test.
@@ -298,6 +497,7 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
 
       await shutdown;
 
+      expect(beganAtOnce).toEqual(["draining"]);
       // Draining window: readiness fails, liveness holds, requests still served.
       expect(stateWhileDraining).toBe("draining");
       expect(probesWhileDraining).toEqual({
@@ -324,6 +524,20 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
 // the "Waiting N seconds..." line because the logger was closed before it.
 describe("performGracefulShutdownAfterDrain", () => {
    const idle = () => ({ listening: false }) as unknown as Server;
+
+   it("exits with the code it is given, after closing the logger", async () => {
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(
+         idle(),
+         idle(),
+         0,
+         [],
+         undefined,
+         1,
+      );
+      const close = calls.indexOf("close");
+      expect(calls.slice(close + 1)).toEqual(["exit:1"]);
+   });
 
    it("logs the graceful-close wait, then closes the logger once, then exits", async () => {
       const health = await freshHealth();

@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { observeRefusedHandles } from "./inputs/inputs_metrics";
+import type { VersionContractStore } from "../storage/DatabaseInterface";
 import { codesOfLines } from "./annotation_reader";
 import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
@@ -52,6 +54,21 @@ import {
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
+import {
+   countRecreation,
+   hasInterruptedSetAside,
+   RECREATABLE,
+   recordRecreateRefused,
+   recordRecreation,
+   recoverInterruptedSetAside,
+   setAsideRefusalCode,
+   SetAsideJournalError,
+   setAsideStore,
+   storeIdentity,
+   StoreUnusableError,
+   unusableStoreReason,
+   unusableStoreRemedy,
+} from "../storage/unusable_store";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
    storageDestinationRoot,
@@ -91,9 +108,15 @@ import { refuseUnderSimulation } from "./simulation";
 import { VersionStore } from "./versions/version_store";
 import { runStoreBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
+import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
 import { destinationSessionsReady } from "./destination_sessions";
+import {
+   duckDBMemoryOvercommit,
+   warnIfDuckDBMemoryOvercommitted,
+} from "./duckdb_memory_budget";
+import type { UnloadCandidate } from "./duckdb_memory_release";
 import type {
    ConnectionAdmin,
    EnvironmentAdmin,
@@ -114,6 +137,7 @@ import {
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
+import { sessionBroker } from "./sessions/instance";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -639,6 +663,12 @@ export class EnvironmentStore
     * this `/status` reads as still starting. Reported as `initError`.
     */
    private initError: string | null = null;
+
+   /**
+    * The store this boot could not use and did not recreate, when that is
+    * why initialization failed.
+    */
+   public storeUnusable: StoreUnusableError | undefined;
    private environmentMutexes = new Map<string, Mutex>();
    /**
     * Read in the constructor, not after storage opens: write paths check it
@@ -684,6 +714,14 @@ export class EnvironmentStore
     */
    constructor(serverRootPath: string, deps: EnvironmentStoreDeps = {}) {
       this.serverRootPath = serverRootPath;
+      // The inputs bound to the refusal provider, read per scrape.
+      observeRefusedHandles(() => {
+         let n = 0;
+         for (const environment of this.environments.values()) {
+            n += environment.refusedInputCount();
+         }
+         return n;
+      });
       this.packageSources = new PackageSources(deps, (location) =>
          this.resolveLocalPath(location),
       );
@@ -754,6 +792,14 @@ export class EnvironmentStore
       for (const env of this.environments.values()) {
          env.setMemoryGovernor(governor);
       }
+   }
+
+   /**
+    * Package loads running now, across every environment, a deleted one's
+    * included (see Environment.packageLoadsRunning).
+    */
+   public packageLoadsInFlight(): number {
+      return Environment.packageLoadsRunning();
    }
 
    /**
@@ -1298,12 +1344,77 @@ export class EnvironmentStore
       }
    }
 
+   /**
+    * Open publisher.db. First finish any recreation an earlier boot started
+    * and did not complete. A store the migration runner refuses or DuckDB
+    * cannot read is unusable: with `store.onUnusable: recreate`, and for a
+    * reason it acts on (a store too new, a file DuckDB cannot read), it is set
+    * aside and an empty one opened, once. Otherwise, or when it cannot be set
+    * aside safely, startup fails with {@link StoreUnusableError}, naming the
+    * reason and the ways to recover. Anything else (a lock, a permission, a
+    * full disk) is the boot's own failure, as before.
+    */
+   private async openStore(reInit: boolean): Promise<void> {
+      const root = this.serverRootPath;
+      let recovered;
+      try {
+         recovered = hasInterruptedSetAside(root)
+            ? await recoverInterruptedSetAside(root)
+            : undefined;
+      } catch (error) {
+         // A journal that cannot be used, or another process finishing it:
+         // stop before any store opens, with nothing moved.
+         if (error instanceof SetAsideJournalError) {
+            logger.error(error.message, {
+               code: "store_set_aside_journal_unusable",
+            });
+         }
+         throw error;
+      }
+      if (recovered) recordRecreation(recovered);
+      try {
+         await this.storageManager.initialize(reInit);
+         if (!recovered) countRecreation();
+      } catch (error) {
+         const reason = unusableStoreReason(error);
+         if (!reason) throw error;
+         const detail = redactSecrets(
+            error instanceof Error ? error.message : String(error),
+            "operator",
+         );
+         const mode = settings.get("store.onUnusable");
+         if (mode !== "recreate" || !RECREATABLE.has(reason)) {
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               unusableStoreRemedy(reason, mode),
+            );
+         }
+         // After the failed open closed its handle: what failed, as it is now.
+         const failed = storeIdentity(root);
+         let setAside;
+         try {
+            setAside = await setAsideStore(root, reason, failed);
+         } catch (refused) {
+            const refusal = setAsideRefusalCode(refused);
+            recordRecreateRefused(reason, refusal);
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               unusableStoreRemedy(reason, mode, refusal),
+            );
+         }
+         recordRecreation(setAside, detail);
+         await this.storageManager.initialize(reInit);
+      }
+   }
+
    private async initialize() {
       const reInit = settings.get("initializeStorage");
       const initialTime = performance.now();
 
       try {
-         await this.storageManager.initialize(reInit);
+         await this.openStore(reInit);
 
          // Re-read from the same settings the constructor read, so a store
          // built before its settings were installed (as tests do) still
@@ -1397,15 +1508,30 @@ export class EnvironmentStore
          // Every environment's destinations are registered now: one check
          // of their sessions against the native pool, not one per load.
          destinationSessionsReady();
+         // Every configured package is loaded now: one sum of the DuckDB
+         // instances' memory caps against the ceiling.
+         warnIfDuckDBMemoryOvercommitted(
+            this.loadedPackageCopiesWithUnopenedSandbox(),
+         );
          this.emitReadinessLine();
       } catch (error) {
          markNotReady();
          // Redacted because initialization errors can carry connection strings.
          this.initError = redactSecrets(messageWithFilesystemCause(error));
+         // A store this boot cannot use: startup fails with its reason and remedy.
+         if (error instanceof StoreUnusableError) this.storeUnusable = error;
          // A store the migration runner refused is an operator's outcome with a
          // coded reason, not a crash: logged once, without a stack trace.
          const code = (error as { code?: unknown } | null)?.code;
-         if (typeof code === "string" && code.startsWith("PUBLISHER_STORE_")) {
+         if (error instanceof StoreUnusableError) {
+            logger.error(error.message, {
+               code: error.code,
+               reason: error.reason,
+            });
+         } else if (
+            typeof code === "string" &&
+            code.startsWith("PUBLISHER_STORE_")
+         ) {
             logger.error("publisher.db refused at startup", {
                code,
                reason: this.initError,
@@ -1647,6 +1773,11 @@ export class EnvironmentStore
       );
       this.attachHooks(environment, VERSION_HOOKS);
       environment.bindVersions(repository, environmentId, {
+         // A standalone server keeps its versions' input contracts in its
+         // own store (docs/inputs.md, §2).
+         ...(versionContractStoreOf(repository)
+            ? { contracts: versionContractStoreOf(repository) }
+            : {}),
          downloaderFor: (packageName, location) => (stagingPath) =>
             this.downloadPackageInto(
                environmentName,
@@ -2607,6 +2738,33 @@ export class EnvironmentStore
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
       }
+      // Absent, not empty, while no brokered database is held.
+      const databases = sessionBroker().status();
+      if (databases.length > 0) {
+         status.databases = databases;
+      }
+      // The binding check's findings (docs/inputs.md, §4): reported only.
+      // Absent, not empty, when every checked version matches its contract.
+      const inputFindings = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .inputFindingsForStatus()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (inputFindings.length > 0) {
+         status.inputFindings = inputFindings;
+      }
+      // The versions serving with refused sources (docs/inputs.md, §6).
+      // Absent, not empty, when nothing is refused.
+      const degraded = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .degradedForStatus()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (degraded.length > 0) {
+         status.degraded = degraded;
+      }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
          status.emptyReason = this.unconfiguredNotice;
@@ -2614,6 +2772,59 @@ export class EnvironmentStore
       if (this.initError) {
          status.initError = this.initError;
       }
+      const overcommit = duckDBMemoryOvercommit(
+         this.loadedPackageCopiesWithUnopenedSandbox(),
+      );
+      if (overcommit) {
+         status.duckdbMemoryOvercommit = overcommit;
+      }
+   }
+
+   /**
+    * Package copies held in memory across every environment whose sandbox
+    * is built but not yet open (Environment.loadedPackageCopiesWithUnopenedSandbox).
+    * Loads nothing.
+    */
+   public loadedPackageCopiesWithUnopenedSandbox(): number {
+      let copies = 0;
+      for (const environment of this.environments.values()) {
+         copies += environment.loadedPackageCopiesWithUnopenedSandbox();
+      }
+      return copies;
+   }
+
+   /**
+    * Every loaded version memory pressure might unload, across environments,
+    * with what pins it (Environment.versionUnloadCandidates). Loads and reads
+    * nothing.
+    */
+   public versionUnloadCandidates(): UnloadCandidate[] {
+      const candidates: UnloadCandidate[] = [];
+      for (const [environmentName, environment] of this.environments) {
+         for (const version of environment.versionUnloadCandidates()) {
+            candidates.push({
+               environmentName,
+               packageName: version.packageName,
+               versionId: version.versionId,
+               lastUsedAt: version.lastUsedAt,
+               mayBeLatest: version.mayBeLatest,
+               pinned: version.pinned,
+            });
+         }
+      }
+      return candidates;
+   }
+
+   /** Unload one loaded version to free its memory (Environment.unloadVersionForMemory). */
+   public unloadVersionForMemory(
+      candidate: Pick<
+         UnloadCandidate,
+         "environmentName" | "packageName" | "versionId"
+      >,
+   ): void {
+      this.environments
+         .get(candidate.environmentName)
+         ?.unloadVersionForMemory(candidate.packageName, candidate.versionId);
    }
 
    /** Why initialization failed, or null when it did not (or has not yet). */
@@ -2789,7 +3000,16 @@ export class EnvironmentStore
     * load, and `request`, a failed request, otherwise. A read that loads or
     * reloads from config passes its own.
     */
-   public async addEnvironment(
+   public addEnvironment(
+      ...args: Parameters<EnvironmentStore["addEnvironmentUncounted"]>
+   ): ReturnType<EnvironmentStore["addEnvironmentUncounted"]> {
+      // Counted for the memory governor: its packages download and load
+      // before the environment joins the map packageLoadsInFlight reads.
+      return trackBackgroundWork(() => this.addEnvironmentUncounted(...args));
+   }
+
+   /** {@link addEnvironment}'s body. */
+   private async addEnvironmentUncounted(
       environment: ApiEnvironment,
       skipInitialization: boolean = false,
       {
@@ -3456,4 +3676,16 @@ export class EnvironmentStore
          );
       }
    }
+}
+
+/** `repository`'s version contract store, when it keeps one. */
+function versionContractStoreOf(
+   repository: Partial<VersionContractStore>,
+): VersionContractStore | undefined {
+   return repository.getVersionContract &&
+      repository.putCapturedVersionContract &&
+      repository.setVersionContractLocation &&
+      repository.deleteVersionContract
+      ? (repository as VersionContractStore)
+      : undefined;
 }

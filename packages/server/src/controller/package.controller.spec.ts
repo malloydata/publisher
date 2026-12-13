@@ -8,6 +8,7 @@ import type { components } from "../api";
 import {
    BadRequestError,
    FrozenConfigError,
+   InputsRefusedError,
    PackageAdmissionRefusedError,
    PackageVersionError,
    BuildPlanRefreshingError,
@@ -1006,6 +1007,7 @@ describe("PackageController.addPackage manifestLocation", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      getInputFindings: () => [],
    };
 
    function addPackageController(environment: object) {
@@ -1184,6 +1186,7 @@ describe("PackageController.addPackage from a location", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      getInputFindings: () => [],
    };
 
    afterEach(() => {
@@ -1283,7 +1286,6 @@ describe("PackageController.getPackageBuildPlan", () => {
    function controllerServing(
       pkg: {
          getBuildPlan: () => unknown;
-         getServedBuildPlan?: () => unknown;
          isBuildPlanUnavailable: () => boolean;
          whenBuildPlanCurrent?: () => Promise<void>;
       },
@@ -1296,8 +1298,6 @@ describe("PackageController.getPackageBuildPlan", () => {
          getEnvironment: sinon.stub().resolves({
             getPackage: sinon.stub().resolves({
                whenBuildPlanCurrent: () => Promise.resolve(),
-               // The package renders its served plan from the plan in force.
-               getServedBuildPlan: () => pkg.getBuildPlan(),
                ...pkg,
             }),
             replanIfContainersAppeared,
@@ -1409,9 +1409,9 @@ describe("PackageController.getPackageBuildPlan", () => {
       expect(answer.json.reason).toBe("BUILD_PLAN_REFRESHING");
    });
 
-   it("hands out the package's served plan, its indexes included", async () => {
-      // The empty plan of a package that declares no persist source is the
-      // package's to render (index_upstreams.spec.ts).
+   it("hands out the package's one plan, its indexes included", async () => {
+      // The empty plan of a package that plans no table is the package's
+      // to render (index_upstreams.spec.ts).
       const served = {
          graphs: [],
          sources: {},
@@ -1421,8 +1421,7 @@ describe("PackageController.getPackageBuildPlan", () => {
          indexes: [],
       };
       const controller = controllerServing({
-         getBuildPlan: () => null,
-         getServedBuildPlan: () => served,
+         getBuildPlan: () => served,
          isBuildPlanUnavailable: () => false,
       });
       expect(await controller.getPackageBuildPlan("env", "pkg")).toBe(
@@ -1514,6 +1513,8 @@ describe("PackageController.dryRunPackage", () => {
       verdicts: unknown[] = [],
       summary: (verdicts: unknown[]) => unknown = () => undefined,
    ) => ({
+      // No contract captured: a dry run adds nothing about its inputs.
+      inputsAnswer: () => ({}),
       materialization: () => ({
          previewServeVerdicts: async () => verdicts,
          materializationSummary: (draft: unknown, judged: unknown[]) => {
@@ -1526,7 +1527,8 @@ describe("PackageController.dryRunPackage", () => {
    const loadedPackage = {
       getPackageMetadata: () => ({ name: "pkg", warnings: [] }),
       ...facade(),
-      getBuildPlan: () => null,
+      getBuildPlan: () => ({ graphs: [], sources: {} }),
+      isBuildPlanUnavailable: () => false,
    };
    const body = { name: "pkg", location: "gs://bucket/pkg.zip" };
 
@@ -1553,9 +1555,105 @@ describe("PackageController.dryRunPackage", () => {
       expect(seen[0].readVersion).toBe(true);
    });
 
+   it("applies a binding record to the staged copy before the publish's checks, refusing what the publish refuses", async () => {
+      const contract = {
+         inputs: [{ connectionName: "lake", handle: "orders", kind: "table" }],
+      };
+      /** A staged copy whose findings the record's verdicts decide. */
+      const staged = () => {
+         let findings: { severity: string; code: string }[] = [];
+         return {
+            ...loadedPackage,
+            getInputContract: () => contract,
+            formatInvalidExplores: () => "",
+            formatInvalidPersistencePolicy: () => "",
+            formatLoadGateText: () => "",
+            getInputFindings: () => findings,
+            // Refusing the one source it serves: nothing servable.
+            applyRecordedVerdicts: (
+               verdicts: Map<string, { verdict: string }>,
+            ) => {
+               if (
+                  [...verdicts.values()].some((v) => v.verdict === "refused")
+               ) {
+                  findings = [
+                     { severity: "error", code: "load-nothing-servable" },
+                  ];
+               }
+               return true;
+            },
+         };
+      };
+      const { controller } = controllerWith(async (options) => {
+         const pkg = staged();
+         options.validate?.(pkg);
+         return options.describe(pkg, undefined);
+      });
+      const withRecord = (handle: string, verdict = "bound") => ({
+         ...body,
+         bindingRecord: {
+            generation: 1,
+            handles: [
+               {
+                  connectionName: "lake",
+                  handle,
+                  verdict,
+                  reason: verdict === "bound" ? "healed" : "refused",
+                  ...(verdict === "refused"
+                     ? {
+                          findings: [
+                             {
+                                id: "0123456789abcdef",
+                                scope: "source",
+                                cause: "origin",
+                                code: "load-table-missing",
+                                severity: "error",
+                                message: "gone",
+                                why: "",
+                                phase: "load",
+                                detectedAt: "2026-12-12T00:00:00.000Z",
+                             },
+                          ],
+                       }
+                     : {}),
+               },
+            ],
+         },
+      });
+      await expect(
+         controller.dryRunPackage("env", withRecord("absent") as never),
+      ).rejects.toThrow(/reads no handle absent/);
+      await expect(
+         controller.dryRunPackage(
+            "env",
+            withRecord("orders", "refused") as never,
+         ),
+      ).rejects.toBeInstanceOf(InputsRefusedError);
+      await controller.dryRunPackage("env", withRecord("orders") as never);
+   });
+
+   it("forwards the input contract a dry run's load captured", async () => {
+      const inputs = {
+         inferredContracts: [{ connectionName: "lake", table: "orders" }],
+         inputs: [{ connectionName: "lake", handle: "orders" }],
+         contract: { contractsMalloy: "source: x", schema: { inputs: [] } },
+      };
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            { ...loadedPackage, inputsAnswer: () => inputs },
+            undefined,
+         ),
+      );
+      const answer = await controller.dryRunPackage("env", body);
+      expect(answer).toMatchObject(inputs);
+   });
+
    // ms2data/service#7090: what a publish would build and serve.
    it("adds the build plan and the previewed serve verdicts when the package materializes", async () => {
-      const buildPlan = { graphs: [], sources: {} };
+      const buildPlan = {
+         graphs: [],
+         sources: { "orders@file:///pkg/m.malloy": { name: "orders" } },
+      };
       const verdict = {
          sourceName: "orders",
          sourceID: "orders@file:///pkg/m.malloy",
@@ -1585,7 +1683,6 @@ describe("PackageController.dryRunPackage", () => {
                   return summary;
                }),
                getBuildPlan: () => buildPlan,
-               getServedBuildPlan: () => buildPlan,
             },
             undefined,
          ),
@@ -1598,6 +1695,108 @@ describe("PackageController.dryRunPackage", () => {
       });
       // The summary is judged over the very verdicts the answer carries.
       expect(judged).toEqual([verdict]);
+   });
+
+   it("M-15: answers the one build plan of a package whose only stored sources are extracts", async () => {
+      const served = {
+         graphs: [],
+         sources: { "q@file:///pkg/m.malloy": { name: "q" } },
+      };
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            {
+               ...loadedPackage,
+               getBuildPlan: () => served,
+            },
+            undefined,
+         ),
+      );
+      const answer = await controller.dryRunPackage("env", body);
+      expect((answer as { buildPlan?: unknown }).buildPlan).toBe(served);
+   });
+
+   it("answers a plan that holds only a file omission, so the caller sees the failure", async () => {
+      const plan = {
+         graphs: [],
+         sources: {},
+         omittedFiles: [
+            { file: "file:///pkg/m.malloy", reason: "rollup_companion_failed" },
+         ],
+      };
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            { ...loadedPackage, getBuildPlan: () => plan },
+            undefined,
+         ),
+      );
+      const answer = await controller.dryRunPackage("env", body);
+      expect((answer as { buildPlan?: unknown }).buildPlan).toBe(plan);
+   });
+
+   it("M-15: answers no plan when the persist plan could not be derived, though extracts are planned", async () => {
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            {
+               ...loadedPackage,
+               isBuildPlanUnavailable: () => true,
+               getBuildPlan: () => ({
+                  graphs: [],
+                  sources: { "q@file:///pkg/m.malloy": { name: "q" } },
+               }),
+            },
+            undefined,
+         ),
+      );
+      const answer = await controller.dryRunPackage("env", body);
+      expect((answer as { buildPlan?: unknown }).buildPlan).toBeUndefined();
+   });
+
+   it("M-15: lets an extract plan still being made reach the caller, never reading as no extracts", async () => {
+      const refreshing = new Error("refreshing");
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            {
+               ...loadedPackage,
+               getBuildPlan: () => {
+                  throw refreshing;
+               },
+            },
+            undefined,
+         ),
+      );
+      await expect(controller.dryRunPackage("env", body)).rejects.toBe(
+         refreshing,
+      );
+   });
+
+   it("refuses inputs that fail their binding check 424, as a strict publish does, unless strict=false", async () => {
+      versioningOn();
+      const { controller, seen } = controllerWith(
+         async (options) => options.describe(loadedPackage, "1.2.0"),
+         { versioned: true },
+      );
+      const drifted = {
+         formatInvalidExplores: () => "",
+         formatInvalidPersistencePolicy: () => "",
+         formatLoadGateText: () => "",
+         getInputFindings: () => [
+            {
+               id: "f",
+               scope: "source",
+               cause: "origin",
+               code: "load-type-field-missing",
+               severity: "error",
+               message: "m",
+               why: "w",
+               phase: "load",
+               detectedAt: "t",
+            },
+         ],
+      };
+      await controller.dryRunPackage("env", body);
+      expect(() => seen[0].validate!(drifted)).toThrow(InputsRefusedError);
+      await controller.dryRunPackage("env", body, false);
+      expect(seen[1].validate!(drifted)).toBeUndefined();
    });
 
    it("with versioning on, reads the tree's version and names it in the answer", async () => {

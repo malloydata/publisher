@@ -1,6 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   inputCheckModeSetting,
+   strictPublishDefault,
+} from "../service/inputs/binding_check";
 import { reportAppOrigin } from "../mcp/tools/report_app_tools";
 import {
    BYPASS_AUTHORIZE_HEADER,
@@ -29,7 +33,7 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getPostgresPoolMax,
+   getSessionsPerDatabase,
    getSnowflakeApplicationName,
    getPublisherConfig,
    getQueryMetadataMode,
@@ -63,6 +67,8 @@ import { catalogAdminConfig } from "../service/catalog_admin";
 import { sessionsPerDestination } from "../service/destination_sessions";
 import { formatReadinessLine } from "../service/environment_store";
 import { allowUnverifiedHostKey } from "../service/proxy";
+import { brokerLimitsFromSettings } from "../service/sessions/instance";
+import { laneSettingsSQL } from "../service/sessions/postgres_sessions";
 import { settings } from "../settings";
 import type { SettingsContext } from "./settings_env";
 
@@ -82,6 +88,10 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    port: () => readiness().port,
    host: () => settings.get("host"),
    rateLimit: () => settings.get("rateLimit"),
+   contractLargeColumns: () => settings.get("contractLargeColumns"),
+   refuseOnDrift: () => inputCheckModeSetting() === "enforce",
+   strictPublish: () => strictPublishDefault(),
+   contractLocationRoots: () => settings.get("contractLocationRoots"),
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),
    versionPromotion: () => getVersionPromotionMode(),
@@ -145,9 +155,26 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "query.maxResponseBytes": () => getMaxResponseBytes(),
    "query.defaultRowLimit": () => getDefaultQueryRowLimit(),
    "query.timeoutMs": () => getQueryTimeoutMs(),
+   "query.maxTimeoutMs": () => settings.get("query.maxTimeoutMs"),
    "query.maxConcurrent": () => getMaxConcurrentQueries(),
    "query.metadataEnabled": () => getQueryMetadataMode(),
-   "postgres.poolMax": () => getPostgresPoolMax(),
+   "sessions.perDatabase": () => getSessionsPerDatabase(),
+   "sessions.total": () => brokerLimitsFromSettings().total,
+   "sessions.waitMs": () => brokerLimitsFromSettings().waitMs,
+   "sessions.queueMax": () => brokerLimitsFromSettings().queueMax,
+   "sessions.idleMs": () => brokerLimitsFromSettings().idleMs,
+   "sessions.maxLifetimeMs": () => brokerLimitsFromSettings().maxLifetimeMs,
+   "sessions.loginsPerSecond": () => brokerLimitsFromSettings().loginsPerSecond,
+   "sessions.loginBurst": () => brokerLimitsFromSettings().loginBurst,
+   "sessions.statementsPerDatabase": () =>
+      brokerLimitsFromSettings().statementsPerDatabase ?? null,
+   "sessions.breaker": () => brokerLimitsFromSettings().breaker,
+   "sessions.queryStatementTimeoutMs": () =>
+      laneSettingsSQL("query", "probe", undefined),
+   "sessions.buildStatementTimeoutMs": () =>
+      settings.get("sessions.buildStatementTimeoutMs"),
+   "sessions.metadataStatementTimeoutMs": () =>
+      laneSettingsSQL("metadata", "probe", undefined),
    "snowflake.applicationName": () => getSnowflakeApplicationName(),
    "memory.maxBytes": () => getMemoryGovernorConfig()?.maxMemoryBytes ?? null,
    "memory.highWaterFraction": () =>
@@ -156,6 +183,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "memory.checkIntervalMs": () => getMemoryGovernorConfig()?.checkIntervalMs,
    "memory.backpressureEnabled": () =>
       getMemoryGovernorConfig()?.backpressureEnabled,
+   "memory.stuckReadinessAfterMs": () =>
+      getMemoryGovernorConfig()?.stuckReadinessAfterMs,
+   "memory.stuckExitAfterMs": () => getMemoryGovernorConfig()?.stuckExitAfterMs,
    "packageLoad.workers": () => getPackageLoadWorkerCount(),
    "packageLoad.jobTimeoutMs": () => settings.get("packageLoad.jobTimeoutMs"),
    "packageLoad.schemaCacheBytes": () => getPackageLoadSchemaCacheBytes(),
@@ -165,6 +195,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return isDuckDBMemoryLimitDisabled() ? "off" : getDuckDBMemoryLimit();
    },
+   "duckdb.memoryBudgetInstances": () => getDuckDBMemoryLimit(),
    "duckdb.threads": () => {
       assertDuckDBResourceConfig();
       return getDuckDBThreads();
@@ -181,6 +212,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckDBBulkDeallocationFlushThreshold();
    },
+   "store.onUnusable": () => settings.get("store.onUnusable"),
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();

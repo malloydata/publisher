@@ -349,4 +349,16 @@ export type UpstreamSchemaReader = (args: {
    tables: readonly UpstreamTable[];
    connection: (connectionName: string) => Promise<UpstreamReadConnection>;
    refresh: boolean;
+   /** False: a read that fails reads as failed, never as the last reading. */
+   keepLastOnFailure?: boolean;
+   /** False: read without recording (`readUpstreamSchemas`). */
+   recordReading?: boolean;
+   /** Readings to keep as the tables' last ones, read for nothing (`readUpstreamSchemas`). */
+   remember?: Readonly<Record<string, UpstreamSchemaReading>>;
+   /** The connection digest each `remember` reading was read on (`readUpstreamSchemas`). */
+   rememberDigests?: Readonly<Record<string, string>>;
+   /** Filled with each connection's digest, by name (`readUpstreamSchemas`). */
+   digestsRead?: Map<string, string>;
+   /** Filled with each table whose read failed, by `upstreamTableKey`. */
+   failures?: Map<string, { transient: boolean; detail?: string }>;
 }) => Promise<Record<string, UpstreamSchemaReading>>;

@@ -86,12 +86,21 @@ export function plannedSources(targets: {
    for (const connection of targets.connections) {
       for (const target of connection.targets) {
          for (const source of target.sources) {
-            buildTargets.set(source, target);
+            // Each registration replaces the last, either way.
+            const forced = forcedUnkeyable?.(source);
+            if (forced !== undefined) {
+               unkeyable.set(source, forced);
+               buildTargets.delete(source);
+            } else {
+               buildTargets.set(source, target);
+               unkeyable.delete(source);
+            }
          }
       }
    }
    for (const { source, problem } of targets.unbuildable) {
       unkeyable.set(source, problem.message);
+      buildTargets.delete(source);
    }
    return [
       ...targets.connections.flatMap((c) =>
@@ -123,29 +132,6 @@ export function isUnkeyable(source: PersistSource): boolean {
 }
 
 /**
- * Give `source`, a source the planner reads in its own model's compile, the
- * build target a generated companion's build source for it came back with,
- * or the reason that compile could not key it: as {@link plannedSources}
- * registers the sources Malloy's own walk returns, so {@link buildTargetOf}
- * and {@link isUnkeyable} answer for it. Its address is computed from the
- * target's SQL, so it is the address the build source would have.
- */
-export function attachBuildTarget(
-   source: PersistSource,
-   attached: { target: BuildTarget } | { unkeyable: string },
-): void {
-   const forced = forcedUnkeyable?.(source);
-   const built = forced !== undefined ? { unkeyable: forced } : attached;
-   if ("target" in built) {
-      buildTargets.set(source, built.target);
-      unkeyable.delete(source);
-   } else {
-      unkeyable.set(source, built.unkeyable);
-      buildTargets.delete(source);
-   }
-}
-
-/**
  * Test doubles' chosen addresses, keyed by their TARGET. A fake target names
  * the address its fixture asserts, where a real one is hashed; a source with a
  * fold in its address still folds it over the chosen one (see
@@ -155,8 +141,8 @@ export function attachBuildTarget(
 const testAddresses = new WeakMap<BuildTarget, string>();
 
 /**
- * A test seam: a source this names is attached as one Malloy could not key,
- * with the problem it returns, wherever its build target is attached, so a
+ * A test seam: a source this names is registered as one Malloy could not key,
+ * with the problem it returns, wherever {@link plannedSources} registers it, so a
  * spec can prove that one unkeyable source of a shape nobody has found yet
  * never fails a whole run. Undefined (the default) forces nothing.
  *
@@ -479,7 +465,11 @@ export function upstreamSchemasOfSource(
  * (a distinct `name=`, its upstream schemas), so for a source that has
  * one the two differ and a manifest handed to the compiler carries the entry
  * under both (see `manifestForCompiler`). Sources folded apart share one
- * compiler key, whose entry is then either of their tables: the same rows.
+ * compiler key, whose entry is then either of their tables. The two are not
+ * interchangeable: each was built at its own time and may hold other rows,
+ * so a build that reaches both reads one in the other's place. A persisted
+ * view, query or rollup over both is refused (`sameBuildStoredApart` in
+ * build_plan.ts); another build that reaches both is a known gap.
  *
  * The target's key was computed under the runtime's own digests, for the
  * same connections Publisher resolves (`build_targets_address_equality` pins
@@ -559,14 +549,6 @@ export function planAddresses(plan: {
    connectionDigests: Record<string, string>;
    tableFolds?: TableFolds;
    upstreamSchemas?: UpstreamSchemaReadings;
-   /**
-    * Sources the compiler still keys that the plan left out before
-    * addressing (a failed `#@ persist` leg's): they hold keys too, so a
-    * planned source sharing one with another connection's is withheld.
-    */
-   alsoKeyed?: Readonly<
-      Record<string, { source: PersistSource; target?: BuildTarget }>
-   >;
    /** The plan's build edges, so a downstream of a withheld source is too. */
    builds?: readonly {
       dependsOn: Readonly<Record<string, readonly string[]>>;
@@ -605,32 +587,6 @@ export function planAddresses(plan: {
             unaddressable: err instanceof Error ? err.message : String(err),
             ...codeOf(err),
          };
-      }
-   }
-   for (const { source, target } of Object.values(plan.alsoKeyed ?? {})) {
-      const keys: string[] = [];
-      try {
-         keys.push(
-            computeSourceEntityId(
-               source,
-               plan.connectionDigests,
-               target,
-               plan.tableFolds,
-               plan.upstreamSchemas,
-            ),
-         );
-      } catch {
-         // No address: only its compiler key, if any.
-      }
-      try {
-         keys.push(compilerBuildId(source, target));
-      } catch {
-         // Malloy files no table for it.
-      }
-      for (const key of keys) {
-         const connections = keyed.get(key) ?? new Set<string>();
-         connections.add(source.connectionName);
-         keyed.set(key, connections);
       }
    }
    // A key two connections' sources share names neither one's table: every

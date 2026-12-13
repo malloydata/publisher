@@ -24,6 +24,7 @@
 
 import { routeOfNote } from "../../annotation_reader";
 import { overlayKey } from "../../overlay_key";
+import { ParseUtil } from "@malloydata/malloy-tag";
 import { lexAll } from "../../malloy_lexer_core";
 import { offsetOf } from "./malloy_lexer";
 import { SourceMap } from "./source_map";
@@ -159,4 +160,61 @@ export async function persistBlankedFiles(
       out.set(overlayKey(url), blanked);
    }
    return out;
+}
+
+/**
+ * `text`, the file at `url` that `modelDef` reads, with its source-level
+ * `#@` notes blanked, as a `#(materialize)` build copy reads it: a
+ * `#@ persist` on a source is `#(materialize)`'s synonym, which no copy
+ * declares to Malloy. `text` as it is when the file writes none, or when a
+ * note cannot be blanked safely (the copy's leak check then refuses what it
+ * would plan twice).
+ */
+export function persistBlankedText(
+   modelDef: unknown,
+   url: string,
+   text: string,
+): string {
+   const notes = persistNoteSpans(modelDef)?.get(url);
+   if (!notes?.length) return text;
+   return blankNoteSpans(text, notes) ?? text;
+}
+
+/**
+ * The names `text`'s top-level `export { … }` lists name, or `null` when it
+ * has none (it exports everything); undefined when it does not lex.
+ */
+export function exportListedNames(
+   text: string,
+): Set<string> | null | undefined {
+   const tokens = lexAll(text);
+   if (!tokens) return undefined;
+   let listed: Set<string> | null = null;
+   for (let k = 0; k < tokens.length; k++) {
+      const t = tokens[k];
+      if (t.kind !== "word" || t.text !== "export" || t.depth !== 0) continue;
+      if (tokens[k + 1]?.text !== "{") continue;
+      listed ??= new Set<string>();
+      let close = k + 2;
+      for (; close < tokens.length && tokens[close].text !== "}"; close++) {
+         const name = tokens[close];
+         if (name.kind === "word") listed.add(name.text);
+         else if (name.text.startsWith("`")) listed.add(quotedName(name.text));
+      }
+      if (close >= tokens.length) return undefined;
+      k = close;
+   }
+   return listed;
+}
+
+/**
+ * A backtick-quoted identifier's name, its escapes read as Malloy reads
+ * them (`` `\u006frders` `` is `orders`).
+ */
+function quotedName(quoted: string): string {
+   try {
+      return ParseUtil.parseString(quoted, "`");
+   } catch {
+      return quoted.slice(1, -1);
+   }
 }

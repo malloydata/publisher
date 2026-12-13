@@ -84,6 +84,8 @@ measured locally", has the rule and its sources.
    demo's: never read the measured saving as "not worth the build".
    A confirm replay that no stored table answered, or that failed on every
    call, leaves the candidate `undecided`: it measured the model as it was.
+   So does a replay whose comparison file cannot be read: an unread
+   comparison is not a pass.
    R names the likely causes; fix the one that applies and confirm again.
    The latest confirm replay's outcome is the candidate's status.
    When the candidate is published as a separate test package or version
@@ -111,10 +113,12 @@ measured locally", has the rule and its sources.
    **A query an extract answered** is recorded as answered by `extract`,
    with `dataAsOf`, how old its data is. Say that age beside its time.
    **A query an extract refused** failed. It was not slow, and it did not
-   run live: an extract never falls back. The replay names its reason.
-   `EXTRACT_AWAITING_BUILD` (no copy built yet) and `EXTRACT_EXPIRED` (the
-   copy is older than its `freshness.max`) were each retried once and
-   still refused. `EXTRACT_REFUSED` (refused when the package loaded),
+   run live: an extract never falls back. The replay names its reason: on
+   Publisher 0.25.0 the refusal is `SOURCE_REFUSED`, and the reason below is
+   its `detail.legacyReason`. `EXTRACT_AWAITING_BUILD` (no copy built yet)
+   was retried once and still refused. `EXTRACT_EXPIRED` (the copy is past
+   its bound: its `freshness.max`, or twice its window; only a newer build
+   clears it), `EXTRACT_REFUSED` (refused when the package loaded),
    `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED` (the copy
    cannot answer this query) are never retried. On a confirm replay, any
    of them means the extract does not answer the workload: say which

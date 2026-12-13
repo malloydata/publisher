@@ -8,6 +8,7 @@
  * before that, the boundary, authorize and routing, stays with the caller.
  */
 
+import { noteQueryDialect } from "./statement_cancel";
 import { withSpan } from "../telemetry";
 import { isRuntimeGivenError } from "./governance/givens";
 import {
@@ -25,6 +26,7 @@ import {
    databaseAccessFailure,
    DuckDBQueryCrashedError,
    ExtractUnavailableError,
+   SourceRefusedError,
    ResultShapeError,
    ServiceUnavailableError,
    storageAccessFailure,
@@ -167,6 +169,8 @@ async function prepareAndRunUntraced(
       buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
    };
    const prepared = await runnable.getPreparedResult(options);
+   // For publisher_query_cancelled_total, read only if the query is cancelled.
+   noteQueryDialect(async () => (await runnable.getPreparedQuery()).dialect);
    const preparedLimit = prepared.resultExplore.limit;
    const rowLimitSource = queryRowLimitSource(preparedLimit);
    const rowLimit = resolveModelQueryRowLimit(preparedLimit, {
@@ -358,14 +362,14 @@ export function resourcesExhaustedOf(
             "engine could not spill to disk: a package's sandboxed DuckDB cannot write the " +
             "encrypted temp file a spill needs. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow " +
             "the query.",
-         { spillRefused: true, cause: err },
+         { exhaustion: "spill_refused", cause: err },
       );
    }
    if (isDuckDBOutOfMemory(message)) {
       return new QueryResourcesExhaustedError(
          `${prefix}: this query needed more memory than the server allows. Raise ` +
             `${memoryLimitToRaise(readsStoredData)}, or narrow the query.`,
-         { cause: err },
+         { exhaustion: "memory", cause: err },
       );
    }
    return undefined;
@@ -426,6 +430,10 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // An extract that cannot answer keeps its own 409 and reason: it is the
    // extract's state, never the query, and never answered live.
    if (err instanceof ExtractUnavailableError) throw err;
+   // A source no binding satisfies keeps its 409 SOURCE_REFUSED: an extract
+   // past its freshness bound is refused as its statement is admitted
+   // (docs/inputs.md, §5), and that is its answer, never a 400.
+   if (err instanceof SourceRefusedError) throw err;
    // A refusal that says "retry" keeps its 503 on every run path.
    if (err instanceof ServiceUnavailableError) throw err;
    for (const passThrough of ctx.passThrough) {
@@ -478,8 +486,9 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
       logger.warn("A query exceeded the database engine's memory", {
          packageName: ctx.packageName,
          modelPath: ctx.modelPath,
-         spillRefused: exhausted.spillRefused,
-         ...(exhausted.spillRefused
+         cause: exhausted.exhaustion,
+         spillRefused: exhausted.exhaustion === "spill_refused",
+         ...(exhausted.exhaustion === "spill_refused"
             ? {}
             : { duckdbError: errorMessage.split("\n")[0] }),
       });

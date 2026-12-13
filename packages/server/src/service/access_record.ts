@@ -402,6 +402,11 @@ interface AccessPath {
       mode?: string;
       /** What the answer was measured on: `table`, or `live`. */
       measuredOn?: "table" | "live";
+      /**
+       * A table that answered is past its freshness window and within its
+       * bound: served, marked stale (docs/inputs.md, §5).
+       */
+      stale?: true;
    };
    considered: AccessPathCandidate[];
 }
@@ -433,6 +438,7 @@ export function accessPathOf(report: {
       via?: string;
       mode?: string;
       measuredOn?: string;
+      stale?: boolean;
    };
    considered: readonly {
       tableId: string;
@@ -476,6 +482,7 @@ export function accessPathOf(report: {
          report.servedBy.measuredOn === "live"
             ? { measuredOn: report.servedBy.measuredOn }
             : {}),
+         ...(report.servedBy.stale === true ? { stale: true as const } : {}),
       },
       considered: report.considered.map((c) => ({
          tableId: c.tableId,
@@ -717,8 +724,9 @@ function emitBestEffort(
 
 /**
  * Run one request and emit exactly one access record for it, the only place
- * one is emitted: `ok` when `run` resolves, `cancelled` when `signal` aborted,
- * else the outcome the error maps to. A route wraps its whole request,
+ * one is emitted: `cancelled` when `signal` aborted (whether `run` then
+ * resolved or failed), `ok` when `run` resolves, else the outcome the error
+ * maps to. A route wraps its whole request,
  * pre-model steps included, so a refusal before the model is recorded too.
  */
 export async function withAccessRecord<T>(
@@ -756,13 +764,23 @@ export async function withAccessRecord<T>(
    // Read now, so a record held back for its storage read still says how
    // long the request took.
    const tookMs = durationMs();
+   // A run that finished after its client left answered nobody: cancelled,
+   // as a run that failed for it is.
+   const gone = signal?.aborted === true;
    const okRecord = (storageRead?: StorageReadOutcome): AccessRecord => ({
       event: "access",
       ...base,
       ...(audit.version ? { version: audit.version } : {}),
       ...audit.summary,
-      outcome: "ok",
-      status: 200,
+      ...(gone
+         ? {
+              outcome: "cancelled" as const,
+              status: 499,
+              // As a run that failed for it records them.
+              error: "Query cancelled: client disconnected",
+              errorCode: "query_cancelled",
+           }
+         : { outcome: "ok" as const, status: 200 }),
       durationMs: tookMs,
       ...(audit.servedFrom !== undefined
          ? { servedFrom: audit.servedFrom }

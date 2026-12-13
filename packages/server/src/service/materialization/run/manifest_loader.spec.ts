@@ -15,6 +15,7 @@ import {
    fetchManifestEntries,
    isManifestNotFound,
    ManifestUnusableError,
+   readLocationBounded,
    splitManifestEntries,
 } from "./manifest_loader";
 
@@ -163,7 +164,7 @@ describe("fetchManifestEntries", () => {
       expect(refused).toBeInstanceOf(ManifestUnusableError);
       expect((refused as ManifestUnusableError).problem).toBe("invalid");
       expect((refused as Error).message).toContain(
-         '(retired) whose freshnessFallback is "fail", which is not one of "live", "stale_ok" ("fail" is no longer supported)',
+         '(retired) whose freshnessFallback is "fail", which is not one of "live", "refuse" ("fail" is no longer supported)',
       );
    });
 
@@ -190,7 +191,31 @@ describe("fetchManifestEntries", () => {
       }
    });
 
-   it("refuses a manifest whose entry carries any other freshnessFallback outside live and stale_ok", async () => {
+   it("refuses a null freshnessMaxSeconds rather than read it as zero, and keeps an omitted one valid", async () => {
+      const entry = (extra: Record<string, unknown>) => ({
+         entries: {
+            odd: {
+               sourceEntityId: "odd",
+               physicalTableName: "schema.odd_mz",
+               freshnessWindowSeconds: 3600,
+               ...extra,
+            },
+         },
+      });
+      const refused = await fetchManifestEntries(
+         await writeManifest(entry({ freshnessMaxSeconds: null })),
+      ).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(ManifestUnusableError);
+      expect((refused as Error).message).toContain(
+         "(odd) whose freshnessMaxSeconds is null, which is not a whole number of seconds greater than zero",
+      );
+      await fetchManifestEntries(await writeManifest(entry({})));
+   });
+
+   it("refuses a manifest whose entry carries any other freshnessFallback outside live and refuse", async () => {
       const file = await writeManifest({
          entries: {
             odd: {
@@ -207,7 +232,7 @@ describe("fetchManifestEntries", () => {
       expect(refused).toBeInstanceOf(ManifestUnusableError);
       expect((refused as ManifestUnusableError).problem).toBe("invalid");
       expect((refused as Error).message).toContain(
-         '(odd) whose freshnessFallback is "bogus", which is not one of "live", "stale_ok"',
+         '(odd) whose freshnessFallback is "bogus", which is not one of "live", "refuse"',
       );
    });
 
@@ -531,5 +556,121 @@ describe("splitManifestEntries: an incremental entry's ledger", () => {
          "test",
       );
       expect(split.tableNameManifest.ev?.ledger).toEqual(ledger as never);
+   });
+});
+
+describe("splitManifestEntries: an incremental entry's repeated merge key", () => {
+   it("binds mergeKeyNotUnique, which every replica warns of, and binds none for an entry without it", () => {
+      const split = splitManifestEntries(
+         {
+            ev: {
+               sourceEntityId: "ev",
+               physicalTableName: "ev_t",
+               connectionName: "wh",
+               mergeKeyNotUnique: { mergeKeys: ["id"] },
+            } as unknown as ManifestEntry,
+            older: {
+               sourceEntityId: "older",
+               physicalTableName: "older_t",
+               connectionName: "wh",
+            } as unknown as ManifestEntry,
+         },
+         "test",
+      );
+      expect(split.tableNameManifest.ev?.mergeKeyNotUnique).toEqual({
+         mergeKeys: ["id"],
+      });
+      expect("mergeKeyNotUnique" in split.tableNameManifest.older!).toBe(false);
+   });
+});
+
+describe("readLocationBounded on a local location", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), "bounded-read-"));
+   });
+   afterEach(async () => {
+      await fs.rm(dir, { recursive: true, force: true });
+   });
+
+   // Windows has no mkfifo.
+   it.skipIf(process.platform === "win32")(
+      "refuses a FIFO with no writer at once, rather than waiting on its open",
+      async () => {
+         const { execFileSync } = await import("child_process");
+         const fifo = path.join(dir, "contract.json");
+         execFileSync("mkfifo", [fifo]);
+         const started = Date.now();
+         await expect(
+            readLocationBounded(fifo, { maxBytes: 1024, timeoutMs: 5_000 }),
+         ).rejects.toThrow(/not a regular file/);
+         expect(Date.now() - started).toBeLessThan(2_000);
+      },
+   );
+
+   it("refuses a directory, and reads a regular file", async () => {
+      await expect(
+         readLocationBounded(dir, { maxBytes: 1024, timeoutMs: 5_000 }),
+      ).rejects.toThrow(/not a regular file/);
+      const file = path.join(dir, "c.json");
+      await fs.writeFile(file, "{}");
+      expect(
+         Buffer.from(
+            await readLocationBounded(file, {
+               maxBytes: 1024,
+               timeoutMs: 5_000,
+            }),
+         ).toString(),
+      ).toBe("{}");
+   });
+});
+
+describe("readLocationBounded on a gs:// location", () => {
+   it("aborts the download when the read times out, not only its stream", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const { PassThrough } = await import("stream");
+      let seen: AbortSignal | undefined;
+      // A download that never ends on its own: only its signal stops it.
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async (opts: { signal?: AbortSignal }) => {
+            seen = opts.signal;
+            const body = new PassThrough();
+            body.write("{");
+            return { data: body, status: 200 };
+         }) as never,
+      );
+      try {
+         const started = Date.now();
+         await expect(
+            readLocationBounded("gs://bucket/contract.json", {
+               maxBytes: 1024,
+               timeoutMs: 100,
+            }),
+         ).rejects.toThrow(/Timed out/);
+         expect(Date.now() - started).toBeLessThan(2_000);
+         expect(seen?.aborted).toBe(true);
+      } finally {
+         request.mockRestore();
+      }
+   });
+
+   it("reads a missing object as not found, code 404", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async () => {
+            throw Object.assign(new Error("No such object"), {
+               response: { status: 404 },
+            });
+         }) as never,
+      );
+      try {
+         const error = await readLocationBounded("gs://bucket/missing.json", {
+            maxBytes: 1024,
+            timeoutMs: 5_000,
+         }).catch((e: unknown) => e);
+         expect((error as { code?: unknown }).code).toBe(404);
+      } finally {
+         request.mockRestore();
+      }
    });
 });

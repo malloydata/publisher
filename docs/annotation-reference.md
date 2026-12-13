@@ -56,7 +56,7 @@ is dropped with its own warning instead.
 
 **Reserved routes** are read by nothing yet, and nothing on a bracketed note on one is checked, so
 a package that already writes `#(test) …` still loads. A bare tag that opens with a reserved route
-word (`# test …`, `## dbt …`) fails the load like any bare tag named for an owned route: write the
+word (`# test …`, `## pipeline …`) fails the load like any bare tag named for an owned route: write the
 route in brackets, or rename the tag. Holding the name lets the near-miss scan warn about a
 misspelling of it. An **alias** is an older spelling read as its route; the near-miss scan never
 suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
@@ -73,21 +73,22 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 | `#(column)` | dimension, measure, view, join | tag | closed |
 | `#(contract)` | reserved | tag | none |
 | `#(dbmeta)` | source, query, dimension, measure, view, join | tag | closed |
-| `#(dbt)` | reserved | tag | none |
+| `#(dbt)` | retired | tag | none |
 | `#(doc)` | anywhere | prose | none |
 | `#(extract)` | source, query, view | tag | closed |
 | `#(filter)` | deprecated | tag | closed |
 | `#(filters)` | deprecated | list | none |
 | `#(index)` | dimension | tag | closed |
 | `#(index_values)` | retired | tag | none |
-| `#(ingest)` | reserved | tag | none |
+| `#(ingest)` | retired | tag | none |
 | `#(markdown)` | model, source, query, given | prose | none |
 | `#(materialize)` | source, query, view | tag | closed |
+| `#(pipeline)` | reserved | tag | none |
 | `#(preaggregate)` | retired | tag | none |
 | `#(rollup)` | measure | tag | closed |
 | `#(secure)` | given | none | none |
 | `#(test)` | reserved | tag | none |
-| `#(text)` | deprecated | prose | none |
+| `#(text)` | retired | prose | none |
 | `#` (a MOTLY tag) | anywhere | tag | open |
 | `#!` | anywhere | tag | open |
 | `#@` | source, query, view, measure | tag | closed |
@@ -151,9 +152,10 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 
 ### `#(dbt)`
 
-- **Attaches to:** Nothing yet: the route is reserved, not read.
-- **Payload:** Reserved: nothing reads it yet, so nothing on a bracketed note is checked. A bare `#` or `##` tag opening with the route word fails the load.
-- **Keys:** None yet.
+Retired: any note on it, wherever it is written, is `dbt-retired`, which fails the load, with the rewrite: write `#(pipeline) dbt=…`: dbt and dlt share the reserved `#(pipeline)` route, each by its own key, and nothing reads it yet.
+
+- **Attaches to:** Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells what to write instead.
+- **Payload:** Retired: write `#(pipeline) dbt=…`.
 
 ### `#(doc)`
 
@@ -204,9 +206,10 @@ A retired spelling of `#(index)`, no longer read: any note on it fails the load 
 
 ### `#(ingest)`
 
-- **Attaches to:** Nothing yet: the route is reserved, not read.
-- **Payload:** Reserved: nothing reads it yet, so nothing on a bracketed note is checked. A bare `#` or `##` tag opening with the route word fails the load.
-- **Keys:** None yet.
+Retired: any note on it, wherever it is written, is `ingest-retired`, which fails the load, with the rewrite: write `#(pipeline) dlt=…`: dbt and dlt share the reserved `#(pipeline)` route, each by its own key, and nothing reads it yet.
+
+- **Attaches to:** Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells what to write instead.
+- **Payload:** Retired: write `#(pipeline) dlt=…`.
 
 ### `#(markdown)`
 
@@ -218,7 +221,7 @@ A retired spelling of `#(index)`, no longer read: any note on it fails the load 
 ### `#(materialize)`
 
 - **Attaches to:** A source, a named query or a view. Anywhere else: `materialize-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live` or `stale_ok`; `inline` a list of the source's joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.
+- **Payload:** MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.max` the bound, a duration as the window is written (default twice the window), read from this declaration only; `freshness.fallback` `live` or `refuse`, what the source answers past the bound (the retired `stale_ok` reads as `refuse`, with `freshness-stale-ok-retired`); `inline` a list of the source's joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.
 - **Keys:** `freshness`, `inline`, `lookback`, `merge_key`, `name`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `materialize-unknown-key`, which fails the load.
 - **Retired keys** (`materialize-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json; a source no longer chooses its own sharing.
@@ -227,6 +230,12 @@ A retired spelling of `#(index)`, no longer read: any note on it fails the load 
 - **Does not parse:** `materialize-unparseable`, which fails the load.
 - **Before a statement that declares two or more fields:** `materialize-invalid`, which fails the load.
 
+### `#(pipeline)`
+
+- **Attaches to:** Nothing yet: the route is reserved, not read.
+- **Payload:** Reserved: nothing reads it yet, so nothing on a bracketed note is checked. A bare `#` or `##` tag opening with the route word fails the load.
+- **Keys:** None yet.
+
 ### `#(preaggregate)`
 
 A retired spelling of `#(rollup)`, no longer read: any note on it fails the load as `preaggregate-retired`, with the rewrite to `#(rollup)`.
@@ -234,7 +243,7 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 ### `#(rollup)`
 
 - **Attaches to:** A measure. A source, a dimension, a view or a join, among a source's own fields: `rollup-not-a-measure`. Anywhere else: `rollup-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.
+- **Payload:** MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window`, `freshness.max` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.
 - **Keys:** `freshness`, `grain`, `name`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
 - **Retired keys** (`rollup-retired-key`, which fails the load):
   - `namespace=`: write name="<namespace>.by_<grain>" in its place; the table is renamed and rebuilt once under the new name, and the auto-run that rebuilds it, or a later one, reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): a host-instructed run never does, and none does while a run still in progress or a run of another serving line names the old table, while a source the package serves may be at its name, or while another of the rule's guards holds.
@@ -256,7 +265,7 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 
 ### `#(text)`
 
-Deprecated, an older spelling of `#(markdown)`: any note on it, wherever it is written, is `text-retired`, which fails the load, with the rewrite: write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; remove the note anywhere else.
+Retired, an older spelling of `#(markdown)`: any note on it, wherever it is written, is `text-retired`, which fails the load, with the rewrite: write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; remove the note anywhere else.
 
 - **Attaches to:** Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells `#(markdown)` where it attaches (the model file (`##`), a source, a named query or a given), and removes the note anywhere else.
 - **Payload:** Free text for a person. Markdown, shown as a report's prose.
@@ -290,7 +299,7 @@ Deprecated, an older spelling of `#(markdown)`: any note on it, wherever it is w
 ### `#@`
 
 - **Attaches to:** `#@ persist` attaches to a source, a named query or a view. Anywhere else: `persist-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.
+- **Payload:** MOTLY tag properties: Malloy's `persist` directive. On a source, `#@ persist` is a synonym of `#(materialize)`: its own `#@` lines are read as the `#(materialize)` line they mean, under that route's rules, codes and messages. Publisher's keys on it (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) warn `deprecated-persist-keys` on a source, and fail the load as `persist-retired-key` on a view or a named query; write them on `#(materialize)`. The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.
 - **Keys:** `freshness`, `lookback`, `merge_key`, `name`, `persist`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `persist-unknown-key`, which fails the load.
 - **Retired keys** (`persist-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json; a source no longer chooses its own sharing.

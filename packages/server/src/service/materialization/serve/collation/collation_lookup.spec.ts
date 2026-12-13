@@ -490,13 +490,7 @@ source: c_nested is comp extend {
             ],
             authorRunnable: q as never,
             reads,
-            bind: makeSnapshot(
-               [],
-               {},
-               undefined,
-               undefined,
-               new Map([["t", contract]]),
-            ),
+            bind: makeSnapshot([], {}, undefined, new Map([["t", contract]])),
          });
       };
 
@@ -686,7 +680,6 @@ source: s_join is pg.table('public.dsc_base') extend {
             bind: makeSnapshot(
                [],
                {},
-               undefined,
                undefined,
                contracts.size > 0 ? contracts : undefined,
             ),
@@ -916,7 +909,6 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
                   },
                   u: { tableName: "ew_up" },
                },
-               undefined,
                undefined,
                contracts,
             ),

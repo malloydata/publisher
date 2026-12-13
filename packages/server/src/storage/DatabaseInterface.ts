@@ -30,7 +30,54 @@ export type {
 } from "../service/materialization/domain/types";
 export { isLegacyFailedEntry } from "../service/materialization/domain/types";
 
-export interface ResourceRepository {
+/**
+ * A published version's input contract as `version_contracts` keeps it
+ * (docs/inputs.md, section 2): the contract a load captured, for the content
+ * it was captured from, and where the version's host keeps one.
+ */
+export interface StoredVersionContract {
+   contentHash: string | null;
+   /** The machine form, JSON. */
+   contract: string | null;
+   contractsMalloy: string | null;
+   capturedAt: string | null;
+   contractLocation: string | null;
+}
+
+/** The version contract store; a repository without one keeps none. */
+export interface VersionContractStore {
+   getVersionContract(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionContract | null>;
+   putCapturedVersionContract(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      captured: {
+         contentHash: string | null;
+         contract: string;
+         contractsMalloy: string;
+         capturedAt: string;
+      },
+   ): Promise<void>;
+   setVersionContractLocation(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      location: string | null,
+      /** The version's content hash the location is for; null for any. */
+      contentHash: string | null,
+   ): Promise<void>;
+   deleteVersionContract(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<void>;
+}
+
+export interface ResourceRepository extends Partial<VersionContractStore> {
    // Environments
    listEnvironments(): Promise<EnvironmentRecord[]>;
    getEnvironmentById(id: string): Promise<EnvironmentRecord | null>;
@@ -117,12 +164,18 @@ export interface ResourceRepository {
     * without the other. `packageDescription`, when given (null clears it),
     * is written to the package's row in the same transaction, so a crash
     * cannot keep the old description beside the new version; it never creates
-    * a row.
+    * a row. `contractLocation`, when given, is recorded as where the
+    * version's host keeps its input contract, in the same transaction: a
+    * placement that names one never commits without it (docs/inputs.md, §2).
     */
    commitPublish(
       version: NewVersion,
       promote: PromoteRule,
-      options?: { createPackage?: boolean; packageDescription?: string | null },
+      options?: {
+         createPackage?: boolean;
+         packageDescription?: string | null;
+         contractLocation?: string;
+      },
    ): Promise<{ version: Version; promoted: boolean }>;
    /**
     * Whether a publish of `versionId` would clear run records: the settled

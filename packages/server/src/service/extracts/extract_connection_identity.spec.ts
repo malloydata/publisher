@@ -120,7 +120,6 @@ const CONFIGS: Record<string, ApiConnection> = {
          oauthClientSecret: SECRET,
          defaultCatalog: "main",
          defaultSchema: "sales",
-         setupSQL: `CREATE SECRET s (KEY_ID '${SECRET}')`,
       },
    },
    sqlserver: {
@@ -438,6 +437,32 @@ describe("an extract's connection identity", () => {
       ).toEqual(["database"]);
    });
 
+   it("gives a Databricks connection with any setupSQL no identity", () => {
+      const dbx = (setupSQL: string) =>
+         connectionIdentityOf("origin", {
+            name: "origin",
+            type: "databricks",
+            databricksConnection: {
+               host: "adb-1.azuredatabricks.net",
+               path: "/sql/1.0/warehouses/w",
+               defaultCatalog: "main",
+               defaultSchema: "sales",
+               setupSQL,
+            },
+         } as ApiConnection);
+      // A USE SCHEMA there moves an unqualified `.sql()` name to another
+      // table, with no change to the fields the identity reads.
+      for (const setupSQL of ["USE SCHEMA archive", "SET ansi_mode = true"]) {
+         expect(dbx(setupSQL), setupSQL).toMatchObject({
+            unread: expect.stringContaining(
+               "an extract cannot read a Databricks connection that has setupSQL",
+            ),
+         });
+      }
+      expect(dbx(" \n")).toEqual(dbx(""));
+      expect(dbx("")).toHaveProperty("identity");
+   });
+
    it("gives a DuckDB connection with any setupSQL no identity, saying to remove it", () => {
       const duck = (setupSQL: string) =>
          connectionIdentityOf("origin", {
@@ -541,6 +566,59 @@ describe("an extract's connection identity", () => {
          projectId: "{{projectId}}",
       } as never);
       expect(found).toEqual({ missing: ["defaultProjectId"] });
+   });
+
+   it("names a Trino origin by its coordinator's host and port and its catalog, never its scheme or userinfo", () => {
+      const trino = (t: Record<string, unknown>) =>
+         name({
+            name: "origin",
+            type: "trino",
+            trinoConnection: { catalog: "hive", schema: "sales", ...t },
+         } as ApiConnection);
+      const base = trino({ server: "http://trino-a.internal:8080" });
+      // Two clusters with the same catalog name are two datasets.
+      expect(trino({ server: "http://trino-b.internal:8080" })).not.toBe(base);
+      expect(trino({ server: "http://trino-a.internal:8081" })).not.toBe(base);
+      expect(
+         trino({ server: "http://trino-a.internal:8080", catalog: "iceberg" }),
+      ).not.toBe(base);
+      // A gateway routing to clusters by path prefix: one cluster per path.
+      const gatewayA = trino({ server: "https://gw.internal/clusterA" });
+      expect(gatewayA).not.toBe(
+         trino({ server: "https://gw.internal/clusterB" }),
+      );
+      expect(gatewayA).not.toBe(trino({ server: "https://gw.internal" }));
+      expect(trino({ server: "https://gw.internal/clusterA/" })).toBe(gatewayA);
+      // A port set apart names the same route as one in the URL.
+      expect(
+         trino({ server: "https://gw.internal/clusterA", port: 8443 }),
+      ).toBe(trino({ server: "https://gw.internal:8443/clusterA" }));
+      // Trailing slashes are read as the session reads them: one route.
+      expect(trino({ server: "https://gw.internal/clusterA//" })).toBe(
+         gatewayA,
+      );
+      // One cluster, however its URL is spelled.
+      expect(trino({ server: "http://trino-a.internal", port: 8080 })).toBe(
+         base,
+      );
+      expect(
+         trino({ server: "https://TRINO-A.internal:8080/", port: 8080 }),
+      ).toBe(base);
+      expect(
+         trino({ server: `https://u:${SECRET}@trino-a.internal:8080?x=1` }),
+      ).toBe(base);
+      expect(
+         extractConnectionIdentity("origin", {
+            name: "origin",
+            type: "trino",
+            trinoConnection: {
+               server: `https://u:${SECRET}@trino-a.internal`,
+               catalog: "hive",
+            },
+         } as ApiConnection),
+      ).toBe(
+         '["trino",{"server":"trino-a.internal","port":"443","catalog":"hive"}]',
+      );
    });
 });
 

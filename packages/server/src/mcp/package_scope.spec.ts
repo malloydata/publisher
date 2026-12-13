@@ -251,4 +251,39 @@ describe("package URL refusal records", () => {
       });
       expect(recorded[0]!.error).toBeInstanceOf(InvalidArgumentError);
    });
+
+   it("records an execute_query whose timeoutMs is over the cap", async () => {
+      const services = mcpServicesFor({});
+      const recorded: Array<{ command: unknown; error: Error }> = [];
+      services.queryUseCase.recordRefusal = async (command, error) => {
+         recorded.push({ command, error });
+      };
+      const server = initializeMcpServer(services, {
+         environment: "e",
+         package: "p",
+      });
+      const [clientTransport, serverTransport] =
+         InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+      const client = new Client({ name: "record", version: "0.0.0" });
+      await client.connect(clientTransport);
+      const result = await client
+         .callTool({
+            name: "execute_query",
+            arguments: {
+               environmentName: "e",
+               packageName: "p",
+               modelPath: "m.malloy",
+               query: "run: t -> { aggregate: c is count() }",
+               // Over the default cap (query.timeoutMs, 300 s).
+               timeoutMs: 400_000,
+            },
+         })
+         .catch((e: Error) => ({ isError: true, error: e }));
+      await client.close();
+      expect(result.isError).toBe(true);
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]!.command).toMatchObject({ packageName: "p" });
+      expect(recorded[0]!.error).toBeInstanceOf(InvalidArgumentError);
+   });
 });

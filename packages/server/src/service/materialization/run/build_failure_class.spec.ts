@@ -23,6 +23,7 @@ import {
    failedUpstreamsOf,
    type FailedUpstream,
    BuildRunFailedError,
+   brokerRefusalFields,
    classifyRunFailure,
    combineRetryable,
    strictMissReason,
@@ -504,6 +505,36 @@ describe("the run-level answer", () => {
       expect(combineRetryable([])).toBeUndefined();
    });
 
+   it("reports a broker refusal with no account of the wait by its code and retry delay", () => {
+      expect(
+         brokerRefusalFields(
+            new ConnectionPoolExhaustedError(
+               "Connection 'pg' has no free database session for its metadata lane",
+            ),
+         ),
+      ).toEqual({
+         code: "connection_pool_exhausted",
+         retryAfterSeconds: 5,
+         retryable: true,
+      });
+   });
+
+   it("reads a run's wrapped session-broker refusal as retryable", () => {
+      const refusal = ConnectionPoolExhaustedError.forSessions({
+         connection: "pg",
+         lane: "build",
+         cap: 5,
+         inUse: 5,
+         waiting: 1,
+         waitedMs: 10_000,
+         cause: "lane",
+      });
+      const wrapped = new Error("the run's catalog read failed", {
+         cause: refusal,
+      });
+      expect(classifyRunFailure(wrapped)).toBe(true);
+   });
+
    it("reads a run that built nothing from the answer it carries, and anything else as one error", () => {
       expect(classifyRunFailure(new BuildRunFailedError("a; b", false))).toBe(
          false,
@@ -609,6 +640,37 @@ describe("strictMissReason", () => {
       );
       expect(reason).toContain("'bad' (sub/fail.malloy)");
       expect(reason).not.toContain(root);
+   });
+
+   it("names an upstream in a generated file by its author's model, directories kept", () => {
+      for (const file of [
+         "sub/m.malloy.materialize.malloy",
+         "sub/m.malloy.2.materialize-level.malloy",
+         "sub/m.malloy.1.materialize-build.malloy",
+         "sub/m.malloy.preaggregate.malloy",
+         "sub/m.malloy.persist-view.malloy",
+         // A level copy of a build copy beside another generated file.
+         "sub/m.malloy.down.malloy.1.materialize-level.malloy",
+      ]) {
+         const reason = strictMissReason(
+            "down",
+            strictMiss(`up__mat@${file}`),
+            [],
+         );
+         expect({ file, reason }).toEqual({
+            file,
+            reason: expect.stringContaining("'up__mat' (sub/m.malloy)"),
+         });
+      }
+   });
+
+   it("names a dotted author file whole from its direct companion", () => {
+      const reason = strictMissReason(
+         "down",
+         strictMiss("up__mat@sub/sales.malloy.daily.malloy.materialize.malloy"),
+         [],
+      );
+      expect(reason).toContain("'up__mat' (sub/sales.malloy.daily.malloy)");
    });
 
    it("leaves any other error to its own message", () => {

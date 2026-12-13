@@ -220,6 +220,7 @@
  */
 
 import { parseSourceID } from "../../source_identity";
+import { storesOwnOutput } from "../domain/identity_build";
 import {
    type MaterializePlan,
    type MaterializeColumn,
@@ -396,6 +397,9 @@ function emitBuildSource(plan: MaterializePlan): string {
       : "";
    if (plan.pairBlocks) {
       return `${persistLine(plan)}\nsource: ${identifier(plan.buildSourceName)} is ${pairBlocksSource(plan, plan.pairBlocks)}${readTime}`;
+   }
+   if (storesOwnOutput(plan)) {
+      return `${persistLine(plan)}\nsource: ${identifier(plan.buildSourceName)} is ${identifier(importAlias(plan))}${readTime}`;
    }
    const body = buildSourceBody(plan);
    const head = `source: ${identifier(plan.buildSourceName)} is ${identifier(importAlias(plan))} -> {`;
@@ -599,7 +603,8 @@ function emitKeyTypeProbe(plan: MaterializePlan): string[] {
  * it has one: the copy leaves out the terms the build leaves out (a given's,
  * a rolling window's upper bound), so the check counts the rows the table
  * stores. Over the author's source it would count only the rows those terms
- * keep, and pass while the table holds a key twice.
+ * keep, and pass while the table holds a key twice. A joined side the copy
+ * re-roots is read from the copy too.
  */
 function checkImport(
    check: InlineUniquenessCheck,
@@ -610,9 +615,17 @@ function checkImport(
 ): string {
    const joined = parseSourceID(check.joinedSourceID);
    const own = check.pairLevel === 0 && check.joinedSourceID === plan.sourceID;
-   const path = own
-      ? (buildCopyPaths.get(plan.sourceID) ?? importPath)
-      : ((joined && importPathForFile?.(joined.url)) ?? importPath);
+   // A joined stored side the build copy re-roots on its build source
+   // (`joinedStored`): the check reads it from that copy, so compiled over
+   // the build's manifest it reads the table the build reads, never the
+   // origin beside it.
+   const rerooted = plan.joinedStored?.some(
+      (side) => side.sourceID === check.joinedSourceID,
+   );
+   const path =
+      own || rerooted
+         ? (buildCopyPaths.get(plan.sourceID) ?? importPath)
+         : ((joined && importPathForFile?.(joined.url)) ?? importPath);
    return `import { ${identifier(checkAlias(check))} is ${identifier(joined?.name ?? check.join)} } from ${stringLiteral(path)}`;
 }
 
@@ -673,28 +686,100 @@ export function levelFileName(modelFileName: string, level: number): string {
 }
 
 /**
- * Each plan's depth in its chain of extension tables, by sourceID: 0
- * for one built over the raw chain, its parent's plus one otherwise. A plan
- * whose parent is not among `plans` is depth 0 (its copy then refuses it).
+ * The plans `plan`'s build reads the tables of, among `byID`: the parent it
+ * extends (`buildsOver`) and each joined stored side (`joinedStored`).
+ */
+function storedInputsOf(
+   plan: MaterializePlan,
+   byID: ReadonlyMap<string, MaterializePlan>,
+): MaterializePlan[] {
+   return [
+      ...(plan.buildsOver ? [plan.buildsOver.sourceID] : []),
+      ...(plan.joinedStored ?? []).map((j) => j.sourceID),
+   ].flatMap((id) => {
+      const p = byID.get(id);
+      return p ? [p] : [];
+   });
+}
+
+/**
+ * Each plan's level, by sourceID: 0 for one that reads no other plan's
+ * table, otherwise one more than the highest of its parent and its joined
+ * stored sides (`joinedStored`), whose build sources its copy imports from
+ * their level files. Visited depth first with three colours: an input met
+ * while it is still being visited closes a cycle, and that edge is not
+ * counted, so every plan gets a level ({@link storedJoinCycles} finds the
+ * cycles, which the planner refuses). A parent or side not among `plans`
+ * is not counted (a copy then refuses or reads it from its origin).
  */
 export function chainLevels(
    plans: readonly MaterializePlan[],
 ): Map<string, number> {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    const levels = new Map<string, number>();
-   const levelOf = (plan: MaterializePlan, depth = 0): number => {
+   const visiting = new Set<string>();
+   const levelOf = (plan: MaterializePlan): number => {
       const known = levels.get(plan.sourceID);
       if (known !== undefined) return known;
-      const parent = plan.buildsOver
-         ? byID.get(plan.buildsOver.sourceID)
-         : undefined;
-      const level =
-         parent && depth < plans.length ? levelOf(parent, depth + 1) + 1 : 0;
+      visiting.add(plan.sourceID);
+      let level = 0;
+      for (const input of storedInputsOf(plan, byID)) {
+         if (visiting.has(input.sourceID)) continue;
+         level = Math.max(level, levelOf(input) + 1);
+      }
+      visiting.delete(plan.sourceID);
       levels.set(plan.sourceID, level);
       return level;
    };
    for (const plan of plans) levelOf(plan);
    return levels;
+}
+
+/**
+ * Each plan whose build reads, through its parent and joined stored sides,
+ * a table built from its own (a cycle no level order can build), with the
+ * shortest such cycle as the plans' names, from it back to it, each reading
+ * the next. Empty when there is none.
+ */
+export function storedJoinCycles(
+   plans: readonly MaterializePlan[],
+): Map<string, string[]> {
+   const byID = new Map(plans.map((p) => [p.sourceID, p]));
+   const out = new Map<string, string[]>();
+   for (const plan of plans) {
+      // Breadth first from its inputs, so the cycle named is a shortest one.
+      const from = new Map<string, string | undefined>();
+      let frontier = storedInputsOf(plan, byID);
+      for (const p of frontier) from.set(p.sourceID, undefined);
+      let closed = false;
+      while (frontier.length > 0 && !closed) {
+         const next: MaterializePlan[] = [];
+         for (const p of frontier) {
+            if (p.sourceID === plan.sourceID) {
+               closed = true;
+               break;
+            }
+            for (const input of storedInputsOf(p, byID)) {
+               if (from.has(input.sourceID)) continue;
+               from.set(input.sourceID, p.sourceID);
+               next.push(input);
+            }
+         }
+         frontier = next;
+      }
+      if (!closed) continue;
+      const path: string[] = [];
+      for (
+         let id: string | undefined = plan.sourceID;
+         id !== undefined;
+         id = from.get(id)
+      ) {
+         path.push(byID.get(id)?.sourceName ?? id);
+         if (path.length > plans.length + 1) break;
+      }
+      out.set(plan.sourceID, [plan.sourceName, ...path.reverse()]);
+   }
+   return out;
 }
 
 /** A plan built over the raw chain instead of its parent's build source. */

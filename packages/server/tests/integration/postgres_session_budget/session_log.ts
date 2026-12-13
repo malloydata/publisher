@@ -146,15 +146,6 @@ export function longestHandoffOverlap(sessions: Session[]): number {
    return longest;
 }
 
-/**
- * Whether `session` is a held collation session: it opens the read-only
- * transaction each collation read runs in (after the connection's own setup
- * SQL). Needs the role's `log_statement`, which the spec sets.
- */
-export function isHeldCollationSession(session: Session): boolean {
-   return session.statements.some((s) => s.startsWith("BEGIN READ ONLY"));
-}
-
 /** Reads the container's log through `docker logs`. */
 export function dockerLogReader(container: string): () => string {
    return () => {

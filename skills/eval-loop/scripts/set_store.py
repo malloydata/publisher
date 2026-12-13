@@ -10,6 +10,7 @@ module turns one into the other, so the scripts stay as they are:
   rows_from_set(set_dir, target, ...)   a set directory -> rows to store
   latest(rows)                          the highest revision per key
   write_set(rows, set_dir)              stored rows -> a set directory
+  dangling_hashes(rows)                 the hashes no stored case or golden row has
 
 Rules, each defined here once:
 
@@ -38,7 +39,10 @@ Rules, each defined here once:
   `rows_from_set` reads them back from there (ledger.read_cases).
 
 `pull_set.py` reads the rows through the history package's Malloy model and calls
-`write_set`; `record.py` calls `rows_from_set` to store new cases.
+`write_set`; `record.py` calls `rows_from_set` to store new cases. A row
+`rows_from_set` builds carries the set file's revision; `record.py` numbers
+it from storage (`record.new_revisions`, `record.next_revision`) before it
+writes it, because a set file can be behind what is stored.
 """
 from __future__ import annotations
 
@@ -173,6 +177,75 @@ def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
     return out
 
 
+# What makes two stored rows of a case or a golden the same row; the rest
+# (when and by which run it was written, its revision, its key) does not.
+ROW_IDENTITY_SKIP = ("at", "workflow_run_id", "revision", "key", "batch", "content_sha")
+
+
+def same_row(x: dict, y: dict) -> bool:
+    """Two rows of a case or a golden hold the same content (ROW_IDENTITY_SKIP aside)."""
+    norm = lambda r: {k: ("true" if v is True else "false" if v is False else "" if v is None else str(v))  # noqa: E731
+                      for k, v in r.items() if k not in ROW_IDENTITY_SKIP}
+    nx, ny = norm(x), norm(y)
+    return all(nx.get(k, "") == ny.get(k, "") for k in set(nx) | set(ny))
+
+
+def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]) -> list[dict]:
+    """The questions whose case or golden in the set directory is older than
+    the newest one stored, so a run on it would score against a key a person
+    or a repair has since replaced.
+
+    `stored` maps `case` and `golden` to their stored rows (dicts, as any
+    reader gives them). For each question the newest stored row (`latest`) is
+    compared with the set file's: the same content (the file's caseSha or
+    goldenSha naming it, or the same row) is current. The file is behind
+    when it holds content storage has at an older revision, or a lower
+    revision than the newest. Content storage has never seen, at a revision
+    not below the newest, is a local change not yet stored: not behind. A
+    question stored as selected that the set does not hold at all is behind
+    too (`missing`).
+
+    Returns [{"qid", "table", "why", "file_revision", "stored_revision"}],
+    sorted by qid then table; `why` is `older` or `missing`."""
+    cases = read_cases(set_dir)
+    held = read_jsonl(set_dir / NOT_SELECTED)
+    mine = {t: [r for r in stored.get(t) or [] if str(r.get("target") or "") == target] for t in ("case", "golden")}
+    newest = {t: latest(rs) for t, rs in mine.items()}
+    file_rows: dict[str, dict[str, dict]] = {"case": {}, "golden": {}}
+    for c in cases + held:
+        file_rows["case"].setdefault(c["qid"], case_row(c, target, "", ""))
+    for c in cases:
+        st = (c.get("golden") or {}).get("status") if isinstance(c.get("golden"), dict) else None
+        rec_path = ledger.gold_record(set_dir, c["qid"])
+        rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
+        # A pulled set carries a reviewed key's effective status (`invalid`),
+        # which is never stored: that row is compared by its goldenSha stamp.
+        # No status at all is golden_row's own default, as storage wrote it.
+        g = golden_row(c, rec, target, "", "", st if st in GOLDEN_STATUSES or not st else "needs_review")
+        if g:
+            file_rows["golden"][c["qid"]] = g
+    stamps = {"case": {c["qid"]: c.get("caseSha") for c in cases + held},
+              "golden": {c["qid"]: c.get("goldenSha") for c in cases}}
+    out = []
+    for t in ("case", "golden"):
+        for (_, qid), new in newest[t].items():
+            row = file_rows[t].get(qid)
+            if row is None:
+                if t == "case" and (new.get("state") or "selected") == "selected":
+                    out.append({"qid": qid, "table": t, "why": "missing", "file_revision": None,
+                                "stored_revision": revision(new)})
+                continue
+            stamp = stamps[t].get(qid)
+            if (stamp and stamp == new.get("content_sha")) or same_row(row, new):
+                continue
+            older = [s for s in mine[t] if str(s.get("qid") or "") == qid
+                     and ((stamp and s.get("content_sha") == stamp) or same_row(row, s))]
+            if older or revision(row) < revision(new):
+                out.append({"qid": qid, "table": t, "why": "older", "file_revision": revision(row),
+                            "stored_revision": revision(new)})
+    return sorted(out, key=lambda m: (m["qid"], m["table"]))
+
+
 # ---------------------------------------------------------------- rows -> set
 
 def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> dict[tuple, dict]:
@@ -264,6 +337,51 @@ def record_of(g: dict) -> dict | None:
     if g.get("truth_package"):
         rec["truthPackage"] = g["truth_package"]
     return rec
+
+
+# The columns that name a stored `case` or `golden` row by its content hash:
+# (table, column, the table it names).
+HASH_REFERENCES = (("set_member", "case_sha", "case"), ("set_member", "golden_sha", "golden"),
+                   ("answer", "case_sha", "case"), ("answer", "golden_sha", "golden"))
+
+
+def dangling_hashes(rows: dict[str, list[dict]]) -> list[dict]:
+    """Every hash a `set_member` or `answer` row names that no stored row has.
+
+    `rows` maps a table name to its rows, each a dict of column to value, as
+    any reader gives them (record.py's CSVs, a DuckDB query); a table left out
+    is read as empty. A `case_sha` must match the `content_sha` of a `case` row
+    of the same target and qid, a `golden_sha` that of a `golden` row. An empty
+    hash names nothing and is not checked (an answer with no key).
+
+    Returns one dict per missing reference, sorted by target, qid and table:
+    {"table", "column", "target", "qid", "sha", "by"}, where `by` is the
+    referencing row's `run_id` (an answer) or `set_sha` (a set member).
+    An empty list means every reference resolves. `dangling_lines` words them."""
+    have = {t: {(str(r.get("target") or ""), str(r.get("qid") or ""), str(r.get("content_sha") or ""))
+                for r in rows.get(t) or []} for t in ("case", "golden")}
+    out, seen = [], set()
+    for table, col, names in HASH_REFERENCES:
+        for r in rows.get(table) or []:
+            sha = str(r.get(col) or "")
+            k = (str(r.get("target") or ""), str(r.get("qid") or ""), sha)
+            if not sha or k in have[names]:
+                continue
+            by = str(r.get("run_id") or r.get("set_sha") or "")
+            if (table, col, *k, by) in seen:
+                continue
+            seen.add((table, col, *k, by))
+            out.append({"table": table, "column": col, "target": k[0], "qid": k[1], "sha": sha, "by": by})
+    return sorted(out, key=lambda m: (m["target"], m["qid"], m["table"], m["column"], m["by"]))
+
+
+def dangling_lines(missing: list[dict]) -> list[str]:
+    """One line per question `dangling_hashes` found, naming each missing hash."""
+    by_q: dict[tuple, list[str]] = {}
+    for m in missing:
+        what = f"{m['column']} {m['sha'][:12]} named by {m['table']} {m['by'] or '(no id)'}"
+        by_q.setdefault((m["target"], m["qid"]), []).append(what)
+    return [f"{t}/{q}: {'; '.join(ws)}" for (t, q), ws in sorted(by_q.items())]
 
 
 def halves(qids: list[str]) -> dict[str, dict[str, list[str]]]:

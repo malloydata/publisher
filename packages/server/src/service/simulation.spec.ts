@@ -334,6 +334,30 @@ describe("with simulation on, the materialization service refuses", () => {
    });
 });
 
+describe("the standalone scheduler at shutdown", () => {
+   it("registers its stop to run as any shutdown begins", () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER: "true" },
+      });
+      try {
+         const hooks: Array<() => void> = [];
+         const scheduler = startMaterializationSchedulerFromEnv(
+            {} as never,
+            {} as never,
+            (hook) => hooks.push(hook),
+         );
+         expect(scheduler).not.toBeNull();
+         const timer = () => (scheduler as unknown as { timer: unknown }).timer;
+         expect(timer()).not.toBeNull();
+         expect(hooks).toHaveLength(1);
+         hooks[0]!();
+         expect(timer()).toBeNull();
+      } finally {
+         restore();
+      }
+   });
+});
+
 describe("with simulation on, the other materialization writes refuse", () => {
    useSettings(SIMULATE);
 

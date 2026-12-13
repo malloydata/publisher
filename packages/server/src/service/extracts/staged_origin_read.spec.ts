@@ -10,6 +10,7 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import type { Connection } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -21,6 +22,8 @@ import { installDuckDBStatementGate } from "../duckdb_statement_gate";
 import { removeStaleBuildDirs } from "../materialization";
 import {
    assertStagingSpace,
+   ORIGIN_STREAMS,
+   type OriginRowStream,
    SPACE_CHECK_BYTES,
    stagedSelect,
    stageOriginRead,
@@ -609,6 +612,54 @@ describe("an extract's staged origin read", () => {
          expect(rows).toBeGreaterThan(0);
       } finally {
          await staging.remove();
+      }
+   });
+});
+
+describe("a registered row streamer", () => {
+   it("registers Trino's exact stream, whose protocol ends every statement explicitly", () => {
+      expect(ORIGIN_STREAMS.get("trino")?.endsExplicitly).toBe(true);
+   });
+
+   it("reads the SQL uncounted when its protocol ends explicitly, and counted otherwise", async () => {
+      const origin = recordConnectionType(
+         { name: "o", dialectName: "trino" } as unknown as Connection,
+         "o_type",
+      );
+      const sent: string[] = [];
+      const streamer = (endsExplicitly: boolean): OriginRowStream =>
+         Object.assign(
+            async function* (_c: Connection, sql: string) {
+               sent.push(sql);
+               yield { id: 1, __publisher_total: 2 };
+            },
+            endsExplicitly ? { endsExplicitly } : {},
+         );
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stage-ends-"));
+      try {
+         // Explicit: one row, no total, and nothing counts it short.
+         const explicit = await stageOriginRead(
+            { connection: origin },
+            "SELECT 1 AS id",
+            [{ name: "id", type: "BIGINT" }],
+            dir,
+            { streams: new Map([["o_type", streamer(true)]]) },
+         );
+         expect(explicit.rows).toBe(1);
+         expect(sent[0]).toBe("SELECT 1 AS id");
+         // Otherwise the read carries its own total, which catches the cut.
+         await expect(
+            stageOriginRead(
+               { connection: origin },
+               "SELECT 1 AS id",
+               [{ name: "id", type: "BIGINT" }],
+               dir,
+               { streams: new Map([["o_type", streamer(false)]]) },
+            ),
+         ).rejects.toThrow("streamed 1 rows of a read whose own total is 2");
+         expect(sent[1]).toContain("COUNT(*) OVER ()");
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
       }
    });
 });

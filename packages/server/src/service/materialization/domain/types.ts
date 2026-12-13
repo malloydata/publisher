@@ -36,6 +36,15 @@ export { entryDestination } from "./physical_table";
  * (`INCREMENTAL_LATE_ROWS_CODE`, domain/incremental.ts) while it is bound.
  */
 export type LateRows = NonNullable<ManifestEntry["lateRows"]>;
+
+/**
+ * The manifest entry's `mergeKeyNotUnique`: the newest check of an
+ * incremental source's `merge_key=` found a key repeated in its rows. A
+ * delta or skip that does not check the key again carries it onto its entry;
+ * raised as a package warning (`INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE`,
+ * domain/incremental.ts) while it is bound.
+ */
+export type MergeKeyNotUnique = NonNullable<ManifestEntry["mergeKeyNotUnique"]>;
 export type BuildInstruction = components["schemas"]["BuildInstruction"];
 export type ManifestReference = components["schemas"]["ManifestReference"];
 export type Realization = components["schemas"]["Realization"];
@@ -148,7 +157,8 @@ export interface BuildManifest {
  *  - `dataAsOf`   the artifact's data-as-of instant (snapshot start); the age
  *                 anchor. `age = now - dataAsOf`. Absent ⇒ never stale.
  *  - `freshnessWindowSeconds`  the version's effective window. Absent ⇒ un-gated.
- *  - `freshnessFallback`       per-version read-time policy when stale.
+ *  - `freshnessFallback`       what the source answers past the bound
+ *                              (`live`, `refuse`; the retired `stale_ok` reads as `refuse`).
  */
 export interface FreshnessAwareManifestEntry {
    tableName: string;
@@ -187,7 +197,13 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok";
+   freshnessFallback?: "live" | "refuse" | "stale_ok";
+   /**
+    * The table's effective `freshness.max`, in seconds: on a host's entry,
+    * its tightening; once a snapshot stamps it
+    * (`domain/freshness.ts` `effectiveFreshnessMax`), the bound it is held to.
+    */
+   freshnessMaxSeconds?: number;
    /**
     * The database table's columns as its build captured them (the wire
     * entry's `schema`), in DuckDB's spelling; absent for a table whose
@@ -213,6 +229,12 @@ export interface FreshnessAwareManifestEntry {
     * an incremental delta, raised as a package warning while it is bound.
     */
    lateRows?: LateRows;
+   /**
+    * The wire entry's `mergeKeyNotUnique`: the newest check of an incremental
+    * source's `merge_key=` found a key repeated, raised as a package warning
+    * while it is bound, on every replica that binds it.
+    */
+   mergeKeyNotUnique?: MergeKeyNotUnique;
    /**
     * The wire entry's `ledger` and `builtFrom`, as an incremental extension's
     * standalone refresh reads them: which build of its parent's table it last
