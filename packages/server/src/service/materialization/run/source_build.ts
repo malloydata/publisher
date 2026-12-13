@@ -32,7 +32,6 @@ import { authorModelLiftContext } from "../text/author_model";
 import { reachPersisted } from "../text/source_map";
 import {
    BuildInstruction,
-   isLegacyFailedEntry,
    ManifestEntry,
    entryDestination,
 } from "../domain/types";
@@ -1012,9 +1011,8 @@ function reportingDrift<T>(environment: BuildEnvironment, render: () => T): T {
  * Whether `entry`, at `address`, is a warehouse table supplied for its
  * upstream that is not current ({@link upstreamEntryIsCurrent}): in the build
  * manifest, labeled a warehouse table, and not current. A failed or refused
- * upstream's mirror
- * (`ManifestEntry.error`) is no table at any tier, so its downstream fails
- * as that upstream having failed in this run (strictMissReason).
+ * upstream has no entry, so its downstream fails as that upstream having
+ * failed in this run (strictMissReason).
  */
 function suppliedAtWrongTier(
    address: string,
@@ -1023,7 +1021,6 @@ function suppliedAtWrongTier(
    planFacts: ChainedPlanFacts,
 ): boolean {
    return (
-      !isLegacyFailedEntry(entry) &&
       !entryDestination(entry) &&
       address in manifest.buildManifest.entries &&
       !upstreamEntryIsCurrent(address, entry, planFacts)

@@ -15987,11 +15987,8 @@ components:
             $ref: "#/components/schemas/ManifestEntry"
           description: >-
             Map of sourceEntityId to manifest entry. Every source that BUILT is
-            here. A source that FAILED is reported in `failures`, and during the
-            `ManifestEntry.error` deprecation window is also mirrored here
-            carrying that field -- so a consumer resolving an entry to a real
-            table must skip entries whose `error` is set until the field is
-            removed, after which `entries` is built-only.
+            here, and only those: a source that FAILED is reported in
+            `failures`.
         failures:
           type: object
           additionalProperties:
@@ -16254,9 +16251,9 @@ components:
     ManifestEntry:
       type: object
       description: >-
-        A single entry in the build manifest. An entry describing a source that
-        BUILT names a table that exists; `error` marks the one exception, kept for
-        one deprecation cycle (see that field).
+        A single entry in the build manifest: a source that BUILT, naming a
+        table that exists. A source that failed has no entry; it is reported in
+        `BuildManifest.failures`.
       required: [sourceEntityId, physicalTableName]
       properties:
         sourceEntityId:
@@ -16268,19 +16265,6 @@ components:
             extract's table: written by the build, stored and echoed unchanged
             by the host. See `ExtractManifestFields` for what the rest of
             such an entry carries.
-        error:
-          type: [string, "null"]
-          deprecated: true
-          description: >-
-            DEPRECATED -- read `BuildManifest.failures` instead, which is where a
-            failed source is now reported. Mirrors `SourceFailure.reason` for the
-            same source, so a consumer written against 0.0.245-0.0.246 keeps
-            working unchanged; it will be removed once those consumers have moved.
-            An entry carrying this describes a source that FAILED, so its
-            `physicalTableName` names a table the build did not create -- which is
-            the defect the `failures` collection exists to remove, because the
-            field is required and a consumer resolving an entry to a real table has
-            no way to know it must check here first.
         sourceName:
           type: string
           description: >-
@@ -16366,8 +16350,8 @@ components:
             does not type-check a virtual source's declared columns, so a wrong
             or pre-build-approximated schema would surface as a serve-time
             execution error, which is why the post-build capture is authoritative.
-            Set on every entry a run built that is not an error entry: a full
-            build, a delta and a skip alike. Read back from the warehouse (a
+            Set on every entry a run built: a full build, a delta and a skip
+            alike. Read back from the warehouse (a
             second time when the first read fails), else spelled from the
             `nativeSchema` the build captured, else derived from the build
             source's compiled output when that spells every column; a build
@@ -16375,8 +16359,7 @@ components:
             entry without it. A carried entry (a table the run did not
             build) that has none and whose table cannot be read or spelled
             keeps none: the run logs `carried_schema_unknown`, and a binder
-            reads it as columns unknown, not as an invalid entry. An error
-            entry (`error` set) carries none.
+            reads it as columns unknown, not as an invalid entry.
           items:
             $ref: "#/components/schemas/Column"
         nativeSchema:
@@ -16532,9 +16515,7 @@ components:
             refreshed the table, or the oldest stored table that build read.
             An extract over the table measures its own `dataAsOf` from it, so a
             host echoes it unchanged in a `referenceManifest` or a bound
-            manifest. Always set on a stored entry that is not an error entry
-            (`error` set), which carries none: an error entry describes no
-            table, and a binder skips it. A carried table whose reference or
+            manifest. Always set on a stored entry. A carried table whose reference or
             entry names none is anchored at the epoch (`1970-01-01T00:00:00Z`),
             never newer than its data: it reads as past any window, and a
             `refuse` table refuses until it is built again. A standalone run

@@ -71,7 +71,6 @@ import type {
    RunStore,
 } from "../host";
 import {
-   isLegacyFailedEntry,
    type KeptTable,
    type KeptTableReason,
    ManifestEntry,
@@ -2619,8 +2618,7 @@ export class Reclaimer {
          leafKey(e.physicalTableName) === leafKey(table.previousName);
       const servedUnderName = Object.values(serving).filter(namesIt);
       return renameVerdict({
-         replacementCommitted:
-            !!current?.physicalTableName && !isLegacyFailedEntry(current),
+         replacementCommitted: !!current?.physicalTableName,
          replacementServed:
             served?.physicalTableName === current?.physicalTableName &&
             !!current &&

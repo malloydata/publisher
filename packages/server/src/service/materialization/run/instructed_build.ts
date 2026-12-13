@@ -1361,7 +1361,8 @@ function settleRefusals(run: InstructedRun): {
       if (!run.failures[address]) {
          refusalsInFailures++;
          run.failures[address] = ordered[0].failure;
-         run.entries[address] = ordered[0].errorEntry;
+         // A refused address has no entry, as a failed build's has none.
+         delete run.entries[address];
       }
       for (const other of others) {
          refusedSources[other.refused.sourceID] = other.refused;
@@ -1460,13 +1461,6 @@ function recordUnresolvedInstructions(
                refusalReason: refused.reason,
                retryable: false,
             },
-            errorEntry: {
-               sourceEntityId: key,
-               sourceName: refused.name,
-               physicalTableName: instruction.physicalTableName,
-               materializedTableId: instruction.materializedTableId,
-               error: reason,
-            } as ManifestEntry,
             refused,
             sourceID: refused.sourceID,
             own: true,
@@ -1592,15 +1586,6 @@ function recordPendingRefusal(
          retryable: false,
          connectionName: persistSource.connectionName,
       },
-      // Mirrored into `entries` for the `ManifestEntry.error` deprecation
-      // window, as the build-failure path does.
-      errorEntry: {
-         sourceEntityId: failedKey,
-         sourceName: persistSource.name,
-         physicalTableName: instruction.physicalTableName,
-         materializedTableId: instruction.materializedTableId,
-         error: reason,
-      } as ManifestEntry,
       refused: refusalRecord(
          persistSource,
          err,

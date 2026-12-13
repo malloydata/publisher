@@ -253,8 +253,6 @@ export interface PendingRefusal {
    /** The address the refusal would fail. */
    failedKey: string;
    failure: SourceFailure;
-   /** The `ManifestEntry.error` mirror of `failure`, for the deprecation window. */
-   errorEntry: ManifestEntry;
    /** The same refusal, per source, for the run's `refusedSources` metadata. */
    refused: RefusedSource;
    /**
@@ -656,18 +654,9 @@ export function recordInstructedBuildFailure(
       // and why, as the 503 says it.
       ...(run.signal?.aborted ? {} : (brokerRefusalFields(buildErr) ?? {})),
    };
-   // Deprecated mirror into `entries` for consumers that read the failure
-   // from `ManifestEntry.error`; without it they would see the source as
-   // absent ("nothing to report"), the fail-dangerous reading. Overwrites
-   // rather than merges: a seeded entry names the PRIOR generation's table,
-   // which a serve binding would serve as fresh. Remove with the field.
-   run.entries[sourceEntityId] = {
-      sourceEntityId,
-      sourceName: persistSource.name,
-      physicalTableName: instruction.physicalTableName,
-      materializedTableId: instruction.materializedTableId,
-      error: reason,
-   } as ManifestEntry;
+   // A failed source has no entry: a seeded one names the PRIOR
+   // generation's table, which a serve binding would serve as fresh.
+   delete run.entries[sourceEntityId];
 }
 
 /**
