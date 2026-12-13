@@ -642,6 +642,24 @@ class Rest(unittest.TestCase):
         self.assertEqual((r["httpStatus"], r["errorReason"]), (409, "EXTRACT_AWAITING_BUILD"))
         self.assertTrue(r["error"].startswith("HTTP 409: "))
 
+    def test_a_source_refused_extract_keeps_its_legacy_reason(self):
+        srv = http.server.HTTPServer(("127.0.0.1", 0), StubPublisher)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        StubPublisher.fail = 409
+        StubPublisher.fail_body = json.dumps({
+            "code": 409, "reason": "SOURCE_REFUSED",
+            "detail": {"legacyReason": "EXTRACT_EXPIRED"},
+            "message": "refused"}).encode()
+        try:
+            r = publisher_rest.timed_query(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+                                           "run: orders -> v")
+        finally:
+            StubPublisher.fail, StubPublisher.fail_body = False, b'{"message": "down"}'
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual((r["errorReason"], r["errorLegacyReason"]), ("SOURCE_REFUSED", "EXTRACT_EXPIRED"))
+        self.assertEqual(qr.extract_refusal(r), "EXTRACT_EXPIRED")
+
 
 # A path report for a query an extract answered (docs/extracts.md, "The path
 # report"): servedBy.kind extract, with each extract it read.
@@ -689,6 +707,15 @@ class Extracts(unittest.TestCase):
         s = qr.summarize([{**row, "slow": False}], None)
         self.assertEqual((s["answered_by"], s["served_from_storage"]), ({"extract": 1}, 1))
         self.assertEqual(s["extract_data_as_of"], "2026-12-06T06:00:00Z")
+
+    def test_a_source_refused_extract_is_read_by_its_legacy_reason(self):
+        # Publisher 0.25.0: SOURCE_REFUSED, the old reason on detail.legacyReason.
+        got = {"errorReason": "SOURCE_REFUSED", "errorLegacyReason": "EXTRACT_AWAITING_BUILD"}
+        self.assertEqual(qr.extract_refusal(got), "EXTRACT_AWAITING_BUILD")
+        self.assertIn(qr.extract_refusal(got), qr.EXTRACT_RETRY_ONCE)
+        # A stored table's refusal names no extract.
+        self.assertIsNone(qr.extract_refusal({"errorReason": "SOURCE_REFUSED"}))
+        self.assertEqual(qr.extract_refusal({"errorReason": "EXTRACT_REFUSED"}), "EXTRACT_REFUSED")
 
     def test_awaiting_build_and_expired_get_one_retry(self):
         # The first attempt of each call is refused; its retry answers.

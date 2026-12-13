@@ -472,8 +472,8 @@ connection routes, collation probes, the upstream `DESCRIBE` of a build, the row
 destination (`orders` is read as `<destination>.main.orders`). The compiled read names the moved
 path, never the one the model wrote, so it matches no capture: the contract does not hold it, and
 it compiles live and unchecked, as on a release before contracts. An extract's target, which the
-same connection answers at its address, is held by the extract binder instead (`EXTRACT_REFUSED`,
-awaiting build), and its readers' schema is kept in the contract for isolation (F-58).
+same connection answers at its address, is held by the extract binder instead (`SOURCE_REFUSED`, with
+`detail.legacyReason` `EXTRACT_REFUSED` or `EXTRACT_AWAITING_BUILD`), and its readers' schema is kept in the contract for isolation (F-58).
 
 **A missing table is refused at once, for now.** Whether a `load-table-missing` waits for a short
 confirmation delay, a second check before the refusal, so that a table dropped and recreated by a

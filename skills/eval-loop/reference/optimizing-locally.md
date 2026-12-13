@@ -302,7 +302,7 @@ A local build binds until the package next reloads. Publisher does not
 restore a watched package's tables from its own builds when the server was
 started with `--init`, which a fresh or `--reinit` start is. After any edit
 the extract is `awaiting_build` again, and its queries fail with
-`EXTRACT_AWAITING_BUILD`, until it is built again.
+`SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`), until it is built again.
 
 ## What a local run cannot do
 

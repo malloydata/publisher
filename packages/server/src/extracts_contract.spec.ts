@@ -93,7 +93,9 @@ function inV0Words(schema: Schema, name: string): Schema {
       .replaceAll("tableName", "physicalTableName")
       .replaceAll("destinationName", "destination")
       .replaceAll("RunManifest", "BuildManifest")
-      .replaceAll("target's `BuildPlanEntry`", "target's `PersistSourcePlan`");
+      .replaceAll("target's `BuildPlanEntry`", "target's `PersistSourcePlan`")
+      // v1's error body names the field `details`, v0's `detail`.
+      .replaceAll("details.legacyReason", "detail.legacyReason");
    return JSON.parse(text) as Schema;
 }
 

@@ -485,7 +485,9 @@ def served_by(path: Any) -> dict[str, Any]:
 
 # The reasons a query on an extract is refused, never answered live
 # (docs/extracts.md, "The EXTRACT_* errors"): 409 for the first three, 400
-# for the last two. Each is a failed query with that reason, never a slow
+# for the last two. Publisher 0.25.0 answers the first three as 409
+# SOURCE_REFUSED with the old reason on `detail.legacyReason`, which is read
+# in their place (`errorLegacyReason`). Each is a failed query with that reason, never a slow
 # one. EXTRACT_RETRY_ONCE are worth one retry (a newer generation may have
 # landed); the others belong to the version or the query, and no retry
 # answers them.
@@ -495,8 +497,11 @@ EXTRACT_RETRY_ONCE = ("EXTRACT_AWAITING_BUILD", "EXTRACT_EXPIRED")
 
 
 def extract_refusal(got: dict[str, Any]) -> str | None:
-    """The EXTRACT_* reason a call was refused with, or None."""
+    """The EXTRACT_* reason a call was refused with, or None: the reason
+    itself (Publisher before 0.25.0), or a SOURCE_REFUSED's legacy reason."""
     reason = got.get("errorReason")
+    if reason == "SOURCE_REFUSED":
+        reason = got.get("errorLegacyReason")
     return reason if reason in EXTRACT_REASONS else None
 
 
