@@ -206,7 +206,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(r["explain"], {"easy_neither": ["keep"]})
         # keep has no pass or fail with it, so it is in no rate.
         self.assertEqual(r["rules"]["score rises"]["detail"],
-                         "dev questions passed 0 of 5 tries before and 5 of 5 with it; gained 1, lost 0, net +1")
+                         "dev questions passed 0 of 5 tries before and 5 of 5 with it; gained 1, lost 0, net +1; "
+                         "neither on every try with it: keep (5 of 5)")
 
     def test_a_stable_pass_voided_on_every_candidate_try_is_not_a_pass(self):
         # No verdict on any candidate try (out of turns): rerun it, and with
@@ -349,6 +350,45 @@ class Rules(unittest.TestCase):
         self.assertEqual(r["haltWhy"], "the holdout drops only on the doubted question(s)")
         # Undecided, not dropped: a person repairs the golden first.
         self.assertEqual(r["result"], "undecided")
+
+    def test_two_failed_rules_record_the_first_in_the_rules_order(self):
+        # The owner's ruling U1: a held-out question broke and the score fell.
+        # The reason is the first failed rule in the table's order, with every
+        # failed rule listed beside it.
+        from boxes import decide_rules
+        r = self.check(*self.cands(5, fix="no_match", keep="no_match", held="no_match"),
+                       bases=self.more_bases(4), final=True)
+        self.assertEqual((r["result"], r["reason"]), ("dropped", "score_rises"))
+        self.assertEqual(decide_rules.decide_quality(r)["failed"], ["score_rises", "no_held_out_question_broke"])
+
+    def test_a_rule_that_fails_without_the_doubted_golden_drops_it(self):
+        # The owner's ruling U2: the holdout drops only on a doubted golden,
+        # and the score falls on its own. Dropped: no repair needed first.
+        doubted = {**self.GOOD, "fix": "no_match", "keep": "no_match", "held": "no_match"}
+        r = self.check(*[run(self.runs / n, doubted, doubtedGoldens=[{"qid": "held"}]) for n in "ab"],
+                       *[run(self.runs / n, {**self.GOOD, "fix": "no_match", "keep": "no_match", "held": None})
+                         for n in "cde"],
+                       bases=self.more_bases(4), final=True)
+        self.assertIsNone(r["rules"]["no held-out question broke"]["ok"])
+        self.assertEqual((r["result"], r["reason"]), ("dropped", "score_rises"))
+
+    def test_an_aimed_question_never_judged_before_the_edit_asks_for_base_runs(self):
+        # The owner's ruling U3: tries with the edit, none judged before it. A
+        # question never measured before cannot be called fixed.
+        bases = [run(self.runs / f"nb{i}", {"fix": None, "keep": "match", "held": "match"}) for i in range(5)]
+        cs = self.cands(5)
+        r = self.check(*cs, bases=bases, targets=["fix"])
+        self.assertEqual((r["result"], r["reason"], r["rerun"]["baseline"]), ("undecided", "more_runs", ["fix"]))
+        r = self.check(*cs, bases=bases, targets=["fix"], final=True)
+        self.assertEqual((r["result"], r["reason"]), ("undecided", "targets_tried"))
+
+    def test_net_zero_with_near_matches_moving_is_dropped_and_shows_them(self):
+        # The owner's ruling U4: no question gained or lost and the pass rate
+        # the same, but near matches moved. The score did not rise, so it is
+        # dropped, and the score's words count the near matches.
+        r = self.check(*self.cands(5, fix="near_match"), bases=self.more_bases(4), final=True)
+        self.assertEqual((r["result"], r["reason"], r["score"]["net"]), ("dropped", "score_rises", 0))
+        self.assertIn("neither on every try with it: fix (5 of 5)", r["rules"]["score rises"]["detail"])
 
     def with_fix2(self):
         """The set with a second dev question the edit can fix."""

@@ -31,7 +31,9 @@ from boxes import decide_rules as dr
 # with the edit leaves it undecided with no more runs asked (aimed_unmeasured);
 # so does every aimed-at question set aside or held for repair, unless another
 # rule fails on its own (aimed_not_compared); and a lot of movement is kept
-# only with a reason that names each lost question (decide_rules.reason_missing).
+# only with a reason that names each lost question (decide_rules.reason_missing);
+# and a target never judged before the edit, with nothing lost, leaves it
+# undecided after the last round, not dropped.
 KEEP_RULE_VERSION = 5
 
 # A case is critical when its `tags` hold this: a loss on it makes the
@@ -301,13 +303,22 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     gained, lost, net, srise = sc["gained"], sc["lost"], sc["net"], sc["rise"]
     _, _, ebs = rate_words([tally(base, q) for q in scored])
     _, _, ecs = rate_words([tally(cand, q) for q in scored])
+    # A working question with tries that were all neither on one side is in
+    # no rate, so the score above cannot show it moved: name it.
+    def all_neither(side: dict[str, Tally]) -> list[str]:
+        return [f"{q} ({tally(side, q)[2]} of {tally(side, q)[2]})" for q in answered
+                if (split.get(q) or "dev") == "dev" and q not in set_aside and q not in held
+                and tally(side, q)[2] and cr.neither(tally(side, q)) == tally(side, q)[2]]
+    neither_before, neither_with = all_neither(base), all_neither(cand)
     unstable = unstable_of(base, cand)
     unstable_words = [f"{q} (passed {tally(base, q)[0]} of {tally(base, q)[2]} before, {tally(cand, q)[0]} of "
                       f"{tally(cand, q)[2]} with it)" for q in unstable]
     score_words = (f"dev questions passed {sc['pb']} of {sc['db']} tries before{neither_words(ebs)} and "
                    f"{sc['pc']} of {sc['dc']} with it{neither_words(ecs)}; gained {len(gained)}, lost {len(lost)}, "
                    f"net {net:+d}" if scored else "no dev question was passed or failed on both sides") + (
-                   f"; set aside, unstable before the edit: {', '.join(unstable_words)}" if unstable else "")
+                   f"; set aside, unstable before the edit: {', '.join(unstable_words)}" if unstable else "") + (
+                   f"; neither on every try before: {', '.join(neither_before)}" if neither_before else "") + (
+                   f"; neither on every try with it: {', '.join(neither_with)}" if neither_with else "")
     pending = any(r["ok"] is None for r in rules.values())
     if pending and not final:
         # Already lost? Score it again as if every pending try went the
@@ -361,9 +372,11 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                            f"also moved: {', '.join(other)}"}
     rules.update(extra_rules or {})
 
-    # The score fell only because what it aimed at could not be read, and it
-    # lost no question: the edit is undecided, not dropped.
-    if code and rules["score rises"]["ok"] is False and not lost:
+    # The score fell only because what it aimed at could not be read (its
+    # code above, or a target never judged before the edit, which cannot be
+    # called fixed), and it lost no question: undecided, not dropped.
+    never_before = [q for q in targets if not tally(base, q)[2]]
+    if (code or never_before) and rules["score rises"]["ok"] is False and not lost:
         rules["score rises"] = {"ok": None, "detail": "undecided with its aim: nothing was lost; " + score_words}
     # Does the decision hinge on a doubted question? Score the edit again
     # without the doubted ones: when that passes where the worst case failed,
