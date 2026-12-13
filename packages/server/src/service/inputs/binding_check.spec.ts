@@ -5,7 +5,7 @@
 // against its contract holds each input to it and reports what changed,
 // with the Appendix A codes, and refuses nothing.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { MalloyConfig } from "@malloydata/malloy";
+import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -180,6 +180,62 @@ describe("the binding check, observe mode", () => {
          );
          await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
          await parquet("gone", "SELECT 1 AS k");
+      }
+   });
+});
+
+describe("a declared input over a warm schema cache", () => {
+   beforeAll(() => setInputCheckModeForTests("observe"));
+   afterAll(() => setInputCheckModeForTests(undefined));
+
+   it("reports a declared number that became a string, read live past the cache", async () => {
+      const dir = writeTempPackage(
+         {
+            "c.malloy": `##! experimental.virtual_source
+type: T is { n :: number }
+source: s is wh.virtual('t')::T
+`,
+         },
+         { name: "warm" },
+      );
+      const wh = new DuckDBConnection("wh", path.join(dir.dir, "wh.db"));
+      await wh.runSQL("CREATE TABLE t AS SELECT 1::INTEGER AS n");
+      const config = () => {
+         const c = new MalloyConfig({ connections: {} });
+         c.wrapConnections(
+            () => new FixedConnectionMap(new Map([["wh", wh]]), "wh"),
+         );
+         return c;
+      };
+      const loadWarm = async (inputs?: PackageLoadInputs) => {
+         const pkg = await Package.create(
+            "env",
+            "warm",
+            dir.dir,
+            config(),
+            false,
+            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
+         );
+         loaded.push(pkg);
+         return pkg;
+      };
+      try {
+         const captured = (await loadWarm()).getInputContract()!;
+         // A load with the contract warms the worker's schema cache.
+         expect(
+            (await loadWarm({ contract: captured })).getInputFindings(),
+         ).toEqual([]);
+         await wh.runSQL("ALTER TABLE t ALTER n TYPE VARCHAR");
+         const pkg = await loadWarm({ contract: captured });
+         expect(
+            pkg
+               .getInputFindings()
+               .filter((f) => f.detail?.virtualName === "t")
+               .map((f) => f.code),
+         ).toContain("load-type-field-mismatch");
+      } finally {
+         await wh.close();
+         dir.cleanup();
       }
    });
 });
