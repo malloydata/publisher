@@ -199,8 +199,13 @@ describe("a store's ledger, through what an operator does to it", () => {
          edited.initError ?? "",
       )![1];
       await ledger("editing row 2's checksum");
+      // Repaired as docs/migrations.md says: to the original checksum of a
+      // migration rewritten since it shipped, otherwise the one the refusal
+      // names, so the repair needs no restamp either way.
+      const repaired =
+         MIGRATION_PREVIOUS_CHECKSUMS[label(2)]?.[0] ?? fromMessage;
       await sql(
-         `UPDATE schema_migrations SET checksum = '${fromMessage}' WHERE version = 2`,
+         `UPDATE schema_migrations SET checksum = '${repaired}' WHERE version = 2`,
       );
       expectReady(await boot(), "none");
       expect(asRecorded(await ledger("repairing row 2"))).toEqual(expected());
