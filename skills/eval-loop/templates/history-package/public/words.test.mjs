@@ -1701,3 +1701,15 @@ test('a question is wrong only on its fails: a near match is neither, and said s
   assert.equal(wrongOfTries(2, 2, 3), '2 of 3 tries')
   assert.equal(wrongOfTries(0, 0, 1), '0 of 1 try')
 })
+
+test('every name app.js imports from a local module is exported by it, or the app does not load', async () => {
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8')
+  const imports = [...app.matchAll(/^import\s*\{([^}]*)\}\s*from\s*'(\.\/[^']+)'/gms)]
+  assert.ok(imports.length >= 2)
+  for (const [, names, file] of imports) {
+    if (file.startsWith('./kit/')) continue // the kit needs a browser
+    const mod = await import(file)
+    const missing = names.split(',').map((n) => n.trim().split(/\s+as\s+/)[0]).filter((n) => n && !(n in mod))
+    assert.deepEqual(missing, [], `${file} does not export: ${missing.join(', ')}`)
+  }
+})
