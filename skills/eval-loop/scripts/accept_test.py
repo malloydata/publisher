@@ -105,15 +105,22 @@ class Rules(unittest.TestCase):
         self.assertEqual((r["result"], r["rerun"]["baseline"]), ("undecided", []))
         self.assertNotIn("accepted", r)
 
-    def test_a_target_voided_on_every_candidate_try_never_keeps_the_edit(self):
+    def test_a_target_voided_on_every_candidate_try_stops_asking_for_runs(self):
+        # The owner's ruling Q4: an aimed-at question with no verdict on any of
+        # its tries with the edit (out of turns every time) leaves the edit
+        # undecided, and the loop stops asking for runs: more of the same
+        # measures nothing. Two void tries are still too few to say so.
         bases = self.more_bases(4)
-        cs = [run(self.runs / f"v{i}", {**self.GOOD, "fix": None}) for i in range(5)]
-        r = self.check(*cs, bases=bases, targets=["fix"])
+        r = self.check(*[run(self.runs / f"v{i}", {**self.GOOD, "fix": None}) for i in range(2)],
+                       bases=bases, targets=["fix"])
         self.assertEqual((r["reason"], r["rerun"]["candidate"]), ("more_runs", ["fix"]))
-        r = self.check(*cs, bases=bases, targets=["fix"], final=True)
-        self.assertNotEqual(r["result"], "kept")
-        self.assertIsNone(r["rules"]["targets tried"]["ok"])
-        self.assertTrue(r["rules"]["targets tried"]["detail"].startswith("undecided"))
+        cs = [run(self.runs / f"w{i}", {**self.GOOD, "fix": None}) for i in range(5)]
+        for final in (False, True):
+            r = self.check(*cs, bases=bases, targets=["fix"], final=final)
+            self.assertEqual((r["result"], r["reason"], r["rerun"]), (
+                "undecided", "aimed_unmeasured", {"baseline": [], "candidate": []}))
+            self.assertIn("an aimed-at question could not be measured: fix (no verdict on any of its 5 tries "
+                          "with the edit)", r["rules"]["targets tried"]["detail"])
 
     def test_a_target_that_passes_some_tries_is_kept_but_still_open(self):
         cs = self.cands(4) + [run(self.runs / "c5", {**self.GOOD, "fix": "no_match"})]

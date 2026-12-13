@@ -58,6 +58,7 @@ first row that applies decides. A candidate ends **kept**, **dropped** or
 | 8 | With `--replay`: the replay changed rows | dropped (`rows_held`) |
 | 9 | A golden doubted only with the edit decides it: net is above 0 without it and not with it, or the holdout drops only on it | undecided (`doubted_golden`): a person repairs the golden first |
 | 10 | A target short of its tries (3 a side, 5 when it is the only target), or a question that passed before failed with the candidate and has not had its reruns | undecided (`more_runs`), with the reruns named; after the last round, undecided (`targets_tried` or `regressions`) |
+| 10a | A target (an aimed-at question) had no verdict on any of as many tries with the candidate as it needs: out of turns every time, say. More of the same measures nothing | undecided (`aimed_unmeasured`) at once, with no reruns. `R decide` names the decision, the comparison, and each run's void reasons and transcripts for an agent to repair |
 | 11 | A trigger fired (below) and no written reason of 20 characters or more was given | undecided (`needs_reason`) |
 | 12 | Otherwise | kept |
 

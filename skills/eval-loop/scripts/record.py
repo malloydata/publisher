@@ -6563,6 +6563,13 @@ def cmd_decide(a) -> int:
     else:
         event(a, st, c["id"], "undecided", reason=d["reason"])
         c["last"] = "undecided"
+        if d["reason"] == "aimed_unmeasured":
+            # No more runs: hand an agent what it needs to repair the measurement.
+            print(f"# {c['id']}: an aimed-at question could not be measured ({d['detail']}). R asks for no more "
+                  f"runs. Give an agent the decision ({result}, the comparison is in it), why each try was void "
+                  f"and the transcripts (each run's voided/<qid> and artifacts/<qid> under "
+                  f"{', '.join(cand_dirs)}). It can raise the turn limit and measure again, fix the question or "
+                  f"its golden, or give the edit up (R reject).", file=sys.stderr)
         notes(a, c["id"], f"Undecided, not dropped: {decide_rules.REASON_WORDS.get(d['reason'], d['reason'])} "
                           f"({d['detail']}).")
     st.save()

@@ -27,8 +27,9 @@ from boxes import decide_rules as dr
 # already lost is dropped without more runs. 4: a question is lost only when it
 # passed every base try and fails twice with the edit; one the base passed only
 # sometimes is set aside unless the edit passes it every try
-# (compare_rules.counted).
-KEEP_RULE_VERSION = 4
+# (compare_rules.counted). 5: an aimed-at question with no verdict on any try
+# with the edit leaves it undecided with no more runs asked (aimed_unmeasured).
+KEEP_RULE_VERSION = 5
 
 # A case is critical when its `tags` hold this: a loss on it makes the
 # conductor explain the edit.
@@ -52,14 +53,16 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
          set_aside: Iterable[str] = (), doubted: Iterable[str] = (), doubted_base: Iterable[str] = (),
          matched: dict[str, list[str]] | None = None, critical: Iterable[str] = (),
          other_pins: Iterable[str] = (), extra_rules: dict[str, dict[str, Any]] | None = None,
-         final: bool = False, numbers: dict[str, int] | None = None) -> dict[str, Any]:
+         final: bool = False, numbers: dict[str, int] | None = None,
+         measured: dict[str, int] | None = None) -> dict[str, Any]:
     """accept.py's rules over tallies.
 
     `split` is every case's split; `base` and `cand` each question's tally on
     each side; `answered` the questions any candidate run scored;
     `doubted` the questions whose golden the judge doubted on a candidate run,
     `doubted_base` on a base run, and `matched` for each doubted question
-    the candidate runs that passed it. `other_pins` names the settings that
+    the candidate runs that passed it. `measured` counts each question's
+    candidate tries, void ones included. `other_pins` names the settings that
     moved besides the model ("one change"); `extra_rules` are appended after
     it ("rows held"). Returns accept.check's result without the run names."""
     nb_ = {**dr.QUALITY_NUMBERS, **(numbers or {})}
@@ -137,10 +140,21 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                + (f"; still open (kept, not solved): {', '.join(still_open)}" if still_open else ""))
     rerun_base: list[str] = []
     rerun_cand: list[str] = []
+    # An aimed-at question with no verdict on any of at least `need` tries
+    # with the edit (out of turns every time, say): nothing says whether the
+    # edit worked, and more of the same tries measure nothing. The edit stays
+    # undecided and no rerun is asked; an agent reads why each try was void.
+    voided = [q for q in targets if not tally(cand, q)[2] and (measured or {}).get(q, 0) >= need]
+    code = None
     if not targets:
         ok, detail = True, ("every target is set aside, held for repair or not a dev case: its "
                             "question or key changed, the judge doubts its golden, or it is on holdout or test"
                             if set_aside_targets or not_dev or held_targets else "no targets")
+    elif voided:
+        ok, code = None, "aimed_unmeasured"
+        detail = ("an aimed-at question could not be measured: " + ", ".join(
+            f"{q} (no verdict on any of its {(measured or {})[q]} tries with the edit)" for q in voided)
+            + "; more tries of the same measure nothing: read why each try was void")
     elif (short_base or short_cand) and not final:
         ok, detail = None, (f"more runs needed: each target needs {need} tries on each side; {evidence}")
         rerun_base, rerun_cand = list(short_base), list(short_cand)
@@ -151,7 +165,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                             f"allowed are done; {evidence}{outcome}")
     else:
         ok, detail = True, evidence + outcome
-    rules["targets tried"] = {"ok": ok, "detail": detail}
+    rules["targets tried"] = {"ok": ok, "detail": detail, **({"code": code} if code else {})}
 
     # Regressions (compare_rules): a stable pass passed every one of at least
     # stable_base_tries base tries; it regresses when it FAILS
@@ -337,6 +351,10 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                            f"also moved: {', '.join(other)}"}
     rules.update(extra_rules or {})
 
+    # The score fell only because what it aimed at could not be read, and it
+    # lost no question: the edit is undecided, not dropped.
+    if code and rules["score rises"]["ok"] is False and not lost:
+        rules["score rises"] = {"ok": None, "detail": "undecided with its aim: nothing was lost; " + score_words}
     # Does the decision hinge on a doubted question? Score the edit again
     # without the doubted ones: when that passes where the worst case failed,
     # the doubt decides, so the result is undecided until the golden is repaired.
@@ -430,8 +448,8 @@ def result_of(rules: dict[str, dict[str, Any]], halted: bool, final: bool) -> tu
     """The result and its reason code from the rules' outcomes, in order: the
     first rule that failed drops it; a doubted golden it hinges on (`halted`)
     leaves it undecided until a person repairs the golden; a rule short of
-    tries leaves it undecided (`more_runs`, or with `final` that rule's code);
-    else kept."""
+    tries leaves it undecided (`more_runs`, or with `final` that rule's code;
+    a rule more runs would not read gives its own `code`); else kept."""
     failed = [k for k, r in rules.items() if r["ok"] is False]
     unread = [k for k, r in rules.items() if r["ok"] is None]
     if failed:
@@ -439,7 +457,10 @@ def result_of(rules: dict[str, dict[str, Any]], halted: bool, final: bool) -> tu
     if halted:
         return "undecided", "doubted_golden"
     if unread:
-        return "undecided", dr.rule_code(unread[0]) if final else "more_runs"
+        # A rule unread for a reason of its own (`code`) says it, final or not:
+        # more runs would not read it.
+        coded = next((rules[k]["code"] for k in unread if rules[k].get("code")), None)
+        return "undecided", coded or (dr.rule_code(unread[0]) if final else "more_runs")
     return "kept", None
 
 
@@ -512,7 +533,7 @@ def from_comparison(c: Any, aims: list[str] | None, final: bool = False,
                 doubted_base=[i["qid"] for i in c.items if i["base_doubted"]], matched=matched,
                 critical=[i["qid"] for i in c.items if CRITICAL_TAG in (i.get("tags") or [])],
                 other_pins=settings_moved(c) if other_pins is None else other_pins, extra_rules=extra_rules,
-                final=final, numbers=numbers)
+                final=final, numbers=numbers, measured={i["qid"]: i.get("candidate_measured") or 0 for i in c.items})
 
 
 def rerun_words(r: dict[str, Any]) -> str:
@@ -529,7 +550,9 @@ def reason_code(conditions: list[dict[str, Any]], final: bool) -> str | None:
     rules, then a trigger with no written reason (`needs_reason`, as
     decide_rules.decide_quality says it). None when kept."""
     held = {x["name"]: x["held"] for x in conditions}
-    rules = {rule: {"ok": held[name]} for name, rule in RULE_NAMES if name in held and rule not in ("doubt", "explain")}
+    codes = {x["name"]: x.get("code") for x in conditions}
+    rules = {rule: {"ok": held[name], "code": codes[name]} for name, rule in RULE_NAMES
+             if name in held and rule not in ("doubt", "explain")}
     result, reason = result_of(rules, held.get("doubt_does_not_decide") is None, final)
     if result == "kept" and held.get("reason_written") is None:
         return "needs_reason"
@@ -573,4 +596,4 @@ def condition(cond: dict[str, Any], c: Any, aims: list[str]) -> tuple[bool | Non
     detail = rule["detail"]
     if rule["ok"] is None and name in ("targets tried", "regressions"):
         detail += rerun_words(r)
-    return rule["ok"], detail
+    return rule["ok"], detail, rule.get("code")

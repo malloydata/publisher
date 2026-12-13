@@ -132,6 +132,8 @@ REASONS: dict[str, tuple[str, str]] = {
     # quality, undecided
     "more_runs": ("undecided", "more tries are needed before the keep rule can say"),
     "targets_tried": ("undecided", "its targets had too few tries"),
+    "aimed_unmeasured": ("undecided", "an aimed-at question could not be measured: it had no verdict on any try "
+                                      "with the edit so more runs were not asked and an agent reads why each was void"),
     "regressions": ("undecided", "a question that passed every try before was not measured enough to tell"),
     "doubted_golden": ("undecided", "the judge doubted the golden of a question the decision hinges on: a person must check that golden before the candidate can be decided"),
     "needs_reason": ("undecided", "a trigger asked for a written reason and nobody was there to write it"),

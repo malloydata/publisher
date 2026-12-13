@@ -294,7 +294,7 @@ class FakeEval:
 def fake_result(rc: int, rules: dict) -> dict:
     """accept.py's result and reason for an exit code, as keep_answer.keep says them."""
     first = [k for k, v in (rules or {}).items() if v.get("ok") is (False if rc == 1 else None)]
-    code = record.decide_rules.rule_code(first[0]) if first else None
+    code = ((rules[first[0]].get("code") or record.decide_rules.rule_code(first[0])) if first else None)
     return {0: {"result": "kept", "reason": None}, 1: {"result": "dropped", "reason": code or "other"},
             4: {"result": "undecided", "reason": "more_runs"},
             5: {"result": "undecided", "reason": code or "targets_tried"}}.get(rc, {})
@@ -519,6 +519,23 @@ class ImproveQualityTest(Base):
         (d,) = self.rows("opt_decision__")
         self.assertEqual((d["result"], d["reason"], d["failed_rules"]), ("dropped", "no_held_out_question_broke", "no_held_out_question_broke,made_up"))
         self.assertIn("pr", self.refused("pr", "--url", "u"))
+
+    def test_an_aimed_question_that_could_not_be_measured_asks_no_more_runs_and_hands_it_over(self):
+        # The owner's ruling Q4: undecided, no reruns, and what an agent needs to repair it.
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure")
+        self.R("measure")
+        self.R("check")
+        self.fake.accept_rc = 5
+        self.fake.accept_rules = {"targets tried": {"ok": None, "code": "aimed_unmeasured",
+                                                    "detail": "an aimed-at question could not be measured: q1"}}
+        self.R("decide")
+        c = self.state()["candidates"]["1"]
+        self.assertEqual((c["last"], c.get("plan")), ("undecided", None))
+        self.assertIn("R asks for no more runs. Give an agent the decision", self.err)
+        (ev,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"]
+        self.assertEqual(ev["reason"], "aimed_unmeasured")
 
     def test_accept_could_not_check_records_nothing(self):
         self.baseline()

@@ -85,6 +85,10 @@
    "result": "dropped",
    "words": "search did not get better for the questions it was aimed at"
   },
+  "aimed_unmeasured": {
+   "result": "undecided",
+   "words": "an aimed-at question could not be measured: it had no verdict on any try with the edit so more runs were not asked and an agent reads why each was void"
+  },
   "answerer_unknown": {
    "result": "undecided",
    "words": "the server did not say what answered the calls it was aimed at"
