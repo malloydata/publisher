@@ -7,7 +7,7 @@ too (`from_comparison`). reference/keep-rule.md states the rule as one table.
 
 A tally is Compare's (boxes/compare_rules.py): (passes, fails, tries) for
 one question on one side, pooled over that side's runs. A try that is
-neither (a near match, or judges not sure) is not a pass and not a fail: it
+neither (judges not sure) is not a pass and not a fail: it
 is in no rate and makes no regression. The numbers are Decide's
 (boxes/decide_rules.py).
 """

@@ -49,6 +49,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     new answers at its cost cap (default that, with
                     measure_rules.cost_cap's margin) and then stores nothing
   R candidate --targets q1,q2 | --option O  --title "..." [--what "..."]
+              [--edit-kind describe|structure|define|curate|index] [--attested-by "..."]
               [--target-ok QIDS] [--max-tries N] [--why "..."] [--skip-search "..."]
                     a gate it would refuse (no judge check, too many mixed
                     verdicts, past 3 candidates, a flagged target) opens with
@@ -1100,7 +1101,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # Why an item is set aside: its item or key changed, each hash before and after.
         ("why", "varchar", V),
         # A pooled comparison: the tries that failed on each side. A try that
-        # neither passed nor failed (a near match, judges not sure) is in
+        # neither passed nor failed (judges not sure) is in
         # tries and in neither count.
         ("base_fails", "integer", V), ("candidate_fails", "integer", V),
         # A replay comparison: how the query's typical time moved, by the
@@ -3665,7 +3666,7 @@ def wilson(passed: int, n: int) -> tuple[float, float] | None:
 def split_counts(rows: list[dict]) -> dict[str, dict[str, int]]:
     """passed and scored per split, and `all` for the whole set. Scored is
     the pass rate's denominator (score_rules.pass_rate): passed plus failed,
-    over the answers that count, so a near match, "judges not sure" and an
+    over the answers that count, so "judges not sure" and an
     answer whose golden the judge says is wrong are in neither. `passed` on a
     row is already None for those. A case with no split is counted under
     `none`."""
@@ -4699,7 +4700,13 @@ def baseline_steps(a, st: State) -> list[str]:
     after an INVALID one (improve-quality.md, step 1)."""
     tried = [(int(n), ck) for n, ck in (st.get("checks") or {}).items() if ck.get("role") == "baseline"]
     if not tried:
-        return ["the baseline check of the published model: R measure, R measure, R check (no --select)"]
+        check = "the baseline check of the published model: R measure, R measure, R check (no --select)"
+        # The model is read before any paid step (DI2): one agent call, noted beside the record's rows.
+        read = pathlib.Path(a.out, "model-reader")
+        if not (read.is_dir() and any(read.glob("*.json"))):
+            return [f"read the model before any answer run (one agent call): R exec -- SCRIPT read_model.py ask "
+                    f"--set {a.set_dir} --record {a.out}", f"then {check}"]
+        return [check]
     n, ck = max(tried, key=lambda x: x[0])
     failed = ck.get("failed") or []
     why = ", ".join(TEST_LABEL.get(f, f) for f in failed) or "INVALID"
@@ -4892,6 +4899,10 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
     return out + phase_steps(a, st, ph)
 
 
+# The kinds of edit, as a next step names the choice (propose_rules.KINDS_OF_EDIT).
+KIND_WORDS = "<" + "|".join(k["name"] for k in propose_rules.KINDS_OF_EDIT.values()) + ">"
+
+
 def phase_steps(a, st: State, ph: dict) -> list[str]:
     """The search, answer and confirm phases' next steps (improve-quality.md,
     step 2 and 3), and the way to R end once nothing is left to fix."""
@@ -4907,8 +4918,8 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
         f = ph["open"][0]
         qids = sorted({i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS})
         out.append(f"a search edit for an open search finding ({', '.join(x.id for x in ph['open'])}): R candidate "
-                   f"--targets {','.join(qids)} --title \"<what the edit does>\" (aimed at {f.id}), edit, "
-                   f"R measure --search")
+                   f"--targets {','.join(qids)} --title \"<what the edit does>\" --edit-kind {KIND_WORDS} "
+                   f"(aimed at {f.id}), edit, R measure --search")
         ended = ' --why "<why the search phase ends with search findings open>"'
     lead = "or, to end the search phase now, " if out else ""
     reopen = [f"{lead}{c['id']} can be decided again ({'; '.join(reopen_changes(a, st, c))}): R candidate --reopen "
@@ -4936,7 +4947,8 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
             lead = "then "
         skip = f' --skip-search "<why search cannot test these edits>"{ended}' if searched else ""
         out.append(f"{lead}one answer candidate, a target per failing question{stacked_words(ph.get('waiting') or [])}"
-                   f": R candidate{skip} --targets {','.join(targets)} --title \"<what the edits do>\", edit, "
+                   f": R candidate{skip} --targets {','.join(targets)} --title \"<what the edits do>\" "
+                   f"--edit-kind {KIND_WORDS} (a define edit: --attested-by \"<who or what says so>\"), edit, "
                    f"R measure, R measure, R check, R decide")
     elif ph.get("waiting"):
         out.append(f"{lead}no question is left to fix: the answer check of the edits kept at search alone "
@@ -5922,9 +5934,8 @@ def side_outcome(item: dict, side: str) -> str | None:
 
 def flipped(item: dict) -> bool:
     """A flip: a pair of verdicts on opposite sides, pass on one try and fail
-    on the other. A near match and an undecided verdict are neither: an
-    undecided one is counted as unscored, and a near match is the judge
-    hedging, not the answer moving."""
+    on the other. An undecided verdict is neither, and is counted as
+    unscored."""
     return {side_outcome(item, "base"), side_outcome(item, "candidate")} == {"pass", "fail"}
 
 
@@ -6392,7 +6403,7 @@ def side_splits(side: list[dict]) -> dict[str, dict[str, int]]:
 
 def ranges_line(side: list[dict]) -> str:
     """'all 8 of 10 right; the rate is 8 of 8 (100%, likely 68% to 100%);
-    left out of the rate: 1 near match, 1 unsure; dev 8 of 8, 68% to 100%': one side's
+    left out of the rate: 1 unsure; dev 8 of 8, 68% to 100%': one side's
     whole score in Score's one line (score_rules.score_line, the words the
     run summary and the history app use), then each split's rate and range."""
     from boxes import score_rules
@@ -6402,7 +6413,7 @@ def ranges_line(side: list[dict]) -> str:
         w = wilson(c["passed"], c["scored"])
         if k == "all":
             p = score_rules.score_parts({"passed": c["passed"], "decided": c["scored"],
-                                         "near": outcomes.count("near"), "unsure": outcomes.count("unsure")},
+                                         "unsure": outcomes.count("unsure")},
                                         len(outcomes))
             parts.append("all " + score_rules.score_line(
                 p, f"{p['rate']:.0%}, likely {w[0]:.0%} to {w[1]:.0%}" if w and p["rate"] is not None else None))

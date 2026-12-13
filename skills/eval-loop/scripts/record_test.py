@@ -2129,7 +2129,9 @@ class SearchFirstTest(Base):
         self.assertEqual(f'then one answer candidate, a target per failing question, stacked on the edits kept at '
                          f'search ({wf}_c1), whose answer check it is too: R candidate --skip-search "<why search '
                          f'cannot test these edits>" --why "<why the search phase ends with search findings open>" '
-                         f'--targets q3 --title "<what the edits do>", edit, R measure, R measure, R check, R decide',
+                         f'--targets q3 --title "<what the edits do>" --edit-kind <describe|structure|define|'
+                         f'curate|index> (a define edit: --attested-by "<who or what says so>"), edit, R measure, '
+                         f'R measure, R check, R decide',
                          waits[2])
         self.assertNotIn("alone", " ".join(waits))
 
@@ -2316,6 +2318,14 @@ class SearchFirstTest(Base):
         self.fake.verdicts[f"q-{wf}-1a"] = {**self.fake.default, "q4": "no_match", "q5": "no_match"}
         self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q4": "no_match", "q5": "no_match"}
         self.fake.doubted[f"q-{wf}-1a"] = ["q5"]
+        # The model is read before any paid step; once it is, the baseline check comes first.
+        steps = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertEqual(steps, [f"read the model before any answer run (one agent call): R exec -- SCRIPT "
+                                 f"read_model.py ask --set {self.set} --record {self.out}",
+                                 "then the baseline check of the published model: R measure, R measure, R check "
+                                 "(no --select)"])
+        (self.out / "model-reader").mkdir()
+        (self.out / "model-reader" / "sb-1.json").write_text("{}")
         self.assertEqual(self.first_next(), "the baseline check of the published model: R measure, R measure, "
                                             "R check (no --select)")
         self.R("measure")

@@ -470,7 +470,7 @@ def score_case(case: dict[str, Any], events: list[dict[str, Any]],
     route = {e: delivery(e, got_set) for e in sorted(required)}
     delivered = {e for e, r in route.items() if r != "missing"}
 
-    # score_rules.passed: a near match and "judges not sure" are neither, like
+    # score_rules.passed: "judges not sure" is neither, like
     # a null verdict, so neither lands in an attribution bucket it has not earned.
     passed = score_rules.passed(verdict)
 

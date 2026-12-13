@@ -259,7 +259,7 @@ source: answers is duckdb.sql("""
   join_many: calls is tool_calls on answer_key = calls.answer_key
   join_many: causes is issues on answer_key = causes.answer_key
   dimension:
-    #(doc) right, wrong, or not scored (a near match, a golden not yet verified, or a voided answer).
+    #(doc) right, wrong, or not scored (left for a person, a golden not yet verified, or a voided answer).
     outcome is pick 'right' when passed = true pick 'wrong' when passed = false else 'not scored'
   measure:
     answer_count is count()

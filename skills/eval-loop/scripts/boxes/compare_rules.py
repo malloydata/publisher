@@ -7,7 +7,7 @@ a candidate: that is Decide's (boxes/decide_rules.py).
 
 A TALLY is one item's tries on one side, pooled over that side's runs:
 (passes, fails, tries). `tries` counts every try that got a verdict, so
-tries - passes - fails is the count of NEITHER (a near match, or judges that
+tries - passes - fails is the count of NEITHER (judges that
 were not sure: Score's `outcome`). Neither is not a pass and not a fail, so
 it is in no rate and makes no regression.
 """
@@ -235,7 +235,7 @@ def series_line(readings: dict[str, str | None]) -> str:
 
 
 # How a question changed with a candidate, as the change's page shows it: over
-# passes and fails pooled on each side (a near match or judges not sure is a
+# passes and fails pooled on each side (judges not sure is a
 # try that is neither).
 CHANGES = ("regressed", "fixed", "unstable", "same")
 

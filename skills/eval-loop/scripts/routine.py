@@ -382,7 +382,7 @@ class Routine:
         capped = self.a.max_cost_usd is not None and spent >= self.a.max_cost_usd
         later = () if capped else (
             ("diagnose", "diagnose", *self.s, "--label", self.label,
-             "--verdicts", "no_match,near_match"),
+             "--verdicts", "no_match"),
             *self.pages(("package", "package", *self.s, "--label", self.label)))
         for name, *args in later + self.pages(("history", "history", *self.s)):
             code = self.do(name, *args)
