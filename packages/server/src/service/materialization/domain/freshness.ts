@@ -113,17 +113,32 @@ export function stampFreshnessFallback<
  * `facts` stamped with the bound it is held to: its `freshnessMaxSeconds`
  * replaced by {@link effectiveFreshnessMax} of the declaration's max
  * (`declared`) and the host's (the value `facts` carries). The one stamping
- * step every kind's table passes through when a snapshot is made. Unchanged
- * (the same object) when neither gives a max.
+ * step every kind's table passes through when a snapshot is made.
+ *
+ * With no declared max, the declaration's bound is twice its DECLARED
+ * window (`declaredWindowSeconds`), which a host may only tighten: neither a
+ * host's max nor a host's wider window (whose default bound is twice it), nor
+ * a host that sends no window, loosens it. Unchanged (the same object) when
+ * nothing tightens what `facts` already carry.
  */
 export function stampFreshnessMax<
    T extends { freshnessWindowSeconds?: number; freshnessMaxSeconds?: number },
->(facts: T, declared: number | undefined): T {
-   const max = effectiveFreshnessMax(
+>(facts: T, declared: number | undefined, declaredWindowSeconds?: number): T {
+   let max = effectiveFreshnessMax(
       declared,
       facts.freshnessMaxSeconds,
-      facts.freshnessWindowSeconds,
+      declaredWindowSeconds ?? facts.freshnessWindowSeconds,
    );
+   if (max === undefined && declaredWindowSeconds !== undefined) {
+      // No max anywhere: the default bound would read the entry's window,
+      // the host's. Held to the declared one unless the host's is tighter.
+      const ceiling = declaredWindowSeconds * 2;
+      const hostDefault =
+         facts.freshnessWindowSeconds === undefined
+            ? undefined
+            : facts.freshnessWindowSeconds * 2;
+      if (hostDefault === undefined || hostDefault > ceiling) max = ceiling;
+   }
    if (max === facts.freshnessMaxSeconds) return facts;
    if (max === undefined) {
       const { freshnessMaxSeconds: _host, ...rest } = facts;

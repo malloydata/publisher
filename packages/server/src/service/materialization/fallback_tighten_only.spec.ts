@@ -351,3 +351,43 @@ describe("a refuse table the bind takes out of serving", () => {
       expect(live.snapshot().refusing?.has(ADDRESS) ?? false).toBe(false);
    });
 });
+
+describe("a declared window's bound under a host's window", () => {
+   for (const [label, hostWindow] of [
+      ["a wider host window (24h)", 86_400],
+      ["no host window", undefined],
+   ] as const) {
+      it(`expires a table declared window=1h with refuse at 10h old, under ${label}`, async () => {
+         const m = await facade("refuse");
+         const given = (
+            hosted("refuse", 10 * 3600) as unknown as Record<
+               string,
+               Record<string, unknown>
+            >
+         )[ADDRESS];
+         const { freshnessWindowSeconds: _declared, ...rest } = given;
+         await m.bindCompiled({
+            database: {
+               [ADDRESS]: {
+                  ...rest,
+                  ...(hostWindow !== undefined
+                     ? { freshnessWindowSeconds: hostWindow }
+                     : {}),
+               },
+            } as never,
+            databaseAsGiven: true,
+            observed: observed(),
+         });
+         const snapshot = m.snapshot();
+         const at = new Date();
+         const entry = snapshot.entries[ADDRESS];
+         expect(entry).toBeDefined();
+         // Twice the declared 1h window, whatever the host's says.
+         expect(freshnessOf(entry!, at)).toBe("expired");
+         const binding = snapshot.bindings.find(
+            (b) => b.virtualHandle === ADDRESS,
+         );
+         if (binding) expect(binding.freshnessMaxSeconds).toBe(7200);
+      });
+   }
+});

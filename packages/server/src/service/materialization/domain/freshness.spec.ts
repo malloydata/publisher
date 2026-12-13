@@ -134,6 +134,32 @@ describe("effectiveFreshnessMax: the declaration owns the bound", () => {
       expect(effectiveFreshnessMax(undefined, undefined, 600)).toBeUndefined();
    });
 
+   it("with no declared max, holds the bound to twice the declared window, never a host's wider one", () => {
+      const wide: {
+         freshnessWindowSeconds?: number;
+         freshnessMaxSeconds?: number;
+      } = { freshnessWindowSeconds: 86_400 };
+      expect(stampFreshnessMax(wide, undefined, 3600)).toEqual({
+         freshnessWindowSeconds: 86_400,
+         freshnessMaxSeconds: 7200,
+      });
+      const none: { freshnessMaxSeconds?: number } = {};
+      expect(stampFreshnessMax(none, undefined, 3600)).toEqual({
+         freshnessMaxSeconds: 7200,
+      });
+      // A host's tighter window stands, its own default bound.
+      const tighter = { freshnessWindowSeconds: 600 };
+      expect(stampFreshnessMax(tighter, undefined, 3600)).toBe(tighter);
+      // A host's max is clamped to twice the declared window.
+      expect(
+         stampFreshnessMax(
+            { freshnessWindowSeconds: 86_400, freshnessMaxSeconds: 86_400 },
+            undefined,
+            3600,
+         ).freshnessMaxSeconds,
+      ).toBe(7200);
+   });
+
    it("stamps the effective max on an entry, one rule for every kind", () => {
       expect(
          stampFreshnessMax(

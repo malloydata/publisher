@@ -44,6 +44,7 @@ import {
 } from "./serve/source_capability";
 import {
    expiresAt,
+   freshnessWindowSeconds,
    refusesPastBound,
    stampFreshnessFallback,
    stampFreshnessMax,
@@ -785,6 +786,7 @@ export class BindingLifecycle implements BoundTables {
       // the declaration's, tightened by the host's, never loosened
       // (domain/freshness.ts).
       const declaredMax = this.declaredFreshnessMax();
+      const declaredWindow = this.declaredFreshnessWindow();
       const declaredFallback = this.declaredFreshnessFallback();
       const bindings = observed.bindings.map((b) => {
          const bounded = stampFreshnessMax(
@@ -800,6 +802,7 @@ export class BindingLifecycle implements BoundTables {
                   : {}),
             },
             declaredMax.get(b.virtualHandle),
+            declaredWindow.get(b.virtualHandle),
          );
          const stamped = stampFreshnessFallback(
             bounded,
@@ -832,7 +835,11 @@ export class BindingLifecycle implements BoundTables {
             .map(([id, e]) => [
                id,
                stampFreshnessFallback(
-                  stampFreshnessMax(e, declaredMax.get(id)),
+                  stampFreshnessMax(
+                     e,
+                     declaredMax.get(id),
+                     declaredWindow.get(id),
+                  ),
                   declaredFallback.get(id),
                ),
             ]),
@@ -940,6 +947,31 @@ export class BindingLifecycle implements BoundTables {
                refusesPastBound(fallback) ? "refuse" : fallback,
             );
          }
+      }
+      return out;
+   }
+
+   /**
+    * Each planned table's declared `freshness.window`, in seconds, by content
+    * address (folded across the sources a table serves, the narrowest): the
+    * default bound, twice it, that a host's window may not loosen.
+    */
+   private declaredFreshnessWindow(): Map<string, number> {
+      const out = new Map<string, number>();
+      for (const source of Object.values(
+         this.plan.servingPlan()?.sources ?? {},
+      )) {
+         const window = source.freshness?.window;
+         const seconds =
+            typeof window === "string"
+               ? freshnessWindowSeconds(window)
+               : undefined;
+         if (seconds === undefined) continue;
+         const at = out.get(source.sourceEntityId);
+         out.set(
+            source.sourceEntityId,
+            at === undefined ? seconds : Math.min(at, seconds),
+         );
       }
       return out;
    }

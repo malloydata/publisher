@@ -602,7 +602,7 @@ when the broken binding is upstream, the input a build reads:
 - **Within the bound,** the source answers from its stored table: fresh within its window, marked
   stale past it. Rebuilds over a broken upstream fail, and the table keeps serving.
 - **When no stored table satisfies the contract** (none built yet, past its freshness bound,
-  explicit or the default of twice its window, or failing its check), what answers depends on where the data lives:
+  explicit or the default of twice its declared window, or failing its check), what answers depends on where the data lives:
   - a **warehouse-backed** source (`#(materialize)`, a rollup, `#@ persist`) whose
     `freshness.fallback` is `live`, the default, answers live on the warehouse, provided its
     upstream is healthy. If the upstream is broken (it fails its own contract), the source is
@@ -644,7 +644,7 @@ carries `{handle, provider, …}` in one shape.
 
 **Expiry is a contract break.** Publisher tracks `dataAsOf + freshness.max` for each bound stored
 table and extract generation. A stored table that declares a freshness window and no
-`freshness.max` takes a default bound of twice its window, unless the author sets one, and is
+`freshness.max` takes a default bound of twice its declared window (a host's wider window, or none, never loosens it), unless the author sets one, and is
 treated past it exactly as past an explicit bound ([freshness](freshness.md), Decision 12). At that instant it removes the stored table's binding, with
 `load-table-expired`. A warehouse-backed source then answers live if `live` applies and its
 upstream is healthy, and is refused under `refuse`; an extract or ingest source is refused, `409 SOURCE_REFUSED` with
@@ -987,7 +987,7 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     fallback follows the same tighten-only rule as the max (decided 2026-12-12): a declared
     `refuse` can never be loosened by a host's entry, which may still tighten a declared `live`
     to `refuse`; an extract resolves to `refuse`, fixed. A `refuse` table whose `dataAsOf` cannot
-    be read is expired, never fresh. The bound is the effective max, or twice the window when no max is declared, by one
+    be read is expired, never fresh. The bound is the effective max, or twice the declared window when no max is declared (a host may only tighten it), by one
     resolution rule for every kind. `neverLive` is derived from `fallback = refuse`, not from the
     kind. A table several sources share takes the strictest fallback: `refuse` when any one of
     them declares it, so it refuses for every source on the table (decided 2026-12-12).

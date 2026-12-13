@@ -171,8 +171,9 @@ one-time capture load and names the contract it returns as `contractLocation` (b
 
 A stored table (`#(materialize)`, `#@ persist`, a rollup, a persisted view or query, an extract)
 now has three states: fresh within its `freshness.window`, stale from the window to its bound, and
-expired past the bound. The bound is the declaration's `freshness.max=`, or twice the window when
-it declares none. Within the bound the table serves, marked stale past the window; past it, the
+expired past the bound. The bound is the declaration's `freshness.max=`, or twice its declared window when
+it declares none; a host may tighten it, but neither a host's wider window nor a manifest entry with
+no window loosens it (inputs PR 2b). Within the bound the table serves, marked stale past the window; past it, the
 source answers per its `freshness.fallback`. See [inputs.md §5](inputs.md#5-serving-and-refusal)
 and [freshness.md](freshness.md).
 

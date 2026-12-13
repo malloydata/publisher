@@ -1375,7 +1375,7 @@ answer, so past its bound its readers are refused.
   model file or the package); a table several sources share takes the narrowest bound, counting
   twice the window of a source that declares no max. A control plane
   may tighten it with a manifest entry's `freshnessMaxSeconds`, never loosen it: a larger value is
-  clamped to the declaration's. With no `freshness.max`, the bound is twice the window. One shorter
+  clamped to the declaration's. With no `freshness.max`, the bound is twice the declared window, which a host's wider window, or a manifest entry with none, never loosens. One shorter
   than the window fails the load.
 - **Within the bound** the table serves, whatever its fallback: past its window it is marked
   `stale: true` on the path report's `servedBy` and in the access record. A table with no window

@@ -42,7 +42,7 @@ break"; [Appendix A](inputs.md#appendix-a-codes-and-warnings)).
 
 **The declaration owns the bound** (decided 2026-12-12, built in 0.25.0): `freshness.max` on each
 annotation's own declaration, never inherited, for every kind. A host may tighten it, never loosen
-it. With no `freshness.max`, the bound is twice the window (Decision 12). The fallback follows the same
+it. With no `freshness.max`, the bound is twice the declared window (Decision 12), which a host's own window, wider or absent, never loosens. The fallback follows the same
 tighten-only rule: a declared `freshness.fallback="refuse"` can never be loosened by a host's
 manifest entry, which may still tighten a declared `live` to `refuse`; an extract resolves to
 `refuse`, fixed (decided 2026-12-12).
@@ -251,7 +251,7 @@ In the dbt child's generations mode, a relation carried forward by `dbt clone` k
 part, and under which names.
 
 **Decision 12 (decided): a stored table with no bound gets a default bound.** A stored table that
-declares a `freshness.window` and no `freshness.max` gets a default bound of twice its window,
+declares a `freshness.window` and no `freshness.max` gets a default bound of twice its declared window,
 unless the author sets one. Past that default bound it is treated exactly as past an explicit
 bound, by Decision 6's rule: a warehouse-backed source under `live` answers live with a healthy
 upstream, and otherwise it is refused. (Options considered: a default derived from the window,
