@@ -285,6 +285,11 @@ export class VersionService<P = unknown> {
     */
    private readonly latestSeen = new Map<string, string | null>();
    /**
+    * The versions writes moved `latest` to since the package's last registry
+    * read, any of which may be `latest` now ({@link mayBeLatest}).
+    */
+   private readonly latestWritten = new Map<string, Set<string>>();
+   /**
     * What the registry holds for each versioned package, as requests read
     * it: its `latest`, its own description and its versions. It is read once
     * and kept, so serving a request reads nothing from the registry. Only
@@ -346,12 +351,37 @@ export class VersionService<P = unknown> {
    }
 
    /**
+    * Whether `versionId` may be a package's `latest`, from what this server
+    * last read or set, without reading anything: true when it is, and when
+    * the package's `latest` is not known here.
+    */
+   mayBeLatest(packageName: string, versionId: string): boolean {
+      if (!this.latestSeen.has(packageName)) return true;
+      // Writes that moved `latest` can finish their after-commit steps out of
+      // commit order, so `latestSeen` may name an older one for a while: every
+      // version a write named since the last registry read may be `latest`.
+      if (this.latestWritten.get(packageName)?.has(versionId)) return true;
+      return this.latestSeen.get(packageName) === versionId;
+   }
+
+   /** Remember that a write moved `latest` to `versionId` ({@link mayBeLatest}). */
+   private noteLatestWritten(packageName: string, versionId: string): void {
+      let written = this.latestWritten.get(packageName);
+      if (!written) {
+         written = new Set();
+         this.latestWritten.set(packageName, written);
+      }
+      written.add(versionId);
+   }
+
+   /**
     * Forget everything held for a package being deleted: its loaded versions
     * (released) and what was remembered about it.
     */
    forgetPackage(packageName: string): void {
       this.cache.evictPackage(packageName);
       this.latestSeen.delete(packageName);
+      this.latestWritten.delete(packageName);
       this.forgetRecords(packageName);
       for (const key of [...this.restoreFailedAt.keys()]) {
          if (key.startsWith(`${packageName}@`))
@@ -475,6 +505,8 @@ export class VersionService<P = unknown> {
          // put back the `latest` it moved.
          if (this.records.get(packageName) === reading) {
             this.latestSeen.set(packageName, read.latest);
+            // The registry's own answer: the writes before it are settled.
+            this.latestWritten.delete(packageName);
          }
          if (read.versions.size === 0) drop();
       }, drop);
@@ -825,7 +857,10 @@ export class VersionService<P = unknown> {
          }
 
          this.adopt(packageName, versionId, loaded);
-         if (committed.promoted) this.latestSeen.set(packageName, versionId);
+         if (committed.promoted) {
+            this.latestSeen.set(packageName, versionId);
+            this.noteLatestWritten(packageName, versionId);
+         }
          if (held) {
             await store.dropLegacy(held);
          }
@@ -967,6 +1002,7 @@ export class VersionService<P = unknown> {
          );
          if (moved) {
             this.latestSeen.set(packageName, versionId);
+            this.noteLatestWritten(packageName, versionId);
             host.onVersionLoaded?.(packageName, loaded, true);
          }
       }
@@ -1624,6 +1660,7 @@ export class VersionService<P = unknown> {
       }
       if (moved) {
          this.latestSeen.set(packageName, versionId);
+         this.noteLatestWritten(packageName, versionId);
          this.requireHost().onVersionLoaded?.(packageName, loaded, true);
       }
       return this.getVersion(packageName, versionId);
