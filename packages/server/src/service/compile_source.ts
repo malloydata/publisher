@@ -10,7 +10,11 @@ import {
 } from "./extracts/extract_query_checks";
 import { refusalForCaller } from "./discovery_lock";
 import { noteOpenersIn } from "./extracts/extract_scan";
-import { readTargetContainers, readUpstreamSchemas } from "./materialization";
+import {
+   plansAnyTable as onePlanPlansAnyTable,
+   readTargetContainers,
+   readUpstreamSchemas,
+} from "./materialization";
 import type {
    GivenValue,
    LogMessage,
@@ -29,6 +33,7 @@ import { NOTEBOOK_FILE_SUFFIX } from "../constants";
 import {
    AccessDeniedError,
    BadRequestError,
+   BuildPlanRefreshingError,
    CompileRefusedError,
    isLoadRefusal,
    ModelCompilationError,
@@ -975,12 +980,26 @@ const MATERIALIZATION_ROUTES: ReadonlySet<string> = new Set([
  * this one's sources). Text that does not parse runs them.
  */
 function declaresMaterialization(ctx: CompileContext): boolean {
-   if (ctx.pkg.getBuildPlan() !== null) return true;
+   if (plansAnyTable(ctx.pkg)) return true;
    const notes = noteOpenersIn(ctx.fullSource);
    return (
       notes === undefined ||
       notes.some((text) => MATERIALIZATION_ROUTES.has(routeOfNote(text) ?? ""))
    );
+}
+
+/**
+ * Whether `pkg`'s one build plan plans any table, a stored entry or an
+ * extract; true while its extracts are still being planned, so the checks
+ * run rather than be skipped on a plan not yet known.
+ */
+function plansAnyTable(pkg: Package): boolean {
+   try {
+      return onePlanPlansAnyTable(pkg.getBuildPlan());
+   } catch (error) {
+      if (error instanceof BuildPlanRefreshingError) return true;
+      throw error;
+   }
 }
 
 /** The warning that the load's materialization checks did not run. */

@@ -20,6 +20,7 @@ export {
    reportRefusedLoadPlan,
 } from "./plan_lifecycle";
 export { withNameProblems } from "./plan/load_gate_text";
+export { plansAnyTable } from "./domain/one_plan";
 export { withheldKeysOf, withoutWithheldKeys } from "./plan/addressing";
 export { connectionMismatch, connectionsByAddress } from "./serve/bind";
 export { loadVerdictOfPlan } from "./package_warnings";

@@ -16,7 +16,11 @@ let restoreSettings: (() => void) | undefined;
 /** Make `env` the only variables the settings were loaded from. */
 function installEnv(env: Record<string, string>): void {
    restoreSettings?.();
-   restoreSettings = installSettings({ env }).restore;
+   // No memory limit, so the statements asserted are the extension pins'
+   // (and the allocator threshold every session gets).
+   restoreSettings = installSettings({
+      env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "off", ...env },
+   }).restore;
 }
 
 afterEach(() => {

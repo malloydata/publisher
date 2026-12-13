@@ -84,12 +84,26 @@ export interface BoundTables {
    boundTableContract(sourceID: string): ColumnContract | undefined;
 }
 
+/**
+ * The explicit skip of a build-plan read: its stored entries alone, for code
+ * that must not see the package's extracts (see
+ * `PackageMaterialization.getBuildPlan`).
+ */
+export interface StoredEntriesOnly {
+   mechanism: "stored";
+}
+
 /** The package surface a run reads: its plan, its metadata, its connections. */
 export interface MaterializationPackage extends BuildPlanPackage {
    getPackageName(): string;
    /** The published version this package is; undefined for an unversioned one. */
    getVersionId(): string | undefined;
-   getBuildPlan(): BuildPlan | null;
+   /**
+    * The package's one build plan, extracts included; with `{ mechanism:
+    * "stored" }`, its stored entries alone (null when it declares none).
+    * See `PackageMaterialization.getBuildPlan`.
+    */
+   getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null;
    /**
     * The extracts the package declares, as its binding plans them
     * (`PlannedExtract`): what an extract instruction is checked against and
