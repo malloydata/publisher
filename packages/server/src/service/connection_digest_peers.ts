@@ -28,6 +28,7 @@
  */
 
 import type { MalloyConfig } from "@malloydata/malloy";
+import { within } from "./deadline";
 
 /** The connections that may share a digest with another. */
 export interface DigestPeers {
@@ -64,20 +65,6 @@ export interface DigestConnection {
    digest(): Promise<string>;
 }
 
-/** `promise`, or a rejection after `ms`. */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-   let timer: ReturnType<typeof setTimeout> | undefined;
-   return Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-         timer = setTimeout(
-            () => reject(new Error(`digest read timed out after ${ms} ms`)),
-            ms,
-         );
-      }),
-   ]).finally(() => clearTimeout(timer));
-}
-
 /**
  * The peers among `connections`: those that share a read digest, and, for
  * each connection whose digest could not be read, it and every connection it
@@ -93,7 +80,9 @@ export async function digestPeersOf(
    await Promise.all(
       connections.map(async (c) => {
          try {
-            const digest = await withTimeout(c.digest(), timeoutMs);
+            const digest = await within(c.digest(), timeoutMs, () => {
+               throw new Error(`digest read timed out after ${timeoutMs} ms`);
+            });
             if (typeof digest !== "string" || digest === "") {
                throw new Error("empty digest");
             }

@@ -10,6 +10,7 @@
  */
 
 import { outsideQueryPin } from "./extract_pin";
+import { within } from "../deadline";
 import type { components } from "../../api";
 import type { ManifestEntry } from "../materialization/domain/types";
 import { entryGeneration } from "../materialization/domain/extract_generation";
@@ -108,16 +109,12 @@ export class ExtractStatusCache {
          return Promise.resolve();
       }
       let timedOut = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
       const read = this.source.statuses();
-      const bounded = new Promise<never>((_, reject) => {
-         timer = setTimeout(() => {
-            timedOut = true;
-            this.abandon(read);
-            reject(new Error("extract status read timed out"));
-         }, this.timing.timeoutMs);
-      });
-      this.refreshing = Promise.race([read, bounded])
+      this.refreshing = within(read, this.timing.timeoutMs, () => {
+         timedOut = true;
+         this.abandon(read);
+         throw new Error("extract status read timed out");
+      })
          .then(
             (statuses) => {
                this.cache = {
@@ -133,7 +130,6 @@ export class ExtractStatusCache {
             },
          )
          .finally(() => {
-            clearTimeout(timer);
             this.refreshing = undefined;
          });
       return this.refreshing;
@@ -223,15 +219,12 @@ export class ExtractStatusCache {
             const at = this.hungSince.indexOf(started);
             if (at >= 0) this.hungSince.splice(at, 1);
          });
-      let ceiling: ReturnType<typeof setTimeout> | undefined;
-      const abandoned: Promise<unknown> = Promise.race([
+      const abandoned: Promise<unknown> = within(
          read.catch(() => undefined),
-         new Promise<void>((resolve) => {
-            ceiling = setTimeout(resolve, this.timing.abandonMs);
-            ceiling.unref?.();
-         }),
-      ]).finally(() => {
-         clearTimeout(ceiling);
+         this.timing.abandonMs,
+         () => undefined,
+         { unref: true },
+      ).finally(() => {
          if (this.abandoned === abandoned) this.abandoned = undefined;
       });
       this.abandoned = abandoned;

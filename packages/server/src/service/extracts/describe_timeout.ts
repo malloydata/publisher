@@ -8,6 +8,8 @@
  * the extract is refused as an unreachable origin.
  */
 
+import { within } from "../deadline";
+
 /** How long a describe waits on its origin unless told otherwise. */
 export const DEFAULT_DESCRIBE_TIMEOUT_MS = 30_000;
 
@@ -76,15 +78,8 @@ export class DescribeDeadline {
     * ignored.
     */
    bound<T>(what: string, work: Promise<T>): Promise<T> {
-      work.catch(() => undefined);
-      const left = this.remaining();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<never>((_, reject) => {
-         timer = setTimeout(
-            () => reject(new DescribeTimeoutError(what, this.ms)),
-            left,
-         );
+      return within(work, this.remaining(), () => {
+         throw new DescribeTimeoutError(what, this.ms);
       });
-      return Promise.race([work, late]).finally(() => clearTimeout(timer));
    }
 }
