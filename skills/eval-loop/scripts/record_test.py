@@ -6836,6 +6836,25 @@ class ReanswerServesKeptTest(unittest.TestCase):
             record.reanswer_base(self.a, st, "q1", 1, "reworded")
         self.assertEqual(self.served, [("w_c1", "baseline"), ("w_c1", "candidate")])
 
+    def test_after_a_confirm_keep_the_baseline_checks_runs_answer_on_the_confirmed_edits(self):
+        # A confirm check kept w_c1 (a search edit) and became the baseline check of every question;
+        # w_c2 was then kept on its own answer check. The origin's runs answer on w_c1, not the published model.
+        record.wait_for_index = lambda a, st: None
+        st = record.State.load(self.out)
+        st["origin"]["candidate"] = "w_c1"
+        st["base_candidate"] = "w_c2"
+        st.cands()["2"] = {"id": "w_c2", "base_tree": "T1", "cand_tree": "T2", "last": "kept"}
+        st.save()
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.reanswer_base(self.a, record.State.load(self.out), "q1", 1, "reworded")
+        self.assertEqual(self.served, [("w_c1", "candidate"), ("w_c2", "candidate")])
+        # The base of a candidate built on the confirm check is w_c1's edit, served as that candidate.
+        st = record.State.load(self.out)
+        st.cands()["3"] = {"id": "w_c3", "base_labels": ["o-a"], "base_candidate": "w_c1", "last": "open"}
+        self.assertEqual(record.base_candidate_of(st, st.cands()["3"])["id"], "w_c1")
+        st["origin"]["candidate"] = ""
+        self.assertIsNone(record.base_candidate_of(st, st.cands()["3"]))
+
     def test_kept_edits_not_served_again_block_the_next_measurement_until_they_are(self):
         record.wait_for_index = lambda a, st: None
         self.serve_ok = False
@@ -6852,6 +6871,66 @@ class ReanswerServesKeptTest(unittest.TestCase):
             record.served_guards(self.a, record.State.load(self.out), "baseline")
         self.assertEqual(self.served[-1], ("w_c1", "candidate"))
         self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+
+class BaseServedTest(unittest.TestCase):
+    """The base R serves for a candidate's reruns is the model its base runs
+    measured: the published model under a focus screen, the confirmed edits
+    after a confirm check kept them, the kept edit beneath it otherwise."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.out = self.tmp / "out"
+        self.out.mkdir()
+        self.a = argparse.Namespace(out=self.out, set_dir=self.tmp, env_file=None)
+        self.saved = record.write_tree, record.reload_target, record.serve_command, record.call
+        self.wrote, self.ran = [], []
+        record.write_tree = lambda a, tree: self.wrote.append(tree) or True
+        record.reload_target = lambda a, st: None
+        record.serve_command = lambda a: None
+        record.call = lambda words, env_file, capture=False: self.ran.append(words[2]) or (0, "")
+
+    def tearDown(self):
+        record.write_tree, record.reload_target, record.serve_command, record.call = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def state(self, origin_candidate: str, selection: str) -> record.State:
+        st = record.State.load(self.out)
+        st.update({"workflow": "w", "origin": {"check": 2, "a": ["o-a"], "b": ["o-b"], "candidate": origin_candidate},
+                   "candidates": {"1": {"id": "w_c1", "kind": "quality", "base_tree": "T0", "last": "kept",
+                                        "selection": selection},
+                                  "2": {"id": "w_c2", "kind": "quality", "base_tree": "T1", "base_candidate": "w_c1",
+                                        "base_labels": ["o-a", "o-b"], "last": "open"}}})
+        return st
+
+    def serve_base(self, st):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(record.serve_model(self.a, st, st.cands()["2"], "baseline"))
+
+    def test_a_focus_screened_base_serves_the_published_model(self):
+        self.serve_base(self.state("", "focus"))
+        self.assertEqual(self.wrote, ["T0"])
+
+    def test_after_a_confirm_keep_the_base_is_the_confirmed_edits(self):
+        st = self.state("w_c1", "search")
+        self.serve_base(st)
+        self.assertEqual(self.wrote, ["T1"])  # w_c2's own base: w_c1 has no tree of its own recorded
+        st.cands()["1"]["cand_tree"] = "T1c"
+        self.serve_base(st)
+        self.assertEqual(self.wrote[-1], "T1c")
+        # A serve command is asked for the confirmed edit by its id; `baseline` is the published model.
+        record.serve_command = lambda a: "serve {side} {candidate} {tree}"
+        self.serve_base(st)
+        self.assertEqual(self.ran, ["serve candidate w_c1 T1c"])
+        self.serve_base(self.state("", "focus"))
+        self.assertEqual(self.ran[-1], "serve baseline w_c2 T0")
+
+    def test_a_candidate_on_an_edit_kept_on_every_question_serves_that_edit(self):
+        st = self.state("", "all")
+        st.cands()["2"]["base_labels"] = ["w-c1a", "w-c1b"]
+        st.cands()["1"]["cand_tree"] = "T1"
+        self.serve_base(st)
+        self.assertEqual(self.wrote, ["T1"])
 
 
 class KeptUnservedFilesTest(unittest.TestCase):

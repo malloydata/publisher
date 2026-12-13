@@ -48,6 +48,7 @@ class World(FakeEval):
         # the judge doubts).
         self.base_verdicts: dict[str, str] = {}
         self.edit_verdicts: dict[str, str] | None = None
+        self.models: dict[int, str] = {}  # candidate number -> the model its edit made (the serve command's)
 
     def model(self):
         v = {q: "match" for q in QIDS}
@@ -63,6 +64,15 @@ class World(FakeEval):
     def __call__(self, words, env_file, capture=False):
         def flag(f):
             return words[words.index(f) + 1] if f in words else None
+        if words[:2] == ["sh", "-c"] and words[2].startswith("serve "):
+            # The serve command R runs ([optimize] serve): `serve <side> <candidate>`. A candidate's edit is
+            # the model the conductor made for it (`models`, by candidate number); the base is the model
+            # before any edit of this workflow run.
+            _, side, cid = words[2].split()
+            self.serving = self.models.get(int(cid.rsplit("_c", 1)[1]), "candidate") if side == "candidate" \
+                else "baseline"
+            self.calls.append(list(words))
+            return 0, ""
         if words[:2] == ["EVAL", "run"]:
             label = flag("--label")
             d = pathlib.Path(flag("--out")) if flag("--out") else self.work / "runs" / label
@@ -196,7 +206,10 @@ class SearchOptimizeBase(OptimizeBase):
         self.fake.edit_verdicts = {"q2": "no_match"}
         self.saved = [(record, "served_guards", record.served_guards), (record, "wait_for_index", record.wait_for_index),
                       (pin, "server_of", pin.server_of), (pin, "subject", pin.subject), (pin, "fields", pin.fields),
-                      (run_baseline, "mcp_call", run_baseline.mcp_call)]
+                      (run_baseline, "mcp_call", run_baseline.mcp_call), (record, "serve_command", record.serve_command)]
+        # R serves each model through a serve command, as an unattended run with no [model] repo does.
+        record.serve_model = self._serve
+        record.serve_command = lambda a: "serve {side} {candidate}"
         record.served_guards = lambda a, st, role: None
         record.wait_for_index = lambda a, st: None
         pin.server_of = lambda d: record_test.argparse.Namespace(
@@ -227,6 +240,8 @@ class SearchOptimizeBase(OptimizeBase):
         self.answer_runs_at.append(sum(1 for c in self.fake.calls if c[:2] == ["EVAL", "run"]))
         if self.edits:
             self.fake.serving, targets, extra = self.edits.pop(0)
+            if extra.get("search", True) is not False:  # opened: the next candidate number is this edit's
+                self.fake.models[len(self.fake.models) + 1] = self.fake.serving
             resp = {"action": "edit", "targets": targets, "title": self.fake.serving, "what": "w", "cost_usd": 0.1,
                     **extra}
         else:
@@ -265,6 +280,16 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
         # Diagnose ran again, on the answer check's runs, before the answer phase.
         diagnosed = [w[w.index("--run") + 1] for w in self.fake.calls if w[:2] == ["EVAL", "diagnose"]]
         self.assertEqual([pathlib.Path(r).name for r in diagnosed], [f"q-{wf}-1a", f"q-{wf}-2a-k"])
+        # The answer phase's candidate is built on the confirm-kept edit: its base reruns serve that model,
+        # the one its base runs (the confirm check's) measured, so the keep rule decides it.
+        self.assertEqual((c3["base_candidate"], c3["base_labels"]), (c2["id"], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"]))
+        base_reruns = sorted(self.work.glob(f"runs/q-{wf}-c3r*b*/run.json"))
+        self.assertTrue(base_reruns)
+        self.assertEqual({json.loads(r.read_text())["modelSha"] for r in base_reruns}, {"good"})
+        self.assertIn("on the base: the model with every kept edit", self.err)
+        self.assertNotIn("served different models", self.err)
+        self.assertEqual(c3["last"], "dropped")
+        self.assertNotIn("R decide refused", self.err)
         # The answer phase's candidate had no search check, and the search loop was not started again.
         self.assertNotIn("search", c3)
         self.assertIsNone(st["search"])

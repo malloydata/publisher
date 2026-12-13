@@ -246,6 +246,7 @@ KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve 
 # outcome, a release step past a kept outcome, or else its furthest life event.
 OUTCOMES = decide_rules.OUTCOMES
 RELEASE_EVENTS = ("pr_opened", "merged", "published")
+KEPT_STATES = ("kept", *RELEASE_EVENTS)  # a candidate whose edit the next one is built on
 EVENTS = ("open", "predicted", *OUTCOMES, *RELEASE_EVENTS, "reopened")
 EVENT_CODE = {"open": "op", "predicted": "pd", "kept": "kp", "dropped": "dp", "undecided": "ud",
               "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro"}
@@ -2540,7 +2541,7 @@ def resume(a) -> int:
             st["focus_used"] = st.get("focus_used") or c["selection"] == "focus"
     # The newest kept candidate is the base of the next one.
     kept = [(int(k), c) for k, c in st.cands().items() if c.get("check")
-            and c.get("last") in ("kept", "pr_opened", "merged", "published")]
+            and c.get("last") in KEPT_STATES]
     if kind == "quality" and kept:
         _, c = max(kept, key=lambda x: x[0])
         st["baseline_check"], st["base_candidate"] = c["check"], c["id"]
@@ -2878,7 +2879,7 @@ def serve_kept_again(a, st: State) -> None:
     now_tree = snapshot_tree(a)
     if kept and now_tree and now_tree == kept.get("cand_tree"):
         pass
-    elif now_tree and not (first and now_tree == first.get("base_tree")):
+    elif now_tree and now_tree not in ((first or {}).get("base_tree"), (origin_candidate(st) or {}).get("cand_tree")):
         raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded question "
                       f"was answered on the model before them, and the model's files have changed since, so R "
                       f"will not write over them.",
@@ -3040,8 +3041,30 @@ def base_is_origin(st: State, n: int) -> bool:
     if c.get("base_labels"):
         return c["base_labels"] == origin["a"] + origin["b"]
     kept = [k for k, x in st.cands().items() if int(k) < n and x.get("kind") == "quality"
-            and x.get("last") in ("kept", "pr_opened", "merged", "published")]
+            and x.get("last") in KEPT_STATES]
     return not kept or st.cands()[max(kept, key=int)].get("selection") in SCREENS
+
+
+def origin_candidate(st: State) -> dict | None:
+    """The kept candidate whose model the baseline check of every question
+    (st["origin"]) measured: after a confirm check kept the search edits, the
+    origin is that check's runs, which measured the newest of them with every
+    edit beneath it. None when the origin measured the model before any edit
+    of this workflow run."""
+    cid = (st.get("origin") or {}).get("candidate")
+    return next((c for c in st.cands().values() if c["id"] == cid and c.get("last") in KEPT_STATES), None)
+
+
+def base_candidate_of(st: State, c: dict) -> dict | None:
+    """The kept candidate whose model candidate c's base runs measured: its
+    base holds that edit and every kept edit beneath it. None when the base
+    is the model before any edit of this workflow run. One answer for every
+    place that serves or names c's base."""
+    n = cand_n(c.get("id") or "")
+    if n is not None and str(n) in st.cands() and base_is_origin(st, n):
+        return origin_candidate(st)
+    return next((x for x in st.cands().values() if x["id"] == c.get("base_candidate")
+                 and x.get("last") in KEPT_STATES), None)
 
 
 def side_verdicts(a, labels: list[str], rows_dir: str | None) -> dict[str, str | None]:
@@ -4261,7 +4284,10 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
     taken = {r["run_id"] for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)}
     label = rerun_label(st.wf, n, plan["round"], side, i, taken)
     run = run_dir(a, label)
+    under = base_candidate_of(st, c) if side == "baseline" else None
     model = ("the candidate: the editable copy with this candidate's edit" if side == "candidate" else
+             f"the base: the model with every kept edit, through {under['id']}, without this candidate's edit"
+             if under else
              "the base: the published model, without any edit of this workflow run (the keep rule compares "
              "this candidate with the baseline check)" if c.get("base_candidate") and base_is_origin(st, n) else
              "the base: the model this candidate started from, without its edit")
@@ -6090,8 +6116,10 @@ def repair_held(a, cid: str) -> None:
 
 # ---------------------------------------------------------------- serving a model for R itself
 # R decide runs the reruns the keep rule asks for when it can serve each
-# model itself: with a `serve` command ($R_SERVE: "{side}" is candidate or
-# baseline, "{tree}" the git tree of the model's files), or, with eval.toml's [model] repo, by writing the files of
+# model itself: with a `serve` command ($R_SERVE: "{side}" is candidate,
+# the edit of candidate "{candidate}" with every kept edit beneath it, or
+# baseline, the model before any edit of this workflow run; "{tree}" the git
+# tree of the model's files), or, with eval.toml's [model] repo, by writing the files of
 # the tree R recorded for that side into the repo (watch mode reloads them)
 # and asking the model server to reload. Otherwise it asks the conductor.
 
@@ -6201,16 +6229,28 @@ def serve_command(a) -> str | None:
 
 
 def serve_model(a, st: State, c: dict, side: str) -> bool:
-    """Serve candidate c's edit (`candidate`) or the model it started from
-    (`baseline`). True when served. The candidate's own tree is recorded the
-    first time, from the files as the conductor left them."""
+    """Serve candidate c's edit (`candidate`) or the model its base runs
+    measured (`baseline`). True when served. The candidate's own tree is
+    recorded the first time, from the files as the conductor left them. A
+    base that holds kept edits (base_candidate_of) is that kept candidate's
+    edit, and the serve command is asked for it as `candidate`, by its id;
+    so `baseline` always means the model before any edit of this workflow
+    run."""
     if side == "candidate" and not c.get("cand_tree"):
         c["cand_tree"] = snapshot_tree(a)
         st.save()
-    tree = c.get("cand_tree") if side == "candidate" else c.get("base_tree")
+    under = base_candidate_of(st, c) if side == "baseline" and c.get("id") else None
+    if side == "candidate":
+        tree = c.get("cand_tree")
+    elif under:
+        tree = under.get("cand_tree") or c.get("base_tree")
+    else:  # the model before any edit of this workflow run: where its first candidate started
+        first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, {}))[1]
+        tree = first.get("base_tree") or c.get("base_tree")
     cmd = serve_command(a)
     if cmd:
-        rc, _ = call(["sh", "-c", cmd.format(side=side, candidate=c["id"], tree=tree or "")], a.env_file)
+        as_side, who = ("candidate", under["id"]) if under else (side, c["id"])
+        rc, _ = call(["sh", "-c", cmd.format(side=as_side, candidate=who, tree=tree or "")], a.env_file)
         ok = rc == 0
     elif tree:
         ok = write_tree(a, tree)
@@ -6588,7 +6628,12 @@ def decide_confirm(a, st: State, cf: dict) -> int:
         # The search loop starts again from the model this check measured,
         # with the searches its runs sent (R measure --search).
         if cf["decided"] == "kept":
-            st["origin"] = {"check": cf["check"], "a": list(cf["a"]), "b": list(cf["b"])}
+            # Its runs measured the newest kept edit with every one beneath it (origin_candidate):
+            # the model's files now, recorded as that edit's tree so R can serve it again.
+            top = kept[-1] if kept else {}
+            if top and not top.get("cand_tree"):
+                top["cand_tree"] = snapshot_tree(a)
+            st["origin"] = {"check": cf["check"], "a": list(cf["a"]), "b": list(cf["b"]), "candidate": top.get("id", "")}
             st["baseline_check"], st["base_labels"] = cf["check"], list(cf["a"]) + list(cf["b"])
         else:
             st["base_candidate"] = next((c["id"] for _, c in reversed(kept_quality(st))), "")
@@ -8273,12 +8318,26 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
 
 def serve_origin_model(a, st: State) -> dict | None:
     """Serve the model the baseline check of every question measured: the
-    base of this run's first candidate. Returns the kept candidate whose
+    base of this run's first candidate, or, once a confirm check kept the
+    search edits, those edits (origin_candidate). Returns the kept candidate whose
     edits to serve again afterwards; None when R cannot serve models itself
     here, and the runs are then answered on the model served now (said).
     The caller waits for the index after holding what it returns."""
     first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
     kept = next((c for c in st.cands().values() if c["id"] == st.get("base_candidate")), None)
+    under = origin_candidate(st)
+    if under and kept and under["id"] == kept["id"]:
+        return {}  # the baseline check of every question measured the kept edits served now
+    if under and kept:
+        # After a confirm check kept the search edits, the baseline check measured them.
+        if not kept.get("cand_tree"):
+            kept["cand_tree"] = snapshot_tree(a)
+            st.save()
+        if not serve_model(a, st, under, "candidate"):
+            print(f"# the kept edits the baseline check measured ({under['id']}) could not be served: its runs "
+                  f"answer the reworded question on the model served now", file=sys.stderr)
+            return None
+        return kept
     if not first or not kept or not first.get("base_tree"):
         print("# the baseline check measured the model before the kept edits, and R cannot serve it here: "
               "its runs answer the reworded question on the model served now", file=sys.stderr)
