@@ -341,6 +341,9 @@ dfn.term:focus-visible::after { content: attr(data-plain); position: absolute; l
   --grp-missed_right: #2457a8;
   --grp-missed_wrong: #b02a1b;
   --grp-missed_neither: #5c5c57;
+  --grp-nothing_right: #3f6f6a;
+  --grp-nothing_wrong: #8f3a5b;
+  --grp-nothing_neither: #77736a;
   --grp-on: #ffffff;
 }
 @media (prefers-color-scheme: dark) {
@@ -351,6 +354,9 @@ dfn.term:focus-visible::after { content: attr(data-plain); position: absolute; l
     --grp-missed_right: #8fb6f2;
     --grp-missed_wrong: #f2937f;
     --grp-missed_neither: #b9b9b1;
+    --grp-nothing_right: #8cc9c1;
+    --grp-nothing_wrong: #eea3bf;
+    --grp-nothing_neither: #c9c5ba;
     --grp-on: #111110;
   }
 }
@@ -360,6 +366,9 @@ dfn.term:focus-visible::after { content: attr(data-plain); position: absolute; l
 .grp--missed_right { --grp: var(--grp-missed_right); }
 .grp--missed_wrong { --grp: var(--grp-missed_wrong); }
 .grp--missed_neither { --grp: var(--grp-missed_neither); }
+.grp--nothing_right { --grp: var(--grp-nothing_right); }
+.grp--nothing_wrong { --grp: var(--grp-nothing_wrong); }
+.grp--nothing_neither { --grp: var(--grp-nothing_neither); }
 .grp { color: var(--grp); font-weight: 500; white-space: normal; }
 .grp__mark { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--grp); margin-right: 6px; vertical-align: -1px; }
 .grp-legend { margin: 6px 0 10px; font-size: 13px; color: var(--muted); }

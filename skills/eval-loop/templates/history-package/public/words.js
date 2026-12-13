@@ -135,6 +135,7 @@ export function examplesLine({ quality = false, latency = false } = {}) {
  */
 export const QUALITY_LOOP = [
   { say: 'Questions with known right answers', page: ['quality-questions'], more: 'A set of questions, each with its right answer, fixed ahead of time: worked out from the raw data by two different queries that agree, or given by the model’s own definition or by a person.' },
+  { say: 'An agent reads the model first', page: ['quality-failures'], more: 'Before any question is asked, an agent reads the whole model, once for each version of it, and reports what a reader would get wrong: two fields that could both answer, a default that is not stated, a description that teaches something that fails. A script checks each claim it can. It is one agent call, far cheaper than asking every question.' },
   { say: 'An agent answers each one', page: ['life-of-a-question'], more: 'An agent that never sees the right answers answers each question, searching the model the way a person’s agent would.' },
   { say: 'Each answer is scored', page: ['quality-score'], more: 'A judge compares each answer’s result with the right answer: right or not. The model is measured twice (two tries), so one lucky answer does not count. A question right on one try and wrong on the other counts as not right yet.' },
   { say: 'Check what search returned, for free', page: ['quality-search'], more: 'The searches the agent sent are run again and checked against the fields each right answer needs. It is free and takes seconds, and it shows which questions search let down.' },
@@ -593,12 +594,45 @@ export function notScored(q, latest) {
 export const SEARCH_GROUPS = [
   { key: 'found_right', label: 'Right, and search found everything it needed', who: 'Nothing to fix.' },
   { key: 'found_wrong', label: 'Wrong, though search found everything it needed', who: 'The agent had the data and built or read the answer wrong.' },
-  { key: 'found_neither', label: 'Neither right nor wrong, and search found everything it needed', who: 'A person reads the answer beside the golden: the judges called it close, or were not sure.' },
+  { key: 'found_neither', label: 'Neither right nor wrong, and search found everything it needed', who: 'A person reads the answer beside the golden: the judges disagreed, or were not sure.' },
   { key: 'missed_right', label: 'Right, though search missed something', who: 'The agent found the data another way, or the routes written for the question ask for more than the answer needs.' },
   { key: 'missed_wrong', label: 'Wrong, and search missed something', who: 'The model’s docs did not let search find what the question needs. The model owner can fix this.' },
   { key: 'missed_neither', label: 'Neither right nor wrong, and search missed something', who: 'The model’s docs may not have let search find what the question needs; a person reads the answer beside the golden.' },
 ]
-export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.key, g.label])), not_checkable: 'Not checked: the model has no field for it, or no route is written for this model version', not_scored: 'Not scored' }
+export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.key, g.label])), not_checkable: 'Not checked: no route is written for this model version, or no search was recorded', not_scored: 'Not scored' }
+/**
+ * The answers to a question the model has nothing to find for, by verdict: three more groups, beside the six. The model
+ * does not define a term the question rests on, so search could return no field for it: that is its own status, said
+ * in the framework's words (score_rules.ANSWER_SEARCH_WORDS, `nothing_to_find`), never "not checked". Read once the
+ * rules are in; each has `key` (a retrieval_points count), `label` and `who`.
+ */
+export function nothingGroups() {
+  const said = RULES?.framework?.answer_search?.nothing_to_find
+  if (!said) return []
+  const why = `${cap1(said.words)}.`
+  return [
+    { key: 'nothing_right', label: `Right, with ${said.label}`, who: `${why} The answer built the term itself, or handled the unclear question as the set asks.` },
+    { key: 'nothing_wrong', label: `Wrong, with ${said.label}`, who: `${why} The model owner defines the term, from a source a person attests, or says in the model that nobody defines it.` },
+    { key: 'nothing_neither', label: `Neither right nor wrong, with ${said.label}`, who: `${why} A person reads the answer beside the golden.` },
+  ]
+}
+/** How many of a try's answers the model had nothing to find for (retrieval_points `nothing_*`). */
+export const nothingCount = (p) => ['nothing_right', 'nothing_wrong', 'nothing_neither'].reduce((t, k) => t + (Number(p?.[k]) || 0), 0)
+/** The answers whose search was not checked at all: no route written for the model version, or no search recorded. */
+export const notCheckedCount = (p) => Math.max((Number(p?.not_checkable) || 0) - nothingCount(p), 0)
+/** "3 answers had nothing to find: the model does not define a term the question rests on, ..." Empty with none. */
+export function nothingLine(p, noun = 'answer') {
+  const k = nothingCount(p)
+  const said = RULES?.framework?.answer_search?.nothing_to_find
+  if (!k || !said) return ''
+  const wrong = Number(p.nothing_wrong) || 0
+  return `${plural(k, noun)} had ${said.label}: ${said.words}.${wrong ? ` ${wrong} of them ${wrong === 1 ? 'was' : 'were'} wrong.` : ''}`
+}
+/** "2 answers were not checked: no route is written for this model version, or no search was recorded." Empty with none. */
+export function notCheckedLine(p, noun = 'answer') {
+  const k = notCheckedCount(p)
+  return k ? `${plural(k, noun)} ${k === 1 ? 'was' : 'were'} not checked: no route is written for this model version, or no search was recorded.` : ''
+}
 /** "k of n entities found", for one answer or pooled over many. Null when nothing was needed. */
 export function entitiesFound(found, needed) {
   if (!needed) return null
@@ -620,7 +654,7 @@ export function searchHead(p, noun = 'question') {
   if (!p) return null
   const n = (k) => plural(k, noun)
   const unknown = p.not_checkable || 0
-  if (!p.checked || !p.entities_needed) return `Search was not checked: ${unknown ? `for the ${n(unknown)} scored, the model has no field for a term it rests on, no route is written for this model version, or no search was recorded.` : 'no answer was scored.'}`
+  if (!p.checked || !p.entities_needed) return unknown ? `What search returned could be counted for no ${noun}. ${[nothingLine(p, noun), notCheckedLine(p, noun)].filter(Boolean).join(' ')}` : 'Search was not checked: no answer was scored.'
   // A pooled count: the things each checked answer's right answer needs, added over the answers (audit N-27).
   return `Search returned ${p.entities_found} of the ${p.entities_needed} things the answers to ${n(p.checked)} needed (${pct(p.entities_found / p.entities_needed)}).`
 }
@@ -654,7 +688,10 @@ export function notRightWords(points) {
 export function searchNotRightLine(p, tries = 1) {
   const missed = (Number(p.missed_wrong) || 0) + (Number(p.missed_neither) || 0)
   const found = (Number(p.found_wrong) || 0) + (Number(p.found_neither) || 0)
-  return `${plural(missed + found, 'answer')} not right at the latest measurement${tries > 1 ? `, over its ${numberWord(tries)} tries` : ''}: ${missed} where search missed something, ${found} where it found everything.`
+  // An answer to a question the model has nothing to find for is neither of the two: it is named as such.
+  const nothing = (Number(p.nothing_wrong) || 0) + (Number(p.nothing_neither) || 0)
+  const label = RULES?.framework?.answer_search?.nothing_to_find?.label
+  return `${plural(missed + found + nothing, 'answer')} not right at the latest measurement${tries > 1 ? `, over its ${numberWord(tries)} tries` : ''}: ${missed} where search missed something, ${found} where it found everything${nothing && label ? `, ${nothing} where search had ${label}` : ''}.`
 }
 /** The rest of searchLine: the six groups as a breakdown, and what could not be checked. Empty when nothing. */
 export function searchRest(p, noun = 'question') {
@@ -666,7 +703,7 @@ export function searchRest(p, noun = 'question') {
     line += ` It found every one for ${n(p.found)}; ${p.found_right} of those ${were(p.found_right)} answered right.`
     if (missed) line += ` For the other ${missed} it missed something; ${p.missed_right} of those ${were(p.missed_right)} right anyway.`
   }
-  if (unknown) line += ` ${n(unknown)} could not be checked: the model has no field for a term it rests on, no route is written for this model version, or no search was recorded.`
+  if (unknown) line += ` ${[nothingLine(p, noun), notCheckedLine(p, noun)].filter(Boolean).join(' ')}`
   return line.trim()
 }
 
@@ -811,6 +848,14 @@ export function droppedWhy(c, st) {
 }
 
 const signed = (n) => (n > 0 ? `+${n}` : String(n))
+/**
+ * The reason codes a kept quality change stores (decide_rules.KEPT_REASON, REASONS): kept at its search check and
+ * covered by an answer check that lost no question, kept at the search check alone, kept by the confirm check of every
+ * kept change, and kept by the keep rule at its own answer check.
+ */
+export const KEPT_AT_SEARCH = 'search_gain_held'
+export const KEPT_BY_KEEP_RULE = 'keep_rule_held'
+export const KEPT_NOT_BY_SCORE = [KEPT_AT_SEARCH, 'search_rule_held', 'confirm_held']
 // What a trigger of the keep rule asked the conductor to judge (record.EXPLAIN_TRIGGERS).
 /** Each trigger that asks for a written reason, in words, as rules.json says them. */
 export const TRIGGER_WORDS = new Proxy({}, { get: (_, k) => RULES?.triggers?.[k] })
@@ -819,7 +864,12 @@ export const TRIGGER_WORDS = new Proxy({}, { get: (_, k) => RULES?.triggers?.[k]
  * `st.lost` (the questions it lost) and `st.targets` as droppedWhy reads them. Every lost question is named, and when
  * the keep rule asked for judgement, so are the triggers and the conductor's explanation.
  */
-export function keptWhy(st, name = (r) => `“${r.question || r.qid}”`) {
+export function keptWhy(st, name = (r) => `“${r.question || r.qid}”`, c = null) {
+  // What kept it is the reason code its decision stored (decide_rules.KEPT_REASON), never a guess. Kept at its search
+  // check, or by the confirm check of every kept change: the keep rule's score was not what kept it, so it is said in
+  // the stored reason's own words (decide_rules.REASON_WORDS).
+  const code = c?.reason || ''
+  if (KEPT_NOT_BY_SCORE.includes(code)) { const said = c.reason_words || reasonWords(code) || code.replace(/_/g, ' '); return /^kept\b/i.test(said) ? `${cap1(said)}.` : `Kept: ${said}.` }
   const sc = st?.score
   const t = st?.targets
   const tl = t && t.ca ? `its ${plural(t.n, 'target')} ${t.n === 1 ? 'was' : 'were'} wrong in ${t.bf} of ${t.ba} tries before and ${t.cf} of ${t.ca} with it` : ''
@@ -828,7 +878,9 @@ export function keptWhy(st, name = (r) => `“${r.question || r.qid}”`) {
   const worse = lost.length ? ` ${lost.length === 1 ? 'One question got worse' : `${cap1(numberWord(lost.length))} questions got worse`}: ${lost.join('; ')}.` : ' No question got worse.'
   const triggers = String(sc?.triggers || '').split(',').filter(Boolean).map((k) => TRIGGER_WORDS[k] || k.replace(/_/g, ' '))
   const asked = triggers.length ? ` The keep rule left the call to the agent running the loop, because ${triggers.join(', and ')}; it kept the change. Its reasons are on the change’s page.` : ''
-  if (!sc || sc.net == null) return `Kept by the keep rule${tl ? `: ${tl}.` : '.'}${worse}${asked}`
+  // An older record stored no reason with a keep: one with the keep rule's own evidence (its score, or its targets'
+  // tries) is the keep rule's; with neither, it is only said to be kept.
+  if (!sc || sc.net == null) return `${code === KEPT_BY_KEEP_RULE || tl ? 'Kept by the keep rule' : 'Kept'}${tl ? `: ${tl}.` : '.'}${worse}${asked}`
   return `Kept by the keep rule: ${plural(sc.gained, 'question')} came out right more often with it and ${sc.lost} less often (net ${signed(sc.net)})${tl ? `; ${tl}` : ''}.${worse}${asked}`
 }
 
@@ -1069,7 +1121,7 @@ export function qualityRules(c) {
   const uses = [n('dev') && `${n('dev')} working questions are read, with their right answers, to choose a change`, n('holdout') && `${n('holdout')} holdout questions are never read while choosing a change: they check that a change helps beyond the questions it studied`,
     n('test') && `${n('test')} test questions are never used to decide, so theirs is the honest number`].filter(Boolean)
   return [
-    c?.live ? `Questions: ${plural(c.live, 'question')}${c.scorable < c.live ? `, ${c.scorable} with a right answer that can be scored` : ''}. Each right answer is worked out two ways from the raw data, and the two must agree.` : null,
+    c?.live ? `Questions: ${plural(c.live, 'question')}${c.scorable < c.live ? `, ${c.scorable} with a right answer that can be scored` : ''}. Each right answer says who settles it. Where the data does, it is worked out two ways from the raw data, and the two must agree. Where a definition or a figure a person gave does, its page names that source, and the raw data only checks it.` : null,
     uses.length ? `${cap1(uses.join('. '))}.` : null,
     c?.live && !n('holdout') && !n('test') ? `${NO_HOLDOUT_WORDS} What guards against an edit that only fits these questions: a person reviews each kept change in its pull request, a check refuses a doc that pastes an answer in, and a change is always measured on the whole set.` : null,
     'Every model is measured twice, so a lucky answer is not taken for a real change.',
@@ -1080,7 +1132,9 @@ export function qualityRules(c) {
   ].filter(Boolean)
 }
 /** What the app says where a holdout check would be, for a set with one group. */
-export const NO_HOLDOUT_WORDS = 'No holdout: this set has one group, which is normal for a set of a few dozen questions. Every question is a working question, and the holdout checks do not apply, so nothing here checks for overfitting.'
+export const NO_HOLDOUT_WORDS = 'No holdout: this set has one group, which is normal for a set of a few dozen questions. Every question is a working question, and the holdout checks do not apply. Whether a kept change holds beyond the questions it was aimed at is its overfit note, written when its run ends: the notes are listed under these rules.'
+/** What an overfit note is, said once where the notes are listed. */
+export const OVERFIT_NOTE_WORDS = 'A change that adds a definition or builds a field can fit only the question it was aimed at. So when its run ends, the loop looks for a sibling: a question the change did not aim at that shares a pattern with one it did, sits in another family, and rests on a field the change added or on a definition its targets rest on. The note says what the sibling did at the final check, or that no such question was asked. A change that only describes what exists, makes values searchable or hides a wrong way gets no overfit check. It is a note, never a rule: no run is invalid for lacking a sibling.'
 /** How often tables are rebuilt, in words: "once a day", "every hour", "3 times a day". */
 export function cadenceWords(perDay) {
   const n = Number(perDay)
@@ -2014,21 +2068,85 @@ export function editKindLine(c) {
   const words = c?.edit_kind ? framework().kinds_of_edit?.[c.edit_kind] : null
   if (!words) return null
   const source = String(c.attested_source || '').trim().replace(/[.]$/, '')
-  return `Kind of edit: ${lowerFirst(words)}.${source ? ` Its source: ${source}.` : ''}`
+  return `Kind of edit: ${lowerFirst(words)}.${source ? ` Its source: ${source}.` : unattestedWords(c) ? ` ${unattestedWords(c)}.` : ''}`
 }
+/**
+ * What a change that adds business meaning and names no attested source says (propose_rules.UNATTESTED_WORDS): the
+ * loop cannot invent what the business means, so the edit is flagged for a person. The flag is the gate its row
+ * stores (`gates`, propose_rules.UNATTESTED_GATE). Null for a change that is not flagged.
+ */
+export function unattestedWords(c) {
+  const un = RULES?.framework?.unattested
+  if (!un || !c || String(c.attested_source || '').trim()) return null
+  return String(c.gates || '').split(',').includes(un.gate) ? un.words : null
+}
+/**
+ * The overfit note of a kept change, as the run's end stored it (`overfit`, a key of compare_rules.OVERFIT_WORDS, and
+ * `overfit_siblings`, the sibling questions it read): "Overfit note: a sibling question was right at the final check
+ * (How many customers ...)." `name` gives a question's text. A sibling the loop never reads (`heldOut(qid)`: a holdout
+ * or test question) is counted, never named beside its result. Null for a change with no note: not kept, or its run
+ * has not ended.
+ */
+export function overfitLine(c, name = (q) => q, heldOut = () => false) {
+  const words = c?.overfit ? RULES?.framework?.overfit?.[c.overfit] : null
+  if (!words) return null
+  const qs = String(c.overfit_siblings || '').split(',').map((q) => q.trim()).filter(Boolean)
+  const hidden = qs.filter((q) => heldOut(q)).length
+  const said = [...qs.filter((q) => !heldOut(q)).map(name), hidden ? `${hidden} held-out question${hidden === 1 ? '' : 's'}` : ''].filter(Boolean)
+  return `Overfit note: ${words}${said.length ? ` (${said.join('; ')})` : ''}.`
+}
+/** The splits whose questions the loop never reads while choosing a change. */
+export const HELD_OUT_SPLITS = ['holdout', 'test']
+/** A finding's failure group in words (diagnose_rules.FAILURE_GROUPS, by its id). Null with none. */
+export const failureGroupWords = (g) => (g ? RULES?.framework?.failure_groups?.[g] ?? null : null)
+/** The instrument of a finding an agent made by reading the model, and of one a script made from an answer run. */
+export const MODEL_READER = 'model_reader'
+/**
+ * One finding made without scoring an answer's value (model_findings), in words: { group, text, fields, checked,
+ * questions }. A read of the model says what the agent wrote, the fields it names, and whether a script confirmed its
+ * claim. A finding of an answer run (stale routes) says the framework's words for it (score_rules.ANSWER_SEARCH_WORDS)
+ * and, in `questions`, each question it names with why its routes are stale ([{ qid, why }], as Diagnose stored it).
+ */
+export function modelFinding(f) {
+  const items = (parse(f.items_json) || []).filter((x) => x && typeof x === 'object')
+  const item = items[0] || {}
+  const group = failureGroupWords(f.failure_group) || cap1(String(f.code || '').toLowerCase().replace(/[-_]/g, ' '))
+  if (f.instrument !== MODEL_READER) {
+    const said = RULES?.framework?.answer_search?.stale_routes
+    return { group, text: said ? `${cap1(said.words)}.` : '', fields: [], checked: '', questions: items.filter((x) => x.qid).map((x) => ({ qid: String(x.qid), why: String(x.why || '').trim() })) }
+  }
+  const text = String(f.cause || '').trim()
+  const fields = String(f.need || '').split(',').map((x) => x.trim()).filter(Boolean).map(entityName)
+  const checked = item.checked === 'confirmed' ? `A script checked the claim, and it holds${item.check_why ? `: ${item.check_why}` : ''}.` : 'Not checked by a script: it is the agent’s reading of the model.'
+  return { group, text: /[.!?]$/.test(text) ? text : `${text}.`, fields, checked, questions: [] }
+}
+/** Who signs a repair off, in words (golden_rules.SIGNERS, by name): the signer its repair note names, else a person. */
+export function signerWords(golden) {
+  const g = (typeof golden === 'string' ? parse(golden) : golden) || {}
+  const said = RULES?.framework?.signers || {}
+  return said[g.repair?.signs] || said.person || null
+}
+/** Whether a set-aside reason is the one that awaits sign-off (compare_rules.AWAITING_SIGNOFF, which it begins with). */
+export const awaitsSignoff = (why) => Boolean(why && RULES?.framework?.awaiting_signoff && String(why).startsWith(RULES.framework.awaiting_signoff))
 /** Who settles a right answer, in the framework's words (golden_rules.AUTHORITIES, by name). Null for a golden that states none. */
 export const authorityWords = (name) => (name ? framework().authorities?.[name] ?? null : null)
 /** Whether the try's final query took one of the right answer's routes, as the script decided it (score_rules.ROUTE_CHECKS). Null with none. */
 export const routeCheckWords = (a) => (a?.route_check ? framework().route_checks?.[a.route_check] ?? null : null)
 /**
- * What search did for one answer: { key, label, words } (score_rules.ANSWER_SEARCH_WORDS). Routes that are stale, and a
- * question the model has nothing to find for, are said as such and never as a miss. Null when the answer has no status.
+ * What search did for one answer: { key, label, words } (score_rules.ANSWER_SEARCH_WORDS), by its search status alone. A
+ * question the model has nothing to find for is said as such and never as a miss. Null when the answer has no status.
  */
 export function answerSearch(a) {
-  const key = isTrue(a?.stale_routes) ? 'stale_routes' : a?.retrieval_state
+  const key = a?.retrieval_state
   const said = framework().answer_search?.[key]
   return said ? { key, ...said } : null
 }
+/**
+ * That the routes written for an answer's question on its model version are stale: { label, words }
+ * (score_rules.ANSWER_SEARCH_WORDS `stale_routes`). It is not a search status: a route no longer gives the right value,
+ * or no longer runs, whatever the answer did, and that is a finding against the set. Null when they are not.
+ */
+export const staleRoutes = (a) => (isTrue(a?.stale_routes) && framework().answer_search?.stale_routes ? { ...framework().answer_search.stale_routes } : null)
 /**
  * A question's reading over its tries (compare_rules.SERIES_READINGS). The rule is compare_rules.series_reading: the
  * app only looks the reading up, by the outcomes the tries had, in the table rules.json holds (`series_of`). A try
@@ -2134,6 +2252,7 @@ export function notRightReason(a) {
   const g = String(a?.retrieval_group || '')
   if (g.startsWith('missed')) return 'Search missed something it needed'
   if (g.startsWith('found')) return 'Search found everything it needed'
+  if (g === 'not_checkable' && a.retrieval_state === 'nothing_to_find' && RULES?.framework?.answer_search?.nothing_to_find) return `Search had ${RULES.framework.answer_search.nothing_to_find.label}: ${RULES.framework.answer_search.nothing_to_find.words}`
   if (g === 'not_checkable') return 'Search was not checked for this question'
   return ''
 }
@@ -2243,6 +2362,28 @@ export function readableValue(v) {
 /** How the right answer was worked out, in one sentence: `agree` is whether the two ways returned the same rows. */
 export const workedOutLine = (agree) => (agree === true ? 'Worked out two ways from the raw data, without the model. Both agree.'
   : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out from the raw data, without the model.')
+// What the two queries on the raw data are to a right answer the data does not settle alone, by who settles it and
+// whether they agreed (true, false, or null when that is not stored).
+const CHECKED_BY_RAW = { true: 'Two queries on the raw data, without the model, check it. Both agree.', false: 'Two queries on the raw data, without the model, check it, and the two disagree.', null: '' }
+const UNDER_A_DEFINITION = { true: 'Under that definition, the value was worked out two ways from the raw data, without the model. Both agree.',
+  false: 'Under that definition, the value was worked out two ways from the raw data, without the model, and the two disagree.', null: 'Under that definition, the value was worked out from the raw data, without the model.' }
+/**
+ * Under a right answer's value: who settles it, each definition it rests on that the model does not hold with where it
+ * comes from, and what the queries on the raw data did. `r` is a golden revision (golden_history: `authority`, `agree`,
+ * `golden_json`); `conventions` are the set's (set.json). The data settles a golden that states no authority, or the
+ * data: then the two derivations are the whole story, in workedOutLine's words. Any other names its authority
+ * (golden_rules.AUTHORITIES) and, for a business definition, its attested source: it never reads as raw data alone.
+ */
+export function settledLines(r, conventions = []) {
+  const who = authorityWords(r?.authority)
+  if (!who || r.authority === 'data') return [workedOutLine(r?.agree)]
+  const golden = (typeof r.golden_json === 'string' ? parse(r.golden_json) : r.golden_json) || {}
+  const given = (Array.isArray(golden.definitions) ? golden.definitions : []).filter((d) => d && d.term && d.source !== 'model')
+  const terms = restsOn({ definitions: given }, [], conventions).map((t) => `${t.term}: ${t.text}`)
+  const agree = r.agree === true ? 'true' : r.agree === false ? 'false' : 'null'
+  const derived = r.authority === 'nobody' ? 'A right answer says which reading it took.' : r.authority === 'business_definition' ? UNDER_A_DEFINITION[agree] : CHECKED_BY_RAW[agree]
+  return [`Who settles it: ${lowerFirst(who)}.`, ...terms, derived].filter(Boolean)
+}
 
 // ---- A run, in a sentence ----
 /** The average of a measurement's tries: "77.5", or "81" when it is whole. Null with no try. */
@@ -2717,7 +2858,8 @@ export function searchCountLine(r, prefix = '') {
   const v = (k) => r?.[`${prefix}${k}`]
   if (v('working_found') == null || v('working_items') == null) return null
   const n = (k) => Number(v(k) ?? 0)
-  return `Search found ${v('working_found')} of ${plural(v('working_items'), 'working question')}. Over every question: ${n('ready')} found, ${n('shaky')} shaky, ${n('miss')} missed, ${n('undecided')} not judged.`
+  // Every status is counted, so the counts add up to the questions: one with nothing to find is neither found nor missed.
+  return `Search found ${v('working_found')} of ${plural(v('working_items'), 'working question')}. Over every question: ${n('ready')} found, ${n('shaky')} shaky, ${n('miss')} missed, ${n('nothing_to_find')} ${searchStatusLabel('nothing_to_find')}, ${n('undecided')} not judged.`
 }
 /** The answer checks the search check saved: a change dropped there cost no answer run. */
 export function avoidedLine(n) {

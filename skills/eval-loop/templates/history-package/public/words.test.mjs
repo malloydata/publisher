@@ -270,11 +270,14 @@ test('what search found leads, in the words of score_retrieval.split_line', () =
   assert.equal(searchLine({ found_right: 1, found_wrong: 1, missed_right: 0, missed_wrong: 0, not_checkable: 0, checked: 2, found: 2, entities_needed: 3, entities_found: 3 }, 'case'),
     'Search returned 3 of the 3 things the answers to 2 cases needed (100%). It found every one for 2 cases; 1 of those was answered right.')
   assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
-    .endsWith('1 question could not be checked: the model has no field for a term it rests on, no route is written for this model version, or no search was recorded.'))
+    .endsWith('1 question was not checked: no route is written for this model version, or no search was recorded.'))
+  // A question the model has nothing to find for is named as such, apart from one whose search was not checked.
+  assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 3, nothing_right: 1, nothing_wrong: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
+    .endsWith(`2 questions had nothing to find: ${JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')).framework.answer_search.nothing_to_find.words}. 1 of them was wrong. 1 question was not checked: no route is written for this model version, or no search was recorded.`))
   // An unsure answer whose search missed something is one of the other ones: search does not depend on the verdict.
   assert.equal(searchLine({ found_right: 1, found_wrong: 0, found_neither: 0, missed_right: 0, missed_wrong: 0, missed_neither: 1, not_checkable: 0, checked: 2, found: 1, entities_needed: 3, entities_found: 2 }, 'case'),
     'Search returned 2 of the 3 things the answers to 2 cases needed (67%). It found every one for 1 case; 1 of those was answered right. For the other 1 it missed something; 0 of those were right anyway.')
-  assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'Search was not checked: for the 1 question scored, the model has no field for a term it rests on, no route is written for this model version, or no search was recorded.')
+  assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'What search returned could be counted for no question. 1 question was not checked: no route is written for this model version, or no search was recorded.')
   assert.equal(searchLine({ checked: 0, not_checkable: 0 }), 'Search was not checked: no answer was scored.')
   assert.equal(searchLine(null), null)
   assert.equal(searchHead(p), 'Search returned 210 of the 250 things the answers to 50 questions needed (84%).')
@@ -537,7 +540,7 @@ test('the rules are read from the recorded run, and a value not recorded is left
   assert.equal(workloadLine({ queries: 18, runs: 104 }), '18 different queries, 104 runs a day. Each is timed 3 times, cold (no result cache).')
   assert.equal(workloadLine({ queries: 0 }), null)
   const q = qualityRules({ live: 12, scorable: 10, splits: [{ split: 'dev', n: 6 }, { split: 'holdout', n: 3 }, { split: 'test', n: 3 }] })
-  assert.equal(q[0], 'Questions: 12 questions, 10 with a right answer that can be scored. Each right answer is worked out two ways from the raw data, and the two must agree.')
+  assert.equal(q[0], 'Questions: 12 questions, 10 with a right answer that can be scored. Each right answer says who settles it. Where the data does, it is worked out two ways from the raw data, and the two must agree. Where a definition or a figure a person gave does, its page names that source, and the raw data only checks it.')
   assert.equal(q[1], '6 working questions are read, with their right answers, to choose a change. 3 holdout questions are never read while choosing a change: they check that a change helps beyond the questions it studied. 3 test questions are never used to decide, so theirs is the honest number.')
   assert.equal(q.at(-1), 'A rate is never shown over fewer than 10 questions.')
 })
@@ -1175,7 +1178,9 @@ test('How it works tells the story first, and every step of both loops opens a p
     assert.ok(s.say && s.more, 'a step has its words')
     assert.ok(pages.has(s.page[0]), `${s.say} opens ${s.page[0]}, which is no page`)
   }
-  assert.equal(QUALITY_LOOP.length, 8)
+  assert.equal(QUALITY_LOOP.length, 9)
+  // The model is read by an agent before any question is asked: the second step, on the page that shows what it found.
+  assert.deepEqual([QUALITY_LOOP[1].say, QUALITY_LOOP[1].page], ['An agent reads the model first', ['quality-failures']])
   // The ring follows the loop's real order: the free search check and its edits come before the paid diagnose,
   // the edits that need an answer run, and the one answer check that covers them all.
   const says = QUALITY_LOOP.map((x) => x.say)
@@ -1742,7 +1747,10 @@ test('the search check is said from rules.json and the stored rows, and a record
   assert.ok(searchBarLine().includes(`${rules.search.bar.gain_points} points`))
   assert.ok(searchBarLine().includes(`${rules.search.bar.gain_items} more questions`))
   const base = { working_found: 9, working_items: 12, ready: 9, shaky: 0, miss: 2, undecided: 1 }
-  assert.equal(searchCountLine(base), 'Search found 9 of 12 working questions. Over every question: 9 found, 0 shaky, 2 missed, 1 not judged.')
+  assert.equal(searchCountLine(base), 'Search found 9 of 12 working questions. Over every question: 9 found, 0 shaky, 2 missed, 0 nothing to find, 1 not judged.')
+  // Every status is counted, so the counts add up to the questions (paid run 6: 2 + 6 + 4 + 3 + 0 = 15).
+  assert.equal(searchCountLine({ working_found: 8, working_items: 15, ready: 2, shaky: 6, miss: 4, nothing_to_find: 3, undecided: 0 }),
+    'Search found 8 of 15 working questions. Over every question: 2 found, 6 shaky, 4 missed, 3 nothing to find, 0 not judged.')
   assert.equal(searchCountLine({}), null)
   assert.equal(avoidedLine(3), '3 changes were dropped at the search check, so 3 answer checks were not paid for.')
   assert.equal(avoidedLine(1), '1 change was dropped at the search check, so 1 answer check was not paid for.')
@@ -1886,13 +1894,16 @@ test('nothing to find and stale routes are said as such, never as a search miss'
   const none = answerSearch({ retrieval_state: 'nothing_to_find' })
   assert.deepEqual([none.key, none.label], ['nothing_to_find', 'nothing to find'])
   assert.equal(none.words, FW.answer_search.nothing_to_find.words)
-  // Stale routes win over what the routes said: the answer was right and its fields came back.
-  for (const state of ['short', 'complete']) {
-    const stale = answerSearch({ retrieval_state: state, stale_routes: true })
-    assert.equal(stale.key, 'stale_routes')
+  // Stale routes are not a search status: the status is said as stored, and the stale routes beside it.
+  const { staleRoutes } = await import('./words.js')
+  for (const state of ['short', 'complete', 'nothing_to_find']) {
+    assert.equal(answerSearch({ retrieval_state: state, stale_routes: true }).key, state)
+    const stale = staleRoutes({ retrieval_state: state, stale_routes: true })
+    assert.equal(stale.label, FW.answer_search.stale_routes.label)
     assert.doesNotMatch(stale.label, /miss/)
     assert.match(stale.words, /never a search miss/)
   }
+  assert.equal(staleRoutes({ retrieval_state: 'complete', stale_routes: false }), null)
   assert.equal(answerSearch({ retrieval_state: 'not_checkable' }).label, 'not checked')
   assert.equal(answerSearch({}), null)
 })
@@ -1972,4 +1983,94 @@ test('a question set aside for sign-off says so in the stored words; any other s
 test('the app types no near match: the outcome is gone, and a close answer is wrong with a tag', () => {
   for (const f of ['words.js', 'app.js', 'guide.js']) assert.doesNotMatch(readFileSync(new URL(`./${f}`, import.meta.url), 'utf8'), /near[ _]match/i, f)
   assert.ok(!('near' in FW.try_outcomes) && !Object.values(FW.try_outcomes).some((w) => /near/i.test(w)))
+})
+
+test('a change kept at its search check says so in the stored reason, never as kept by the keep rule', async () => {
+  const { keptWhy, KEPT_AT_SEARCH, reasonWords } = await import('./words.js')
+  const c = { kind: 'quality', status: 'kept', reason: KEPT_AT_SEARCH, reason_words: reasonWords(KEPT_AT_SEARCH) }
+  const said = keptWhy({ score: null, targets: null, lost: [] }, undefined, c)
+  assert.equal(said, 'Kept at search for what search gained and its answer check lost no question.')
+  assert.doesNotMatch(said, /keep rule/)
+  // Kept at the search check alone, and by the confirm check of every kept change: each in its stored words.
+  assert.equal(keptWhy({}, undefined, { reason: 'search_rule_held' }), `${reasonWords('search_rule_held').replace(/^./, (x) => x.toUpperCase())}.`)
+  assert.match(keptWhy({}, undefined, { reason: 'search_rule_held' }), /^Kept at the search check: /)
+  assert.equal(keptWhy({}, undefined, { reason: 'confirm_held' }), `Kept: ${reasonWords('confirm_held')}.`)
+  // A change the keep rule kept says so from its stored reason, with its score and its targets.
+  const st = { score: { gained: 2, lost: 0, net: 2 }, targets: { n: 2, bf: 6, ba: 6, cf: 0, ca: 6 }, lost: [] }
+  assert.match(keptWhy(st, undefined, { kind: 'quality', status: 'kept', reason: 'keep_rule_held' }), /^Kept by the keep rule: 2 questions came out right more often/)
+  assert.match(keptWhy({ targets: st.targets, lost: [] }, undefined, { reason: 'keep_rule_held' }), /^Kept by the keep rule: its 2 targets were wrong in 6 of 6 tries before/)
+  // An older record stored no reason: one whose decision stored a score is the keep rule's; with neither, only "Kept".
+  assert.match(keptWhy(st, undefined, { reason: '' }), /^Kept by the keep rule: /)
+  assert.equal(keptWhy({ lost: [] }, undefined, { reason: '' }), 'Kept. No question got worse.')
+})
+
+test('answers to a question the model has nothing to find for are their own groups, never not checked', async () => {
+  const { nothingGroups, nothingCount, notCheckedCount, nothingLine, notCheckedLine, searchNotRightLine, notRightReason } = await import('./words.js')
+  // Paid run 6, the base's first try: 2 wrong and 1 right with nothing to find, and nothing else unchecked.
+  const p = { found_right: 5, found_wrong: 0, found_neither: 0, missed_right: 7, missed_wrong: 0, missed_neither: 0, not_checkable: 3, nothing_right: 1, nothing_wrong: 2, nothing_neither: 0 }
+  assert.deepEqual(nothingGroups().map((g) => g.key), ['nothing_right', 'nothing_wrong', 'nothing_neither'])
+  assert.equal(nothingGroups()[1].label, `Wrong, with ${FW.answer_search.nothing_to_find.label}`)
+  assert.deepEqual([nothingCount(p), notCheckedCount(p)], [3, 0])
+  assert.equal(nothingLine(p), `3 answers had nothing to find: ${FW.answer_search.nothing_to_find.words}. 2 of them were wrong.`)
+  assert.equal(notCheckedLine(p), '')
+  assert.equal(notCheckedLine({ not_checkable: 4, nothing_wrong: 1 }), '3 answers were not checked: no route is written for this model version, or no search was recorded.')
+  // The headline counts the wrong answers with nothing to find: before, it said 0 answers were not right.
+  assert.equal(searchNotRightLine(p), '2 answers not right at the latest measurement: 0 where search missed something, 0 where it found everything, 2 where search had nothing to find.')
+  assert.equal(searchNotRightLine({ missed_wrong: 1, found_wrong: 2 }, 2), '3 answers not right at the latest measurement, over its two tries: 1 where search missed something, 2 where it found everything.')
+  assert.match(notRightReason({ retrieval_group: 'not_checkable', retrieval_state: 'nothing_to_find' }), /^Search had nothing to find: the model does not define a term/)
+  assert.equal(notRightReason({ retrieval_group: 'not_checkable', retrieval_state: 'not_checkable' }), 'Search was not checked for this question')
+})
+
+test('under a right answer: who settles it, each definition a person gave with its source, and what the raw data did', async () => {
+  const { settledLines } = await import('./words.js')
+  const conventions = [{ id: 'summer', term: 'summer', means: '"Summer" means 25 May to 15 September', source: { by: 'the business', document: 'as-received/questions.md', when: '2026-09-21' } }]
+  // The data settles it, or the golden states nobody: the two derivations are the whole story.
+  assert.deepEqual(settledLines({ authority: 'data', agree: true }), ['Worked out two ways from the raw data, without the model. Both agree.'])
+  assert.deepEqual(settledLines({ authority: '', agree: null }), ['Worked out from the raw data, without the model.'])
+  // A business definition names its authority and its attested source, and never reads as raw data alone.
+  const said = settledLines({ authority: 'business_definition', agree: true, golden_json: JSON.stringify({ definitions: [{ term: 'summer', source: 'attested', convention: 'summer' }, { term: 'sales', source: 'model', field: 'measure:order_items:total_sales' }] }) }, conventions)
+  assert.equal(said[0], `Who settles it: ${FW.authorities.business_definition.replace(/^./, (c) => c.toLowerCase())}.`)
+  assert.equal(said[1], `summer: ${FW.rests_on.attested}. "Summer" means 25 May to 15 September. From as-received/questions.md, the business, 2026-09-21.`)
+  assert.equal(said[2], 'Under that definition, the value was worked out two ways from the raw data, without the model. Both agree.')
+  assert.equal(said.length, 3)
+  assert.deepEqual(settledLines({ authority: 'model_definition', agree: true }).slice(1), ['Two queries on the raw data, without the model, check it. Both agree.'])
+  const nobody = settledLines({ authority: 'nobody', agree: null, golden_json: { definitions: [{ term: 'best', source: 'nobody' }] } })
+  assert.deepEqual(nobody, [`Who settles it: ${FW.authorities.nobody.toLowerCase()}.`, `best: ${FW.rests_on.nobody}.`, 'A right answer says which reading it took.'])
+})
+
+test('a define edit with no attested source says it is flagged, and a kept change says its overfit note', async () => {
+  const { editKindLine, unattestedWords, overfitLine } = await import('./words.js')
+  const flagged = { edit_kind: 'define', attested_source: '', gates: `search_first,${FW.unattested.gate}`, why: 'the owner is away' }
+  assert.equal(unattestedWords(flagged), FW.unattested.words)
+  assert.equal(editKindLine(flagged), `Kind of edit: define. ${FW.unattested.words}.`)
+  // One with a source, or of another kind, or that went past another check, is not flagged.
+  assert.equal(unattestedWords({ ...flagged, attested_source: 'the set’s convention summer' }), null)
+  assert.equal(unattestedWords({ edit_kind: 'define', attested_source: '', gates: 'search_first' }), null)
+  assert.equal(editKindLine({ edit_kind: 'define', attested_source: 'the question list.' }), 'Kind of edit: define. Its source: the question list.')
+  const name = (q) => ({ q1: 'How many customers?' }[q] || q)
+  assert.equal(overfitLine({ overfit: 'held', overfit_siblings: 'q1, q2' }, name), `Overfit note: ${FW.overfit.held} (How many customers?; q2).`)
+  assert.equal(overfitLine({ overfit: 'not_checked', overfit_siblings: '' }), `Overfit note: ${FW.overfit.not_checked}.`)
+  // An edit kind that gets no overfit check says so, and a held-out sibling is counted, never named with its result.
+  assert.equal(overfitLine({ overfit: 'no_check' }), `Overfit note: ${FW.overfit.no_check}.`)
+  assert.equal(overfitLine({ overfit: 'overfit', overfit_siblings: 'q1,h1,h2' }, name, (q) => q.startsWith('h')), `Overfit note: ${FW.overfit.overfit} (How many customers?; 2 held-out questions).`)
+  assert.equal(overfitLine({ overfit: '' }), null)
+  assert.equal(overfitLine({}), null)
+})
+
+test('a finding of the model reader and one of stale routes read in the framework’s words', async () => {
+  const { modelFinding, signerWords, awaitsSignoff } = await import('./words.js')
+  const read = modelFinding({ instrument: 'model_reader', code: 'AMBIGUOUS', failure_group: 'X3', cause: 'Two fields carry the label "Gross margin"', need: 'dimension:order_items:gross_margin, measure:order_items:total_margin',
+    items_json: JSON.stringify([{ qid: '(model)', checked: 'not checked by a script', check_why: 'a quote: the agent\'s reading' }]) })
+  assert.deepEqual(read, { group: FW.failure_groups.X3, text: 'Two fields carry the label "Gross margin".', fields: ['order_items.gross_margin', 'order_items.total_margin'],
+    checked: 'Not checked by a script: it is the agent’s reading of the model.', questions: [] })
+  assert.equal(modelFinding({ instrument: 'model_reader', failure_group: 'X10', cause: 'x.', items_json: JSON.stringify([{ checked: 'confirmed', check_why: 'both define `count()`' }]) }).checked, 'A script checked the claim, and it holds: both define `count()`.')
+  const stale = modelFinding({ instrument: 'answer', code: 'STALE-ROUTES', failure_group: 'X13', cause: 'stale routes', items_json: JSON.stringify([{ qid: 'q4', why: 'route 1 fails: no field orders_per_customer' }]) })
+  assert.equal(stale.group, FW.failure_groups.X13)
+  assert.match(stale.text, /never a search miss\.$/)
+  assert.deepEqual(stale.questions, [{ qid: 'q4', why: 'route 1 fails: no field orders_per_customer' }])
+  // Who signs a repair off: the signer its repair note names, else a person.
+  assert.equal(signerWords({ repair: { act: 'repair', signs: 'review_agent' } }), FW.signers.review_agent)
+  assert.equal(signerWords('{}'), FW.signers.person)
+  assert.equal(awaitsSignoff(`${FW.awaiting_signoff} (1ede18a6 then, 0f094cbc now)`), true)
+  assert.equal(awaitsSignoff('its question changed'), false)
 })
