@@ -205,7 +205,8 @@ describe("CompiledCopyLanes", () => {
 
    describe("across a freshness edge", () => {
       const T0 = Date.parse("2026-11-01T00:00:00Z");
-      // Read until T0 + 60 s; `b` has no window.
+      // Read until T0 + 120 s, its bound (twice its 60 s window); `b` has
+      // no window.
       const lapsing = {
          ...binding("a", "2026-11-01T00:00:00Z"),
          freshnessWindowSeconds: 60,
@@ -214,8 +215,8 @@ describe("CompiledCopyLanes", () => {
       const steady = binding("b");
       const before = [lapsing, steady];
       const after = [steady];
-      const PRE = T0 + 50_000;
-      const POST = T0 + 61_000;
+      const PRE = T0 + 110_000;
+      const POST = T0 + 121_000;
 
       it("keeps the copy compiled at the edge when a query pinned before it re-keeps the old copy meanwhile", async () => {
          const { calls, compiled, kept } = servedCopy();
