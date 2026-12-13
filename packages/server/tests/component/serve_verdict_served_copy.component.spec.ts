@@ -622,13 +622,14 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       database: object,
       sourceEntityId: string,
       seconds: number,
-      fallback: "live" | "stale_ok",
+      fallback: "live" | "refuse",
+      anchor = new Date(),
    ) {
       return {
          ...database,
          [sourceEntityId]: {
             ...(database as Record<string, object>)[sourceEntityId],
-            dataAsOf: new Date().toISOString(),
+            dataAsOf: anchor.toISOString(),
             freshnessWindowSeconds: seconds,
             freshnessFallback: fallback,
          },
@@ -644,9 +645,10 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       expect(copy.isCurrent()).toBe(true);
       const compiles = spyOn(copy, "compileOver");
       try {
-         // Nothing reads the package across the edge: the commit armed at
-         // it is what compiles the copy over the tables read after it.
-         await new Promise((r) => setTimeout(r, 2_000));
+         // Nothing reads the package across the edge, its bound (twice the
+         // 1s window): the commit armed at it is what compiles the copy over
+         // the tables read after it.
+         await new Promise((r) => setTimeout(r, 2_600));
          expect(compiles).toHaveBeenCalledTimes(1);
          expect(copy.isCurrent()).toBe(true);
       } finally {
@@ -665,14 +667,19 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       await mz.bindCompiled({ database: database as never });
    }, 30_000);
 
-   it("arms nothing for a window whose fallback serves stale: no edge to compile at", async () => {
+   it("arms nothing at the window: past it and within its bound the table serves stale, so the edge is the bound", async () => {
       const { mz, entry, database, copy } = parts();
+      // A 2s window, so a 4s bound: checked 2.5s after the anchor, whatever
+      // the bind took, past the window and 1.5s inside the bound.
+      const anchor = new Date();
       await mz.bindCompiled({
-         database: lapsing(database, entry.sourceEntityId, 1, "stale_ok"),
+         database: lapsing(database, entry.sourceEntityId, 2, "live", anchor),
       });
       const compiles = spyOn(copy, "compileOver");
       try {
-         await new Promise((r) => setTimeout(r, 1_500));
+         await new Promise((r) =>
+            setTimeout(r, Math.max(0, anchor.getTime() + 2_500 - Date.now())),
+         );
          expect(compiles).toHaveBeenCalledTimes(0);
       } finally {
          compiles.mockRestore();

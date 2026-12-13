@@ -7,6 +7,7 @@ import { settings } from "../settings";
 import {
    contractUnreadable,
    finishFinding,
+   modelRefused,
    incompleteInputCount,
    inputTypeUnchecked,
    nothingServable,
@@ -89,6 +90,7 @@ import {
 } from "./materialization/domain/target_containers";
 import { createHash } from "crypto";
 import * as fs from "fs/promises";
+import { realpathSync } from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
@@ -152,6 +154,8 @@ import {
    isDuckDBRefusal,
    type LoadRefusal,
    ModelCompilationError,
+   ModelRefusedError,
+   VersionLoadRefusedError,
    PackageManifestError,
    PackageNotFoundError,
    ServiceUnavailableError,
@@ -481,7 +485,8 @@ export const DEFINITION_REPLAN_BACKOFF_MS = 30_000;
 const DEFINITION_REPLAN_BACKOFF_CAP_MS = 30 * 60_000;
 
 /**
- * What {@link Package.withdrawChangedUpstreams} took out of serving: the
+ * What {@link Package.withdrawChangedUpstreams} found (serving does not read
+ * it since 0.25.0; docs/inputs.md, §5): the
  * sources whose upstream changed, with the tables that changed, and the
  * sources whose upstream could not be read, with the tables it could not
  * read (`undefined` when the read failed before it could tell which).
@@ -521,8 +526,9 @@ export function upstreamWithdrawalSentences(
    if (changed.length > 0) {
       out.push(
          `Upstream table ${withdrawn.tables.join(", ")} changed since the ` +
-            `last build, so ${changed.join(", ")} answer live until a reload ` +
-            `compiles and a run rebuilds them.`,
+            `last build: ${changed.join(", ")} keep serving their stored ` +
+            `tables within their freshness bound, and a rebuild over the ` +
+            `changed upstream waits for a reload that compiles.`,
       );
    }
    if (unread.length > 0) {
@@ -532,9 +538,9 @@ export function upstreamWithdrawalSentences(
             ? `Upstream table ${tables.join(", ")} could not be read`
             : `The upstream tables of ${unread.join(", ")} could not be read`) +
             `, so whether it changed since the last build is not known: ` +
-            `${unread.join(", ")} answer live until a read of it succeeds ` +
-            `and finds it unchanged (the package's next manifest bind or ` +
-            `rebind reads it again) or a reload plans it afresh.`,
+            `${unread.join(", ")} keep serving their stored tables within ` +
+            `their freshness bound, and it is read again (the package's next ` +
+            `manifest bind or rebind) or planned afresh by a reload.`,
       );
    }
    const kept = pick(withdrawn.keptUnread?.sources ?? []);
@@ -555,7 +561,8 @@ export function upstreamWithdrawalSentences(
 
 /**
  * The `model-recompile-failed` warning for `kept`, naming its sources and
- * which of them `withdrawn` took out of serving (they answer live).
+ * which of them `withdrawn` found built over a changed or unread upstream
+ * (they keep serving within their freshness bound).
  */
 function recompileFailedWarning(
    kept: KeptModel,
@@ -695,6 +702,84 @@ function boundedWait<T>(
          timer = setTimeout(() => reject(timedOut()), ms);
       }),
    ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Malloy's problem codes for a failure to read what a model reads, rather
+ * than a fault in its text: a table's or a `.sql()` source's schema that
+ * could not be fetched, and a connection that could not be found.
+ */
+const READ_FAILURE_CODES = new Set([
+   "failed-to-fetch-table-schema",
+   "failed-to-fetch-sql-source-schema",
+   "invalid-connection-for-table-source",
+   "invalid-connection-for-sql-source",
+]);
+
+/**
+ * Whether a model's compile error is one of the package's text: Malloy
+ * diagnostics, no error among them a failure to read a table, a `.sql()`
+ * source or a connection ({@link READ_FAILURE_CODES}). An error with no
+ * diagnostics (a connection lookup or transport failure the compile threw)
+ * is not.
+ */
+function compileOfText(error: { malloyProblems?: unknown[] }): boolean {
+   const problems = error.malloyProblems ?? [];
+   return (
+      problems.length > 0 &&
+      !problems.some((p) => {
+         const problem = p as { code?: unknown; severity?: unknown };
+         return (
+            problem.severity !== "warn" &&
+            problem.severity !== "debug" &&
+            typeof problem.code === "string" &&
+            READ_FAILURE_CODES.has(problem.code)
+         );
+      })
+   );
+}
+
+/** `file` with every symlink on its path resolved, as far as it exists. */
+function canonicalPath(file: string): string {
+   const resolved = path.resolve(file);
+   try {
+      return realpathSync(resolved);
+   } catch {
+      const parent = path.dirname(resolved);
+      return parent === resolved
+         ? resolved
+         : path.join(canonicalPath(parent), path.basename(resolved));
+   }
+}
+
+/**
+ * The file, package-relative, that a model's compile problems lie in when
+ * it is not the model itself (`modelPath`, package-relative): what it
+ * imports that did not compile. Undefined when every located problem is the
+ * model's own. Both sides are compared as canonical paths, so a package
+ * reached through a symlink (`/var` and `/private/var` on macOS) never
+ * reads a file's own error as its import's.
+ */
+export function importedFileOf(
+   problems: readonly unknown[],
+   packagePath: string,
+   modelPath: string,
+): string | undefined {
+   const root = canonicalPath(packagePath);
+   const own = canonicalPath(path.join(root, modelPath));
+   for (const p of problems) {
+      const url = (p as { at?: { url?: unknown } })?.at?.url;
+      if (typeof url !== "string") continue;
+      let file: string;
+      try {
+         file = canonicalPath(fileURLToPath(url));
+      } catch {
+         continue;
+      }
+      if (file === own) continue;
+      return path.relative(root, file).split(path.sep).join("/");
+   }
+   return undefined;
 }
 
 /**
@@ -1747,6 +1832,109 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * Refuse each model file of an accepted version's load that did not
+    * compile, where no previous model keeps serving (docs/inputs.md, §5,
+    * decided item 27): its placeholder in `models` answers 409
+    * `MODEL_REFUSED` with the finding, `load-import-refused` when what failed
+    * is a file it imports (a problem located in another file), and the rest
+    * of the version serves. A failed curation file (`index.malloy`, or a
+    * file `explores` names) refuses the version whole: 422
+    * `VERSION_LOAD_REFUSED`, `load-curation-refused`. Returns the findings.
+    */
+   private static refuseFailedModels(
+      outcome: LoadPackageOutcome,
+      models: Map<string, Model>,
+      packageConfig: ApiPackage,
+      packagePath: string,
+      modelPolicy: PackageModelPolicy,
+      where: { environment: string; package: string; versionId?: string },
+      detectedAt: Date,
+   ): LoadFinding[] {
+      const curation = new Set(
+         (packageConfig.explores ?? []).map((e) => e.toLowerCase()),
+      );
+      curation.add(INDEX_MODEL_NAME);
+      // Only a compile error of the package's text refuses a file. A failure
+      // to read what it reads (a schema fetch that timed out, a connection
+      // that dropped or could not be found, an error with no compile
+      // diagnostics at all) fails the load as before, so the next load
+      // tries again rather than serving a cached refusal.
+      for (const sm of outcome.models) {
+         if (!sm.compilationError || compileOfText(sm.compilationError)) {
+            continue;
+         }
+         const error =
+            models.get(sm.modelPath)?.getCompilationError() ??
+            Model.deserializeCompilationError(sm.compilationError);
+         logger.error("Model compilation failed", {
+            packageName: where.package,
+            modelPath: sm.modelPath,
+            error: error.message,
+         });
+         throw error;
+      }
+      const findings: LoadFinding[] = [];
+      const curationFindings: LoadFinding[] = [];
+      for (const sm of outcome.models) {
+         if (!sm.compilationError) continue;
+         const placeholder = models.get(sm.modelPath);
+         const compileMessage =
+            placeholder?.getCompilationError()?.message ??
+            sm.compilationError.message;
+         const imported = importedFileOf(
+            sm.compilationError.malloyProblems ?? [],
+            packagePath,
+            sm.modelPath,
+         );
+         const isCuration = curation.has(sm.modelPath.toLowerCase());
+         const finding = finishFinding(
+            modelRefused(
+               sm.modelPath,
+               compileMessage,
+               isCuration
+                  ? { code: "load-curation-refused" }
+                  : imported !== undefined
+                    ? { code: "load-import-refused", imported }
+                    : { code: "load-model-refused" },
+            ),
+            where,
+            detectedAt,
+         );
+         if (isCuration) {
+            curationFindings.push(finding);
+            continue;
+         }
+         findings.push(finding);
+         models.set(
+            sm.modelPath,
+            Model.fromCompilationError(
+               where.package,
+               sm.modelPath,
+               sm.modelType,
+               new ModelRefusedError(sm.modelPath, finding),
+               { policy: modelPolicy.forModel(sm.modelPath) },
+            ),
+         );
+      }
+      if (curationFindings.length > 0) {
+         logger.warn("A published version's curation file did not compile", {
+            packageName: where.package,
+            versionId: where.versionId,
+         });
+         throw new VersionLoadRefusedError(curationFindings);
+      }
+      if (findings.length > 0) {
+         logger.warn("A published version's model files are refused", {
+            packageName: where.package,
+            versionId: where.versionId,
+            refused: findings.map((f) => f.location?.sourceName),
+            codes: [...new Set(findings.map((f) => f.code))],
+         });
+      }
+      return findings;
+   }
+
+   /**
     * Turn the worker's compiled models into live `Model`s and validate their
     * render tags (here, because the renderer is too heavy for the worker). A
     * bad tag never fails the load; its findings become non-fatal `warnings`.
@@ -2238,7 +2426,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          outcome,
       );
 
-      // Any model compile failure aborts the load (reload keeps placeholders).
+      // Any model compile failure aborts the load (reload keeps
+      // placeholders), but for an accepted version's load with no previous
+      // model, which refuses the file instead (docs/inputs.md, §5).
+      const refuseFailed = inputs?.refuseFailedModels === true;
       const modelPolicy = new PackageModelPolicy();
       let models: Map<string, Model>;
       let renderTagWarnings: ApiPackageWarning[];
@@ -2258,7 +2449,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                modelPolicy,
                buildManifest,
             },
-            "throw",
+            refuseFailed ? "placeholder" : "throw",
             async (sm) => {
                // An unquoted or unsafe `#@ persist name=`, read from the raw
                // source, the ground truth for quoting; the load gate fails
@@ -2289,6 +2480,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          throw err;
       }
 
+      const detectedAt = new Date();
+      const modelRefusals = refuseFailed
+         ? Package.refuseFailedModels(
+              outcome,
+              models,
+              packageConfig,
+              packagePath,
+              modelPolicy,
+              { environment: environmentName, package: packageName, versionId },
+              detectedAt,
+           )
+         : [];
       // `malloy_package_load_duration` measures up to here, before discovery.
       const executionTime = performance.now() - startTime;
       const pkg = new Package(
@@ -2310,18 +2513,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
       pkg.inputsChecked = !pkg.capturedContract;
       pkg.checkedInputs = checkedInputsOf(outcome.inputs?.checked);
-      // The binding check's findings (docs/inputs.md, §4). Observe mode:
-      // reported on the load's answer and /status, never refused.
-      const detectedAt = new Date();
+      // The binding check's findings (docs/inputs.md, §4), and each model
+      // file the load refused: reported on the load's answer and /status.
       pkg.findingPhase = inputs?.phase ?? "load";
-      pkg.inputFindings = (outcome.inputs?.findings ?? []).map((draft) =>
-         finishFinding(
-            draft,
-            { environment: environmentName, package: packageName, versionId },
-            detectedAt,
-            pkg.findingPhase,
+      pkg.inputFindings = [
+         ...modelRefusals,
+         ...(outcome.inputs?.findings ?? []).map((draft) =>
+            finishFinding(
+               draft,
+               {
+                  environment: environmentName,
+                  package: packageName,
+                  versionId,
+               },
+               detectedAt,
+               pkg.findingPhase,
+            ),
          ),
-      );
+      ];
       // A contract that could not be read (docs/inputs.md, decided
       // 2026-12-12): the version compiles live and nothing is checked.
       if (inputs?.uncheckedTypes?.length) {
@@ -2546,16 +2755,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                     verdict: verdict.verdict,
                  }
                : row;
-            return checked
-               ? {
-                    ...bound,
-                    findings: this.inputFindings.filter(
-                       (f) =>
-                          f.detail?.virtualName === row.handle &&
-                          f.detail?.connection === row.connectionName,
-                    ),
-                 }
-               : bound;
+            if (!checked && !verdict) return bound;
+            const own = this.inputFindings.filter(
+               (f) =>
+                  f.detail?.virtualName === row.handle &&
+                  f.detail?.connection === row.connectionName,
+            );
+            // A refusal a host's binding record set carries its own findings.
+            const recorded = (verdict?.findings ?? []).filter(
+               (f) => !own.some((o) => o.id === f.id),
+            );
+            return { ...bound, findings: [...own, ...recorded] };
          }),
          // The load that captured it returns it in both forms, for a host
          // to keep (docs/inputs.md, §2).
@@ -2641,6 +2851,44 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             },
          );
       }
+   }
+
+   /**
+    * Apply the verdicts a host's binding record sets (docs/inputs.md, §3,
+    * I13): a flag per handle, with no reload and no recompile; handles it
+    * does not name keep theirs. Under observe nothing is refused, so nothing
+    * is applied. Returns whether anything was applied.
+    */
+   public applyRecordedVerdicts(
+      recorded: ReadonlyMap<string, InputVerdict>,
+      at: Date,
+   ): boolean {
+      const contract = this.inputs?.contract;
+      if (!contract || inputCheckMode() !== "enforce") return false;
+      // A new map: the copy this one replaced, and a re-check under way,
+      // hold the old one.
+      const next = new Map(
+         this.inputVerdicts ?? verdictsOf(contract, [], undefined, at),
+      );
+      for (const [key, verdict] of recorded) next.set(key, verdict);
+      this.inputVerdicts = next;
+      this.inputFindings = this.inputFindings.filter(
+         (f) => f.code !== "load-nothing-servable",
+      );
+      if (this.refusedInputCount() > 0 && this.servesNothing()) {
+         this.inputFindings.push(
+            finishFinding(
+               nothingServable(),
+               {
+                  environment: this.environmentName,
+                  package: this.packageName,
+                  versionId: this.getVersionId(),
+               },
+               at,
+            ),
+         );
+      }
+      return true;
    }
 
    /** Whether every source and named query of this copy's models is refused. */
@@ -5353,18 +5601,27 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          const at = new Date();
          // A bind's check is a load's, whatever check made this copy.
          this.findingPhase = "load";
-         this.inputFindings = outcome.inputs.findings.map((draft) =>
-            finishFinding(
-               draft,
-               {
-                  environment: this.environmentName,
-                  package: this.packageName,
-                  versionId: this.getVersionId(),
-               },
-               at,
-               this.findingPhase,
+         // A model file still refused (kept by keepLastGoodModels) keeps
+         // its finding; the worker's check reports none for it.
+         const stillRefused = [...this.models.values()].flatMap((m) => {
+            const error = m.getCompilationError();
+            return error instanceof ModelRefusedError ? [error.finding] : [];
+         });
+         this.inputFindings = [
+            ...stillRefused,
+            ...outcome.inputs.findings.map((draft) =>
+               finishFinding(
+                  draft,
+                  {
+                     environment: this.environmentName,
+                     package: this.packageName,
+                     versionId: this.getVersionId(),
+                  },
+                  at,
+                  this.findingPhase,
+               ),
             ),
-         );
+         ];
          recordInputCheckIncomplete(incompleteInputCount(this.inputFindings));
          this.inputsChecked = true;
          this.checkedInputs = checkedInputsOf(outcome.inputs.checked);
@@ -5621,6 +5878,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       for (const [modelPath, next] of nextModels) {
          const error = next.getCompilationError();
          const prior = this.models.get(modelPath);
+         // A file an accepted version's load refused (MODEL_REFUSED) that
+         // still does not compile stays refused, with its finding: a
+         // manifest bind never turns it into a plain compile error. One
+         // that compiles now replaces it.
+         if (
+            error &&
+            prior &&
+            prior.getCompilationError() instanceof ModelRefusedError
+         ) {
+            nextModels.set(modelPath, prior);
+            continue;
+         }
          if (!error || !prior || prior.getCompilationError()) continue;
          const compiledFrom = this.compiledFrom.get(modelPath);
          if (

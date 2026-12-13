@@ -148,7 +148,7 @@ afterEach(() => {
 });
 
 describe("the commit at a freshness edge", () => {
-   it("compiles every model's served copy again once a bound table's window lapses", async () => {
+   it("compiles every model's served copy again once a bound table passes its bound (twice its window), not at its window", async () => {
       const { model, calls } = fakeModel();
       const { m } = await facade(new Map([["m.malloy", model]]));
       await m.bindCompiled({
@@ -160,7 +160,8 @@ describe("the commit at a freshness edge", () => {
       expect(m.snapshot().bindings).toHaveLength(1);
       expect(calls.prepareOver.length).toBeGreaterThan(0);
       const compiled = calls.prepare;
-      await advance(59_000);
+      // Past the window (60 s): still read, stale, so nothing recompiles.
+      await advance(119_000);
       expect(calls.prepare).toBe(compiled);
       await advance(2_000);
       expect(calls.prepare).toBe(compiled + 1);

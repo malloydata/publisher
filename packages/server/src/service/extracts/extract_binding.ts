@@ -32,10 +32,10 @@
  * made only of files its storage scope reaches, same_catalog_tables.ts), or
  * a base table of the extract schema (this package's own extracts, and any
  * other read by name), never a declared target's name in `main`. An extract it
- * reads must not have been refused at load (`EXTRACT_REFUSED`), must have a
+ * reads must not have been refused at load (`SOURCE_REFUSED`, legacy reason `EXTRACT_REFUSED`), must have a
  * generation its manifest entry names and the destination holds
- * (`EXTRACT_AWAITING_BUILD`), and that entry's `dataAsOf` must be within its
- * `freshness.max=` (`EXTRACT_EXPIRED`); none of these is ever answered from
+ * (legacy reason `EXTRACT_AWAITING_BUILD`), and that entry's `dataAsOf` must be within its
+ * `freshness.max=` (409 `SOURCE_REFUSED`, `load-table-expired`); none of these is ever answered from
  * anywhere else.
  *
  * Each statement looks the destination up again, so the destination's
@@ -77,7 +77,11 @@ import {
    type TableSourceDef,
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
-import { pinnedExtractEntries } from "./extract_pin";
+import {
+   pinnedExtractDecisions,
+   pinnedExtractEntries,
+   pinnedExtractInstant,
+} from "./extract_pin";
 import { createHash } from "crypto";
 import { constants as fsConstants, promises as fsp } from "fs";
 import type { FileHandle } from "fs/promises";
@@ -100,6 +104,7 @@ import {
    ExtractDeclarationsRefusedError,
    ConnectionNotFoundError,
    ExtractUnavailableError,
+   SourceRefusedError,
    type ExtractTargetForm,
    type ExtractUnavailableReason,
    isLoadRefusal,
@@ -132,7 +137,16 @@ import {
    tableGeneration,
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
-import { freshnessWindowSeconds } from "../materialization/domain/freshness";
+import {
+   effectiveFreshnessMax,
+   freshnessBoundSeconds,
+   freshnessOf,
+   freshnessWindowSeconds,
+} from "../materialization/domain/freshness";
+import {
+   extractUnavailableFinding,
+   tableExpiredFinding,
+} from "../inputs/binding_check";
 import { extractKeepsGate } from "../materialization/domain/gate_policy";
 import { EXTRACT_GATE_REFUSAL } from "../materialization/domain/gate_refusal";
 import { entryDestination } from "../materialization/domain/types";
@@ -241,6 +255,41 @@ import { quoteIdentifier, sqlString, TablePath } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 
+/**
+ * An extract generation's freshness facts, by the one rule every stored
+ * table follows (domain/freshness.ts, `effectiveFreshnessMax`): its window,
+ * and the bound its declaration's `freshness.max=` gives, or twice the
+ * window when it declares none, aged from the generation's `dataAsOf`.
+ */
+export function extractFreshnessFacts(
+   declaration: Pick<ExtractDeclaration, "freshnessWindow" | "freshnessMax">,
+   dataAsOf: string | undefined,
+   /** The host's `freshnessMaxSeconds` on the bound entry: tightens only. */
+   hostMaxSeconds?: number,
+): {
+   dataAsOf?: string;
+   freshnessWindowSeconds?: number;
+   freshnessMaxSeconds?: number;
+   freshnessFallback: "refuse";
+} {
+   const window =
+      declaration.freshnessWindow !== undefined
+         ? freshnessWindowSeconds(declaration.freshnessWindow)
+         : undefined;
+   const declared =
+      declaration.freshnessMax !== undefined
+         ? freshnessWindowSeconds(declaration.freshnessMax)
+         : undefined;
+   const max = effectiveFreshnessMax(declared, hostMaxSeconds, window);
+   return {
+      ...(dataAsOf !== undefined ? { dataAsOf } : {}),
+      ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
+      ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+      // An extract resolves to `refuse`: an unknown age reads as expired.
+      freshnessFallback: "refuse",
+   };
+}
+
 /** What a package's binding reads of its environment, each call live. */
 export interface ExtractEnvironment {
    environmentName: string;
@@ -272,7 +321,7 @@ export interface ExtractEnvironment {
     * and the target's qualified path. A target whose origin cannot be
     * described now answers its readers' compile with it, so a definition
     * naming one of its columns still compiles and only its readers are
-    * refused (EXTRACT_REFUSED), while the rest of the file serves. Absent,
+    * refused (`SOURCE_REFUSED`, legacy reason `EXTRACT_REFUSED`), while the rest of the file serves. Absent,
     * or undefined for a target, the readers' compile fails as before.
     */
    contractSchemaOf?(
@@ -597,7 +646,7 @@ interface BoundTarget {
     * Why it has no address: it reads a table not named in full, or a
     * connection that did not resolve or has no dataset identity
     * (extract_connection_identity.ts). It is refused, and its readers fail
-    * `EXTRACT_REFUSED`, rather than bind to a name that could move.
+    * `SOURCE_REFUSED` (legacy reason `EXTRACT_REFUSED`), rather than bind to a name that could move.
     */
    unaddressable?: ExtractRefusal;
    /** Its content address, lower case: what its readers compile to. */
@@ -638,6 +687,12 @@ interface ServedGeneration {
    snapshot: number;
    /** An incremental generation (its entry names a base). */
    incremental?: true;
+   /**
+    * The `freshnessMaxSeconds` the host sent on its manifest entry when it
+    * was last named: kept with a generation that serves as the fallback
+    * after the manifest moves on, so the host's tightening still holds it.
+    */
+   hostMaxSeconds?: number;
 }
 
 /**
@@ -727,7 +782,8 @@ export async function recordingExtractReads<T>(
 
 /**
  * The one column a refused extract's readers compile against when its query
- * cannot be described: they compile, and fail `EXTRACT_REFUSED` when run.
+ * cannot be described: they compile, and fail `SOURCE_REFUSED` (legacy reason
+ * `EXTRACT_REFUSED`) when run.
  */
 export const REFUSED_STAND_IN_COLUMN = "extract_refused";
 
@@ -1110,6 +1166,12 @@ export interface ExtractManifestEntry {
    /** The name this release still accepts for `destination` on input. */
    storageDestinationName?: string;
    dataAsOf?: string;
+   /**
+    * A host's tightening of the extract's freshness bound, in seconds: it
+    * may only tighten the declaration's `freshness.max`, never loosen it
+    * (domain/freshness.ts, `effectiveFreshnessMax`).
+    */
+   freshnessMaxSeconds?: number;
    extract?: {
       target?: string;
       address?: string;
@@ -1253,7 +1315,7 @@ function generationOf(
 /**
  * Whether `entries` bind a generation of `planned` that its readers accept
  * now ({@link generationOf}, and not past its `freshness.max=`, which they
- * answer `EXTRACT_EXPIRED`): what a package's materialization summary reads
+ * answer `SOURCE_REFUSED` with `load-table-expired`, legacy reason `EXTRACT_EXPIRED`): what a package's materialization summary reads
  * as bound and serving. Read from the manifest alone; the catalog's
  * snapshot is checked only when a reader runs.
  */
@@ -1345,6 +1407,8 @@ export class ExtractBoundConnection implements Connection {
          name: string;
          managed: Connection;
          env: ExtractEnvironment;
+         /** The package whose extracts these are, for a refusal's finding. */
+         packageName?: string;
          destination: ExtractDestination | undefined;
          /** Why there is no destination, when there is none. */
          unreachable?: string;
@@ -1595,8 +1659,13 @@ export class ExtractBoundConnection implements Connection {
          }
          const served = state.served;
          const asOf = dateOf(served.dataAsOf)!.getTime();
-         const expired =
-            max !== undefined && Math.floor((now - asOf) / 1000) > max;
+         const facts = extractFreshnessFacts(
+            declaration,
+            served.dataAsOf,
+            this.hostMaxOfServed(target.declared, served),
+         );
+         const expired = freshnessOf(facts, new Date(now)) === "expired";
+         const bound = freshnessBoundSeconds(facts);
          const lagging =
             manifestGeneration !== undefined &&
             manifestGeneration !== served.generation;
@@ -1611,8 +1680,8 @@ export class ExtractBoundConnection implements Connection {
             ...(served.incremental && served.snapshot !== undefined
                ? { snapshot: served.snapshot }
                : {}),
-            ...(max !== undefined
-               ? { expiresAt: new Date(asOf + max * 1000).toISOString() }
+            ...(bound !== undefined
+               ? { expiresAt: new Date(asOf + bound * 1000).toISOString() }
                : {}),
             ...(state.problem
                ? { problem: state.problem }
@@ -1623,6 +1692,37 @@ export class ExtractBoundConnection implements Connection {
                  : {}),
          };
       });
+   }
+
+   /**
+    * The `freshnessMaxSeconds` a host sent on the bound manifest entry of
+    * `target`'s `generation`, if any: a tightening of the declaration's
+    * bound, never a loosening (`effectiveFreshnessMax` clamps it).
+    */
+   private hostMaxOf(target: string, generation: number): number | undefined {
+      const max = this.args
+         .manifestEntries()
+         .find(
+            (e) =>
+               typeof e.extract?.target === "string" &&
+               e.extract.target.toLowerCase() === target.toLowerCase() &&
+               e.extract.generation === generation,
+         )?.freshnessMaxSeconds;
+      return typeof max === "number" && Number.isSafeInteger(max) && max > 0
+         ? max
+         : undefined;
+   }
+
+   /**
+    * The host's max for a generation that serves: its entry's in the bound
+    * manifest, else the one kept when it was last named (a fallback the
+    * manifest no longer names).
+    */
+   private hostMaxOfServed(
+      target: string,
+      served: ServedGeneration,
+   ): number | undefined {
+      return this.hostMaxOf(target, served.generation) ?? served.hostMaxSeconds;
    }
 
    /** The schemas the managed connection may read, lower case, the extract schema never among them. */
@@ -1897,7 +1997,8 @@ export class ExtractBoundConnection implements Connection {
     * A target's schema: its bound generation's, else a prediction's. Either
     * way its readers compile to its address, which each statement renames
     * to the generation bound then. A refused extract's readers compile too,
-    * and fail `EXTRACT_REFUSED` when they run.
+    * and fail `SOURCE_REFUSED` (legacy reason `EXTRACT_REFUSED`) when
+    * they run.
     */
    private async targetSchema(
       key: string,
@@ -1990,7 +2091,7 @@ export class ExtractBoundConnection implements Connection {
          // With no contract yet (a first load), a refused extract whose query
          // cannot even be described has no columns to predict. Its readers
          // compile against one stand-in column, so its file compiles and the
-         // file's other extracts serve; each reader fails EXTRACT_REFUSED
+         // file's other extracts serve; each reader fails SOURCE_REFUSED (legacy reason EXTRACT_REFUSED)
          // with the refusal when it runs. A reader that names one of its
          // columns still fails its own statement's compile until the version
          // has a contract.
@@ -2199,7 +2300,26 @@ export class ExtractBoundConnection implements Connection {
       const named = [...this.args.targets.values()].filter((t) =>
          sql.toLowerCase().includes(t.address),
       );
-      const states = await this.targetStates(named, destination);
+      // Decided once per query, at its pin: the generation each extract
+      // reads, the last-served fallback and the expiry, so every statement
+      // of one query reads the same generation, and an extract only has to
+      // be fresh enough when the query began (extract_pin.ts).
+      const decided = pinnedExtractDecisions();
+      const at = pinnedExtractInstant() ?? new Date();
+      const keyOf = (t: BoundTarget) => `${this.args.name}\u0000${t.address}`;
+      const undecided = named.filter((t) => !decided?.has(keyOf(t)));
+      const fresh =
+         undecided.length > 0
+            ? await this.targetStates(undecided, destination)
+            : new Map<string, TargetState>();
+      const states = new Map<string, TargetState>();
+      for (const t of named) {
+         const state =
+            (decided?.get(keyOf(t)) as TargetState | undefined) ??
+            fresh.get(t.address)!;
+         decided?.set(keyOf(t), state);
+         states.set(t.address, state);
+      }
       const renames = new Map<string, { table: string; snapshot?: number }>();
       for (const target of named) {
          const state = states.get(target.address)!;
@@ -2225,25 +2345,31 @@ export class ExtractBoundConnection implements Connection {
                   : undefined,
             );
          }
-         const max = target.declaration.freshnessMax;
-         if (max !== undefined) {
-            // freshness.max comes from the declaration alone; no default.
-            const limit = freshnessWindowSeconds(max)!;
-            const ageSeconds = Math.floor(
-               (Date.now() - dateOf(state.served.dataAsOf)!.getTime()) / 1000,
-            );
-            if (ageSeconds > limit) {
-               throw this.unavailable(
-                  "EXTRACT_EXPIRED",
-                  target,
-                  `its rows are ${ageSeconds}s old; freshness.max="${max}"`,
+         // Past its bound, the one rule every stored table follows
+         // (domain/freshness.ts): an extract has no warehouse to fall back
+         // to, so its readers are refused (docs/inputs.md, §5).
+         if (
+            freshnessOf(
+               extractFreshnessFacts(
+                  target.declaration,
+                  state.served.dataAsOf,
+                  this.hostMaxOfServed(target.declared, state.served),
+               ),
+               at,
+            ) === "expired"
+         ) {
+            throw new SourceRefusedError(
+               target.declared,
+               tableExpiredFinding(
+                  target.declared,
                   {
-                     generation: state.served.generation,
-                     dataAsOf: state.served.dataAsOf,
-                     freshnessMaxSeconds: limit,
+                     environment: this.args.env.environmentName,
+                     package: this.args.packageName ?? "",
                   },
-               );
-            }
+                  at,
+               ),
+               "EXTRACT_EXPIRED",
+            );
          }
          renames.set(target.address, {
             table: state.served.table,
@@ -2460,7 +2586,13 @@ export class ExtractBoundConnection implements Connection {
          }
          this.args.outlasted(target.declaration, outlasted);
          if (holds(named, target.address)) {
-            this.lastServed.set(target.address, named!);
+            const hostMax = this.hostMaxOf(target.declared, named!.generation);
+            this.lastServed.set(
+               target.address,
+               hostMax !== undefined
+                  ? { ...named!, hostMaxSeconds: hostMax }
+                  : named!,
+            );
             states.set(target.address, { state: "bound", served: named! });
          } else if (holds(last, target.address)) {
             this.logProblem(
@@ -2615,6 +2747,16 @@ export class ExtractBoundConnection implements Connection {
          extractTargetForm(target.declaration),
          detail,
          facts,
+         extractUnavailableFinding(
+            reason,
+            target.declared,
+            facts?.findingCode,
+            {
+               environment: this.args.env.environmentName,
+               package: this.args.packageName ?? "",
+            },
+            new Date(),
+         ),
       );
    }
 
@@ -5199,7 +5341,8 @@ export class ExtractBinder {
             continue;
          }
          // A refused extract has no address; its readers compile to a name
-         // no build writes, and fail EXTRACT_REFUSED.
+         // no build writes, and fail SOURCE_REFUSED (legacy reason
+         // EXTRACT_REFUSED).
          const address =
             refusals.length > 0
                ? `${d.target.toLowerCase()}__xrefused`
@@ -5253,6 +5396,7 @@ export class ExtractBinder {
          name,
          managed,
          env: this.env,
+         packageName: this.pkg.packageName,
          destination,
          ...(unreachable ? { unreachable } : {}),
          targets,

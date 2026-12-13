@@ -229,6 +229,37 @@ function wording(
             message: "The version's input contract could not be read.",
             why: "The contract stored for the version, or kept by its host, could not be read. The version compiles against its tables as they are, and its inputs are not checked. Send the version's contract again, or capture it with a reload that sets strict=true.",
          };
+      case "load-model-refused":
+         return {
+            message: "A model file of the version did not compile.",
+            why: "The file is refused, and every file that imports it; the rest of the version serves. Publish a version whose files compile.",
+         };
+      case "load-import-refused":
+         return {
+            message:
+               "A model file of the version imports a file that did not compile.",
+            why: "The file is refused with the file it imports; the rest of the version serves. Publish a version whose files compile.",
+         };
+      case "load-curation-refused":
+         return {
+            message: "The version's index.malloy did not compile.",
+            why: "What the version publishes is unknown, so nothing of it serves. Publish a version whose index.malloy compiles.",
+         };
+      case "load-table-expired":
+         return {
+            message: `The stored table of ${source} is past its freshness bound.`,
+            why: "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+         };
+      case "load-table-withdrawn":
+         return {
+            message: `The stored table of ${source} was taken out of serving.`,
+            why: "Its freshness.fallback is refuse, so it never answers live, and its table no longer holds what its contract records (a column or the table changed since its build), or could not be read, so no stored table of it serves. It answers again once a build lands and passes its check, or a read finds it unchanged.",
+         };
+      case "load-table-unbuilt":
+         return {
+            message: `No stored table of ${source} is built yet.`,
+            why: "It never answers live (it is an extract, or its freshness.fallback is refuse), and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+         };
       case "load-nothing-servable":
          return {
             message: "Every source of the version is refused.",
@@ -240,6 +271,12 @@ function wording(
             why: "The connection the input is read through could not be opened. Nothing about the table is known until it can.",
          };
       default:
+         if (code.startsWith("extract-")) {
+            return {
+               message: `The extract ${source} reads was refused when the package loaded.`,
+               why: "The finding's code says why; /status reports the extract with the finding and its fix. It never answers live, and answers once the package or its origin is fixed.",
+            };
+         }
          return {
             message: `The input of source ${source} could not be read.`,
             why: "The database refused to read the table the version's contract is bound to: a grant was revoked, or it is no longer visible to the connection.",
@@ -613,6 +650,39 @@ export function nothingServable(): FindingDraft {
 }
 
 /**
+ * The finding that refuses one model file of a published version whose load
+ * had no previous model to keep serving (docs/inputs.md, §5, decided item
+ * 27): `load-model-refused` when the file itself did not compile,
+ * `load-import-refused` when what failed is a file it imports (`imported`,
+ * package-relative), and `load-curation-refused` when the file is the
+ * version's curation file, which refuses the whole version. Malloy's message
+ * goes in `why` as written.
+ */
+export function modelRefused(
+   modelPath: string,
+   compileMessage: string,
+   kind:
+      | { code: "load-model-refused" | "load-curation-refused" }
+      | { code: "load-import-refused"; imported: string },
+): FindingDraft {
+   const message =
+      kind.code === "load-import-refused"
+         ? `Model file ${modelPath} imports ${kind.imported}, which did not compile.`
+         : kind.code === "load-curation-refused"
+           ? `The version's curation file ${modelPath} did not compile, so the version is refused.`
+           : `Model file ${modelPath} did not compile, so it is refused.`;
+   return {
+      scope: "model",
+      cause: "model_text",
+      code: kind.code,
+      severity: "error",
+      message,
+      why: compileMessage,
+      location: { sourceName: modelPath },
+   } as FindingDraft;
+}
+
+/**
  * `load-check-incomplete` for an input the check could not fully read by the
  * load's deadline (inputs.md, decided 2026-12-12): a warning naming what was
  * not read. It refuses nothing and heals nothing: the handle keeps the
@@ -896,6 +966,48 @@ export function finishFinding(
    };
 }
 
+/** The finding code of a `refuse` table no stored table serves. */
+export type UnservedTableCode =
+   | "load-table-expired"
+   | "load-table-unbuilt"
+   | "load-table-withdrawn";
+
+/**
+ * The `load-table-expired` finding for `sourceName`, whose stored table (or
+ * extract generation) is past its freshness bound and has no live answer
+ * (docs/inputs.md, §5, Appendix A), in the caller's form.
+ */
+export function tableExpiredFinding(
+   sourceName: string,
+   where: { environment: string; package: string; versionId?: string },
+   at: Date,
+   detail?: LoadFinding["detail"],
+   /**
+    * `load-table-unbuilt` for a `refuse` table before its first build,
+    * `load-table-withdrawn` for one taken out for drift or an
+    * incompatibility.
+    */
+   code: UnservedTableCode = "load-table-expired",
+): LoadFinding {
+   const words = wording(code, `source ${sourceName}`);
+   return statusFinding(
+      finishFinding(
+         {
+            scope: "source",
+            cause: "origin",
+            code,
+            severity: "error",
+            message: words.message,
+            why: words.why,
+            location: { sourceName },
+            ...(detail ? { detail } : {}),
+         },
+         where,
+         at,
+      ),
+   );
+}
+
 /**
  * `finding` as `/status` reports it: no operator `detail` and no model
  * names (a source a curated package hides included), as MCP `get_status`
@@ -917,4 +1029,39 @@ export function statusFinding(finding: LoadFinding): LoadFinding {
       phase: finding.phase,
       detectedAt: finding.detectedAt,
    };
+}
+
+/**
+ * The `SOURCE_REFUSED` finding of an extract's reader the extract cannot
+ * answer (docs/extracts.md): an extract refused when the package loaded
+ * carries its refusal's own `extract-*` code, and one with no generation
+ * bound here, `load-table-unbuilt`.
+ */
+export function extractUnavailableFinding(
+   reason: "EXTRACT_REFUSED" | "EXTRACT_AWAITING_BUILD",
+   target: string,
+   findingCode: string | undefined,
+   where: { environment: string; package: string; versionId?: string },
+   at: Date,
+): LoadFinding {
+   const code =
+      reason === "EXTRACT_AWAITING_BUILD"
+         ? "load-table-unbuilt"
+         : (findingCode ?? "load-table-unreadable");
+   const words = wording(code, `source ${target}`);
+   return statusFinding(
+      finishFinding(
+         {
+            scope: "source",
+            cause: "origin",
+            code,
+            severity: "error",
+            message: words.message,
+            why: words.why,
+            location: { sourceName: target },
+         },
+         where,
+         at,
+      ),
+   );
 }

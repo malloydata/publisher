@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { requestContractLocation } from "../service/inputs/contract_location";
+import { parseBindingRecord } from "../service/inputs/binding_record";
 import {
    isManifestLocation,
    MANIFEST_LOCATION_FORMS,
@@ -21,6 +22,16 @@ import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 
 type ApiPackageVersion = components["schemas"]["PackageVersion"];
 type ApiPackage = components["schemas"]["Package"];
+
+/**
+ * A version's inputs, with the generation of the binding record it has
+ * applied (null when none has been applied here): a refusal or heal this
+ * server reached itself is reported beside it, for its host to record.
+ */
+interface VersionInputs {
+   inputs: NonNullable<ApiPackage["inputs"]>;
+   appliedGeneration: number | null;
+}
 
 /**
  * A package's published versions and their lifecycle: list, get, archive and
@@ -143,6 +154,14 @@ export class VersionController {
       const contractLocation = request.legacyPatch
          ? undefined
          : requestContractLocation(named);
+      // The version's binding record, with its generation (docs/inputs.md,
+      // §3, I16): applied with the bind. Absent leaves the record as it is.
+      const recorded = (body as Record<string, unknown> | null | undefined)
+         ?.bindingRecord;
+      const bindingRecord =
+         request.legacyPatch || recorded === undefined
+            ? undefined
+            : parseBindingRecord(recorded, "`bindingRecord`");
       const { versions, environment } = await this.service(environmentName);
       // Read and recorded under the version's write lock, before anything is
       // bound, and put back if the bind fails (VersionService.setManifest).
@@ -151,6 +170,7 @@ export class VersionController {
          version,
          location as string | null,
          contractLocation,
+         bindingRecord,
       );
       return environment.describePackage(loaded);
    }
@@ -187,8 +207,8 @@ export class VersionController {
       environmentName: string,
       packageName: string,
       version: unknown,
-   ): Promise<{ inputs: NonNullable<ApiPackage["inputs"]> }> {
-      const { versions } = await this.service(environmentName);
+   ): Promise<VersionInputs> {
+      const { versions, environment } = await this.service(environmentName);
       const row = await versions.getVersion(packageName, version);
       const loaded = await versions.getLoaded(packageName, row.versionId);
       if (!loaded) {
@@ -196,7 +216,57 @@ export class VersionController {
             `Version ${row.versionId} of package ${packageName} is not published here.`,
          );
       }
-      return { inputs: loaded.loaded.inputsAnswer().inputs ?? [] };
+      return {
+         inputs: loaded.loaded.inputsAnswer().inputs ?? [],
+         appliedGeneration: environment.appliedGenerationOf(
+            packageName,
+            row.versionId,
+         ),
+      };
+   }
+
+   /**
+    * A host's push of a version's binding record (docs/inputs.md, §3, I13):
+    * `{generation, handles}`, each handle refused or bound again as a flag,
+    * with no reload. A push no newer than the applied generation answers 409
+    * `INPUTS_GENERATION_STALE` and applies nothing. Answers the version's
+    * inputs as they now stand, with the generation applied. Publisher
+    * authenticates no one: the gateway admits this route on the host's path
+    * only (§3, "Who may rebind").
+    */
+   async putInputs(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+      body: unknown,
+   ): Promise<VersionInputs> {
+      await this.assertWritable(
+         environmentName,
+         "applying a version's binding record",
+      );
+      const record = parseBindingRecord(body);
+      const { versions, environment } = await this.service(environmentName);
+      const row = await versions.getVersion(packageName, version);
+      const loaded = await versions.getLoaded(packageName, row.versionId);
+      if (!loaded) {
+         throw new PackageNotFoundError(
+            `Version ${row.versionId} of package ${packageName} is not published here.`,
+         );
+      }
+      const served = await environment.pushBindingRecord(
+         packageName,
+         row.versionId,
+         record,
+         loaded.loaded,
+         row,
+      );
+      return {
+         inputs: served.inputsAnswer().inputs ?? [],
+         appliedGeneration: environment.appliedGenerationOf(
+            packageName,
+            row.versionId,
+         ),
+      };
    }
 
    /**
@@ -209,7 +279,7 @@ export class VersionController {
       packageName: string,
       version: unknown,
       body: unknown,
-   ): Promise<{ inputs: NonNullable<ApiPackage["inputs"]> }> {
+   ): Promise<VersionInputs> {
       const mode = (body as { mode?: unknown } | null | undefined)?.mode;
       if (mode !== "refused" && mode !== "gates") {
          throw new BadRequestError(
@@ -228,7 +298,13 @@ export class VersionController {
          row.versionId,
          "route",
       );
-      return { inputs: loaded.inputsAnswer().inputs ?? [] };
+      return {
+         inputs: loaded.inputsAnswer().inputs ?? [],
+         appliedGeneration: environment.appliedGenerationOf(
+            packageName,
+            row.versionId,
+         ),
+      };
    }
 
    private async service(environmentName: string): Promise<{
@@ -300,13 +376,16 @@ function putLocation(body: unknown, json: boolean): string | null {
    }
    const fields = (body ?? {}) as Record<string, unknown>;
    const unknownKeys = Object.keys(fields).filter(
-      (key) => key !== "manifestLocation" && key !== "contractLocation",
+      (key) =>
+         key !== "manifestLocation" &&
+         key !== "contractLocation" &&
+         key !== "bindingRecord",
    );
    if (unknownKeys.length > 0) {
       throw new BadRequestError(
          `Unknown field${unknownKeys.length > 1 ? "s" : ""} ` +
             `${unknownKeys.map((k) => `\`${k}\``).join(", ")}: the body takes ` +
-            "only `manifestLocation` and `contractLocation`.",
+            "only `manifestLocation`, `contractLocation` and `bindingRecord`.",
       );
    }
    return checkedLocation(fields.manifestLocation ?? null, "(or absent) ");

@@ -3240,9 +3240,7 @@ export class Model {
             override.bindings,
             pkg.entries,
             undefined,
-            undefined,
             contracts,
-            undefined,
             undefined,
             pkg.extracts,
          );
@@ -3894,6 +3892,7 @@ export class Model {
             extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
          inputVerdicts: () => this.inputRefusals?.(),
          onWarehouseRejection: () => this.inputRecheck?.(),
+         sourceChainOf: (struct, modelDef) => sourceChain(struct, modelDef),
          packageName: this.packageName,
          modelPath: this.modelPath,
          governor: this.governor,

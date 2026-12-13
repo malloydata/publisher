@@ -238,16 +238,26 @@ export type ErrorReason =
    // says why it is not ready.
    | "INDEX_SOURCE_UNBUILT"
    // 409: a query read an extract whose table cannot answer it; never
-   // answered live. The reason says why: not built here, refused when the
-   // package loaded, or older than its freshness.max=. The same query
-   // succeeds once the extract's state changes.
+   // answered live. The reason says why: not built here, or refused when
+   // the package loaded. The same query succeeds once the extract's state
+   // changes. (One past its freshness bound answers SOURCE_REFUSED.)
    | ExtractUnavailableReason
-   // 409: a query read a source refused because an input it reads fails its
-   // binding check (docs/inputs.md, §5).
+   // 409: a query read a source no binding satisfies (docs/inputs.md, §5):
+   // an input it reads fails its binding check, or its stored table or
+   // extract generation is past its freshness bound (`load-table-expired`).
    | "SOURCE_REFUSED"
    // 424: a strict publish whose inputs fail their binding check (docs/
    // inputs.md, §4), with every finding.
    | "INPUTS_REFUSED"
+   // 409: a host's binding-record push no newer than the generation the
+   // version has applied (docs/inputs.md, §3, I13); nothing was applied.
+   | "INPUTS_GENERATION_STALE"
+   // 409: a query read a model file of a published version refused at load
+   // because it, or a file it imports, did not compile (docs/inputs.md, §5).
+   | "MODEL_REFUSED"
+   // 422: a published version refused whole at load because its curation
+   // file (`index.malloy`) did not compile (docs/inputs.md, §4).
+   | "VERSION_LOAD_REFUSED"
    // A build manifest a request named could not be fetched or bound, and
    // nothing of it was applied (ManifestBindFailedError). The status says
    // whose it is: 400 nothing is at the location, 422 what is there does not
@@ -708,10 +718,18 @@ export interface ErrorDetailFields {
    unbuiltReason?: IndexSourceUnbuiltReason;
    /** With an `EXTRACT_*` reason: the extract that refused the query. */
    extract?: ExtractUnavailableDetails;
-   /** With `SOURCE_REFUSED`: the finding that refused the source. */
+   /** With `SOURCE_REFUSED` or `MODEL_REFUSED`: the finding that refused it. */
    finding?: LoadFinding;
-   /** With `INPUTS_REFUSED`: every finding of the strict load. */
+   /**
+    * With `SOURCE_REFUSED` for an extract's reader: the reason 0.24.x
+    * answered (`EXTRACT_REFUSED`, `EXTRACT_AWAITING_BUILD`, `EXTRACT_EXPIRED`),
+    * kept for one minor so clients can migrate.
+    */
+   detail?: { legacyReason: LegacyExtractReason };
+   /** With `INPUTS_REFUSED` or `VERSION_LOAD_REFUSED`: the load's findings. */
    inputFindings?: LoadFinding[];
+   /** With `INPUTS_GENERATION_STALE`: the generation the version has applied. */
+   appliedGeneration?: number;
    /** A refused package's `#(extract)` declaration findings. */
    extractFindings?: ExtractDeclarationFinding[];
    /** Query text that does not compile: the compiler's located problems. */
@@ -877,8 +895,14 @@ export function errorDetailFields(
    if (extract !== undefined) fields.extract = extract;
    const finding = row.finding?.(e);
    if (finding !== undefined) fields.finding = finding;
+   const detail = row.detail?.(e);
+   if (detail !== undefined) fields.detail = detail;
    const inputFindings = row.inputFindings?.(e);
    if (inputFindings !== undefined) fields.inputFindings = inputFindings;
+   const appliedGeneration = row.appliedGeneration?.(e);
+   if (appliedGeneration !== undefined) {
+      fields.appliedGeneration = appliedGeneration;
+   }
    const extractFindings = row.extractFindings?.(e);
    if (extractFindings !== undefined) {
       fields.extractFindings = [...extractFindings];
@@ -2544,19 +2568,26 @@ export class IndexSourceUnbuiltError extends Error {
  * Why a reader of an extract was refused ({@link ExtractUnavailableError}):
  * `EXTRACT_AWAITING_BUILD`, no table for the target here (not built, or not yet
  * bound on this replica); `EXTRACT_REFUSED`, the extract was refused when
- * the package loaded, the message saying why; `EXTRACT_EXPIRED`, its table
- * is older than its `freshness.max=`.
+ * the package loaded, the message saying why. An extract past its freshness
+ * bound is refused as any source with no satisfied binding is: 409
+ * `SOURCE_REFUSED` with `load-table-expired` ({@link SourceRefusedError};
+ * `EXTRACT_EXPIRED` is retired in 0.25.0).
  */
 export type ExtractUnavailableReason =
    | "EXTRACT_AWAITING_BUILD"
-   | "EXTRACT_REFUSED"
-   | "EXTRACT_EXPIRED";
+   | "EXTRACT_REFUSED";
+
+/**
+ * The reasons 0.24.x answered an extract's reader with, kept for one minor
+ * on a `SOURCE_REFUSED` body's `detail.legacyReason`: since 0.25.0 every
+ * one of them answers `SOURCE_REFUSED`, and none is sent as `reason`.
+ */
+export type LegacyExtractReason = ExtractUnavailableReason | "EXTRACT_EXPIRED";
 
 /** What each {@link ExtractUnavailableReason} says, in the refusal's message. */
 const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
    EXTRACT_AWAITING_BUILD: "it has no built table here yet",
    EXTRACT_REFUSED: "it was refused when the package loaded",
-   EXTRACT_EXPIRED: "its table is older than its freshness.max=",
 };
 
 /**
@@ -2582,19 +2613,12 @@ export interface ExtractDeclaredBy extends ExtractTargetForm {
  * The error body's `extract` with an `EXTRACT_*` reason (the extracts
  * contract's `ExtractUnavailableDetails`): the extract that refused the
  * query, in its declaration's form, and by reason, its refusing finding's
- * code, its age and the expired generation, its `dataAsOf` and the
- * declaration's `freshness.max`, or the stored field a `timezone:` query
- * read. Never a physical table.
+ * code, or the stored field a `timezone:` query read. Never a physical
+ * table.
  */
 export interface ExtractUnavailableDetails extends ExtractDeclaredBy {
    /** With `EXTRACT_REFUSED`: the refusing finding's code. */
    findingCode?: string;
-   /** With `EXTRACT_EXPIRED`: the expired generation. */
-   generation?: number;
-   /** With `EXTRACT_EXPIRED`: its manifest entry's `dataAsOf`, which its age is measured from. */
-   dataAsOf?: string;
-   /** With `EXTRACT_EXPIRED`: the declaration's `freshness.max`, in seconds. */
-   freshnessMaxSeconds?: number;
    /** With `EXTRACT_TIMEZONE_REFUSED`: the stored zone-dependent field, in model names. */
    field?: string;
 }
@@ -2678,14 +2702,21 @@ export class ExtractUnavailableError extends Error {
       /** Why, beyond the reason: a refusal's finding, a table's age. */
       readonly detail?: string,
       /** The body's details by reason ({@link ExtractUnavailableDetails}). */
-      readonly facts: Pick<
-         ExtractUnavailableDetails,
-         "findingCode" | "generation" | "dataAsOf" | "freshnessMaxSeconds"
-      > = {},
+      readonly facts: Pick<ExtractUnavailableDetails, "findingCode"> = {},
+      /**
+       * The `SOURCE_REFUSED` body's `finding`: the refusal's own code, or
+       * `load-table-unbuilt` with no generation bound. Absent, one is made
+       * from the reason alone.
+       */
+      finding?: LoadFinding,
    ) {
       super(extractRefusalMessage(reason, { ...declaredBy, target }, detail));
       this.name = "ExtractUnavailableError";
+      this.finding = finding ?? fallbackExtractFinding(reason, target, facts);
    }
+
+   /** The `SOURCE_REFUSED` body's `finding`. */
+   readonly finding: LoadFinding;
 
    /** The error body's `extract`. */
    details(): ExtractUnavailableDetails {
@@ -2694,6 +2725,35 @@ export class ExtractUnavailableError extends Error {
          ...this.facts,
       };
    }
+}
+
+/**
+ * An extract refusal's finding when its binder gave none: the refusal's own
+ * code, or `load-table-unbuilt`, in the caller's form.
+ */
+function fallbackExtractFinding(
+   reason: ExtractUnavailableReason,
+   target: string,
+   facts: Pick<ExtractUnavailableDetails, "findingCode">,
+): LoadFinding {
+   const awaiting = reason === "EXTRACT_AWAITING_BUILD";
+   return {
+      id: "",
+      scope: "source",
+      cause: "origin",
+      code: awaiting
+         ? "load-table-unbuilt"
+         : (facts.findingCode ?? "load-table-unreadable"),
+      severity: "error",
+      message: awaiting
+         ? `No stored table of source ${target} is built yet.`
+         : `The extract ${target} was refused when the package loaded.`,
+      why: awaiting
+         ? "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check."
+         : "The finding's code says why; it answers once the package or its origin is fixed.",
+      phase: "query",
+      detectedAt: new Date(0).toISOString(),
+   };
 }
 
 /**
@@ -2714,6 +2774,12 @@ export class SourceRefusedError extends Error {
       readonly sourceName: string,
       /** The finding that refused it, in the caller's form (no `detail`). */
       readonly finding: LoadFinding,
+      /**
+       * The reason 0.24.x answered for it, kept on the body's
+       * `detail.legacyReason` for one minor so clients can migrate: an
+       * extract past its bound's `EXTRACT_EXPIRED`.
+       */
+      readonly legacyReason?: LegacyExtractReason,
    ) {
       super(
          `Source ${sourceName} is refused: ${finding.message} ${finding.why}`,
@@ -2743,6 +2809,74 @@ export class InputsRefusedError extends Error {
             .join(" ")} Fix the tables it reads, or publish without strict.`,
       );
       this.name = "InputsRefusedError";
+   }
+}
+
+/**
+ * A host's binding-record push no newer than the generation the version has
+ * applied (docs/inputs.md, §3, I13): 409 `INPUTS_GENERATION_STALE`, with the
+ * applied generation. Nothing was applied.
+ */
+export class InputsGenerationStaleError extends Error {
+   get kind(): "inputs_generation_stale" {
+      return "inputs_generation_stale";
+   }
+
+   constructor(
+      readonly appliedGeneration: number,
+      readonly pushedGeneration: number,
+   ) {
+      super(
+         `The binding record's generation ${pushedGeneration} is not newer than the generation this version has applied, ${appliedGeneration}; nothing was applied. Send the record as it now stands, with a newer generation.`,
+      );
+      this.name = "InputsGenerationStaleError";
+   }
+}
+
+/**
+ * A query that reaches a model file a published version's load refused
+ * (docs/inputs.md, §5): 409 `MODEL_REFUSED`, with the finding. A file is
+ * refused only when it, or a file it imports (`load-import-refused`), did not
+ * compile on a load with no previous model to keep serving; the rest of the
+ * version serves. Not retried on another replica.
+ */
+export class ModelRefusedError extends Error {
+   get kind(): "model_refused" {
+      return "model_refused";
+   }
+
+   constructor(
+      /** The refused file, package-relative. */
+      readonly modelPath: string,
+      /** The finding that refused it, in the caller's form (no `detail`). */
+      readonly finding: LoadFinding,
+   ) {
+      super(`Model ${modelPath} is refused: ${finding.message} ${finding.why}`);
+      this.name = "ModelRefusedError";
+   }
+}
+
+/**
+ * A published version refused whole at load (docs/inputs.md, §4): 422
+ * `VERSION_LOAD_REFUSED`, with its findings. Its curation file
+ * (`index.malloy`) did not compile (`load-curation-refused`), so what the
+ * version publishes is unknown and nothing of it serves.
+ */
+export class VersionLoadRefusedError extends Error {
+   get kind(): "version_load_refused" {
+      return "version_load_refused";
+   }
+
+   constructor(
+      /** The findings that refuse the version, in the caller's form. */
+      readonly findings: readonly LoadFinding[],
+   ) {
+      super(
+         `The version is refused: ${findings
+            .map((f) => `${f.message} ${f.why}`)
+            .join(" ")}`,
+      );
+      this.name = "VersionLoadRefusedError";
    }
 }
 
@@ -3520,6 +3654,9 @@ interface ErrorByKind {
    extract_unavailable: ExtractUnavailableError;
    source_refused: SourceRefusedError;
    inputs_refused: InputsRefusedError;
+   inputs_generation_stale: InputsGenerationStaleError;
+   model_refused: ModelRefusedError;
+   version_load_refused: VersionLoadRefusedError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
    write_conflict: WriteConflictError;
    installed_from_location: InstalledFromLocationError;
@@ -3648,6 +3785,9 @@ const ERROR_CLASSES: {
    extract_unavailable: ExtractUnavailableError,
    source_refused: SourceRefusedError,
    inputs_refused: InputsRefusedError,
+   inputs_generation_stale: InputsGenerationStaleError,
+   model_refused: ModelRefusedError,
+   version_load_refused: VersionLoadRefusedError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
    write_conflict: WriteConflictError,
    installed_from_location: InstalledFromLocationError,
@@ -3760,10 +3900,14 @@ export interface ErrorMapping<E> {
    capType?: (error: E) => QueryCapType | undefined;
    /** The HTTP body's `cause`, beside `reason: QUERY_RESOURCES_EXHAUSTED`. */
    cause?: (error: E) => QueryResourcesExhaustedCause | undefined;
-   /** The HTTP body's `inputFindings`, beside `reason: INPUTS_REFUSED`. */
+   /** The HTTP body's `inputFindings`, beside `reason: INPUTS_REFUSED` or `VERSION_LOAD_REFUSED`. */
    inputFindings?: (error: E) => LoadFinding[] | undefined;
-   /** The HTTP body's `finding`, beside `reason: SOURCE_REFUSED`. */
+   /** The HTTP body's `finding`, beside `reason: SOURCE_REFUSED` or `MODEL_REFUSED`. */
    finding?: (error: E) => LoadFinding | undefined;
+   /** The HTTP body's `detail`: the reason 0.24.x answered, for one minor. */
+   detail?: (error: E) => { legacyReason: LegacyExtractReason } | undefined;
+   /** The HTTP body's `appliedGeneration`, beside `reason: INPUTS_GENERATION_STALE`. */
+   appliedGeneration?: (error: E) => number | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -3775,6 +3919,14 @@ export interface ErrorMapping<E> {
    mcp: McpAdvice<E>;
    mcpSetup?: McpSetupScope;
 }
+
+/** What a SOURCE_REFUSED for a stored table of its own says, by finding code. */
+const STORED_TABLE_SUGGESTIONS: Readonly<Record<string, string>> = {
+   "load-table-expired": "a stored table it reads is past its freshness bound",
+   "load-table-unbuilt": "a stored table it reads has not been built yet",
+   "load-table-withdrawn":
+      "a stored table it reads was taken out of serving because it no longer matches its build",
+};
 
 const UNHANDLED_LOG: LogLine = {
    summary: "Unhandled internal error",
@@ -4404,8 +4556,12 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    extract_unavailable: {
+      // Folded into SOURCE_REFUSED in 0.25.0; the old reason stays on
+      // `detail.legacyReason` for one minor.
       status: 409,
-      reason: (error) => error.reason,
+      reason: "SOURCE_REFUSED",
+      finding: (error) => error.finding,
+      detail: (error) => ({ legacyReason: error.reason }),
       extract: (error) => error.details(),
       // Raised as a query runs, never while its model is set up; were it,
       // its reason is the caller's to read, not an internal fault.
@@ -4417,9 +4573,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
             error.reason === "EXTRACT_AWAITING_BUILD"
                ? "Retry once the extract is built."
-               : error.reason === "EXTRACT_EXPIRED"
-                 ? "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
-                 : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+               : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
          ],
       },
    },
@@ -4427,14 +4581,26 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       status: 409,
       reason: "SOURCE_REFUSED",
       finding: (error) => error.finding,
+      detail: (error) =>
+         error.legacyReason ? { legacyReason: error.legacyReason } : undefined,
       // Raised as a query runs, never while its model is set up.
       mcpSetup: "resource",
       mcp: {
          advice: "fixed",
-         suggestions: [
-            "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
-            'It answers again once the table is restored and the version\'s inputs are checked again (`POST …/versions/{v}/checks` with `{"mode":"refused"}`), with no republish; or republish the package to adopt the change. The rest of the package still answers.',
-         ],
+         // By the finding's code: a stored table past its bound, never
+         // built, or withdrawn is a build's to fix, not an input's.
+         suggestions: (error) => {
+            const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];
+            return builtTable
+               ? [
+                    `The query is fine. Do not rewrite it, and do not query another source in its place: ${builtTable}, and its freshness.fallback refuses a live answer.`,
+                    "It answers again once a build of the table is bound. The rest of the package still answers.",
+                 ]
+               : [
+                    "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+                    'It answers again once the table is restored and the version\'s inputs are checked again (`POST …/versions/{v}/checks` with `{"mode":"refused"}`), with no republish; or republish the package to adopt the change. The rest of the package still answers.',
+                 ];
+         },
       },
    },
    inputs_refused: {
@@ -4446,6 +4612,47 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "The package text compiles; the tables it reads do not match what it needs. The findings say which.",
             "Fix those tables, or publish without strict to accept the version with those sources refused.",
+         ],
+      },
+   },
+   inputs_generation_stale: {
+      status: 409,
+      reason: "INPUTS_GENERATION_STALE",
+      appliedGeneration: (error) => error.appliedGeneration,
+      // Raised by a host's route, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation.",
+         ],
+      },
+   },
+   model_refused: {
+      status: 409,
+      reason: "MODEL_REFUSED",
+      finding: (error) => error.finding,
+      // Raised as a query runs, never while its model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query is fine. Do not rewrite it: this model file of the published version did not compile when the version loaded, or a file it imports did not, so the file is refused. The finding says which file and why.",
+            "Query another model of the package: the rest of the version still answers. The file answers once a version that compiles is published.",
+         ],
+      },
+   },
+   version_load_refused: {
+      status: 422,
+      reason: "VERSION_LOAD_REFUSED",
+      inputFindings: (error) => [...error.findings],
+      // Raised as a cold query loads the version: the package's to fix.
+      mcpSetup: "package",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The version's index.malloy, which decides what it publishes, did not compile when it loaded, so nothing of the version serves. The findings say why.",
+            "Publish a version whose index.malloy compiles.",
          ],
       },
    },

@@ -16,6 +16,9 @@ import { Environment } from "./environment";
 import { parsePackageName } from "./identity";
 import type { Package } from "./package";
 import { installSettings } from "../test_helpers/settings_env";
+import { unrecordedAudit } from "./access_record";
+import { QueryPrivileges } from "./model_query_request";
+import { SourceRefusedError } from "../errors";
 import { writePackageFiles } from "../test_helpers/temp_package";
 
 let rootDir: string;
@@ -91,11 +94,12 @@ source: inherits is ${ROWS} -> { select: * } extend {
       // nothing. But the two bases build the same SQL, so their `category`
       // rollups share one table (one address), and every wire entry of a
       // shared table carries its combined freshness: the narrowest window,
-      // and live, since `inherits` declares no fallback (stale answers live).
+      // and the strictest fallback, refuse (the base's retired stale_ok),
+      // though `inherits` declares none.
       expect(rollupFreshness(pkg)).toEqual({
-         persisted: { window: "15m", fallback: "live" },
+         persisted: { window: "15m", fallback: "refuse" },
          plain: { fallback: "live" },
-         inherits: { window: "15m", fallback: "live" },
+         inherits: { window: "15m", fallback: "refuse" },
       });
    });
 
@@ -169,6 +173,36 @@ source: plain is ${ROWS} extend {
          ).rejects.toThrow(`[${code}]`);
       });
    }
+
+   it("a rollup max shorter than the window its base or another measure gives it", async () => {
+      await expect(
+         load(`${HEAD}
+#(materialize) freshness.window="24h"
+source: persisted is ${ROWS} -> { select: * } extend {
+  #(rollup) grain=["category"] freshness.max="1h"
+  measure: total is amount.sum()
+}
+`),
+      ).rejects.toThrow("shorter than its freshness.window=");
+      await expect(
+         load(`${HEAD}
+source: plain is ${ROWS} extend {
+  #(rollup) grain=["category"] freshness.window="24h"
+  measure: total is amount.sum()
+  #(rollup) grain=["category"] freshness.max="1h"
+  measure: n is count()
+}
+`),
+      ).rejects.toThrow("shorter than its freshness.window=");
+      // A max at or past the inherited window loads.
+      await load(`${HEAD}
+#(materialize) freshness.window="30m"
+source: persisted is ${ROWS} -> { select: * } extend {
+  #(rollup) grain=["category"] freshness.max="1h"
+  measure: total is amount.sum()
+}
+`);
+   });
 
    it("two measures of one rollup with different windows in the two spellings", async () => {
       await expect(
@@ -278,7 +312,7 @@ source: m is ${ROWS} extend { dimension: big is amount > 0 }
 
 describe('the retired freshness.fallback="fail" fails the load wherever it is written', () => {
    const RETIRED =
-      '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"';
+      '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"';
    const persisted = (line: string) => `${HEAD}
 ${line}
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
@@ -375,8 +409,8 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       ).rejects.toThrow(RETIRED);
    });
 
-   it("leaves live and stale_ok loading in every place", async () => {
-      for (const fallback of ["live", "stale_ok"] as const) {
+   it("leaves live, refuse and the retired stale_ok loading in every place", async () => {
+      for (const fallback of ["live", "refuse", "stale_ok"] as const) {
          const pkg = await load(
             `${HEAD}
 ## materialization.freshness.fallback="${fallback}"
@@ -401,7 +435,7 @@ source: m is ${ROWS} extend {
 });
 
 describe("any other freshness.fallback value fails the load in the places that once dropped it", () => {
-   const BOGUS = "has a freshness.fallback= that is not one of live, stale_ok";
+   const BOGUS = "has a freshness.fallback= that is not one of live, refuse";
    const cases: [string, string, string][] = [
       [
          "the model file's ## freshness.fallback",
@@ -452,7 +486,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       ).rejects.toThrow(BOGUS);
    });
 
-   it("leaves a served-through source's own live and stale_ok folding as before", async () => {
+   it("folds a served-through source's own live or stale_ok under the base's refuse: the strictest wins", async () => {
       for (const fallback of ["live", "stale_ok"] as const) {
          const pkg = await load(`${HEAD}
 #@ persist freshness.window="1h" freshness.fallback="stale_ok"
@@ -463,7 +497,9 @@ source: ext is daily extend { dimension: z is 1 }
          const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
             (s) => s.name === "daily",
          );
-         expect(daily?.freshness?.fallback).toBe(fallback);
+         // The base's retired stale_ok reads as refuse, and the strictest
+         // fallback on the table wins, whatever the extension declares.
+         expect(daily?.freshness?.fallback).toBe("refuse");
       }
    });
 });
@@ -535,5 +571,205 @@ source: ext is daily extend { dimension: z is 1 }
          (s) => s.name === "daily",
       );
       expect(daily?.freshness?.window).toBe("30m");
+   });
+});
+
+describe('the retired freshness.fallback="stale_ok" (inputs PR 2b, I8)', () => {
+   it("still loads, read as refuse, with the load warning freshness-stale-ok-retired naming the fix", async () => {
+      const pkg = await load(`${HEAD}
+#(materialize) freshness.window="1h" freshness.fallback="stale_ok"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`);
+      const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
+         (s) => s.name === "daily",
+      );
+      // Read as refuse: its table is the only answer past the bound.
+      expect(daily?.neverLive).toBe(true);
+      const warning = pkg
+         .annotationFindingWarnings()
+         .find((w) => w.code === "freshness-stale-ok-retired");
+      expect(warning?.message).toContain('freshness.fallback="refuse"');
+   });
+
+   it("warns for publisher.json's materialization.freshness too, and not for refuse", async () => {
+      const retired = await load(
+         `${HEAD}
+#(materialize)
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`,
+         { freshness: { window: "1h", fallback: "stale_ok" } },
+      );
+      expect(
+         retired
+            .annotationFindingWarnings()
+            .some((w) => w.code === "freshness-stale-ok-retired"),
+      ).toBe(true);
+      const refuse = await load(`${HEAD}
+#(materialize) freshness.window="1h" freshness.fallback="refuse"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`);
+      expect(
+         refuse
+            .annotationFindingWarnings()
+            .some((w) => w.code === "freshness-stale-ok-retired"),
+      ).toBe(false);
+      const daily = Object.values(refuse.getBuildPlan()?.sources ?? {}).find(
+         (s) => s.name === "daily",
+      );
+      expect(daily?.neverLive).toBe(true);
+   });
+
+   it("plans freshness.max on the declaration as the entry's freshnessMaxSeconds, and refuses one shorter than its window", async () => {
+      const pkg = await load(`${HEAD}
+#(materialize) freshness.window="1h" freshness.max="6h"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`);
+      const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
+         (s) => s.name === "daily",
+      );
+      expect(daily?.freshnessMaxSeconds).toBe(21_600);
+      expect(daily?.freshness).toEqual({ window: "1h" });
+      await expect(
+         load(`${HEAD}
+#(materialize) freshness.window="6h" freshness.max="1h"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`),
+      ).rejects.toThrow("shorter than its freshness.window=");
+   });
+});
+
+describe('freshness.fallback="refuse" before its first build (inputs PR 2b, I8)', () => {
+   it("refuses the source, 409 SOURCE_REFUSED, rather than answering live; a live source on the same model answers", async () => {
+      const pkg = await load(`${HEAD}
+#(materialize) freshness.window="1h" freshness.fallback="refuse"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+source: plain is ${ROWS}
+`);
+      const run = (query: string) =>
+         pkg
+            .getModel("model.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
+      const refused = await run(
+         "run: daily -> { group_by: category; aggregate: t is total.sum() }",
+      ).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(refused).toBeInstanceOf(SourceRefusedError);
+      expect((refused as SourceRefusedError).finding.code).toBe(
+         "load-table-unbuilt",
+      );
+      const answered = await run("run: plain -> { aggregate: n is count() }");
+      expect(answered.compactResult).toBeDefined();
+      // Visible beside the 409: its serve verdict says it awaits a build
+      // and is refused until then.
+      const verdict = pkg
+         .materialization()
+         .serveVerdicts()
+         .find((v) => "sourceName" in v && v.sourceName === "daily");
+      expect(verdict).toMatchObject({ verdict: "awaiting_build" });
+      expect(verdict?.message).toContain("load-table-unbuilt");
+   });
+});
+
+describe('freshness.fallback="refuse" on a rollup, persisted view and named query before their first build (inputs PR 2b, I8)', () => {
+   const MODEL = `${HEAD}
+source: orders is ${ROWS} extend {
+   #(rollup) grain=["category"] freshness.window="1h" freshness.fallback="refuse"
+   measure: total is amount.sum()
+
+   #(materialize) freshness.window="1h" freshness.fallback="refuse"
+   view: by_cat is { group_by: category; aggregate: total }
+}
+
+#(materialize) freshness.window="1h" freshness.fallback="refuse"
+query: q1 is orders -> { group_by: category; aggregate: total }
+`;
+   const outcome = async (pkg: Package, query: string) =>
+      pkg
+         .getModel("model.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         )
+         .then(
+            () => "answered",
+            (e: unknown) =>
+               e instanceof SourceRefusedError ? e.finding.code : String(e),
+         );
+
+   it("refuses each covered query with load-table-unbuilt, never live, and answers a query none covers", async () => {
+      const pkg = await load(MODEL);
+      expect(
+         await outcome(
+            pkg,
+            "run: orders -> { group_by: category; aggregate: total }",
+         ),
+      ).toBe("load-table-unbuilt");
+      expect(await outcome(pkg, "run: orders -> by_cat")).toBe(
+         "load-table-unbuilt",
+      );
+      expect(await outcome(pkg, "run: q1")).toBe("load-table-unbuilt");
+      // Grouped by a dimension outside the rollup's grain, and no view or
+      // query called: none covers it, and the base answers live.
+      expect(
+         await outcome(
+            pkg,
+            "run: orders -> { group_by: amount; aggregate: total }",
+         ),
+      ).toBe("answered");
+   });
+
+   it("answers from the base a query that leaves out the unbuilt rollup's fan-out dimension", async () => {
+      const pkg = await load(`${HEAD}
+source: items is duckdb.sql("SELECT 1 AS item_id, 10 AS order_id, 'k' AS kind") extend {
+   primary_key: item_id
+}
+source: orders is duckdb.sql("SELECT 10 AS order_id, 'A' AS category, 5 AS amount") extend {
+   primary_key: order_id
+   join_many: items on items.order_id = order_id
+   #(rollup) grain=["category", "items.kind"] freshness.window="1h" freshness.fallback="refuse"
+   measure: total is amount.sum()
+}
+`);
+      // Without `items.kind` the rollup would count each order once per
+      // kind: it does not cover the query, so the base answers.
+      expect(
+         await outcome(
+            pkg,
+            "run: orders -> { group_by: category; aggregate: total }",
+         ),
+      ).toBe("answered");
+      expect(
+         await outcome(
+            pkg,
+            "run: orders -> { group_by: category, items.kind; aggregate: total }",
+         ),
+      ).toBe("load-table-unbuilt");
+   });
+
+   it("answers from the base a query the unbuilt rollup does not cover, though it names only its grain", async () => {
+      const pkg = await load(`${HEAD}
+source: orders is ${ROWS} extend {
+   #(rollup) grain=["category"] freshness.window="1h" freshness.fallback="refuse"
+   measure: total is amount.sum()
+}
+`);
+      // A `select:` reads the source's rows, which no rollup keeps.
+      expect(await outcome(pkg, "run: orders -> { select: category }")).toBe(
+         "answered",
+      );
+      // A covered query is still refused.
+      expect(
+         await outcome(
+            pkg,
+            "run: orders -> { group_by: category; aggregate: total }",
+         ),
+      ).toBe("load-table-unbuilt");
    });
 });

@@ -3896,11 +3896,25 @@
       "json": {
         "code": 409,
         "message": "EXTRACT_AWAITING_BUILD: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
-        "reason": "EXTRACT_AWAITING_BUILD",
+        "reason": "SOURCE_REFUSED",
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of source credible.orders is built yet.",
+          "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logged": false,
@@ -3912,12 +3926,26 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "Retry once the extract is built."
       ],
-      "reason": "EXTRACT_AWAITING_BUILD",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of source credible.orders is built yet.",
+          "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logs": []
@@ -3928,12 +3956,26 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "Retry once the extract is built."
       ],
-      "reason": "EXTRACT_AWAITING_BUILD",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of source credible.orders is built yet.",
+          "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logs": [
@@ -3951,12 +3993,26 @@
       "json": {
         "code": 409,
         "message": "EXTRACT_REFUSED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it was refused when the package loaded (extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly). Its readers are answered only from its own table, never from its origin or from another table of credible.",
-        "reason": "EXTRACT_REFUSED",
+        "reason": "SOURCE_REFUSED",
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy",
           "findingCode": "extract-type-unmapped"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "extract-type-unmapped",
+          "severity": "error",
+          "message": "The extract credible.orders was refused when the package loaded.",
+          "why": "The finding's code says why; it answers once the package or its origin is fixed.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_REFUSED"
         }
       },
       "logged": false,
@@ -3968,13 +4024,27 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
-      "reason": "EXTRACT_REFUSED",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy",
           "findingCode": "extract-type-unmapped"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "extract-type-unmapped",
+          "severity": "error",
+          "message": "The extract credible.orders was refused when the package loaded.",
+          "why": "The finding's code says why; it answers once the package or its origin is fixed.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_REFUSED"
         }
       },
       "logs": []
@@ -3985,13 +4055,27 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
-      "reason": "EXTRACT_REFUSED",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy",
           "findingCode": "extract-type-unmapped"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "extract-type-unmapped",
+          "severity": "error",
+          "message": "The extract credible.orders was refused when the package loaded.",
+          "why": "The finding's code says why; it answers once the package or its origin is fixed.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_REFUSED"
         }
       },
       "logs": [
@@ -4065,6 +4149,47 @@
       ]
     }
   },
+  "InputsGenerationStaleError": {
+    "class": "InputsGenerationStaleError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "The binding record's generation 6 is not newer than the generation this version has applied, 7; nothing was applied. Send the record as it now stands, with a newer generation.",
+        "reason": "INPUTS_GENERATION_STALE",
+        "appliedGeneration": 7
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The binding record's generation 6 is not newer than the generation this version has applied, 7; nothing was applied. Send the record as it now stands, with a newer generation.",
+      "suggestions": [
+        "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation."
+      ],
+      "reason": "INPUTS_GENERATION_STALE",
+      "details": {
+        "appliedGeneration": 7
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The binding record's generation 6 is not newer than the generation this version has applied, 7; nothing was applied. Send the record as it now stands, with a newer generation.",
+      "suggestions": [
+        "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation."
+      ],
+      "reason": "INPUTS_GENERATION_STALE",
+      "details": {
+        "appliedGeneration": 7
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "SourceRefusedError": {
     "class": "SourceRefusedError",
     "http": {
@@ -4129,6 +4254,176 @@
           "phase": "load",
           "detectedAt": "2026-12-12T00:00:00.000Z"
         }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "ModelRefusedError": {
+    "class": "ModelRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Model broken.malloy is refused: Model file broken.malloy did not compile, so it is refused. 'no_such_field' is not defined",
+        "reason": "MODEL_REFUSED",
+        "finding": {
+          "id": "5b1e0c2a9d4f7e31",
+          "scope": "model",
+          "cause": "model_text",
+          "code": "load-model-refused",
+          "severity": "error",
+          "message": "Model file broken.malloy did not compile, so it is refused.",
+          "why": "'no_such_field' is not defined",
+          "location": {
+            "sourceName": "broken.malloy"
+          },
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Model broken.malloy is refused: Model file broken.malloy did not compile, so it is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: this model file of the published version did not compile when the version loaded, or a file it imports did not, so the file is refused. The finding says which file and why.",
+        "Query another model of the package: the rest of the version still answers. The file answers once a version that compiles is published."
+      ],
+      "reason": "MODEL_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5b1e0c2a9d4f7e31",
+          "scope": "model",
+          "cause": "model_text",
+          "code": "load-model-refused",
+          "severity": "error",
+          "message": "Model file broken.malloy did not compile, so it is refused.",
+          "why": "'no_such_field' is not defined",
+          "location": {
+            "sourceName": "broken.malloy"
+          },
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Model broken.malloy is refused: Model file broken.malloy did not compile, so it is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: this model file of the published version did not compile when the version loaded, or a file it imports did not, so the file is refused. The finding says which file and why.",
+        "Query another model of the package: the rest of the version still answers. The file answers once a version that compiles is published."
+      ],
+      "reason": "MODEL_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5b1e0c2a9d4f7e31",
+          "scope": "model",
+          "cause": "model_text",
+          "code": "load-model-refused",
+          "severity": "error",
+          "message": "Model file broken.malloy did not compile, so it is refused.",
+          "why": "'no_such_field' is not defined",
+          "location": {
+            "sourceName": "broken.malloy"
+          },
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "VersionLoadRefusedError": {
+    "class": "VersionLoadRefusedError",
+    "http": {
+      "status": 422,
+      "json": {
+        "code": 422,
+        "message": "The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
+        "reason": "VERSION_LOAD_REFUSED",
+        "inputFindings": [
+          {
+            "id": "9a0c3d1e2b4f5a67",
+            "scope": "model",
+            "cause": "model_text",
+            "code": "load-curation-refused",
+            "severity": "error",
+            "message": "The version's curation file index.malloy did not compile, so the version is refused.",
+            "why": "'no_such_field' is not defined",
+            "location": {
+              "sourceName": "index.malloy"
+            },
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "The version's index.malloy, which decides what it publishes, did not compile when it loaded, so nothing of the version serves. The findings say why.",
+        "Publish a version whose index.malloy compiles."
+      ],
+      "reason": "VERSION_LOAD_REFUSED",
+      "details": {
+        "inputFindings": [
+          {
+            "id": "9a0c3d1e2b4f5a67",
+            "scope": "model",
+            "cause": "model_text",
+            "code": "load-curation-refused",
+            "severity": "error",
+            "message": "The version's curation file index.malloy did not compile, so the version is refused.",
+            "why": "'no_such_field' is not defined",
+            "location": {
+              "sourceName": "index.malloy"
+            },
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "The version's index.malloy, which decides what it publishes, did not compile when it loaded, so nothing of the version serves. The findings say why.",
+        "Publish a version whose index.malloy compiles."
+      ],
+      "reason": "VERSION_LOAD_REFUSED",
+      "details": {
+        "inputFindings": [
+          {
+            "id": "9a0c3d1e2b4f5a67",
+            "scope": "model",
+            "cause": "model_text",
+            "code": "load-curation-refused",
+            "severity": "error",
+            "message": "The version's curation file index.malloy did not compile, so the version is refused.",
+            "why": "'no_such_field' is not defined",
+            "location": {
+              "sourceName": "index.malloy"
+            },
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
       },
       "logs": [
         [
@@ -4371,60 +4666,151 @@
       ]
     }
   },
-  "ExtractUnavailableError expired": {
-    "class": "ExtractUnavailableError",
+  "SourceRefusedError load-table-expired": {
+    "class": "SourceRefusedError",
     "http": {
       "status": 409,
       "json": {
         "code": 409,
-        "message": "EXTRACT_EXPIRED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its table is older than its freshness.max= (its rows are 7200s old; freshness.max=\"1h\"). Its readers are answered only from its own table, never from its origin or from another table of credible.",
-        "reason": "EXTRACT_EXPIRED",
-        "extract": {
-          "target": "credible.orders",
-          "queryName": "orders_extract",
-          "modelPath": "sales.malloy",
-          "generation": 3,
-          "dataAsOf": "2026-12-02T00:00:00.000Z",
-          "freshnessMaxSeconds": 3600
+        "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+        "reason": "SOURCE_REFUSED",
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
         }
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "EXTRACT_EXPIRED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its table is older than its freshness.max= (its rows are 7200s old; freshness.max=\"1h\"). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
       "suggestions": [
-        "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
-        "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness bound, and its freshness.fallback refuses a live answer.",
+        "It answers again once a build of the table is bound. The rest of the package still answers."
       ],
-      "reason": "EXTRACT_EXPIRED",
+      "reason": "SOURCE_REFUSED",
       "details": {
-        "extract": {
-          "target": "credible.orders",
-          "queryName": "orders_extract",
-          "modelPath": "sales.malloy",
-          "generation": 3,
-          "dataAsOf": "2026-12-02T00:00:00.000Z",
-          "freshnessMaxSeconds": 3600
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
         }
       },
       "logs": []
     },
     "mcpSetup": {
-      "message": "EXTRACT_EXPIRED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its table is older than its freshness.max= (its rows are 7200s old; freshness.max=\"1h\"). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
       "suggestions": [
-        "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
-        "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness bound, and its freshness.fallback refuses a live answer.",
+        "It answers again once a build of the table is bound. The rest of the package still answers."
       ],
-      "reason": "EXTRACT_EXPIRED",
+      "reason": "SOURCE_REFUSED",
       "details": {
-        "extract": {
-          "target": "credible.orders",
-          "queryName": "orders_extract",
-          "modelPath": "sales.malloy",
-          "generation": 3,
-          "dataAsOf": "2026-12-02T00:00:00.000Z",
-          "freshnessMaxSeconds": 3600
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "SourceRefusedError load-table-expired, an extract's": {
+    "class": "SourceRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+        "reason": "SOURCE_REFUSED",
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_EXPIRED"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness bound, and its freshness.fallback refuses a live answer.",
+        "It answers again once a build of the table is bound. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_EXPIRED"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness bound, and its freshness.fallback refuses a live answer.",
+        "It answers again once a build of the table is bound. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_EXPIRED"
         }
       },
       "logs": [

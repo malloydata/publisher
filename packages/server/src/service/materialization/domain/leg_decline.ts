@@ -55,8 +55,9 @@ type SkipReason = components["schemas"]["SkipReason"];
  *   `served_copy_row_level_gate`, `view_row_level_gate`,
  *   `query_row_level_gate`: a gate admission says the leg's answer does not
  *   keep, which query_serving.ts fails closed.
- * - `rollup_stale`, `served_copy_stale`: the table the leg would read is past
- *   its freshness window, so the query's pin leaves it out.
+ * - `rollup_stale`, `served_copy_stale`, `view_stale`, `query_stale`: the
+ *   table the leg would read is past its freshness bound, so the query's pin
+ *   leaves it out (within the bound it is read, marked stale).
  * - `served_copy_time_zone`: the query sets a timezone over a stored computed
  *   dimension; `served_copy_not_served`: the copy (or the queried source
  *   in it) carries a `served-copy-not-served` warning; `served_copy_opt_out`:
@@ -114,15 +115,6 @@ const DECLINES = {
    query_stale: { reason: "STALE" },
    served_copy_time_zone: { reason: "TIME_ZONE" },
    served_copy_stale: { reason: "STALE" },
-   // A table withdrawn because an upstream it was built from could not be
-   // read: not known to be stale, so the serve verdict's own reason.
-   served_copy_upstream_unread: {
-      reason: "NOT_SERVED",
-      code: "upstream_unread",
-   },
-   rollup_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
-   view_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
-   query_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
    // The same words as the serve verdict for a table the served copy does
    // not re-root; the `served-copy-not-served` warning says why.
    served_copy_not_served: { reason: "NOT_SERVED", code: "served_copy" },
@@ -276,10 +268,10 @@ export function explanationOfDecline(
       code: d.code,
       ...(d.callerDetail ? { callerDetail: d.callerDetail } : {}),
       ...(d.comparison ? { comparison: d.comparison } : {}),
+      ...(d.tableIds ? { tableIds: d.tableIds } : {}),
    });
    return {
       ...one(decline),
-      ...(decline.tableIds ? { tableIds: decline.tableIds } : {}),
       ...(decline.members
          ? {
               members: Object.fromEntries(

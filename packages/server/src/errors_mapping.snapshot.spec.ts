@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { tableExpiredFinding } from "./service/inputs/binding_check";
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -61,6 +62,9 @@ import {
    ExtractUnavailableError,
    SourceRefusedError,
    InputsRefusedError,
+   InputsGenerationStaleError,
+   ModelRefusedError,
+   VersionLoadRefusedError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
@@ -705,6 +709,7 @@ const CASES: Array<[string, () => unknown]> = [
             },
          ]),
    ],
+   ["InputsGenerationStaleError", () => new InputsGenerationStaleError(7, 6)],
    [
       "SourceRefusedError",
       () =>
@@ -719,6 +724,42 @@ const CASES: Array<[string, () => unknown]> = [
             phase: "load",
             detectedAt: "2026-12-12T00:00:00.000Z",
          }),
+   ],
+   [
+      "ModelRefusedError",
+      () =>
+         new ModelRefusedError("broken.malloy", {
+            id: "5b1e0c2a9d4f7e31",
+            scope: "model",
+            cause: "model_text",
+            code: "load-model-refused",
+            severity: "error",
+            message:
+               "Model file broken.malloy did not compile, so it is refused.",
+            why: "'no_such_field' is not defined",
+            location: { sourceName: "broken.malloy" },
+            phase: "load",
+            detectedAt: "2026-12-12T00:00:00.000Z",
+         }),
+   ],
+   [
+      "VersionLoadRefusedError",
+      () =>
+         new VersionLoadRefusedError([
+            {
+               id: "9a0c3d1e2b4f5a67",
+               scope: "model",
+               cause: "model_text",
+               code: "load-curation-refused",
+               severity: "error",
+               message:
+                  "The version's curation file index.malloy did not compile, so the version is refused.",
+               why: "'no_such_field' is not defined",
+               location: { sourceName: "index.malloy" },
+               phase: "load",
+               detectedAt: "2026-12-12T00:00:00.000Z",
+            },
+         ]),
    ],
    [
       "ExtractRefinementRefusedError",
@@ -772,18 +813,30 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      "ExtractUnavailableError expired",
+      // An extract past its freshness bound: EXTRACT_EXPIRED is retired.
+      "SourceRefusedError load-table-expired",
       () =>
-         new ExtractUnavailableError(
-            "EXTRACT_EXPIRED",
+         new SourceRefusedError(
             "credible.orders",
-            { queryName: "orders_extract", modelPath: "sales.malloy" },
-            'its rows are 7200s old; freshness.max="1h"',
-            {
-               generation: 3,
-               dataAsOf: "2026-12-02T00:00:00.000Z",
-               freshnessMaxSeconds: 3600,
-            },
+            tableExpiredFinding(
+               "credible.orders",
+               { environment: "prod", package: "sales" },
+               new Date("2026-12-12T00:00:00.000Z"),
+            ),
+         ),
+   ],
+   [
+      // The same, with its 0.24.x reason kept on detail.legacyReason.
+      "SourceRefusedError load-table-expired, an extract's",
+      () =>
+         new SourceRefusedError(
+            "credible.orders",
+            tableExpiredFinding(
+               "credible.orders",
+               { environment: "prod", package: "sales" },
+               new Date("2026-12-12T00:00:00.000Z"),
+            ),
+            "EXTRACT_EXPIRED",
          ),
    ],
    [

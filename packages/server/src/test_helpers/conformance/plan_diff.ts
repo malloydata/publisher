@@ -1334,7 +1334,8 @@ function durationSeconds(text: unknown): number | undefined {
 /**
  * Whether a freshness moved looser: a window that grew or was dropped (or
  * cannot be compared), or a fallback that serves staler answers
- * (`live` never serves stale rows; `stale_ok` does).
+ * (`refuse` answers nothing past its bound, `live` answers from the
+ * origin, and the retired `stale_ok` served stale rows).
  */
 function freshnessLoosened(before: unknown, after: unknown): boolean {
    const b = (before ?? {}) as { window?: string; fallback?: string };
@@ -1345,7 +1346,13 @@ function freshnessLoosened(before: unknown, after: unknown): boolean {
       if (was === undefined || now === undefined || now > was) return true;
    }
    const rank = (f: string | undefined) =>
-      f === undefined ? undefined : f === "stale_ok" ? 0 : 1;
+      f === undefined
+         ? undefined
+         : f === "stale_ok"
+           ? 0
+           : f === "refuse"
+             ? 2
+             : 1;
    if (b.fallback !== undefined && a.fallback === undefined) return true;
    if (a.fallback !== undefined) {
       const was = rank(b.fallback);

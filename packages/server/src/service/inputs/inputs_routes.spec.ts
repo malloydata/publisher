@@ -119,6 +119,34 @@ describe("a version's inputs and its re-check", () => {
       ]);
    });
 
+   it("serves PUT .../versions/{v}/inputs, the host's push, with its body", async () => {
+      const calls: unknown[][] = [];
+      const app = buildRouteApp({
+         versionController: {
+            putInputs: async (...args: unknown[]) => {
+               calls.push(args);
+               return { inputs: [], appliedGeneration: 3 } as never;
+            },
+         },
+      });
+      const body = {
+         generation: 3,
+         handles: [
+            {
+               connectionName: "duckdb",
+               handle: "t",
+               verdict: "bound",
+               reason: "healed",
+            },
+         ],
+      };
+      await request(app)
+         .put(`${ENV}/packages/sales/versions/1.0.0/inputs`)
+         .send(body)
+         .expect(200, { inputs: [], appliedGeneration: 3 });
+      expect(calls).toEqual([["acme", "sales", "1.0.0", body]]);
+   });
+
    it("passes a publish's strict to the controller", async () => {
       const calls: unknown[][] = [];
       const app = buildRouteApp({

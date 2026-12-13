@@ -1084,6 +1084,7 @@ async function buildAll(
    // its own.
    const declared = declaredFreshnessIndex(
       pkg.getBuildPlan({ mechanism: "stored" }),
+      pkg.getExtractPlan?.(),
    );
    const stamp = (entries: Record<string, Record<string, unknown>>) =>
       Object.assign(
