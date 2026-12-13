@@ -35,6 +35,7 @@ import { connectionTypeOf } from "../connection_type";
 import type { QueryMetadata } from "../query_metadata";
 import { quoteIdentifier, sqlString } from "../quoting";
 import { databricksRowStream } from "./databricks_build_session";
+import { trinoRowStream } from "./trino_row_stream";
 
 export { StagedOriginRefusedError } from "./staged_origin_refusal";
 
@@ -184,7 +185,10 @@ export type OriginRowStream = {
 
 /**
  * The row streamers of origin types whose Malloy connection does not stream
- * (`runSQLStream`), by connection type. Each registers here with one entry.
+ * (`runSQLStream`), or does not give every value exactly, by connection
+ * type. Each registers here with one entry. Trino's own stream truncates
+ * every timestamp to the millisecond and reads a bigint past 2^53 as a
+ * double (trino_row_stream.ts).
  */
 export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map([
    // Counted (no `endsExplicitly`): the driver's apache-arrow 13 reads a
@@ -193,6 +197,10 @@ export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map([
    // total catches a truncated transfer. The unpartitioned count runs on
    // one task, which a very large read pays for.
    ["databricks", databricksRowStream],
+   // Trino's protocol ends a statement only by its last page (no `nextUri`)
+   // or an `error`, and trino_session.ts fails a last page that is not
+   // FINISHED.
+   ["trino", Object.assign(trinoRowStream, { endsExplicitly: true })],
 ]);
 
 /**

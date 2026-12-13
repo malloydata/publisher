@@ -54,7 +54,7 @@ describe("a database table whose build captured no schema, its gate column alter
    const live = new Map<number, Outcome>();
 
    beforeAll(async () => {
-      restore = withSwitch("on");
+      restore = withSwitch();
       await freshLoadPool();
       const loader = await loadFixture({ "m.malloy": MODEL });
       for (const acct of CALLERS) {

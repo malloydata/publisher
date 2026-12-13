@@ -10,14 +10,14 @@ materialization values change, a few package shapes build, refuse or fail the lo
 `#(dbt)` and `#(ingest)` are retired for `#(pipeline)`, a timed-out query answers `504` where it
 answered a late `200`, the admin listener refuses `Host`s it does not list and cross-origin
 browsers, a memory governor stuck on native memory now restarts the process, a published version's inputs
-are held to its contract (a drifted input refuses its sources), Postgres sessions are budgeted per
-database, with new statuses and settings, and every DuckDB instance has a memory limit by default.
+are held to its contract (a drifted input refuses its sources), Postgres and SQL Server sessions
+are budgeted per database, with new statuses and settings, and every DuckDB instance has a memory limit by default.
 This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, materialization values and response fields.
 3. [Operators](#3-operators): configuration and startup, new metrics, the query cancellation
-   metric, the admin listener, Postgres sessions, materialization metrics and rebuilds, the memory
+   metric, the admin listener, Postgres and SQL Server sessions, materialization metrics and rebuilds, the memory
    governor, input contracts, and the DuckDB memory defaults.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
@@ -27,11 +27,11 @@ the full note for each change.
 ## What 0.25.0 includes
 
 Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
-made it: #2285, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2479, #2480, #2482, #2483, #2485,
-#2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505 and #2507. One row, #2472, was
-already released in 0.24.1 and matters only when upgrading from 0.24.0. Until the release, the
-[Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
-change, including those that need no action.
+made it: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482,
+#2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506,
+#2507 and #2528. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
+0.24.0. Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
+issue lists every merged change, including those that need no action.
 
 ## 1. Package authors (models)
 
@@ -230,6 +230,12 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 | --- | --- | --- | --- |
 | An `#(extract)` whose query reads a Databricks connection | Refused, `extract-origin-unsupported` | Described with `DESCRIBE QUERY` and built: a table read must name its catalog and schema (`extract-table-unqualified` otherwise), a type no extract column holds is refused with the expression that maps it (`extract-type-unmapped`), and a collation that changes equality needs `compare="exact"`. A connection with `setupSQL` has no extract identity, so its extracts are refused: a statement there (a `USE`, `SET TIME ZONE`, an ANSI-mode setting) can change what a query reads without changing the extract's table name. A date or timestamp outside years 1 to 9999 fails the build (`extract-precision-lost`). The build reads on a session of its own, refused unless its time zone reads back as UTC ([extracts.md](extracts.md#origins)) | Nothing, unless a finding names a fix. On a connection with `setupSQL`, set `defaultCatalog` and `defaultSchema` instead, or extract from a connection without it |
 
+### An extract on a Trino connection (#2288)
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| An extract (`#(extract)`, or a `storage=` declaration rewritten to one) whose query reads a `trino` connection | Refused, `extract-origin-unsupported` (a rewritten `storage=` declaration failed its load) | Described on the coordinator and built. A column no copy holds exactly is refused at load (`map`, `varbinary`, `json`, an unnamed row field: `extract-type-unmapped`; `char(n)`: `extract-collation-unacknowledged`), and a timestamp or time finer than the microsecond fails its build (`extract-precision-lost`) | Nothing, unless a column is refused: cast it as the finding's fix says. Naive `timestamp` and string watermarks are still refused |
+
 ## 2. API clients and hosts
 
 ### HTTP statuses and request shapes
@@ -260,6 +266,8 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 | `PUT …/versions/{v}/inputs` with `{generation, handles}` | Not served | A host's push of the version's binding record: each handle refused or healed as a flag, with no reload. A `generation` not newer than the applied one answers `409 INPUTS_GENERATION_STALE` with `appliedGeneration` and applies nothing; a handle the version does not read, or a binding-target change (a `target` other than the handle's current one), answers 400. A push to a version archived while it waited answers `410 VERSION_ARCHIVED`, and to one deleted and published again under the same id `409 VERSION_CONFLICT`; neither applies anything. A finding's `detectedAt` must be an RFC 3339 date-time. Admit it at the gateway on the host's path only | A host may push records; branch on `409 INPUTS_GENERATION_STALE` and send the record as it stands | #2503 |
 | `bindingRecord` (`{generation, handles}`) on a publish body and a manifest bind (`PUT …/versions/{v}/manifest`) | Not accepted; the bind refused any field but `manifestLocation` and `contractLocation` with 400 | Accepted: the version's binding record, applied to the copy the placement serves as a push applies it, so a new replica starts converged. A record no newer than the applied generation is passed over; an unknown handle or a target change is a 400 that publishes or binds nothing, checked before the manifest is written, so no read reaches the proposed manifest; a dry run (`?dryRun=true`) refuses it too. Deleting a package forgets its versions' records. A bind body without it leaves the record as it is. Admit it at the gateway on the host's path only | A host may send the record with a placement or a bind | #2503 |
 | `GET …/versions/{v}/inputs` and `POST …/versions/{v}/checks` answers | `{inputs}` (0.25.0's first build) | Also `appliedGeneration`: the generation of the binding record applied, or null when none was | Nothing | #2503 |
+| A `PATCH` of a versioned package that echoes a non-empty `storageServeBindings` (a client generated before 0.19) | Ignored | `400`, as for any other field the `PATCH` would change; an empty list is still ignored | Regenerate the client, or leave the field out | #2528 |
+| A `BuildInstructions.ledger` entry whose `storageDestinationName` is empty or not a string | Dropped as malformed; its source seeded | `400 BUILD_INSTRUCTIONS_INVALID`, as for any value of the retired field | Leave the field out | #2528 |
 
 ### Materialization values (#2395)
 
@@ -279,7 +287,7 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 | `duckdbMemoryOvercommit` on `/status` (and `get_status`) | Absent | Present only when the DuckDB instances' memory limits add up to more than the process's memory ceiling: the limit in force and where it came from, the instance count, the sum and the ceiling | Nothing; a client that ignores unknown fields needs no change. With `duckdb.memoryLimit` unset, a query that needs more than the derived limit now fails with a DuckDB out-of-memory error ([Defaults that changed](#defaults-that-changed)) | #2483 |
 | The `incremental-merge-key-not-unique` package warning | Held in the memory of the server that ran the build: another replica, or the same server after a restart, did not show it | Read from the bound manifest's `mergeKeyNotUnique`, so every replica that binds the version's manifest shows it, and a restart keeps it; a run that does not build the source carries the field (unless the host's reference carries another `builtAt`, another table or connection, or a `ledger` whose `advancedBy` is missing or differs), and one whose check finds the key held clears it; under a host, a replica's warning changes when the host binds the run's manifest. Its code, wording and shape are unchanged. `incremental-check-failed` is still held in the building server's memory | Nothing. A host that stores and serves manifests passes `mergeKeyNotUnique` (and `lateRows`) through exactly as Publisher wrote them, or the warning is absent wherever it binds them. In the v1 spec neither is read-only, so a v1 external manifest carries both | #2492 |
 | `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory (for a `memory` from a spill that outgrew its temp space, the spill space); otherwise narrow the query or ask the operator to raise the limit the message names | #2485 |
-| `schema` and `dataAsOf` on a stored (non-extract) `ManifestEntry` a run writes | Absent on an incremental delta's or skip's entry, on a full build whose columns could not be read back, and on a carried entry its reference or store did not fill; `dataAsOf` set on an error entry | Always set on every stored entry that is not an error entry: read back (retried once), else spelled from `nativeSchema`, else derived from the build source, and a build that yields none fails. A carried entry with no `dataAsOf` is anchored at the epoch (`1970-01-01T00:00:00Z`), never newer than its data, so a `refuse` table over it refuses; a standalone run rebuilds such a table instead. A carried entry with no `schema` whose table cannot be read or spelled keeps none, and the run logs `carried_schema_unknown`. An error entry (`error` set) carries neither | A binder may require both on every entry a run built, and `dataAsOf` on every entry that is not an error entry; read a carried entry with no `schema` as columns unknown, not as an invalid entry, and skip error entries | #2503 |
+| `schema` and `dataAsOf` on a stored (non-extract) `ManifestEntry` a run writes | Absent on an incremental delta's or skip's entry, on a full build whose columns could not be read back, and on a carried entry its reference or store did not fill | Always set on every stored entry: read back (retried once), else spelled from `nativeSchema`, else derived from the build source, and a build that yields none fails. A carried entry with no `dataAsOf` is anchored at the epoch (`1970-01-01T00:00:00Z`), never newer than its data, so a `refuse` table over it refuses; a standalone run rebuilds such a table instead. A carried entry with no `schema` whose table cannot be read or spelled keeps none, and the run logs `carried_schema_unknown` | A binder may require both on every entry a run built, and `dataAsOf` on every entry; read a carried entry with no `schema` as columns unknown, not as an invalid entry | #2503 |
 | `RefusedSource.reason` | No `cross_connection_location` | `cross_connection_location`: a BigQuery build whose reads span two dataset locations (section 1) | A client that switches over the reason handles the new value | #2452 |
 | `RefusedSource.reason` | No `stored_join_cycle` | `stored_join_cycle`: `#(materialize)` sources whose builds read each other's tables in a cycle (section 1) | A client that switches over the reason handles the new value | #2503 |
 | A publish's answer and its dry run (`POST …/packages`) | No input contract | Additive: `inferredContracts`, `inputs` (each with `findings`) and, from a load that captured one, `contract` (`contractsMalloy` and `schema`, the machine form). See [inputs.md](inputs.md) | Nothing | #2452 |
@@ -301,9 +309,24 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 | v1 `VersionStatus` (draft spec, `api-doc.v1.yaml`) | `extracts`, one `ExtractStatus` per extract target | `serveVerdicts`, one `ServeVerdict` per planned table of every kind (`address`, `kind`, `mechanism`, `target`, `state`, `reason`, `problem`, `physicalTableName`, `generation`, `manifestGeneration`), each extract's row carrying its `ExtractStatus` as `extract`; `extracts` is gone | A v1 client reads an extract's state from its `serveVerdicts` row (`mechanism` `extract`), and its full status from that row's `extract`. v0 is unchanged | #2505 |
 | A standalone run's `sourceNames` (`POST …/materializations`) on a package whose only tables are extracts | Any name was accepted, and a name it does not declare built nothing | A name the package does not declare is refused 400, as on a package with stored tables: the run checks names against the one build plan, extracts included | Name an extract by its query, as `GET …/build-plan` lists it | #2505 |
 | The `extract-refused` package warning, in a publish's answer, its dry run, a reload and the package's `warnings` | Absent: an extract refused at load (a column whose type no DuckDB type holds, such as `GEOGRAPHY`, `extract-type-unmapped`) showed only on `/status` and its build plan entry's `refusal` | One per refused extract, `warn`, `model` its file, `subject` its query, `reason` the refusal's code in snake_case (`extract_type_unmapped`), the message naming the code and the refusal's message, with the column and its type | Nothing required. A client that lists a publish's problems can show it | #2494 |
+| `generation` on `BuildInstruction` and `ManifestEntry` (v0 and v1) | Absent: an extract's generation was `extract.generation` (`ExtractInstruction`, `ExtractManifestFields`), required on both | Additive, for every kind built in generations (today an extract): an instruction names its generation as `generation`. In v0, `extract.generation` is read as its deprecated alias for one release (counted as `publisher_deprecated_usage_total{feature="extract_generation"}`, with a warning); an instruction whose two differ answers 400, as does `generation` on an instruction that is not an extract's. A v0 manifest entry carries `generation` and, for one release, the same value in `extract.generation`; Publisher reads `generation` first, and an entry whose two differ is not bound (its extract reports `awaiting_build` with the reason as `problem`). Neither v0 `extract.generation` is required by the schema any more. **v1 has no alias:** its `ExtractInstruction` and `ExtractManifestFields` carry no `generation`, and `BuildInstruction.generation` and `ManifestEntry.generation` are the only place it names one | A host sends `generation` on an extract's instruction, and reads `ManifestEntry.generation` first. A v1 client never sends or reads `extract.generation`. It keeps echoing entries unchanged: an entry stored from 0.24.x, with `extract.generation` alone, still binds | #2506 |
 | `GET /api/v0/status` `databases` | — | New: one entry per configured Postgres database, from load, with its sessions, `cap`, the cap in force (`capEffective`, which folds in `sessions.total`), `connections: [{ environment, connection }]`, and `findings` for a refused attach | Read it to size each database ([connections.md](connections.md#sizing-the-session-budget)) | #2461 |
 | A build's `SourceFailure` (and an extract's) that the session broker refused | `code` absent | `code: "connection_pool_exhausted"`, `retryAfterSeconds` and `pool`, `retryable: true` (v1 `reason` `CONNECTION_POOL_EXHAUSTED`) | Retry the build after `retryAfterSeconds` | #2461 |
 | A connection's `sessionLimit`, `pooler` and `buildStatementTimeoutMs` | — | New, optional connection fields | Nothing, unless you need them | #2461 |
+| **[breaking]** `ManifestEntry.error` | A failed or refused source was also written into `entries`, carrying `error` and naming a table its build never created | Removed from the API: a source that failed or was refused has no entry, and is reported only in `BuildManifest.failures`. An entry with `error` that a run before 0.25.0 stored in `publisher.db` is dropped when the run is read back, so it is never served. A standalone `manifestLocation` file hand-exported from a run before 0.25.0 that still carries `error` entries is no longer filtered when it is bound: export it again from a 0.25.0 run | Read a source's failure from `failures` | #2528 |
+| **[breaking]** `storageDestinationName` on an extract's `ManifestEntry` | Read as `destination` (renamed in 0.19.0) | Not read: an extract's entry that names its place only there is not bound, and its readers answer `409 SOURCE_REFUSED` with `load-table-unbuilt` | Send `destination` | #2528 |
+| `serveVerdicts` and `materializationSummary` for an extract past its bound when it declares a window and no `freshness.max=`, or when its host tightened the max | `serves` and `bound`, while its readers answered `409 SOURCE_REFUSED` (`load-table-expired`) | `awaiting_build`, as its readers are answered | Nothing | #2528 |
+
+### Run outcomes (#2506)
+
+A run builds every table in one walk of its build graph, each after the tables it reads, whatever
+their kind. The tables it builds and their answers are unchanged; these outcomes are not:
+
+| A run | 0.24.x | 0.25.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| Every stored source failed or was refused, and an `#(extract)` reads none of them | `FAILED` before any extract was attempted: no extract was built | The extract is built, and the run commits (`MANIFEST_FILE_READY`) with each stored source's failure in its `failures`, as a run where one stored source of several fails always did | A host that read a `FAILED` run as "nothing was written" reads `failures` on a committed run, as it already does for a partial failure. Nothing otherwise | #2506 |
+| Cancelled while its extracts build | Each extract not yet built failed on the stopped run, and the run committed the tables built before the stop, with those failures | `CANCELLED`, as a run cancelled while its stored tables build always was: the walk stops before its next table of any kind, and nothing is committed. A generation written before the stop is in no manifest: in `auto` mode it is kept with the version's other generations ([retention](extracts.md#building-a-generation)), and the next run builds the generation after it. Under a host, generations are write-once, so that generation's number is used up: a host that instructs it again is refused (`extract-build-conflict` or the generation-recorded check) | A host that resumes after a cancel starts a new run, as it does after a cancel during the stored tables, and instructs every extract of the cancelled run at its NEXT generation, never the one it instructed before the stop | #2506 |
+| Every stored source failed or was refused, and every extract failed too | `FAILED`; its failed-run `failures` named the stored sources only (the extracts were never attempted) | `FAILED`; its `failures` name every stored source and every extract | Nothing | #2506 |
 
 ## 3. Operators
 
@@ -365,6 +388,21 @@ environment that reaches it ([connections.md](connections.md#sizing-the-session-
 | A statement that sets a custom (dotted) setting (`set_config`, `SET app.x`) | — | Its session is closed instead of reused, so the next caller never reads `''` for an unset setting | Nothing | #2461 |
 | New settings | — | `sessions.perDatabase`, `sessions.total`, `sessions.waitMs`, `sessions.queueMax`, `sessions.idleMs`, `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`, `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.queryStatementTimeoutMs`, `sessions.metadataStatementTimeoutMs`, `sessions.buildStatementTimeoutMs`, `query.maxTimeoutMs` ([configuration.md](configuration.md)) | Nothing; the defaults hold | #2461 |
 
+### SQL Server sessions (#2468)
+
+Every SQL Server session now comes from the same broker and per-database budget as Postgres (the
+server, the instance name or else the port, and the database name, folded to lower case), in place
+of the driver's own pool per connection ([connections.md](connections.md#sql-server-type-sqlserver)).
+
+| Configured | 0.24.x | 0.25.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| Several SQL Server connections or environments that reach one database | Each connection had the driver's own pool, up to 4 sessions (`poolMax`) | They share `sessions.perDatabase` (default 5), lowered by any of their `sessionLimit`s; the connector's `poolMin` and `poolMax` no longer apply. Three connections that could hold 12 sessions now share 5 | Size the instance: the caps of every database on it, summed over every Publisher process, plus headroom, under its `user connections` (Azure SQL: under the database's or elastic pool's session limit). Raise `sessions.perDatabase` if a database needs more; a connection's `sessionLimit` only lowers it. Name the database in every connection: one that omits it is counted apart | #2468 |
+| A SQL Server statement's timeout | The connector's `requestTimeoutMs` (10 min unset), which bounds only the wait for the first row | A wall-clock deadline on the whole statement: a query's is 30 s under its timeout (270 s at the default), a catalog read's 30 s, an extract read's 60 min; a connection's own `requestTimeoutMs` still wins when it is lower. A query past it answers `504` as a timeout | Raise `query.timeoutMs`, `query.maxTimeoutMs` or `sessions.queryStatementTimeoutMs` if long queries now time out | #2468 |
+| A login refused for lack of room (17809, or Azure SQL's 10928, 10929 or 10936) | 424 `CONNECTION_AUTH_FAILED`, or 502 where the server hung up | Opens the database's breaker; a statement that cannot get a session answers `503 CONNECTION_POOL_EXHAUSTED` with a `Retry-After` | Back off on the 503 | #2468 |
+| A login Azure SQL could not serve (40197, 40501, 40613: a database being moved, throttled, or a serverless one paused) | 424 `CONNECTION_AUTH_FAILED` | 502 `CONNECTION_FAILED`, as unreachable | Retry; do not rotate credentials for it | #2468 |
+| The program name a SQL Server session logs in with (`APP_NAME()`, `program_name`) | `node-mssql` | `malloy-publisher`, unless the connection sets an `applicationName` | Update a Resource Governor classifier, logon trigger or monitoring that matches on the old name | #2468 |
+| `pooler` on a SQL Server connection | — (new field) | Ignored, with a warning: there is no transaction-mode pooler for SQL Server | Nothing | #2468 |
+
 ### Materialization metrics and rebuilds
 
 - **Metrics.** The `kind` and `origin` labels of a `#@ persist` source's build, refusal and plan
@@ -399,6 +437,12 @@ environment that reaches it ([connections.md](connections.md#sizing-the-session-
   (section 1 says how). With the CLI's `--source <name> --reseed`, the incremental sources it is built
   over, its parent among them, rebuild in full too; a host's `BuildInstruction.reseed` on the one
   source rebuilds it alone.
+- **Tables named before readable names (#2528).** A standalone table a release before 0.14 built
+  under the name Publisher gave it then (`<source>__p<8 hex>`), or a persisted query's table named
+  `<package>__<file>__<query>_query__p<8 hex>`, is no longer moved to its readable name and
+  reclaimed: it keeps the name it has, and is rebuilt in place. There is no supported move to the
+  readable name. Do not drop such a table by hand: the source then answers live until a forced
+  build, and that build recreates the table under its old name.
 
 ### The memory governor
 
@@ -546,3 +590,11 @@ file); with it unset or `0` nothing here changes.
     tables, or republish the versions, first; or start 0.25.0 with `refuseOnDrift=false` and turn
     it on once the list is empty. Make clients treat `409 SOURCE_REFUSED` as not retryable on
     another replica, as an extract's refusal is not.
+19. **Find SQL Server databases several connections or environments reach.** They now share one
+    cap of `sessions.perDatabase` (default 5), where each connection had the driver's pool of up to
+    4; raise it (a connection's `sessionLimit` can only lower it), so the sum over every database on
+    the instance and every server stays under the instance's `user connections`
+    ([section 3](#sql-server-sessions-2468)).
+20. **Find hosts and clients that read `ManifestEntry.error`, or send `storageDestinationName` in
+    place of `destination` on an extract's manifest entry** ([section 2](#response-fields)): read
+    failures from `BuildManifest.failures`, and send `destination`.

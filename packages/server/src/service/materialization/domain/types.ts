@@ -47,7 +47,6 @@ export type LateRows = NonNullable<ManifestEntry["lateRows"]>;
 export type MergeKeyNotUnique = NonNullable<ManifestEntry["mergeKeyNotUnique"]>;
 export type BuildInstruction = components["schemas"]["BuildInstruction"];
 export type ManifestReference = components["schemas"]["ManifestReference"];
-export type Realization = components["schemas"]["Realization"];
 /**
  * One incremental source's `covered_through` boundary as it travels on the
  * wire: reported on `ManifestEntry.ledger`, and returned verbatim in
@@ -111,24 +110,6 @@ export type RefusedSource = components["schemas"]["RefusedSource"];
 
 /** Why a valid declaration is not built (`RefusedSource.reason`). */
 export type RefusedReason = RefusedSource["reason"];
-
-/**
- * Whether a run manifest entry records a FAILED source, in the deprecated
- * shape.
- *
- * Run manifests at rest (in `publisher.db` and bound manifest files) may hold a
- * failed source INTO `entries`, and this build still mirrors failures there.
- * Its `physicalTableName` names a table the build never created; with stable
- * auto-run names (`selfAssignTableName`) that is the PREVIOUS generation's real
- * table, which would be served as though fresh.
- *
- * Applied at the READ boundaries a persisted manifest enters through:
- * `splitManifestEntries` and `getMostRecentManifestEntries`. Delete this with
- * `ManifestEntry.error`.
- */
-export function isLegacyFailedEntry(entry: { error?: string | null }): boolean {
-   return Boolean(entry?.error);
-}
 
 /**
  * Malloy-facing build manifest: maps a sourceEntityId to the physical table backing

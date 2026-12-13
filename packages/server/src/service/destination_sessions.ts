@@ -21,6 +21,7 @@ import {
 } from "../config";
 import { logger } from "../logger";
 import { nativePoolSize } from "./statement_timing";
+import { assertTestSeam } from "../test_seam";
 
 /**
  * `duckdb.sessionsPerDestination`'s default: half the native pool, so one busy
@@ -187,6 +188,7 @@ export function forgetDestinationSessions(
 export function setDestinationSessionLimitsForTesting(
    limits: DestinationSessionLimits | undefined,
 ): void {
+   assertTestSeam("setDestinationSessionLimitsForTesting");
    limitsOverride = limits;
 }
 
@@ -197,6 +199,7 @@ export function resetDestinationSessionsForTesting(
       setTimer?: (run: () => void, ms: number) => () => void;
    } = {},
 ): void {
+   assertTestSeam("resetDestinationSessionsForTesting");
    cancelRecheck?.();
    cancelRecheck = undefined;
    setTimer = options.setTimer ?? realTimer;

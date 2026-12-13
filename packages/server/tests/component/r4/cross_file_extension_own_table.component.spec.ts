@@ -266,7 +266,7 @@ for (const variant of VARIANTS) {
       }
 
       beforeAll(async () => {
-         restore = withSwitch("on");
+         restore = withSwitch();
          await freshLoadPool();
          loader = await loadFixture(variant.files);
          live = (await ask(loader.pkg, "other.malloy", DONE_QUERY)).rows;

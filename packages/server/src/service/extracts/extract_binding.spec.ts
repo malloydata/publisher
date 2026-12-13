@@ -49,10 +49,10 @@ import {
    BadRequestError,
    DuckLakeCatalogUnavailableError,
    ExtractCatalogUnreadableError,
-   ExtractUnavailableError,
    errorDetailFields,
    errorReason,
    internalErrorToHttpError,
+   SourceRefusedError,
    UnconfiguredConnectionError,
 } from "../../errors";
 import {
@@ -514,7 +514,7 @@ describe("a package's extract-bound connection", () => {
       const error = await failureOf(
          bound.runSQL(`SELECT * FROM credible.extracts.${address}`),
       );
-      expect(error).toBeInstanceOf(ExtractUnavailableError);
+      expect(error).toBeInstanceOf(SourceRefusedError);
       expect(legacyReasonOf(error)).toBe("EXTRACT_AWAITING_BUILD");
       const http = internalErrorToHttpError(error as Error, { log: false });
       // Since 0.25.0 every extract refusal answers SOURCE_REFUSED, the old
@@ -2115,10 +2115,16 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          { ...good, extract: { ...good.extract, generation: 0 } },
          { ...good, destination: "elsewhere" },
          { ...good, destination: undefined },
+         // The field's retired name is not read, even naming the destination.
          {
             ...good,
             destination: undefined,
             storageDestinationName: "elsewhere",
+         },
+         {
+            ...good,
+            destination: undefined,
+            storageDestinationName: "credible",
          },
          { ...good, extract: { ...good.extract, generation: 2 ** 53 } },
          // A dataAsOf that is not ISO 8601, or is ahead of this server's
@@ -2130,14 +2136,6 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          manifest.splice(0, manifest.length, bad);
          expect([bad, await reason()]).toEqual([bad, "EXTRACT_AWAITING_BUILD"]);
       }
-      // The field's earlier name, still accepted on input for one release,
-      // names the destination.
-      manifest.splice(0, manifest.length, {
-         ...good,
-         destination: undefined,
-         storageDestinationName: "credible",
-      });
-      expect(await reason()).toBeUndefined();
       // Two entries for one target bind neither.
       manifest.splice(0, manifest.length, good, good);
       expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
@@ -2326,7 +2324,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const codes = new Set(schemas.ExtractFindingCode.enum ?? []);
       const bodyOf = async (failed: Promise<unknown>) => {
          const error = await failureOf(failed);
-         expect(error).toBeInstanceOf(ExtractUnavailableError);
+         expect(error).toBeInstanceOf(SourceRefusedError);
          return internalErrorToHttpError(error as Error, { log: false });
       };
       /** The fields only some reasons carry, by reason. */
@@ -3070,6 +3068,31 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       );
       expect(await errorFor("sqlserver", "linked.sales.dbo.orders")).toContain(
          "[extract-table-unqualified] q_extract reads linked.sales.dbo.orders on src through the linked server linked: an extract's table name hashes the dataset src reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('sales.dbo.orders')",
+      );
+   });
+
+   it("reads a Trino path by Trino's identifier rules, and never as a file", async () => {
+      // A dot inside quotes is part of the name: two parts, not three.
+      expect(await errorFor("trino", '"my.schema".orders')).toContain(
+         `src.table('<catalog>."my.schema".orders')`,
+      );
+      // A name that looks like a file is still a table: four parts are
+      // refused (Trino names at most three), its dotted part quoted reads.
+      expect(await errorFor("trino", "hive.raw.orders.csv")).toContain(
+         `[extract-table-unqualified] q_extract reads hive.raw.orders.csv on src, a name of 4 parts: a Trino table is named catalog.schema.table, so quote a part that holds a dot, as src.table('hive.raw."orders.csv"')`,
+      );
+      expect(await errorFor("trino", 'hive.raw."orders.csv"')).not.toContain(
+         "extract-",
+      );
+      expect(await errorFor("trino", "/data/orders.csv")).toContain(
+         "extract-table-unqualified",
+      );
+      // A malformed path names no part.
+      expect(await errorFor("trino", 'hive."raw.orders')).toContain(
+         "without naming its catalog and schema",
+      );
+      expect(await errorFor("trino", '"hive"."raw"."orders"')).not.toContain(
+         "extract-",
       );
    });
 

@@ -209,6 +209,7 @@ import {
    ServingReader,
    servingReaderOf,
 } from "./versions/materialization_scope";
+import { assertTestSeam } from "../test_seam";
 
 /**
  * Sibling dirs under `environmentPath` that keep long downloads off the
@@ -310,6 +311,7 @@ const getPackageAdmissionRejectionsCounter = lazyCounter(
  * lazy caches so a fresh MeterProvider can capture future writes.
  */
 export function resetAdmissionTelemetryForTesting(): void {
+   assertTestSeam("resetAdmissionTelemetryForTesting");
    resetInstrumentsForTesting();
 }
 
@@ -3599,6 +3601,7 @@ export class Environment {
 
    /** Visible for tests: polls that built a copy's metadata themselves. */
    public statusSnapshotMissesForTesting(): number {
+      assertTestSeam("statusSnapshotMissesForTesting");
       return this.statusSnapshot.missesForTesting();
    }
 
@@ -6385,7 +6388,7 @@ export class Environment {
                });
                if (withdrawn.sources.length > 0) {
                   logger.warn(
-                     "A failed publish found upstream tables changed; their stored tables answer live",
+                     "A failed publish found upstream tables changed; their stored tables keep serving within their bound",
                      {
                         environmentName: this.environmentName,
                         packageName,
@@ -6395,7 +6398,7 @@ export class Environment {
                }
                if (withdrawn.unread.sources.length > 0) {
                   logger.warn(
-                     "A failed publish could not read upstream tables; their stored tables answer live until a read succeeds",
+                     "A failed publish could not read upstream tables; their stored tables keep serving within their bound",
                      {
                         environmentName: this.environmentName,
                         packageName,

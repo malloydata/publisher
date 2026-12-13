@@ -50,6 +50,7 @@ import {
    packageInstanceLastQueryAt,
    packageSandboxLastQuery,
 } from "./package_sandbox_use";
+import { assertTestSeam } from "../test_seam";
 
 /** What the owners of {@link openDuckDBInstances} are, every one reported. */
 const OWNERS = [
@@ -358,6 +359,7 @@ function withinMs<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
 export function resetDuckDBMemoryReaderForTesting(
    options: { minIntervalMs?: number; readBudgetMs?: number } = {},
 ): void {
+   assertTestSeam("resetDuckDBMemoryReaderForTesting");
    last = undefined;
    minIntervalMs = options.minIntervalMs ?? MIN_INTERVAL_MS;
    readBudgetMs = options.readBudgetMs ?? READ_BUDGET_MS;

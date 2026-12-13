@@ -385,42 +385,6 @@ describe("fetchManifestEntries", () => {
 });
 
 describe("splitManifestEntries", () => {
-   it("keeps a legacy failed entry out of both the serve manifest and the storage set", () => {
-      // A manifest written by 0.0.245-0.0.246 records a failed source among its
-      // entries, with the required `physicalTableName` naming a table the build
-      // never created. Those manifests are at rest in the store and in bound
-      // manifest files, so this read boundary sees them after an upgrade.
-      //
-      // The name is the danger: auto-run names are stable, so it resolves to the
-      // PRIOR generation's real table and a binding would serve it as fresh --
-      // worse than a miss, because nothing reports it. Delete this test with the
-      // field it tolerates.
-      const split = splitManifestEntries(
-         {
-            ok: {
-               sourceEntityId: "ok",
-               sourceName: "healthy",
-               physicalTableName: "healthy_v1",
-               connectionName: "wh",
-            },
-            legacyFailed: {
-               sourceEntityId: "legacyFailed",
-               sourceName: "broken",
-               physicalTableName: "broken_v1_prior_generation",
-               connectionName: "wh",
-               error: "Permission denied while writing to dataset analytics",
-            } as unknown as ManifestEntry,
-         },
-         "test",
-      );
-
-      expect(Object.keys(split.tableNameManifest)).toEqual(["ok"]);
-      expect(
-         split.extractEntries.legacyFailed,
-         "a legacy failed entry must not reach a serve binding either",
-      ).toBeUndefined();
-   });
-
    it("skips an entry with no table name rather than serving it", () => {
       // The split reads `physicalTableName` to decide an entry is servable, so a
       // malformed entry that carries no name must be dropped rather than bound to
@@ -450,11 +414,6 @@ describe("splitManifestEntries", () => {
 
    it("logs a skipped entry, unless the split is quiet", () => {
       const entries = {
-         legacyFailed: {
-            sourceEntityId: "legacyFailed",
-            physicalTableName: "broken_v1",
-            error: "failed",
-         } as unknown as ManifestEntry,
          nameless: { sourceEntityId: "nameless" } as unknown as ManifestEntry,
       };
       const warn = spyOn(logger, "warn");
@@ -465,7 +424,6 @@ describe("splitManifestEntries", () => {
          expect(warn.mock.calls.length).toBe(0);
          const loud = splitManifestEntries(entries, "test");
          expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
-            "Manifest entry records a failed source; skipping",
             "Manifest entry has no physicalTableName; skipping",
          ]);
          expect(quiet).toEqual(loud);

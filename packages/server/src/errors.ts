@@ -237,11 +237,6 @@ export type ErrorReason =
    // a retry once the table is built succeeds. The body's `unbuiltReason`
    // says why it is not ready.
    | "INDEX_SOURCE_UNBUILT"
-   // 409: a query read an extract whose table cannot answer it; never
-   // answered live. The reason says why: not built here, or refused when
-   // the package loaded. The same query succeeds once the extract's state
-   // changes. (One past its freshness bound answers SOURCE_REFUSED.)
-   | ExtractUnavailableReason
    // 409: a query read a source no binding satisfies (docs/inputs.md, §5):
    // an input it reads fails its binding check, or its stored table or
    // extract generation is past its freshness bound (`load-table-expired`).
@@ -2565,13 +2560,13 @@ export class IndexSourceUnbuiltError extends Error {
 }
 
 /**
- * Why a reader of an extract was refused ({@link ExtractUnavailableError}):
+ * Why a reader of an extract was refused ({@link extractUnavailable}):
  * `EXTRACT_AWAITING_BUILD`, no table for the target here (not built, or not yet
  * bound on this replica); `EXTRACT_REFUSED`, the extract was refused when
- * the package loaded, the message saying why. An extract past its freshness
- * bound is refused as any source with no satisfied binding is: 409
- * `SOURCE_REFUSED` with `load-table-expired` ({@link SourceRefusedError};
- * `EXTRACT_EXPIRED` is retired in 0.25.0).
+ * the package loaded, the message saying why. Each answers 409
+ * `SOURCE_REFUSED` ({@link SourceRefusedError}), as one past its freshness
+ * bound does (`load-table-expired`); the reason is the message's prefix and
+ * `detail.legacyReason`.
  */
 export type ExtractUnavailableReason =
    | "EXTRACT_AWAITING_BUILD"
@@ -2583,12 +2578,6 @@ export type ExtractUnavailableReason =
  * one of them answers `SOURCE_REFUSED`, and none is sent as `reason`.
  */
 export type LegacyExtractReason = ExtractUnavailableReason | "EXTRACT_EXPIRED";
-
-/** What each {@link ExtractUnavailableReason} says, in the refusal's message. */
-const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
-   EXTRACT_AWAITING_BUILD: "it has no built table here yet",
-   EXTRACT_REFUSED: "it was refused when the package loaded",
-};
 
 /**
  * The target an extract refusal names, in its declaration's form: exactly
@@ -2631,7 +2620,8 @@ type ExtractRefusalReason =
 
 /** What each extract refusal's reason says, in its message. */
 const EXTRACT_REFUSAL_PHRASES: Record<ExtractRefusalReason, string> = {
-   ...EXTRACT_UNAVAILABLE_PHRASES,
+   EXTRACT_AWAITING_BUILD: "it has no built table here yet",
+   EXTRACT_REFUSED: "it was refused when the package loaded",
    EXTRACT_REFINEMENT_REFUSED:
       "a refinement of it cannot be answered from its stored copy",
    EXTRACT_TIMEZONE_REFUSED:
@@ -2683,77 +2673,31 @@ function detailsOf(declaredBy: ExtractDeclaredBy): ExtractUnavailableDetails {
  * A query that reads an extract's target (`credible.table('orders')` in a
  * package that declares `#(extract) into="credible.orders"`) refused because
  * the extract's table cannot answer it: an extract is never answered live,
- * from its origin or from a same-named table of the managed database. 409,
- * with the reason: the extract's state refuses the query, and the same query
- * succeeds once the state changes. Names the target as the model writes it
- * and its declaration, never a physical table.
+ * from its origin or from a same-named table of the managed database. 409
+ * `SOURCE_REFUSED` with `finding` (the refusal's own code, or
+ * `load-table-unbuilt` with no generation bound) and the body's `extract`.
+ * The extract's state refuses the query, and the same query succeeds once
+ * the state changes. Names the target as the model writes it and its
+ * declaration, never a physical table.
  */
-export class ExtractUnavailableError extends Error {
-   get kind(): "extract_unavailable" {
-      return "extract_unavailable";
-   }
-
-   constructor(
-      readonly reason: ExtractUnavailableReason,
-      /** `<connection>.<name>`, as `into=` names it. */
-      readonly target: string,
-      /** The target's declaration, in its form, and the file that declares it. */
-      readonly declaredBy: ExtractTargetForm,
-      /** Why, beyond the reason: a refusal's finding, a table's age. */
-      readonly detail?: string,
-      /** The body's details by reason ({@link ExtractUnavailableDetails}). */
-      readonly facts: Pick<ExtractUnavailableDetails, "findingCode"> = {},
-      /**
-       * The `SOURCE_REFUSED` body's `finding`: the refusal's own code, or
-       * `load-table-unbuilt` with no generation bound. Absent, one is made
-       * from the reason alone.
-       */
-      finding?: LoadFinding,
-   ) {
-      super(extractRefusalMessage(reason, { ...declaredBy, target }, detail));
-      this.name = "ExtractUnavailableError";
-      this.finding = finding ?? fallbackExtractFinding(reason, target, facts);
-   }
-
-   /** The `SOURCE_REFUSED` body's `finding`. */
-   readonly finding: LoadFinding;
-
-   /** The error body's `extract`. */
-   details(): ExtractUnavailableDetails {
-      return {
-         ...detailsOf({ ...this.declaredBy, target: this.target }),
-         ...this.facts,
-      };
-   }
-}
-
-/**
- * An extract refusal's finding when its binder gave none: the refusal's own
- * code, or `load-table-unbuilt`, in the caller's form.
- */
-function fallbackExtractFinding(
+export function extractUnavailable(
    reason: ExtractUnavailableReason,
+   /** `<connection>.<name>`, as `into=` names it. */
    target: string,
-   facts: Pick<ExtractUnavailableDetails, "findingCode">,
-): LoadFinding {
-   const awaiting = reason === "EXTRACT_AWAITING_BUILD";
-   return {
-      id: "",
-      scope: "source",
-      cause: "origin",
-      code: awaiting
-         ? "load-table-unbuilt"
-         : (facts.findingCode ?? "load-table-unreadable"),
-      severity: "error",
-      message: awaiting
-         ? `No stored table of source ${target} is built yet.`
-         : `The extract ${target} was refused when the package loaded.`,
-      why: awaiting
-         ? "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check."
-         : "The finding's code says why; it answers once the package or its origin is fixed.",
-      phase: "query",
-      detectedAt: new Date(0).toISOString(),
-   };
+   /** The target's declaration, in its form, and the file that declares it. */
+   declaredBy: ExtractTargetForm,
+   /** The `SOURCE_REFUSED` body's `finding`. */
+   finding: LoadFinding,
+   /** Why, beyond the reason: a refusal's finding, a table's age. */
+   detail?: string,
+   /** The body's details by reason ({@link ExtractUnavailableDetails}). */
+   facts: Pick<ExtractUnavailableDetails, "findingCode"> = {},
+): SourceRefusedError {
+   const declared = { ...declaredBy, target };
+   return new SourceRefusedError(target, finding, reason, {
+      details: { ...detailsOf(declared), ...facts },
+      message: extractRefusalMessage(reason, declared, detail),
+   });
 }
 
 /**
@@ -2780,12 +2724,22 @@ export class SourceRefusedError extends Error {
        * extract past its bound's `EXTRACT_EXPIRED`.
        */
       readonly legacyReason?: LegacyExtractReason,
+      /**
+       * An extract that cannot answer ({@link extractUnavailable}): the
+       * body's `extract`, and the extract contract's message.
+       */
+      extract?: { details: ExtractUnavailableDetails; message: string },
    ) {
       super(
-         `Source ${sourceName} is refused: ${finding.message} ${finding.why}`,
+         extract?.message ??
+            `Source ${sourceName} is refused: ${finding.message} ${finding.why}`,
       );
       this.name = "SourceRefusedError";
+      this.extract = extract?.details;
    }
+
+   /** The error body's `extract`, when an extract refused its reader. */
+   readonly extract?: ExtractUnavailableDetails;
 }
 
 /**
@@ -3373,6 +3327,17 @@ const SESSION_CAP = new RegExp(
 );
 
 /**
+ * SQL Server's table read (`Error fetching schema for table <path>: 0: `)
+ * in front of this server's own session-cap refusal, which carries no SQL
+ * Server error number. Only that refusal: a numbered server error keeps its
+ * number. The path may hold a colon (`dbo."orders:archive"`), so it is read
+ * up to the first `: 0: Connection '`, not the first colon, and across a line
+ * break a quoted segment keeps.
+ */
+export const SQLSERVER_UNNUMBERED_SCHEMA_READ =
+   /^Error fetching schema for table [\s\S]+?: 0: (?=Connection ')/;
+
+/**
  * What a schema read puts in front of the driver's message: Postgres's table
  * read (`Error fetching schema for <path>: `), a `.sql()` source's read
  * (`Invalid SQL, `), and the `Error: ` an error's string form starts with.
@@ -3380,6 +3345,9 @@ const SESSION_CAP = new RegExp(
  * `isTransientDatabaseMessage` strips them.
  */
 const SCHEMA_READ_PREFIXES = [
+   // SQL Server's table read numbers its error, 0 when it has no number, as
+   // a session-cap refusal from this server's own broker has none.
+   SQLSERVER_UNNUMBERED_SCHEMA_READ,
    /^Error fetching schema for [^:]*: /,
    /^Invalid SQL, /,
    /^Error: /,
@@ -3651,7 +3619,6 @@ interface ErrorByKind {
    materialization_not_found: MaterializationNotFoundError;
    materialization_conflict: MaterializationConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
-   extract_unavailable: ExtractUnavailableError;
    source_refused: SourceRefusedError;
    inputs_refused: InputsRefusedError;
    inputs_generation_stale: InputsGenerationStaleError;
@@ -3782,7 +3749,6 @@ const ERROR_CLASSES: {
    materialization_not_found: MaterializationNotFoundError,
    materialization_conflict: MaterializationConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
-   extract_unavailable: ExtractUnavailableError,
    source_refused: SourceRefusedError,
    inputs_refused: InputsRefusedError,
    inputs_generation_stale: InputsGenerationStaleError,
@@ -4555,41 +4521,29 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
-   extract_unavailable: {
-      // Folded into SOURCE_REFUSED in 0.25.0; the old reason stays on
-      // `detail.legacyReason` for one minor.
-      status: 409,
-      reason: "SOURCE_REFUSED",
-      finding: (error) => error.finding,
-      detail: (error) => ({ legacyReason: error.reason }),
-      extract: (error) => error.details(),
-      // Raised as a query runs, never while its model is set up; were it,
-      // its reason is the caller's to read, not an internal fault.
-      mcpSetup: "resource",
-      // Deferred, not broken: an extract answers only from its own table.
-      mcp: {
-         advice: "fixed",
-         suggestions: (error) => [
-            "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
-            error.reason === "EXTRACT_AWAITING_BUILD"
-               ? "Retry once the extract is built."
-               : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
-         ],
-      },
-   },
    source_refused: {
       status: 409,
       reason: "SOURCE_REFUSED",
       finding: (error) => error.finding,
       detail: (error) =>
          error.legacyReason ? { legacyReason: error.legacyReason } : undefined,
+      extract: (error) => error.extract,
       // Raised as a query runs, never while its model is set up.
       mcpSetup: "resource",
       mcp: {
          advice: "fixed",
-         // By the finding's code: a stored table past its bound, never
-         // built, or withdrawn is a build's to fix, not an input's.
+         // An extract answers only from its own table. Otherwise by the
+         // finding's code: a stored table past its bound, never built, or
+         // withdrawn is a build's to fix, not an input's.
          suggestions: (error) => {
+            if (error.extract) {
+               return [
+                  "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
+                  error.finding.code === "load-table-unbuilt"
+                     ? "Retry once the extract is built."
+                     : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+               ];
+            }
             const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];
             return builtTable
                ? [
