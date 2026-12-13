@@ -199,7 +199,8 @@ const EXTRACTS_DECLARATION_NAMES = new Set([
 ]);
 const EXTRACTS = /^service\/extracts(\/|$)/;
 // The extract modules materialization reads: the described column types and
-// the staged origin rows a build loads, DuckDB's type grammar, the address
+// the staged origin rows a build loads, DuckDB's and Trino's type grammars
+// (a Trino build's exact read walks its nested types), the address
 // rename a chained build applies, the rerooter a served copy compiles
 // under, the query pin a bind's background work steps out of, and the
 // join of an extract to its stored upstreams the plan lifecycle makes.
@@ -207,11 +208,11 @@ const MZ_MAY_IMPORT_EXTRACTS = new Set([
    "service/extracts/extract_types",
    "service/extracts/staged_origin_read",
    "service/extracts/duckdb_type",
+   "service/extracts/trino_type",
    "service/extracts/extract_rename",
    "service/extracts/extract_rerooter",
    "service/extracts/extract_pin",
    "service/extracts/extract_stored_upstreams",
-   "service/extracts/trino_type",
 ]);
 const MZ_FACADE = new Set([
    "service/materialization/index.ts",
@@ -363,7 +364,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => EXTRACTS.test(m) && !MZ_MAY_IMPORT_EXTRACTS.has(m),
       allowTypeImports: false,
       message:
-         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, extract_rename, extract_rerooter, extract_pin, extract_stored_upstreams and trino_type",
+         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, trino_type, extract_rename, extract_rerooter, extract_pin and extract_stored_upstreams",
    },
    {
       id: "H5",

@@ -19,10 +19,10 @@
  * characterized against its driver.
  *
  * Rows are written in batches as they arrive, each write awaited, so a large
- * extract is never held in memory. They come from the origin connection's
- * own `runSQLStream`, or from a session of the extract's own where that
- * stream is not exact ({@link ORIGIN_STREAMS}); an origin with neither is
- * refused, never read through `runSQL`.
+ * extract is never held in memory. They come from the streamer the origin's
+ * connection type registers ({@link ORIGIN_STREAMS}), else from its
+ * connection's own `runSQLStream`; an origin with neither is refused, never
+ * read through `runSQL`.
  */
 
 import type { Connection, StreamingConnection } from "@malloydata/malloy";
@@ -162,46 +162,41 @@ export interface StagedOrigin {
    readonly connection: Connection;
 }
 
-/** How a staged read streams an origin's rows, as they arrive. */
-type OriginRowStream = (
+/** How a staged read streams the rows of `sql` from an origin. */
+export type OriginRowStream = (
+   connection: Connection,
    sql: string,
    signal?: AbortSignal,
    queryMetadata?: QueryMetadata,
 ) => AsyncIterable<Record<string, unknown>>;
 
 /**
- * The origins whose rows a staged read streams on a session of the
- * extract's own, by connection type: those whose connection's own stream
- * does not give every value exactly. Trino's truncates every timestamp to
- * the millisecond and reads a bigint past 2^53 as a double
- * (trino_row_stream.ts).
+ * The row streamers of origin types whose Malloy connection does not stream
+ * (`runSQLStream`), or does not give every value exactly, by connection
+ * type. Each registers here with one entry. Trino's own stream truncates
+ * every timestamp to the millisecond and reads a bigint past 2^53 as a
+ * double (trino_row_stream.ts).
  */
-const ORIGIN_STREAMS: ReadonlyMap<
-   string,
-   (
-      origin: Connection,
-      sql: string,
-      signal?: AbortSignal,
-      queryMetadata?: QueryMetadata,
-   ) => AsyncIterable<Record<string, unknown>>
-> = new Map([["trino", trinoRowStream]]);
+export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map([
+   ["trino", trinoRowStream],
+]);
 
 /**
- * How `origin`'s rows are streamed: its connection type's own streamer
- * ({@link ORIGIN_STREAMS}), else its connection's own `runSQLStream`,
- * undefined when it has neither. Never a `runSQL`, which holds every row in
- * memory and may hand a decimal over as a double.
+ * How `origin`'s rows are streamed: its type's registered streamer, else its
+ * connection's own `runSQLStream`; undefined when it has neither. Never a
+ * `runSQL`, which holds every row in memory and may hand a decimal over as
+ * a double.
  */
-function rowStream(origin: Connection): OriginRowStream | undefined {
+function rowStream(
+   origin: Connection,
+   streams: ReadonlyMap<string, OriginRowStream>,
+): OriginRowStream | undefined {
    const type = connectionTypeOf(origin);
-   const own = type === undefined ? undefined : ORIGIN_STREAMS.get(type);
-   if (own !== undefined) {
-      return (sql, signal, queryMetadata) =>
-         own(origin, sql, signal, queryMetadata);
-   }
+   const registered = type === undefined ? undefined : streams.get(type);
+   if (registered !== undefined) return registered;
    const c = origin as Partial<StreamingConnection>;
    if (typeof c.runSQLStream !== "function") return undefined;
-   return (sql, signal, queryMetadata) =>
+   return (_connection, sql, signal, queryMetadata) =>
       (origin as StreamingConnection).runSQLStream(sql, {
          rowLimit: Number.MAX_SAFE_INTEGER,
          ...(signal ? { abortSignal: signal } : {}),
@@ -301,10 +296,15 @@ export async function stageOriginRead(
       queryMetadata?: QueryMetadata;
       /** How the origin nests a query; a plain subselect by default. */
       subselect?: Subselect;
+      /** Test seam: the registered streamers ({@link ORIGIN_STREAMS}). */
+      streams?: ReadonlyMap<string, OriginRowStream>;
    } = {},
 ): Promise<{ select: string; rows: number }> {
    const { signal } = options;
-   const stream = rowStream(origin.connection);
+   const stream = rowStream(
+      origin.connection,
+      options.streams ?? ORIGIN_STREAMS,
+   );
    if (stream === undefined) {
       throw new Error(
          `${origin.connection.name} cannot stream a query's rows, which an extract's staged read needs: its connection type registers no row streamer`,
@@ -328,7 +328,9 @@ export async function stageOriginRead(
    }
    const file = path.join(dir, `${randomUUID()}.ndjson`);
    const rows = await stageRows(
-      withTotal(stream(counted, signal, options.queryMetadata)),
+      withTotal(
+         stream(origin.connection, counted, signal, options.queryMetadata),
+      ),
       columns,
       file,
       signal,
