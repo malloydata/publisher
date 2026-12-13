@@ -9,15 +9,16 @@ SPDX-License-Identifier: MIT
 materialization values change, a few package shapes build, refuse or fail the load differently,
 `#(dbt)` and `#(ingest)` are retired for `#(pipeline)`, a timed-out query answers `504` where it
 answered a late `200`, the admin listener refuses `Host`s it does not list and cross-origin
-browsers, a memory governor stuck on native memory now restarts the process, and Postgres sessions
-are budgeted per database, with new statuses and settings. This guide lists every change by who has
-to act:
+browsers, a memory governor stuck on native memory now restarts the process, a published version's inputs
+are held to its contract (a drifted input refuses its sources), Postgres sessions are budgeted per
+database, with new statuses and settings, and every DuckDB instance has a memory limit by default.
+This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, materialization values and response fields.
-3. [Operators](#3-operators): configuration that fails at load, the admin listener, materialization
-   metrics and rebuilds, the memory governor, input contracts, Postgres sessions, and the DuckDB
-   memory defaults.
+3. [Operators](#3-operators): configuration and startup, new metrics, the query cancellation
+   metric, the admin listener, Postgres sessions, materialization metrics and rebuilds, the memory
+   governor, input contracts, and the DuckDB memory defaults.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
@@ -25,11 +26,12 @@ the full note for each change.
 
 ## What 0.25.0 includes
 
-Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
-merge, so a section with no rows is not yet a statement that nothing changed there: until the
-release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2461, #2482, #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2506; and, since 0.24.0, #2472
-(released in 0.24.1).
+Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
+made it: #2285, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2479, #2480, #2482, #2483, #2485,
+#2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506 and #2507. One row, #2472, was
+already released in 0.24.1 and matters only when upgrading from 0.24.0. Until the release, the
+[Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
+change, including those that need no action.
 
 ## 1. Package authors (models)
 
@@ -39,10 +41,18 @@ dot-directory (`.shared/…`) that a model reaches, written with both `#@ persis
 `#(materialize)` (`materialize-invalid`, as the same declaration in a model's own file always did;
 remove one of the two annotations before upgrading); a malformed `#(column)` note on an extract
 query's output field ([Extracts](#extracts-2494)); and a note on the retired `#(dbt)` or `#(ingest)`
-route, or a bare tag opening with the newly reserved word `pipeline` (`# pipeline …`)
+route, or a bare tag opening with the newly reserved word `pipeline` (`# pipeline …`), or a bare tag
+named for any owned route in a view's or query's stage (a renderer tag there, such as
+`# column { width=3 }`, still loads)
 ([below](#dbt-and-ingest-are-retired-for-pipeline-2498)). On the operator side, a DuckDB
 connection whose attached Postgres database does not fit its database's session cap is refused at
 load ([Postgres sessions](#postgres-sessions-2461)).
+
+On a server with `duckdb.memoryLimit` unset, every DuckDB instance now has a derived memory limit (at
+least `128MiB`), and that includes a connection's `setupSQL` and the schema reads a package load
+makes. A setup that builds a large table, or a load that reads a large file, can fail with a DuckDB
+out-of-memory error where it ran before. Set `duckdb.memoryLimit` higher, or `off`, for such a
+server ([Defaults that changed](#defaults-that-changed), #2483).
 
 ### `#(dbt)` and `#(ingest)` are retired for `#(pipeline)` (#2498)
 
@@ -57,12 +67,7 @@ retired route, so removing a note on one changes nothing a package does.
 | A near miss of a route: `#(pipline)`, or of a retired one (`#(dbtt)`, `#(ingests)`) | `#(pipline)` loaded with no finding; `#(dbtt)` and `#(ingests)` warned as near misses of `#(dbt)` and `#(ingest)` | Warns `annotation-near-miss`, pointing at `#(pipeline)` | Fix the spelling |
 | A `-key` then `key=` pair on a reserved or retired route (`#(pipeline)`, `#(test)`, `#(contract)`) | Warned `annotation-deleted-key-reset` | No warning: a reserved route's notes are never checked | Nothing |
 | A bare tag opening with `pipeline` (`# pipeline …`, `## pipeline …`) | Loaded: a render tag nothing reads | **Stricter:** fails the load, `pipeline-invalid`, as a bare tag named for any owned route does | Rename the tag |
-
-On a server with `duckdb.memoryLimit` unset, every DuckDB instance now has a derived memory limit (at
-least `128MiB`), and that includes a connection's `setupSQL` and the schema reads a package load
-makes. A setup that builds a large table, or a load that reads a large file, can fail with a DuckDB
-out-of-memory error where it ran before. Set `duckdb.memoryLimit` higher, or `off`, for such a
-server ([Defaults that changed](#defaults-that-changed), #2483).
+| A bare tag named for any owned route (`# doc …`, `# test …`, `# dbt …`, `# preaggregate …`) above a field in a view's or a query's stage (`view: v is { # doc x … group_by: a }`) | Loaded: not checked there | **Stricter:** fails the load with the code it already had on a source or a field (`doc-invalid`, `test-invalid`, `dbt-retired`, `rollup-invalid`, …) (#2504) | Rename the tag, or write the bracketed route it was reaching for; for `# dbt`, whose route is retired, that is `#(pipeline) dbt=…` |
 
 ### `#@ persist` on a source is `#(materialize)` (#2395)
 
@@ -141,17 +146,76 @@ the parent by delta only when it defines the watermark as the parent does.
 | An incremental extension whose computed watermark has its incremental parent's name, but which the extension defines differently: it declares the field again with another expression (`loaded_at is event_time` over the parent's `loaded_at is ingest_time`), or redefines a field, join or join key the watermark reads | Refreshed by delta from the parent's start, a value of the parent's column: the rows the parent restated were not re-read, and a late row below the extension's own start was missed | **Builds differently:** rebuilt in full over the parent's table whenever that table changed, with the package warning `materialize-extension-full-refresh` ("has the name of the parent's watermark but not its definition"). Its address is unchanged | Rows a delta already missed stay missing from its table until its next full rebuild, which runs the next time the parent's table changes. To recover them at once, rebuild it once with `reseed`. On a server that builds its own tables, run `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`: it also rebuilds in full the incremental sources the extension is built over, its parent among them (without `--source`, every incremental source in the package). A host that builds the package's tables sets `BuildInstruction.reseed` on that source alone; the CLI's local run is refused for a package bound to a host manifest. To refresh it by delta again, make its watermark read as the parent's does: inherit the watermark, and the fields and joins it reads, as the parent defines them, keeping any other computation under another name |
 | An extension that inherits the parent's computed watermark unchanged, or declares it again with the same definition, or a watermark that is a plain column of the same name | Delta | Delta, unchanged | Nothing |
 
+### A drifted input refuses its sources (#2452, #2501)
+
+A published version compiles against its stored contract, and every load and re-check holds each
+table it reads to it ([inputs](inputs.md#5-serving-and-refusal)).
+
+| Change after publish | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A column a model reads is dropped or retyped | The file that reads it failed to compile on the next load (424), or compiled the new type | The version compiles from its contract; the sources that read the input, and everything that extends, joins or queries them, answer `409 SOURCE_REFUSED` with the finding, and the rest of the version serves | Restore the column (the source answers again on the next check, with no reload), or republish to adopt the change |
+| A table a model reads is dropped | As above | `409 SOURCE_REFUSED` with `load-table-missing`, for every source on it | As above |
+| A column widens (`INT` to `BIGINT`) | Compiled the new type | Served, with the warning `load-type-field-widened` | Nothing; republish to adopt it |
+| The origin of an `#(extract)` cannot be described (its table is dropped) | Its file failed to compile on a restart, taking its other sources with it | With a generation bound, the extract keeps serving it, with a package warning naming the finding. With none bound, only the extract's readers are refused (`409 SOURCE_REFUSED`, `detail.legacyReason` `EXTRACT_REFUSED`). Either way the file compiles from the version's contract, even a definition that names one of the extract's columns, and its other sources serve | Restore the origin, or republish |
+| A query reads none of the changed columns of a refused source (`count()`) | Answered | Refused: refusal is whole-source, never per field | Nothing |
+
+A standalone version published before 0.25.0 has its contract captured on its first load, from the
+tables as they are then. A host-owned version compiles live, unchecked, until its host runs the
+one-time capture load and names the contract it returns as `contractLocation` (below).
+
+### A published model file that no longer compiles (#2503)
+
+| Change after publish | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A model file of a published version does not compile when the version is loaded with no copy of it serving (a placement, a restart, a manifest bind's load), say after a Malloy upgrade | The version failed to load; none of it served | That file is refused (`load-model-refused`), and every file that imports it (`load-import-refused`): queries against them answer `409 MODEL_REFUSED` with the compile error in `finding`. The rest of the version serves. A reload with a copy serving keeps serving that copy, as before | Publish a version whose files compile |
+| The version's `index.malloy` does not compile on such a load | As above | **Stricter in what it says, same outcome:** the version is refused whole, `422 VERSION_LOAD_REFUSED`, with `load-curation-refused` in `inputFindings` | As above |
+| A publish whose file does not compile | Failed | Fails, unchanged | Fix the file |
+
+### Stored tables under the binding contract (#2503)
+
+A stored table (`#(materialize)`, `#@ persist`, a rollup, a persisted view or query, an extract)
+now has three states: fresh within its `freshness.window`, stale from the window to its bound, and
+expired past the bound. The bound is the declaration's `freshness.max=`, or twice its declared window when
+it declares none; a host may tighten it, but neither a host's wider window nor a manifest entry with
+no window loosens it (#2503). Within the bound the table serves, marked stale past the window; past it, the
+source answers per its `freshness.fallback`. See [inputs.md §5](inputs.md#5-serving-and-refusal)
+and [freshness.md](freshness.md).
+
+| Written or found | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A stored table past its `freshness.window`, `fallback="live"` or none | Answered live at once | **Still served** from its table until twice the window (or its `freshness.max=`), marked `stale: true` on the path report's `servedBy` and in the access record; answered live past that | Nothing; declare `freshness.max=` to bound it tighter |
+| `freshness.fallback="stale_ok"` | Served the stale table however old | **Retired:** still loads, read as `refuse` past the bound, with the load warning `freshness-stale-ok-retired`; within the bound it serves stale as before | Write `freshness.fallback="refuse"`, or remove it to answer live past the bound |
+| `freshness.fallback="refuse"` | Failed the load | New: whenever no stored table of it serves, the source, every source that extends or joins it, and every query a `refuse` rollup, persisted view or named query covers, answers `409 SOURCE_REFUSED`, never live: `load-table-unbuilt` before its first build, `load-table-withdrawn` after its table is taken out for drift or an incompatibility, `load-table-expired` past the bound; a store failure under it is never retried on the warehouse, a rollup over such a base included | Use it for a source whose live query costs too much |
+| A table two or more sources share (the same SQL, or an extension served through its base's table) where one declares `freshness.fallback="refuse"` (or `stale_ok`) and another `live` or none | `stale_ok` held only when every source said so, so the table answered live | **Stricter:** the strictest fallback wins: the table is stamped `refuse`, and every source on it is refused (`SOURCE_REFUSED`) when no stored table of it serves | Declare the same fallback on every source of a shared table, or give the `live` one its own table |
+| `freshness.max=` on `#(materialize)`, `#@ persist`, `#(rollup)` or a persisted view or query | Failed the load (`*-unknown-key`) | New: the table's bound, from its own declaration only (never inherited from the model file or the package); one shorter than the window fails the load. A table shared by several sources takes the narrowest bound, counting twice the window of a source that declares no max (#2503) | Nothing |
+| `#(extract)` with a window and no `freshness.max=` | Never expired | **[breaking] Expires** at twice its window, by the same rule as every stored table: past it, its readers answer `409 SOURCE_REFUSED` with `load-table-expired` | Declare `freshness.max=` to choose its bound, or build it within twice its window |
+| A stored table whose upstream changed since its build, or could not be read, after a reload or publish that kept the package serving | Answered live (`upstream_altered` / `upstream_unread` serve verdicts and path-report skips) | **Keeps serving** within its bound; a rebuild over the changed upstream fails, and the `model-recompile-failed` warning names the upstream | Rebuild once the model compiles again |
+| A stored table within its bound whose upstream input is refused (`SOURCE_REFUSED`) | Refused with the upstream | **Serves** from its table; past the bound, `live` answers live only over a bound upstream, and is refused otherwise | Nothing |
+| A `#(rollup)` past its window | Skipped (`rollup_stale`): the query fell to the base | Answers within its bound. Past it, a query the rollup covers falls to the base under `live`, and under `refuse` is refused (`409 SOURCE_REFUSED`, `load-table-expired`); a query it does not cover goes to the base, which follows its own fallback | Nothing |
+| The `*_stale` decline codes (`rollup_stale`, `view_stale`, `query_stale`, `served_copy_stale`), the serve verdict's `stale` reason and the path report's `STALE` skip reason | Meant past the table's `freshness.window` | **[breaking] Mean past its bound** (its `freshness.max=`, or twice its window): a table between its window and its bound serves, marked `stale: true` on the path report, and is never declined. The metric `publisher_materialization_pin_excluded_total{reason}` reads `expired` where it read `stale` | Read a `*_stale` code as "past the bound"; read `servedBy.stale` for a table served past its window. Move dashboards and alerts on `pin_excluded{reason="stale"}` to `reason="expired"` |
+
+**Rolling back.** A 0.24.x server rejects a build manifest that a 0.25.0 run wrote when any entry
+carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest written by a
+0.25.0 run. To roll back, serve from a manifest a 0.24.x run wrote, or rebuild under 0.24.x.
+
 ### A BigQuery build that reads two dataset locations (#2452)
 
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
 | A database `#(materialize)`, `#@ persist`, persisted view or query, or `#(rollup)` on BigQuery whose build reads datasets in two locations (a `US` table joined to an `EU` one) | Planned, then every build failed at the warehouse | Refused at plan under its `*-not-built` warning, `RefusedSource.reason` `cross_connection_location`, naming each location and its datasets; the source answers live. A location that cannot be read refuses nothing | To read the two sides in one database, declare an `#(extract)` of each side and query the extracts. No stored table is built over an extract (`extract_reader_stored`), so the refused build stays answered live |
 
+### A build over a joined stored source (#2503)
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A `#(materialize)` source whose build reads a join (`inline=`, or a `where:` through it) to a source in the same file that is itself `#(materialize)` or `#@ persist` | The build recomputed the joined source from its origin | **Builds differently:** the build reads the joined source's table, runs after it, and its address moves once (one rebuild). A later change to the joined source's build moves it again. A join the build does not read is unchanged. Its inlined `join_one` uniqueness check reads that same table, on a host-driven run as on an auto-run, so a key the table holds twice fails the build and one only the origin holds twice does not. A joined source declared in another file, or one that is a pair table, is still read from its origin | Nothing |
+| `#(materialize)` sources whose builds read each other's tables in a cycle, through the parents they extend and the stored sources they join | Planned; the build order was the warehouse planner's | **Stricter:** each source on the cycle is refused at plan (`materialize-not-built`, `RefusedSource.reason` `stored_join_cycle`, the message listing the cycle) and answered live | Drop `#(materialize)` from one source on the cycle, or stop reading it through a join |
+
 ### Extracts (#2494)
 
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
-| An extract whose origin cannot describe what its query reads (a missing table or column), with no generation bound at its address | Its declaring file failed to compile at the extract's own line: the load or publish failed (424), and every other extract in the package went unpublished with it | Refused alone: its readers compile against one stand-in column, `extract_refused` (listed among a reading source's fields in model info and `get_context` while the extract is refused; ignore it), and a reader that compiles against it answers 409 `EXTRACT_REFUSED` with `<origin> could not describe <q>: <the warehouse's error>` (one that names a column of the extract fails its own compile first); the file's other extracts publish and serve. A definition that names one of that extract's columns still fails its file's compile, and the load, as on 0.24.x ([extracts.md](extracts.md)) | Nothing. Create the table, or fix the query, then reload the package; a published version, which a reload answers unchanged, ships the fix as a new version: bump `version` in its `publisher.json` and publish it |
+| An extract whose origin cannot describe what its query reads (a missing table or column), with no generation bound at its address | Its declaring file failed to compile at the extract's own line: the load or publish failed (424), and every other extract in the package went unpublished with it | Refused alone: its readers compile against one stand-in column, `extract_refused` (listed among a reading source's fields in model info and `get_context` while the extract is refused; ignore it), and a reader that compiles against it answers 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`) with `<origin> could not describe <q>: <the warehouse's error>` (one that names a column of the extract fails its own compile first); the file's other extracts publish and serve. A definition that names one of that extract's columns still fails its file's compile, and the load, as on 0.24.x ([extracts.md](extracts.md)) | Nothing. Create the table, or fix the query, then reload the package; a published version, which a reload answers unchanged, ships the fix as a new version: bump `version` in its `publisher.json` and publish it |
 | A malformed `#(column)` note on an extract query's output field (`compare="bogus"`, a reserved value such as `compare="nocase"`, another key, or a note that does not parse) | Loaded: the note was not read, and nothing said so | **Stricter:** fails the load, as the same note on a dimension always did, with the `#(column)` check's code (`column-invalid`, `column-unknown-key`, `column-unparseable`) and wording, reported as the extract's declaration finding: `<file>:<line>: [column-invalid] #(extract) on <q>: …` | Write `compare="exact"`, the one value `compare=` accepts (`origin`, `nocase`, `noaccent`, `pad` and `icu.<locale>` are reserved and fail the load), or remove the note |
 
 ### MySQL as an extract origin (#2290)
@@ -165,6 +229,12 @@ the parent by delta only when it defines the watermark as the parent does.
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
 | An `#(extract)` whose query reads a Databricks connection | Refused, `extract-origin-unsupported` | Described with `DESCRIBE QUERY` and built: a table read must name its catalog and schema (`extract-table-unqualified` otherwise), a type no extract column holds is refused with the expression that maps it (`extract-type-unmapped`), and a collation that changes equality needs `compare="exact"`. A connection with `setupSQL` has no extract identity, so its extracts are refused: a statement there (a `USE`, `SET TIME ZONE`, an ANSI-mode setting) can change what a query reads without changing the extract's table name. A date or timestamp outside years 1 to 9999 fails the build (`extract-precision-lost`). The build reads on a session of its own, refused unless its time zone reads back as UTC ([extracts.md](extracts.md#origins)) | Nothing, unless a finding names a fix. On a connection with `setupSQL`, set `defaultCatalog` and `defaultSchema` instead, or extract from a connection without it |
+
+### An extract on a Trino connection (#2288)
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| An extract (`#(extract)`, or a `storage=` declaration rewritten to one) whose query reads a `trino` connection | Refused, `extract-origin-unsupported` (a rewritten `storage=` declaration failed its load) | Described on the coordinator and built. A column no copy holds exactly is refused at load (`map`, `varbinary`, `json`, an unnamed row field: `extract-type-unmapped`; `char(n)`: `extract-collation-unacknowledged`), and a timestamp or time finer than the microsecond fails its build (`extract-precision-lost`) | Nothing, unless a column is refused: cast it as the finding's fix says. Naive `timestamp` and string watermarks are still refused |
 
 ## 2. API clients and hosts
 
@@ -183,6 +253,19 @@ the parent by delta only when it defines the watermark as the parent does.
 | A Postgres statement whose own login is still running when `sessions.waitMs` runs out | — | `502 CONNECTION_FAILED`, "Connection '…' did not finish logging in to its database within 10 s (sessions.waitMs)" | Nothing | #2461 |
 | A query Postgres cancelled for its statement timeout (57014) | `400` | `504`, as every other timeout. A query's statement timeout is now 30 s under its timeout, so the database cancels first. A statement timeout that reaches Publisher through a DuckDB attach (`postgres_scanner`) carries no SQLSTATE and still answers `400` | A client that read a statement timeout as `400` handles `504` | #2461 |
 | A query request (REST body, legacy `/projects/…/query`, or MCP `execute_query`) with `timeoutMs` | — | New, optional: the query's own timeout, a whole number of milliseconds from 1 up to `query.maxTimeoutMs` (and never over 2147483647). Below 1, over the cap, `null`, or not a whole number: `400` (MCP `InvalidParams`) | Nothing; send it to ask for a longer timeout | #2461 |
+| A query that reaches a refused source (section 1) | Answered, or a compile error (424) | `409`, `reason: SOURCE_REFUSED`, with `finding` (the caller's form, no operator `detail`). Checked after the access boundary and the gates: a caller a gate denies still gets the gate's 403 | Do not rewrite the query or retry it on another replica; restore the table, or republish the version | #2501 |
+| **[breaking]** A query that reads an `#(extract)` that cannot answer: past its freshness bound, not built here, or refused when the package loaded | `409` with `reason` `EXTRACT_EXPIRED` (with `extract` `generation`, `dataAsOf`, `freshnessMaxSeconds`, retried once on another replica), `EXTRACT_AWAITING_BUILD` or `EXTRACT_REFUSED` | `409`, `reason: SOURCE_REFUSED` for all three, with `finding.code` `load-table-expired`, `load-table-unbuilt` or the extract's own `extract-*` code, and `extract` naming the extract. The old reason stays on `detail.legacyReason` (v1 `details.legacyReason`) for one minor; none is sent as `reason`, and an expiry is not retried on another replica. `ExtractUnavailableDetails` loses `generation`, `dataAsOf` and `freshnessMaxSeconds`. | Branch on `SOURCE_REFUSED` and `finding.code`; read `detail.legacyReason` only while migrating | #2503 |
+| A query on a source whose stored table is past its bound, `freshness.fallback="refuse"` (or `stale_ok`), or `live` over a refused upstream | Answered live (`refuse` did not exist) | `409`, `reason: SOURCE_REFUSED`, `finding.code` `load-table-expired` (or the upstream's finding) | Do not rewrite the query: rebuild the table, or fix the upstream | #2503 |
+| A query on a `freshness.fallback="refuse"` source, or one a `refuse` rollup, persisted view or named query covers, before its first build | Failed the load (`refuse` did not exist) | `409`, `reason: SOURCE_REFUSED`, `finding.code` `load-table-unbuilt` | Build the table | #2503 |
+| A query on a `freshness.fallback="refuse"` source, or one a `refuse` rollup, persisted view or named query covers, after its table is taken out of serving for drift or an incompatibility | Answered live | `409`, `reason: SOURCE_REFUSED`, `finding.code` `load-table-withdrawn` | Rebuild the table | #2503 |
+| A query against a model file a published version's load refused (section 1) | The version had failed to load | `409`, `reason: MODEL_REFUSED`, with `finding` (the compile error in `why`) | Query another model of the version, or publish one that compiles | #2503 |
+| A load of a published version whose `index.malloy` does not compile (section 1) | The load failed with the compile error | `422`, `reason: VERSION_LOAD_REFUSED`, with the `load-curation-refused` finding in `inputFindings`; over MCP, the same refusal and findings, not an internal error | Publish a version whose `index.malloy` compiles | #2503 |
+| `POST …/packages` with `strict` (default: the `strictPublish` setting, on) | No `strict` | A strict publish whose inputs fail their binding check answers `424`, `reason: INPUTS_REFUSED`, with every finding in `inputFindings`; a warning never refuses. `strict=false` publishes anyway, with those sources refused | Send `strict=false` to publish anyway, with those sources refused | #2501 |
+| `GET …/versions/{v}/inputs` | Not served | One row per input, with `verdict` (`bound` or `refused`) and the check's findings | Nothing | #2501 |
+| `POST …/versions/{v}/checks` with `{"mode": "refused"}` | Not served | Checks the version's inputs again, reading each fresh; a refused input that passes heals with no reload. `mode: gates` answers 400 in this release | Call it from a host's sweep or a cron job | #2501 |
+| `PUT …/versions/{v}/inputs` with `{generation, handles}` | Not served | A host's push of the version's binding record: each handle refused or healed as a flag, with no reload. A `generation` not newer than the applied one answers `409 INPUTS_GENERATION_STALE` with `appliedGeneration` and applies nothing; a handle the version does not read, or a binding-target change (a `target` other than the handle's current one), answers 400. A push to a version archived while it waited answers `410 VERSION_ARCHIVED`, and to one deleted and published again under the same id `409 VERSION_CONFLICT`; neither applies anything. A finding's `detectedAt` must be an RFC 3339 date-time. Admit it at the gateway on the host's path only | A host may push records; branch on `409 INPUTS_GENERATION_STALE` and send the record as it stands | #2503 |
+| `bindingRecord` (`{generation, handles}`) on a publish body and a manifest bind (`PUT …/versions/{v}/manifest`) | Not accepted; the bind refused any field but `manifestLocation` and `contractLocation` with 400 | Accepted: the version's binding record, applied to the copy the placement serves as a push applies it, so a new replica starts converged. A record no newer than the applied generation is passed over; an unknown handle or a target change is a 400 that publishes or binds nothing, checked before the manifest is written, so no read reaches the proposed manifest; a dry run (`?dryRun=true`) refuses it too. Deleting a package forgets its versions' records. A bind body without it leaves the record as it is. Admit it at the gateway on the host's path only | A host may send the record with a placement or a bind | #2503 |
+| `GET …/versions/{v}/inputs` and `POST …/versions/{v}/checks` answers | `{inputs}` (0.25.0's first build) | Also `appliedGeneration`: the generation of the binding record applied, or null when none was | Nothing | #2503 |
 
 ### Materialization values (#2395)
 
@@ -202,9 +285,21 @@ the parent by delta only when it defines the watermark as the parent does.
 | `duckdbMemoryOvercommit` on `/status` (and `get_status`) | Absent | Present only when the DuckDB instances' memory limits add up to more than the process's memory ceiling: the limit in force and where it came from, the instance count, the sum and the ceiling | Nothing; a client that ignores unknown fields needs no change. With `duckdb.memoryLimit` unset, a query that needs more than the derived limit now fails with a DuckDB out-of-memory error ([Defaults that changed](#defaults-that-changed)) | #2483 |
 | The `incremental-merge-key-not-unique` package warning | Held in the memory of the server that ran the build: another replica, or the same server after a restart, did not show it | Read from the bound manifest's `mergeKeyNotUnique`, so every replica that binds the version's manifest shows it, and a restart keeps it; a run that does not build the source carries the field (unless the host's reference carries another `builtAt`, another table or connection, or a `ledger` whose `advancedBy` is missing or differs), and one whose check finds the key held clears it; under a host, a replica's warning changes when the host binds the run's manifest. Its code, wording and shape are unchanged. `incremental-check-failed` is still held in the building server's memory | Nothing. A host that stores and serves manifests passes `mergeKeyNotUnique` (and `lateRows`) through exactly as Publisher wrote them, or the warning is absent wherever it binds them. In the v1 spec neither is read-only, so a v1 external manifest carries both | #2492 |
 | `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory (for a `memory` from a spill that outgrew its temp space, the spill space); otherwise narrow the query or ask the operator to raise the limit the message names | #2485 |
+| `schema` and `dataAsOf` on a stored (non-extract) `ManifestEntry` a run writes | Absent on an incremental delta's or skip's entry, on a full build whose columns could not be read back, and on a carried entry its reference or store did not fill; `dataAsOf` set on an error entry | Always set on every stored entry that is not an error entry: read back (retried once), else spelled from `nativeSchema`, else derived from the build source, and a build that yields none fails. A carried entry with no `dataAsOf` is anchored at the epoch (`1970-01-01T00:00:00Z`), never newer than its data, so a `refuse` table over it refuses; a standalone run rebuilds such a table instead. A carried entry with no `schema` whose table cannot be read or spelled keeps none, and the run logs `carried_schema_unknown`. An error entry (`error` set) carries neither | A binder may require both on every entry a run built, and `dataAsOf` on every entry that is not an error entry; read a carried entry with no `schema` as columns unknown, not as an invalid entry, and skip error entries | #2503 |
 | `RefusedSource.reason` | No `cross_connection_location` | `cross_connection_location`: a BigQuery build whose reads span two dataset locations (section 1) | A client that switches over the reason handles the new value | #2452 |
+| `RefusedSource.reason` | No `stored_join_cycle` | `stored_join_cycle`: `#(materialize)` sources whose builds read each other's tables in a cycle (section 1) | A client that switches over the reason handles the new value | #2503 |
 | A publish's answer and its dry run (`POST …/packages`) | No input contract | Additive: `inferredContracts`, `inputs` (each with `findings`) and, from a load that captured one, `contract` (`contractsMalloy` and `schema`, the machine form). See [inputs.md](inputs.md) | Nothing | #2452 |
-| `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-connection-unavailable`, `load-contract-large`, and `load-input-columns-added`, below), reported only: in this release nothing is refused | Nothing; watch it for a version whose inputs drifted | #2452 |
+| `QueryPathServer.stale` (the path report's `servedBy`), and the access record's `path.servedBy.stale` | Absent | `true` when a table the answer read (the one that answered, a joined side, or another `%{}` embed) is past its window and within its bound (section 1) | Nothing; show it if you show freshness | #2503 |
+| `PersistSourcePlan.freshnessMaxSeconds` | Only on an extract's entry | On every entry whose declaration writes `freshness.max=`: the table's bound. The declaration owns it; a host may only tighten it with `ManifestEntry.freshnessMaxSeconds` (new, optional), and a larger value is clamped to the declaration's | A host that stamps freshness may send a smaller max; it can never loosen the declaration's | #2503 |
+| `PersistSourcePlan.neverLive` | Only on an extract's entry | Also on every entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`): derived from the fallback, not the kind | A host must not plan or serve such an entry with a live fallback | #2503 |
+| `freshness.fallback` (plan, manifest entry, `publisher.json`, `#(index)` policy) | `live`, `stale_ok` | `live`, `refuse`; `stale_ok` still accepted and read as `refuse` | Send `refuse` | #2503 |
+| Serve verdicts and path-report skips `upstream_unread`, and the `incompatible` verdict's `upstream_altered` code | Produced for a table built over a changed or unread upstream | No longer produced: such a table keeps serving within its bound. The `*_upstream_unread` leg declines are removed | Stop matching on them | #2503 |
+| `/status` `appliedGeneration` | Absent | On each version's entry under `environments`, and on each `degraded` entry: the generation of the binding record this server applied to the version; absent when none was. A host routes to a replica once it reports the generation the host sent | A host gates routing on it | #2503 |
+| `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-contract-large`, `load-contract-unreadable`, `load-check-incomplete`, `load-nothing-servable`); an error refuses its input's sources. `degraded`: each version serving with refused sources, those a caller may query named, hidden ones counted | Watch both; alert on `degraded` | #2452, #2501 |
+| `PackageInput` | Absent | `reason` (`runtime-default`, `refused`, `healed`) and `verdict` (`bound`, `refused`) | Nothing | #2501 |
+| `LoadFinding.cause` | Absent | `model_text`, `origin`, `connection`, `contract` | Nothing | #2501 |
+| A declared input type (`virtual('h')::T`) holding a column the binding check cannot declare, such as `json` | The contract was captured and that column went unchecked | The contract is refused whole: the version compiles live with no input checks and reports the warning `load-input-type-unchecked`, naming the input and the columns, on the load and on `/status`. A host's placement naming such a contract answers 400 | Remove the column from the declared type, or cast it to a type a `type:` can declare, and publish again | #2501 |
+| An empty `contractLocation` (`""` or `null`) on a publish body, or an empty `?contractLocation=` on a reload | Read as absent | **Stricter:** `400`, "`contractLocation` must be a non-empty string; omit it to name none", as the manifest bind already answered | Omit the field to name no location | #2501 |
 | `LoadFinding.severity`, and the finding `load-input-columns-added` (on `/status` `inputFindings`, and on each input's `findings` in a publish answer that loads against a kept contract) | `error` or `warn`; a column added to a table or query after publish is reported nowhere | A new third value, `info`, carried by `load-input-columns-added`: a table or `.sql()` query an inferred contract reads gained columns since the contract was captured; never for a declared contract (`virtual('h')::T` or `table('t')::T`). It refuses nothing. On the publish answer `detail.columnsAdded` names the columns; `/status` carries the code without `detail`, as for every finding. A reload of a published version answers it unchanged, with no findings | A client that switches over `severity` handles `info`. A host that sees the finding publishes a new version that captures its own contract, which takes the columns in: a publish naming the old version's `contractLocation` reuses that contract and keeps reporting them. In this release a load compiles live, so a source that exposes every column may already answer for one | #2499 |
 | `contractLocation` on a publish body, a manifest bind (`PUT …/versions/{v}/manifest`) and a reload (`GET …/packages/{pkg}?reload=true`); `strict=true` on a reload | Not accepted | Accepted: where a host keeps a version's contract, read in place of a capture; `?reload=true&strict=true` is the one-time capture load of a version with no contract. A location must be under the environment's package storage or a `contractLocationRoots` root, or the request is a 400. A local location is a path as the server's platform reads it (on Windows, `C:\contracts\v1.json`), refused through a `.` or `..` segment or a symlink that leads out of its root. On Windows a segment that ends in a dot or a space is refused too, and a location is inside its root only with the root's case; on Linux and macOS a local path may hold a literal `%` or `\`, which name a file of that name. A `gs://` or `s3://` location still refuses percent-encoding, a backslash and an empty segment | A host that keeps contracts stores the `contract` a capturing load returns and names it as `contractLocation`; nothing otherwise | #2452, #2507 |
 | `materializationSummary` (a dry run, a reload, `GET …/packages/{packageName}/status` and its `/status` digest), a dry run's `buildPlan` and `serveVerdicts`, for a package's `#(extract)`s | No extract item; a package whose only stored sources are extracts had a null summary and no `buildPlan` on its dry run | Each extract is an item, `kind` `extract` and `tier` `extract` (new enum values on `MaterializationItem` and the digest's `notServed`); the dry run answers the served build plan, its extracts' entries included (but no `buildPlan` at all when the persist plan could not be derived, even with extracts planned), and a serve verdict, `tier` and `origin` `extract`, per extract its load did not refuse | A client with a closed enum for `MaterializationItem.kind` or `tier` accepts `extract`. **A package with stored sources and extracts:** `materializationSummary.counts`, and the `/status` digest's `counts`, `notServed` and `hiddenNotServed`, now count its extracts too (an extract awaiting its build, or refused, is in `notServed`), so a host that gates on those counts or on `notServed` being empty sees them change on upgrade: filter `notServed` on `kind` `extract` to keep its old view. `counts` (one number per state) and `hiddenNotServed` (a number) carry no breakdown by kind, so they cannot be filtered: a gate on them must allow for the package's extracts (a hidden extract awaiting its build raises `hiddenNotServed`). No existing field changes shape | #2494 |
@@ -255,10 +350,15 @@ their kind. The tables it builds and their answers are unchanged; these outcomes
 ### Query cancellation metric
 
 - **New counter.** `publisher_query_cancelled_total{reason,surface,dialect,cancelled_at_driver}`
-  counts every query cancelled by a timeout or a client that went away, and whether the database
-  was told to stop the statement ([cancelling a running query](configuration.md#cancelling-a-running-query)).
+  counts every query cancelled by a timeout or a client that went away, and whether its driver
+  supports cancel and was asked to stop the statement, not whether it stopped ([cancelling a running query](configuration.md#cancelling-a-running-query)).
   `publisher_query_timeout_total` still counts every 504, now including a timed-out query whose
   driver finished late, which 0.24.x answered `200` (#2493).
+- **A statement the driver cannot stop keeps its slot.** A `sqlSource` or `sqlTemporaryTable`
+  answered at the timeout or a disconnect while its statement runs on (any driver but DuckDB's)
+  now holds its `PUBLISHER_QUERY_MAX_CONCURRENT` slot until the statement settles, or for at most
+  twice `PUBLISHER_QUERY_TIMEOUT_MS`, where 0.24.x released it at the answer. At the cap, a request
+  may be refused `503` until that statement ends (#2504).
 
 ### The admin listener
 
@@ -300,6 +400,11 @@ environment that reaches it ([connections.md](connections.md#sizing-the-session-
   table-shaped one, or one whose extension was refused with it, in the shapes listed in section 1)
   is built for the first time on the next run. Moving a line to `#(materialize)` rebuilds that
   source once.
+- **Freshness metrics (#2503).** `publisher_materialization_pin_excluded_total{reason}` reads
+  `expired` (past the bound) where it read `stale`, and counts later: a table past its window and
+  within its bound is read, not excluded. `publisher_extract_refusals_total` no longer emits
+  `reason="expired"`: an extract past its bound answers `SOURCE_REFUSED`.
+- **Lapses.** A package recompiles its served copy at each table's bound, not its window.
 - **Rollups over a joined stored source they do not read** (#2480) keep their content address, so
   nothing rebuilds on upgrade. A rollup table built on 0.24.x still records the unread source in
   its `builtFrom`, so if that source is rebuilt before the rollup is, the rollup rebuilds once more
@@ -330,7 +435,7 @@ file); with it unset or `0` nothing here changes.
   migration is compatible with 0.24.x, which ignores the table.
 - **More catalog reads per load.** A version's first load reads each table's native types from
   its catalog to capture its contract; each later load reads its inputs again, fresh, for the
-  binding check. Those reads are the check's own: they never change what a load compiles or plans.
+  binding check. Those reads are the check's own: they never change what a load plans.
 - **A package over 5000 columns warns.** A version whose inferred contract holds more columns than
   `contractLargeColumns` (5000 by default) now carries the `load-contract-large` warning, which
   fails `check` under `--check-fail-on-warnings`. Raise the setting, or narrow what the package
@@ -338,6 +443,28 @@ file); with it unset or `0` nothing here changes.
 - **A host-owned version with no contract compiles live** and is not checked until the host runs
   its one-time capture load (`GET …/packages/{pkg}?reload=true&strict=true`) and names the
   contract it returns as `contractLocation`.
+- **Refusal is on by default: `refuseOnDrift`** (`PUBLISHER_REFUSE_ON_DRIFT`,
+  `--refuse-on-drift`, default on). Off is observe mode: every load compiles against the live
+  tables, as on 0.24.x, and the check only reports. It is the switch to turn refusal off if it
+  misbehaves. **`strictPublish`** (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`, default on): a
+  publish, and its dry run, refuse on an error finding; a request's `strict` overrides it.
+- **A contract that cannot be read is never captured again on its own.** It reports
+  `load-contract-unreadable` and the version compiles live, unchecked; a reload with `strict=true`
+  captures it again, a recorded `contractLocation` that cannot be read included.
+- **A check that cannot finish by the load's deadline, or whose read fails without saying the table
+  is gone or not permitted** (an unreachable connection, a busy or rate-limited database, a timeout,
+  an error Publisher does not know), reports `load-check-incomplete` and keeps the input's verdict: a
+  refused source stays refused until a check completes. A failed read refuses only when the table is
+  missing (`load-table-missing`) or the read is denied (`load-table-unreadable`).
+- **A query the warehouse rejects** because a column or table it read is gone starts a re-check of
+  the version in the background, at most once a minute per version.
+- **New metrics:** `publisher_source_refused_total` (label `queryClass`),
+  `publisher_input_refused_handles`, `publisher_input_check_duration_seconds` (label `trigger`) and
+  `publisher_input_check_incomplete_total`. Alert on `publisher_input_refused_handles` above 0.
+- **A capture load** (`GET …?reload=true&strict=true`) is admitted like any load: under memory
+  pressure it answers 503.
+- **DuckDB 2.0.** An untyped `NULL` column, which DuckDB 2.0 reports as `"NULL"` and 1.x as
+  `INTEGER`, compares as `INTEGER`, so a contract captured on 1.x holds on 2.0.
 - **New settings.** `contractLargeColumns` (`PUBLISHER_CONTRACT_LARGE_COLUMNS`,
   `--contract-large-columns`, default 5000): the column count above which a contract warns
   `load-contract-large`. `contractLocationRoots` (`PUBLISHER_CONTRACT_LOCATION_ROOTS`,
@@ -419,15 +546,21 @@ file); with it unset or `0` nothing here changes.
 13. **Find malformed `#(column)` notes on extract query outputs** with a dry-run publish against
     0.25.0 ([section 1](#extracts-2494)), and find hosts that gate on `materializationSummary.counts`
     or the `/status` digest's `counts`, `notServed` or `hiddenNotServed`: they now count extracts.
-    Clients with a closed enum for `MaterializationItem.kind` or `tier` accept `extract`
-    ([section 2](#response-fields)).
+    Clients with a closed enum for `MaterializationItem.kind` or `tier` accept `extract`, and
+    clients that count a package status's `serveVerdicts`, or read every row as a stored table's,
+    exclude rows whose `tier` is `extract` ([section 2](#response-fields)).
 14. **Find clients that switch over `LoadFinding.severity`** and handle `info`
     (`load-input-columns-added`, [section 2](#response-fields)).
 15. **Find hosts that store and serve manifests**, and pass `mergeKeyNotUnique` and `lateRows`
     through exactly as Publisher wrote them ([section 2](#response-fields)).
 16. **Find clients that retry a raw write after a `504`**: on any dialect, DuckDB included, the
     statement may have completed, so check before resending it ([section 2](#http-statuses-and-request-shapes)).
-13. **Find where `duckdb.memoryLimit` is unset** (`PUBLISHER_DUCKDB_MEMORY_LIMIT`, `--duckdb-memory-limit`
+17. **Find where `duckdb.memoryLimit` is unset** (`PUBLISHER_DUCKDB_MEMORY_LIMIT`, `--duckdb-memory-limit`
     or `duckdb.memoryLimit` in `publisher.config.json`): those servers now derive a limit from the
     memory ceiling ([section 3](#defaults-that-changed)). After the upgrade, read the boot log and
     `/status` for `duckdbMemoryOvercommit`, set or derived.
+18. **Read `/status` `inputFindings` before the upgrade, on a 0.25.0 preview** of each published
+    package: every error finding there refuses its sources once 0.25.0 serves it. Restore the
+    tables, or republish the versions, first; or start 0.25.0 with `refuseOnDrift=false` and turn
+    it on once the list is empty. Make clients treat `409 SOURCE_REFUSED` as not retryable on
+    another replica, as an extract's refusal is not.

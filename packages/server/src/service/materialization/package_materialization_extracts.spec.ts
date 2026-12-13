@@ -123,7 +123,7 @@ describe("a package whose only stored sources are extracts", () => {
             state: "awaiting_build",
             serves: "after_build",
             message:
-               "No generation of lake.orders serves yet: queries on it fail 409 (EXTRACT_AWAITING_BUILD, or EXTRACT_EXPIRED past its freshness.max) until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.",
          },
          {
             name: "geo_extract",
@@ -153,7 +153,7 @@ describe("a package whose only stored sources are extracts", () => {
             tier: "extract",
             verdict: "awaiting_build",
             message:
-               "No generation of lake.orders serves yet: queries on it fail 409 (EXTRACT_AWAITING_BUILD, or EXTRACT_EXPIRED past its freshness.max) until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.",
          },
       ]);
    });
@@ -214,6 +214,103 @@ describe("a package whose only stored sources are extracts", () => {
       expect(Object.keys(served.refusedSources ?? {})).toEqual([
          "geo_extract@a.malloy",
       ]);
+   });
+});
+
+describe("an extract's recorded build failure", () => {
+   const destination = { name: "lake_dest", schema: "extracts" };
+   const generation = (g: number) => ({
+      physicalTableName: `orders__x0123456789abcdef__g${g}`,
+      destination: "lake_dest",
+      dataAsOf: "2026-12-01T00:00:00Z",
+      extract: {
+         target: "lake.orders",
+         address: "orders__x0123456789abcdef",
+         generation: g,
+         snapshot: g,
+      },
+   });
+   /** Bind `entry` as the extract's generation, as a bind leaves it. */
+   const bind = (m: PackageMaterialization, entry: unknown) => {
+      (
+         m as unknown as {
+            binding: { extractEntries: Record<string, unknown> };
+         }
+      ).binding.extractEntries = { a: entry };
+   };
+   const row = (m: PackageMaterialization) =>
+      m.materializationSummary()?.items.find((i) => i.kind === "extract");
+
+   it("is forgotten once a bind accepts a newer generation, and stands over the one bound when it failed", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), destination },
+      ]);
+      bind(m, generation(1));
+      m.noteRunOutcome([], {
+         orders__x0123456789abcdef: { reason: "boom" },
+      });
+      // Generation 1 was bound when the build failed: the failure stands.
+      expect(row(m)).toMatchObject({ state: "failed", serves: "serves" });
+      expect(m.materializationDigest()?.counts.failed).toBe(1);
+      // A bind (a host's manifest, another replica's build) accepts
+      // generation 2: newer than the failed build.
+      bind(m, generation(2));
+      expect(row(m)).toMatchObject({ state: "bound", serves: "serves" });
+      expect(m.materializationDigest()?.counts.failed).toBe(0);
+   });
+
+   it("is forgotten once a first generation is bound after a build with none failed", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), destination },
+      ]);
+      m.noteRunOutcome([], {
+         orders__x0123456789abcdef: { reason: "boom" },
+      });
+      expect(row(m)?.state).toBe("failed");
+      bind(m, generation(1));
+      expect(row(m)?.state).toBe("bound");
+   });
+
+   it("stands when a manifest also holds an older address's entry, which its readers refuse as a whole", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), destination },
+      ]);
+      bind(m, generation(1));
+      m.noteRunOutcome([], {
+         orders__x0123456789abcdef: { reason: "boom" },
+      });
+      const olderAddress = {
+         ...generation(1),
+         physicalTableName: "orders__xfeedfacefeedface__g1",
+         extract: {
+            ...generation(1).extract,
+            address: "orders__xfeedfacefeedface",
+         },
+      };
+      (
+         m as unknown as {
+            binding: { extractEntries: Record<string, unknown> };
+         }
+      ).binding.extractEntries = { a: olderAddress, b: generation(2) };
+      expect(row(m)?.state).toBe("failed");
+      expect(m.materializationDigest()?.counts.failed).toBe(1);
+   });
+
+   it("stands when a bind goes back to an older generation than the one bound when it failed", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), destination },
+      ]);
+      bind(m, generation(2));
+      m.noteRunOutcome([], {
+         orders__x0123456789abcdef: { reason: "boom" },
+      });
+      bind(m, generation(1));
+      expect(row(m)).toMatchObject({ state: "failed", serves: "serves" });
+      expect(m.materializationDigest()?.counts.failed).toBe(1);
    });
 });
 

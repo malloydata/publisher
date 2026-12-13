@@ -121,6 +121,7 @@ export class VersionRepository {
       options: {
          createPackage?: boolean;
          packageDescription?: string | null;
+         contractLocation?: string;
       } = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
@@ -193,6 +194,29 @@ export class VersionRepository {
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
+         // Where the version's host keeps its contract, with the row: a
+         // capture left for other content is forgotten with it.
+         if (options.contractLocation !== undefined) {
+            await tx.run(
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
+                VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
+                ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+                   contract = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract END,
+                   contracts_malloy = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contracts_malloy END,
+                   captured_at = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.captured_at END,
+                   content_hash = excluded.content_hash,
+                   contract_location = excluded.contract_location,
+                   updated_at = excluded.updated_at`,
+               [
+                  environmentId,
+                  packageName,
+                  versionId,
+                  version.contentHash,
+                  options.contractLocation,
+                  now,
+               ],
+            );
+         }
          if (promoted) {
             await movePointer(
                tx,

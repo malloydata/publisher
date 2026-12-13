@@ -38,11 +38,18 @@ function isReadableLocation(value: string): boolean {
 }
 
 /**
- * `value` as a request's `contractLocation`: undefined when absent, else a
- * location this server can read, or a 400.
+ * `value` as a request's `contractLocation`: undefined only when absent, else
+ * a location this server can read, or a 400. An empty string or a null is a
+ * 400, never read as absent, on every carrier (the publish body, a reload's
+ * query parameter, the manifest bind body): omit the field to name none.
  */
 export function requestContractLocation(value: unknown): string | undefined {
-   if (value === undefined || value === null || value === "") return undefined;
+   if (value === undefined) return undefined;
+   if (value === null || value === "") {
+      throw new BadRequestError(
+         "`contractLocation` must be a non-empty string; omit it to name none.",
+      );
+   }
    if (typeof value === "string" && isReadableLocation(value)) return value;
    throw new BadRequestError(
       `\`contractLocation\` must be ${CONTRACT_LOCATION_FORMS}.`,
@@ -285,8 +292,11 @@ export async function readContractLocation(
          error instanceof ContractUnreadableError
             ? error.message
             : "it is not JSON";
-      throw new BadRequestError(
-         `The contract at ${location} is unusable: ${why}`,
+      // The decode's error rides along, so a later load can tell an
+      // unchecked declared type from another unreadable contract.
+      throw Object.assign(
+         new BadRequestError(`The contract at ${location} is unusable: ${why}`),
+         { cause: error },
       );
    }
 }

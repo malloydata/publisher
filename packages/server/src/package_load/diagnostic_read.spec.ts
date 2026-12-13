@@ -60,6 +60,8 @@ describe("the binding check's schema reads", () => {
       );
       const conn = bound();
       const before = await compiledType(conn);
+      // A real schema to start from: k is an integer.
+      expect(before).toMatchObject({ name: "k", type: "number" });
       await managed.runSQL("ALTER TABLE t ALTER k TYPE VARCHAR");
       // A refresh refetches only a schema cached before its timestamp.
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -69,6 +71,7 @@ describe("the binding check's schema reads", () => {
          { refreshTimestamp: Date.now() },
       );
       expect(await compiledType(conn)).toEqual(before);
+      expect(await compiledType(conn)).toMatchObject({ type: "number" });
    });
 
    it("read a base connection fresh, past its cache and without writing it", async () => {
@@ -76,6 +79,8 @@ describe("the binding check's schema reads", () => {
          "CREATE OR REPLACE TABLE t2 AS SELECT 1::INTEGER AS k",
       );
       const first = await managed.fetchSchemaForTables({ t2: "t2" }, {});
+      const k0 = (first.schemas.t2?.fields ?? []).find((f) => f.name === "k");
+      expect(k0?.type).toBe("number");
       await managed.runSQL("ALTER TABLE t2 ALTER k TYPE VARCHAR");
       const fresh = await diagnosticTableRead(
          managed,
@@ -88,14 +93,24 @@ describe("the binding check's schema reads", () => {
          )?.type;
       expect(k(fresh.schemas.t2)).toBe("string");
       const after = await managed.fetchSchemaForTables({ t2: "t2" }, {});
-      expect(k(after.schemas.t2)).toBe(k(first.schemas.t2));
+      expect(k(after.schemas.t2)).toBe("number");
    });
 
-   it("route a base connection uncached, an overriding one cached outside a refresh and refetched inside one", () => {
+   it("route a base connection and an extract binding's uncached, refreshing or not", () => {
       expect(diagnosticReadRoute(managed, false)).toBe("uncached");
       expect(diagnosticReadRoute(managed, true)).toBe("uncached");
-      expect(diagnosticReadRoute(bound(), false)).toBe("cached");
-      expect(diagnosticReadRoute(bound(), true)).toBe("refetch");
+      // An extract binding has a fresh read of its own (uncachedSchemaRead),
+      // so its check never compares against a cached schema.
+      expect(diagnosticReadRoute(bound(), false)).toBe("uncached");
+      expect(diagnosticReadRoute(bound(), true)).toBe("uncached");
+      // A connection that overrides the cached fetch with no fresh read of
+      // its own: cached outside a refresh, refetched inside one.
+      const overriding = {
+         fetchSchemaForTables: async () => ({ schemas: {}, errors: {} }),
+         fetchSchemaForSQLStruct: async () => ({ error: "none" }),
+      };
+      expect(diagnosticReadRoute(overriding, false)).toBe("cached");
+      expect(diagnosticReadRoute(overriding, true)).toBe("refetch");
    });
 
    it("leave an extract-bound connection's cached .sql() schema as the compile read it", async () => {
@@ -105,10 +120,16 @@ describe("the binding check's schema reads", () => {
       const conn = bound();
       const sentence = { connection: "lake", selectStr: "SELECT k FROM t3" };
       const before = await conn.fetchSchemaForSQLStruct(sentence, {});
+      expect(
+         before.structDef?.fields.find((f) => f.name === "k"),
+      ).toMatchObject({ type: "number" });
       await managed.runSQL("ALTER TABLE t3 ALTER k TYPE VARCHAR");
       await new Promise((resolve) => setTimeout(resolve, 5));
       await diagnosticSqlRead(conn, sentence, { refreshTimestamp: Date.now() });
       const after = await conn.fetchSchemaForSQLStruct(sentence, {});
       expect(after.structDef?.fields).toEqual(before.structDef?.fields);
+      expect(after.structDef?.fields.find((f) => f.name === "k")).toMatchObject(
+         { type: "number" },
+      );
    });
 });

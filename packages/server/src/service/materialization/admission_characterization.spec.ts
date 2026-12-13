@@ -318,7 +318,6 @@ async function routed(args: {
          [],
          {},
          undefined,
-         undefined,
          contractsOf({
             ...args,
             storedCollation: args.storedCollation ?? "binary",
@@ -1367,7 +1366,6 @@ describe("the admission shell gathers the facts admitRead is held to", () => {
                         makeSnapshot(
                            [],
                            {},
-                           undefined,
                            undefined,
                            contractsOf({ tables: bindings }),
                         ),

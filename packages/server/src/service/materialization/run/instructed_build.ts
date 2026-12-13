@@ -46,6 +46,7 @@ import {
    runGrainJoinKeyCheck,
    tableIdentityKey,
    keyCollationReader,
+   InlinedJoinNotUniqueError,
    type StoredJoin,
    type UniquenessLedger,
 } from "./inline_uniqueness";
@@ -119,6 +120,7 @@ import {
    type ResolvedInstruction,
 } from "./materialization_instructed_run";
 import { pastDeclaredWindow } from "./freshness_stamp";
+import { carriedEntrySchemas } from "./database_schema_capture";
 import {
    allSourcesRefusedError,
    refusalRecord,
@@ -519,6 +521,22 @@ export class InstructedBuild {
       await walkBuildGraph(
          [this.storedBuilder(run, builds, tables, connections), ...others],
          run.signal,
+      );
+      // Every carried database entry carries its columns, as a built one
+      // does: a host's reference and a bound manifest's entry carry none.
+      await carriedEntrySchemas(
+         run.entries,
+         Object.keys(seedEntries).filter(
+            (address) =>
+               !run.builtAddresses.has(address) &&
+               run.entries[address] === seedEntries[address],
+         ),
+         (name) =>
+            name === undefined
+               ? connections.size === 1
+                  ? [...connections.values()][0]
+                  : undefined
+               : connections.get(name),
       );
       // Stopped during the last table: the walk has nothing left to check
       // before, so the run settles CANCELLED here rather than committing a
@@ -1093,21 +1111,16 @@ export class InstructedBuild {
 
          // An inlined join_one must match at most one row: checked on
          // the source's own connection before anything is written.
-         // Auto-run skips one whose joined table provably did not change
-         // since it last passed (inline_uniqueness.ts).
+         // Every run checks the relation the build reads: a joined stored
+         // side's table when the build reads it (storedJoinOf), host-driven
+         // runs included. Auto-run also skips one whose joined table
+         // provably did not change since it last passed (inline_uniqueness.ts).
          await assertInlinedJoinsUnique(
             compiled.tables[persistSource.sourceID]?.materialize,
             connection,
             orchestrated ? undefined : run.uniqueness,
-            orchestrated || !run.uniqueness
-               ? undefined
-               : (check) =>
-                    storedJoinOf(
-                       run,
-                       persistSource,
-                       graphConnectionName,
-                       check,
-                    ),
+            (check) =>
+               storedJoinOf(run, persistSource, graphConnectionName, check),
             keyCollationReader(graphConnectionName, connection),
          );
 
@@ -1783,8 +1796,9 @@ function writtenTableIdentity(
  * persisted table, or undefined (the check then runs as compiled, every
  * build). Every condition is evidence, not assumption:
  *
- * - the joined source is itself a persist source of this plan, and not an
- *   incremental one (whose table changes in place under one address);
+ * - the joined source is itself a persist source of this plan (an
+ *   incremental one is read too, but marked `changesInPlace`: its table
+ *   changes under one address, so no pass over it is reused);
  * - the run holds a warehouse table for its address on the connection the
  *   check runs on (a table in a storage destination is never read by a
  *   warehouse build);
@@ -1793,7 +1807,9 @@ function writtenTableIdentity(
  * - the check, compiled over the same manifest, reads it too (its SQL differs
  *   from the check as planned, which reads the source live).
  *
- * Anything that throws is doubt, and resolves to undefined.
+ * Anything that throws refuses the build (InlinedJoinNotUniqueError): a
+ * check that cannot be run over what the build reads is never run over the
+ * origin in its place.
  */
 async function storedJoinOf(
    run: InstructedRun,
@@ -1808,7 +1824,8 @@ async function storedJoinOf(
       );
       const joined = compiled.tables[check.joinedSourceID];
       if (!compile || !joined || !check.sql) return undefined;
-      if (run.incremental?.declarations[check.joinedSourceID]) return undefined;
+      const changesInPlace =
+         run.incremental?.declarations[check.joinedSourceID] !== undefined;
       const address = plannedAddressOf(
          compiled,
          check.joinedSourceID,
@@ -1870,13 +1887,23 @@ async function storedJoinOf(
             entry.physicalTableName,
          ),
          physicalTable: entry.physicalTableName,
+         ...(changesInPlace ? { changesInPlace: true as const } : {}),
       };
    } catch (err) {
-      logger.debug(
-         "Inline uniqueness check: the joined table could not be proven; checking as compiled",
+      // Fails closed: the check over the origin beside a build over the
+      // stored table would judge other rows.
+      logger.warn(
+         "Inline uniqueness check: the joined stored table could not be checked; the build is refused",
          { sourceName: parent.name, join: check.join, code: errorCodeOf(err) },
       );
-      return undefined;
+      throw new InlinedJoinNotUniqueError(
+         parent.name,
+         check.join,
+         check.keyColumns,
+         false,
+         check.pairLevel,
+         true,
+      );
    }
 }
 

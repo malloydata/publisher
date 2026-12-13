@@ -103,7 +103,8 @@ Whether a query is answered from a built table, and why not. Defined today by:
 - [the serve verdict](materialization.md#will-it-serve-the-serve-verdict) (`serves`,
   `awaiting_build`, `live`, and each reason), and
   [the path report](materialization.md#which-table-answered-a-query-the-path-report);
-- [extracts](extracts.md#the-extract_-errors): the `EXTRACT_*` answers;
+- [extracts](extracts.md#the-extract_-errors): an extract's `SOURCE_REFUSED` answers, its 0.24.x
+  `EXTRACT_*` code on `detail.legacyReason`;
 - [inputs §5](inputs.md#5-serving-and-refusal): the proposed rule that a source answers from its
   stored table within its bound, stale past its window, and, with no stored table satisfying its
   contract, live (a warehouse-backed source under `live`, with a healthy upstream) or refused (a
@@ -146,6 +147,28 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   any kind, and a pipeline built in place is one more builder, with no pass of its own. Auto mode's
   choice of an extract's generation (`materialization/run/extract_auto_orders.ts`) stays, a property
   of the generational builder.
+- **Divergence 2. Plan: `neverLive` was set only on extracts** (removed in 0.25.0). It is now
+  derived from the entry's resolved `freshness.fallback`, never its kind, by one call where the plan
+  attaches freshness (`materialization/domain/never_live.ts` `neverLiveOf`, from
+  `materialization/plan/build_plan.ts` `markNeverLive` and `materialization/plan/extract_plan.ts`):
+  every planned entry or refused source declared `refuse` carries it, and an extract resolves to
+  `refuse`, fixed ([freshness](freshness.md), Decision 6).
+- **Divergence 5. Manifest: freshness was stamped on every entry but an extract's** (removed in
+  0.25.0). A standalone run stamps every kind's entry by one rule
+  (`materialization/run/freshness_stamp.ts`, `declaredFreshnessIndex` with the package's
+  extracts): the declared window, the fallback (an extract's `refuse`, fixed) and the declared max;
+  an extract keeps the `dataAsOf` its build read at. The bound is the declaration's for every kind,
+  and a host's `freshnessMaxSeconds` only tightens it (`domain/freshness.ts`
+  `effectiveFreshnessMax`), an extract's included. The echo check (`readEchoedGeneration`) ignores
+  the freshness fields.
+- **Divergence 11. Serving verdict: a rollup answered live on any store failure, whatever its
+  fallback** (removed in 0.25.0). The behaviour Decision 6 decided stays (a rollup falls to its base
+  source, unless `refuse`), because a rollup only accelerates: its base answers the same question.
+  It is now the freshness rule's, not a kind test: each binding's store-failure fallback is resolved
+  with its freshness (`domain/freshness.ts` `storeFailureFallbackOf`: `refuse` refuses, a rollup
+  falls to its base, `live` retries live), and `serve/leg.ts` reads only that. Under `refuse` a
+  store failure, a stored-schema error (drift) included, is never retried on the warehouse, a rollup
+  over a `refuse` base included ([materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
 ### Kept, with the mechanism as the reason
 
@@ -173,20 +196,6 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   to: on a stored table it is retired, and refused (`materialization/run/run_instructions.ts`).
 
 ### Open
-
-- **Divergence 2. Plan: `neverLive` is set only on extracts** (`materialization/plan/extract_plan.ts`;
-  false in `materialization/plan/build_plan.ts` and
-  `materialization/plan/eligibility_collect.ts`). It follows from an extract never being live;
-  the open question is whether it should be a property of the freshness rule instead of the kind
-  ([freshness](freshness.md), Decision 6).
-- **Divergence 5. Manifest: freshness is stamped on every entry but an extract's**
-  (`materialization/run/freshness_stamp.ts`), so an extract's entry has `dataAsOf` and no window,
-  fallback or max ([extracts](extracts.md#manifest-entries)).
-- **Divergence 11. Serving verdict: a rollup answers live on any store failure, whatever its fallback.** A
-  stored table answers live on a run-time read failure only under `freshness.fallback="live"`,
-  and returns the error otherwise; a rollup always degrades to its base, "since a rollup only
-  accelerates" (`materialization/serve/leg.ts`;
-  [materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
 Number 10, an index over extracts listing no upstreams, was a bug, fixed by #2462 before this
 audit (`materialization/plan/index_upstreams.ts` counts the package's extracts).

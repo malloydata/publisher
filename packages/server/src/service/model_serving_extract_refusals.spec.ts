@@ -51,12 +51,6 @@ describe("a query an extract refuses at serve time", () => {
          ),
       ],
       [
-         "expired",
-         new ExtractUnavailableError("EXTRACT_EXPIRED", "duckdb.orders", {
-            modelPath: "m.malloy",
-         }),
-      ],
-      [
          "refused",
          new ExtractUnavailableError("EXTRACT_REFUSED", "duckdb.orders", {
             modelPath: "m.malloy",

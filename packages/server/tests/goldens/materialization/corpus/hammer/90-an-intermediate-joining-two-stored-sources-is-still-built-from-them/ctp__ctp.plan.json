@@ -39,7 +39,8 @@
           "daily@<hammer>/ctp/ctp.malloy": [],
           "daily_counts@<hammer>/ctp/ctp.malloy": [],
           "rollup@<hammer>/ctp/ctp.malloy": [
-            "daily@<hammer>/ctp/ctp.malloy"
+            "daily@<hammer>/ctp/ctp.malloy",
+            "daily_counts@<hammer>/ctp/ctp.malloy"
           ]
         },
         "order": [
@@ -152,6 +153,25 @@
             "dimension": "orders"
           }
         ],
+        "joinedStored": [
+          {
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 14
+                },
+                "start": {
+                  "character": 8,
+                  "line": 11
+                }
+              },
+              "url": "<hammer>/ctp/ctp.malloy"
+            },
+            "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy",
+            "sourceName": "daily_counts"
+          }
+        ],
         "persist": {
           "name": "ctp_rollup"
         },
@@ -209,7 +229,8 @@
             },
             {
               "dependsOn": [
-                "daily@<hammer>/ctp/ctp.malloy"
+                "daily@<hammer>/ctp/ctp.malloy",
+                "daily_counts@<hammer>/ctp/ctp.malloy"
               ],
               "sourceID": "rollup@<hammer>/ctp/ctp.malloy"
             }
