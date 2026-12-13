@@ -95,7 +95,9 @@ search group (score_rules.answer_search_group), and a person's override's
 group with their outcome; and each search decision's standing of the search
 loop (search_loop.bar): for a change kept at search, its loop's base is the
 newest base search check of its workflow run before it, read as R measure
---search reads it.
+--search reads it. A check's runs and splits per try, which it held only as
+JSON, as check_try_run and check_try_split rows; and a flip's item (its check,
+runs, verdicts, split and dimension) on its finding_item row.
 
 Findings, simulations. issue codes renamed since (COVERAGE, NO-DISAMBIG,
 CONVENTION, PERSIST-NOT-BUILT, PERSIST-REFUSED) take their new names; a code
@@ -152,6 +154,7 @@ import json
 import pathlib
 import re
 import sys
+import types
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -397,6 +400,40 @@ def fill_verdict(r: dict) -> None:
         if found is not None and "group" not in found:
             found["group"] = score_rules.answer_search_group(found.get("retrieval"), d.get("outcome"))
             r["detail_json"] = json.dumps(d, sort_keys=True, ensure_ascii=False)
+
+
+def fill_check_values(out: dict[pathlib.Path, tuple[str, list[dict]]],
+                      new_files: dict[pathlib.Path, tuple[str, list[dict]]]) -> None:
+    """What a Check and a flip held only as JSON, as the rows Store writes
+    now: each check's runs and splits per try (store.try_runs, try_splits),
+    beside the check's file, and a flip Finding's item on its finding_item
+    row (store.FLIP_ITEM)."""
+    from boxes import store
+    placed = [*out.items(), *new_files.items()]
+    tried = {(r.get("workflow_run_id"), str(r.get("check_n"))) for _, (t, rows) in placed
+             if t == "check_try_run" for r in rows}
+    for f, (t, rows) in placed:
+        if t != "check":
+            continue
+        for r in rows:
+            if (r.get("workflow_run_id"), str(r.get("check_n"))) in tried:
+                continue
+            k = types.SimpleNamespace(runs=json.loads(r.get("runs_json") or "{}") or {},
+                                      splits=json.loads(r.get("splits_json") or "{}") or {})
+            names = {"workflow_run_id": r.get("workflow_run_id"), "check_n": r.get("check_n")}
+            for table, made in (("check_try_run", store.try_runs(k, names, r.get("target") or "")),
+                                ("check_try_split", store.try_splits(k, names, r.get("target") or ""))):
+                if made:
+                    new_files.setdefault(sibling(f, table), (table, []))[1].extend(made)
+    flips = {r["finding_id"]: {i.get("qid"): i for i in json.loads(r.get("items_json") or "[]") or []}
+             for _, (t, rows) in placed if t == "finding" for r in rows if r.get("code") == "flip"}
+    for _, (t, rows) in [*out.items(), *new_files.items()]:
+        if t != "finding_item":
+            continue
+        for r in rows:
+            item = flips.get(r.get("finding_id"), {}).get(r.get("qid"))
+            if item and r.get("check_n") in (None, ""):
+                r.update({c: item.get(c) for c in store.FLIP_ITEM})
 
 
 def first_answer_scorecards(meas: list[dict], cards: list[dict]) -> dict[str, str]:
@@ -852,6 +889,9 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         new_files[f] = ("check", [])
     stale = {f for f, (t, head, _) in data.items() if head != record.columns(t)} | set(dropped) | {
         f for f, (t, _, rows) in data.items() if t == "verdict" and any(no_replies(r) for r in rows)}
+    # A check stored before its tries' rows were (fill_check_values).
+    if not any(t == "check_try_run" for t, _, _ in data.values()):
+        stale |= {f for f, (t, _, rows) in data.items() if t == "check" and rows}
     if not files and not dropped:
         raise SystemExit(f"Refused: no record CSV under {folder}. Fix: name the folder that holds "
                          f"<table>/*.csv or opt_<table>__*.csv.")
@@ -979,8 +1019,9 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
             fill_commands(new_rows)
         out[f] = (t, new_rows)
     # Each item a Finding names, as its own row (an older record held them comma-joined only).
-    listed = {r.get("finding_id") for f, (t, rows) in out.items() if t == "finding_item" for r in rows}
-    for f, (t, rows) in list(out.items()):
+    listed = {r.get("finding_id") for f, (t, rows) in [*out.items(), *new_files.items()] if t == "finding_item"
+              for r in rows}
+    for f, (t, rows) in [*out.items(), *list(new_files.items())]:
         if t != "finding":
             continue
         made = [{"finding_id": r["finding_id"], "workflow_run_id": r.get("workflow_run_id") or "",
@@ -989,6 +1030,7 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
                 for n, q in enumerate([q for q in (r.get("qids") or "").split(",") if q.strip()], 1)]
         if made:
             new_files.setdefault(sibling(f, "finding_item"), ("finding_item", []))[1].extend(made)
+    fill_check_values(out, new_files)
     tables: dict[str, list[dict]] = {}
     for t, rows in [*out.values(), *new_files.values()]:
         tables.setdefault(t, []).extend(rows)

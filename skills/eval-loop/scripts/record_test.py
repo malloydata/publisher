@@ -4661,7 +4661,8 @@ class NamesTest(unittest.TestCase):
             names.append(record.table_name("candidate_run", f"{lab}_f3"))
         for role, k in (("baseline", None), ("candidate", 3), ("confirm", 3), ("", None)):
             for v in ("VALID", "INVALID", "unverified"):
-                names.append(record.table_name("check", record.check_batch(wf, 12, role, k, v)))
+                names += [record.table_name(t, record.check_batch(wf, 12, role, k, v))
+                          for t in ("check", "check_try_run", "check_try_split")]
         names += [record.table_name("finding", f"{wf}_12_fl"), record.table_name("candidate", cid),
                   record.table_name("candidate_run", f"{cid}_b"), record.table_name("option", f"{wf}_o9"),
                   record.table_name("option_query", f"{wf}_oq9"), record.table_name("source_size", f"{wf}_ss9"),

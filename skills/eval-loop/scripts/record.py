@@ -618,6 +618,17 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The flip share's 95% Wilson range, as fractions: reported, never gated.
         ("flip_low", "double", V), ("flip_high", "double", V),
         ("splits_json", "varchar", V), ("runs_json", "varchar", V)]),
+    # Each run of a check's two tries, in order (`position` from 0): what the
+    # Check's runs_json lists, a row each.
+    "check_try_run": (("workflow_run_id", "check_n", "run_id"), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("check_n", "integer", V),
+        ("side", "varchar", ("a", "b")), ("position", "integer", V), ("run_id", "varchar", V)]),
+    # Each try's pass rate on each split of a check, with its 95% range: what
+    # the Check's splits_json holds, a row each.
+    "check_try_split": (("workflow_run_id", "check_n", "side", "split"), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("check_n", "integer", V),
+        ("side", "varchar", ("a", "b")), ("split", "varchar", V), ("passed", "integer", V),
+        ("scored", "integer", V), ("low", "double", V), ("high", "double", V)]),
     "candidate": (("candidate_id",), [
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("kind", "varchar", ("quality", "latency")), ("base_version", "varchar", V),
@@ -1038,7 +1049,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     # Each item a Finding names, one row each: what `qids` lists.
     "finding_item": (("finding_id", "qid"), [
         ("finding_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("qid", "varchar", V), ("seq", "integer", V)]),
+        ("qid", "varchar", V), ("seq", "integer", V),
+        # A flip's item (code `flip`, record.flip_values): the check, its two
+        # tries' runs and verdicts, the question's split and the dimension it
+        # flipped on. Empty on another Finding's item.
+        ("check_n", "integer", V), ("run_a", "varchar", V), ("run_b", "varchar", V), ("split", "varchar", V),
+        ("verdict_a", "varchar", V), ("verdict_b", "varchar", V), ("dimension", "varchar", V)]),
     # One verdict of a Scorecard, for every instrument (boxes/store.py): its
     # status and score (higher is better), its flags (`doubted`: the judge
     # doubts the golden, still counted), its item's two hashes, and the rest of

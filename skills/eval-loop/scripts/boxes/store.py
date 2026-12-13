@@ -71,6 +71,25 @@ def typed(table: str, row: dict[str, str]) -> dict[str, Any]:
     return out
 
 
+# A flip's item as finding_item columns (record.SCHEMA["finding_item"]).
+FLIP_ITEM = ("check_n", "run_a", "run_b", "split", "verdict_a", "verdict_b", "dimension")
+
+
+def try_runs(k: values.Check, bookkeeping: dict[str, Any], target: str) -> list[dict[str, Any]]:
+    """A Check's runs, one row each: its tries' runs in order (record.SCHEMA["check_try_run"])."""
+    return [{"workflow_run_id": bookkeeping.get("workflow_run_id"), "target": target,
+             "check_n": bookkeeping.get("check_n"), "side": side, "position": n, "run_id": run}
+            for side in ("a", "b") for n, run in enumerate((k.runs or {}).get(side) or [])]
+
+
+def try_splits(k: values.Check, bookkeeping: dict[str, Any], target: str) -> list[dict[str, Any]]:
+    """A Check's pass rate per try and split, one row each (record.SCHEMA["check_try_split"])."""
+    return [{"workflow_run_id": bookkeeping.get("workflow_run_id"), "target": target,
+             "check_n": bookkeeping.get("check_n"), "side": side, "split": split,
+             **{c: (x or {}).get(c) for c in ("passed", "scored", "low", "high")}}
+            for side in ("a", "b") for split, x in sorted(((k.splits or {}).get(side) or {}).items())]
+
+
 def decision_reason(d: values.Decision) -> str:
     """The first condition that failed (dropped) or could not be read
     (undecided); "" when kept. The answer rule's is the reason code R decide
@@ -307,6 +326,8 @@ class Store:
             "result": k.result, "reasons": ",".join(k.reasons), "at": k.at,
             **{n: k.numbers.get(n) for n in self.CHECK_NUMBERS},
             "splits_json": j(k.splits), "runs_json": j(k.runs)}])
+        self.put("check_try_run", batch, try_runs(k, bookkeeping, self.target))
+        self.put("check_try_split", batch, try_splits(k, bookkeeping, self.target))
         return k.id
 
     def check(self, row: dict[str, Any]) -> values.Check:
@@ -346,7 +367,8 @@ class Store:
             "measurement_id": f.measurement_id, "instrument": f.instrument, "need": f.need, "cause": f.cause,
             "code": f.code, "owner": f.owner, "items": len(f.items), "qids": ",".join(i["qid"] for i in f.items),
             "items_json": j(f.items), "model_json": j(f.model), "at": f.at} for f in findings])
-        self.put("finding_item", batch or sc_id, [{"finding_id": f.id, "target": self.target, "qid": i["qid"], "seq": n}
+        self.put("finding_item", batch or sc_id, [{"finding_id": f.id, "target": self.target, "qid": i["qid"], "seq": n,
+                                                   **{c: i.get(c) for c in FLIP_ITEM if f.code == "flip"}}
                                                   for f in findings for n, i in enumerate(f.items, 1)])
         return [f.id for f in findings]
 

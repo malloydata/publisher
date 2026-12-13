@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -127,16 +128,27 @@ def write_checks(d: pathlib.Path, table: str, rows: list[dict]) -> None:
     again over its own file."""
     import convert_record
     text = [{k: "" if v is None else str(v) for k, v in {"target": "t", **r}.items()} for r in rows]
+    from boxes import store
     if table == "flip":
-        return write(d, "finding", [convert_record.flip_value(r) for r in text])
+        found = [convert_record.flip_value(r) for r in text]
+        write(d, "finding", found)
+        return write(d, "finding_item", [{"finding_id": f["finding_id"], "workflow_run_id": f["workflow_run_id"], "target": f["target"],
+                                          "qid": i["qid"], "seq": 1, **{c: i.get(c) for c in store.FLIP_ITEM}}
+                                         for f in found for i in json.loads(f["items_json"])])
     got = OLD_CHECKS.setdefault(d, {})
     got.setdefault(table, []).extend(text)
     same = lambda r, k: (r.get("workflow_run_id"), str(r.get("check_n"))) == (k.get("workflow_run_id"), str(k.get("check_n")))  # noqa: E731
     for k in got.get("check", []):
         row = record.check_row("check", convert_record.check_values(
             k, [r for r in got.get("check_run", []) if same(r, k)], [r for r in got.get("check_split", []) if same(r, k)]))
-        record.write_csv(d / f"{record.PREFIX}check__fx_{k.get('workflow_run_id')}_{k.get('check_n')}.csv",
-                         record.columns("check"), [row])
+        name = f"fx_{k.get('workflow_run_id')}_{k.get('check_n')}"
+        record.write_csv(d / f"{record.PREFIX}check__{name}.csv", record.columns("check"), [row])
+        held = types.SimpleNamespace(runs=json.loads(row["runs_json"] or "{}"), splits=json.loads(row["splits_json"] or "{}"))
+        names = {"workflow_run_id": k.get("workflow_run_id"), "check_n": k.get("check_n")}
+        for t, made in (("check_try_run", store.try_runs(held, names, k.get("target") or "")),
+                        ("check_try_split", store.try_splits(held, names, k.get("target") or ""))):
+            record.write_csv(d / f"{record.PREFIX}{t}__{name}.csv", record.columns(t),
+                             [record.check_row(t, r) for r in made])
 
 
 def write_answers(d: pathlib.Path, rows: list[dict]) -> None:

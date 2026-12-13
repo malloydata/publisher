@@ -137,6 +137,14 @@ class Convert(unittest.TestCase):
         self.assertEqual((k["check_id"][:3], k["comparison_id"], k["result"]), ("ck-", "", "valid"))
         flips = [f for f in rows(self.rows, "finding") if f["code"] == "flip"]
         self.assertEqual({(f["cause"], f["owner"]) for f in flips}, {("answerer_slip", diagnose_rules.flip_owner("answerer_slip"))})
+        # What the Check and each flip hold as JSON is stored as rows too, as Store writes them now.
+        for old_table, table, cols in (("check_run", "check_try_run", ("side", "position", "run_id")),
+                                       ("check_split", "check_try_split", ("side", "split", "passed", "scored")),
+                                       ("flip", "finding_item", ("qid", "run_a", "run_b", "verdict_a", "verdict_b"))):
+            old = [r for f in sorted((FIXTURE / "rows" / old_table).glob("*.csv")) for r in csv.DictReader(f.open())]
+            self.assertTrue(old, old_table)
+            self.assertEqual(sorted(tuple(r[c] for c in cols) for r in rows(self.rows, table)),
+                             sorted(tuple(r[c] for c in cols) for r in old), table)
         if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
         src = history_model.sources({t: [history_model.local_part(self.rows / t)] if (self.rows / t).is_dir() else []
