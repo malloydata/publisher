@@ -313,11 +313,13 @@ def candidates(run: Run, why_gate: list[str]) -> None:
             diagnose(run)
             continue
         rep = record.show_report(run.ns, st)
-        if not any(o != "pass" for by in rep["working"].values() for outs in by.values() for o in outs):
-            run.say("every working question passed: nothing left to fix")
+        if (rep.get("standing") or {}).get("all_right"):
+            run.say(f"stop: {loop_rules.STOP_WORDS['all_right']}")
             return
+        # An unstable question is a failure with a finding of its own (record.unstable_findings).
         if phase != "search" and rep.get("clusters") and "nothing_left" in loop_rules.stops(
-                tried=tried, findings=[{"owner": i.get("owner")} for i in rep["clusters"] if i.get("working")]):
+                tried=tried, findings=[{"owner": i.get("owner")} for i in rep["clusters"] if i.get("working")]
+                + [{"owner": u["owner"]} for u in rep.get("unstable") or []]):
             run.say(f"stop: {loop_rules.STOP_WORDS['nothing_left']}")
             return
         if phase != "search":
@@ -472,7 +474,8 @@ def optimize(a) -> int:
     st = run.st()
     summary = {"workflow": st.get("workflow"), "exit": code, "reason": reason or None,
                "spent_usd": record.spent_usd(run.ns, st),
-               "candidates": {c["id"]: c.get("last") for c in st.cands().values()}}
+               "candidates": {c["id"]: c.get("last") for c in st.cands().values()},
+               "standing": record.standing_now(run.ns, run.st())}
     (a.out / "optimize.json").write_text(json.dumps({**summary, "log": run.log}, indent=1))
     print(json.dumps(summary))
     return code

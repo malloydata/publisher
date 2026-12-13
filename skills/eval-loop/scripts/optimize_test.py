@@ -49,6 +49,7 @@ class World(FakeEval):
         self.base_verdicts: dict[str, str] = {}
         self.edit_verdicts: dict[str, str] | None = None
         self.models: dict[int, str] = {}  # candidate number -> the model its edit made (the serve command's)
+        self.by_run: dict[str, dict[str, str]] = {}  # a run label's ending ("-1b") -> verdicts that run alone gives
 
     def model(self):
         v = {q: "match" for q in QIDS}
@@ -98,7 +99,8 @@ class World(FakeEval):
                 self.recovered[label] = voided
                 self.verdicts[label] = {**self.verdicts[label], **{q: "match" for q in voided}}
             elif not (d / "run.json").is_file():
-                self.verdicts[label] = self.model()
+                self.verdicts[label] = {**self.model(), **next((v for end, v in self.by_run.items()
+                                                                if label.endswith(end)), {})}
                 self.run_meta[label] = {"modelSha": self.serving, "modelGitSha": self.serving}
                 if self.serving == "candidate" and "q7" not in self.repaired and self.edit_verdicts is None:
                     self.doubted[label] = ["q7"]
@@ -317,8 +319,10 @@ class SearchRetryOptimizeTest(SearchOptimizeBase):
         st = self.state()
         wf = st["workflow"]
         calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
-        # The third call came after the bar was reached, still in the search phase.
-        self.assertEqual([r["phase"] for r in calls], ["search"] * 4 + ["answer"])
+        # The third call came after the bar was reached, still in the search phase. After the answer check
+        # every working question was right on every try, so the conductor was not asked again.
+        self.assertEqual([r["phase"] for r in calls], ["search"] * 4)
+        self.assertIn(f"stop: {optimize.loop_rules.STOP_WORDS['all_right']}", self.err)
         self.assertEqual([len(r["show"]["phase"]["open"]) for r in calls[:4]], [2, 2, 1, 1])
         self.assertIn("gain reached", calls[2]["show"]["search"])
         self.assertEqual([st["candidates"][n]["search"]["result"] for n in "1234"],
@@ -390,15 +394,32 @@ class OptimizeTest(OptimizeBase):
         # The repair judged only q7's stored answers again, and answered nothing.
         rj = [w for w in self.fake.calls if w[:2] == ["EVAL", "run"] and "--rejudge" in w]
         self.assertTrue(rj and all(w[w.index("--only") + 1] == "q7" for w in rj))
-        # It decided with nobody watching: two conductor calls (choose, then stop), one repair.
+        # It decided with nobody watching: one conductor call and one repair. Then every working question was
+        # right on every try of the kept model's check, so the loop stopped without asking again.
         roles = [(r["role"], r.get("task")) for r in self.agent_calls]
-        self.assertEqual(roles, [("conductor", "candidate"), ("repair", None), ("conductor", "candidate")])
+        self.assertEqual(roles, [("conductor", "candidate"), ("repair", None)])
+        self.assertIn(f"stop: {optimize.loop_rules.STOP_WORDS['all_right']}", self.err)
         # Ended, pushed, the lock given back, and a summary written.
         self.assertIsNone(st.get("step"))
         self.assertFalse((self.out / record.LOCK_NAME).exists())
         summary = json.loads((self.out / "optimize.json").read_text())
         self.assertEqual((summary["exit"], summary["candidates"]), (0, {f"{wf}_c1": "kept"}))
         self.assertLess(summary["spent_usd"], 100)
+
+    def test_an_unstable_question_is_handed_to_the_conductor_as_a_target(self):
+        # q2 is right in run a of the base and wrong in run b: a failure with a finding, not noise.
+        self.fake.by_run["-1b"] = {"q2": "no_match"}
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        first = next(r for r in self.agent_calls if r.get("task") == "candidate")
+        (u,) = first["show"]["unstable"]
+        self.assertEqual((u["qid"], u["right"], u["tries"]), ("q2", 1, 2))
+        self.assertTrue(u["finding"].startswith("fd-"))
+        self.assertEqual(first["show"]["standing"]["questions"]["q2"]["standing"], "unstable")
+        self.assertFalse(first["show"]["standing"]["all_right"])
+        # The closing summary counts whole questions on the newest check of the model the run ends with.
+        summary = json.loads((self.out / "optimize.json").read_text())
+        self.assertIn("right on every try", summary["standing"]["line"])
+        self.assertNotIn("on average", json.dumps(summary))
 
     def test_reruns_nobody_can_serve_leave_the_candidate_undecided_and_say_what_to_set(self):
         # No [optimize] serve, no $R_SERVE and no [model] repo: R decide
