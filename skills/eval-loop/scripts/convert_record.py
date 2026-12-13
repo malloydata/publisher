@@ -59,7 +59,17 @@ query's replay row, as Measure records it) with its timing_call rows as each
 row's call log, written beside the run's batch, and the run's measurement row
 names the Measurement. An old row never held the rows a query returned, the
 rest of its path report, or the base replay it was compared with, so a
-converted replay has no Scorecard.
+converted replay has no Scorecard of its own.
+
+Latency confirms as values. Each confirm replay R recorded before its
+Comparison was stored gets one (confirm_values): its rows and its base's
+measured, scored and compared from the stored rows (chain.rows_comparison),
+naming no Scorecard, each query's move by the default band and floor. Its
+base is the one the history model chose then: the package replayed beside
+it, else the newest replay of its workflow run no other candidate measured,
+else the candidate's baseline. Its Decision is the outcome recorded then
+(the candidate's first outcome event after the confirm started), not
+decided again.
 
 Checks as values. The check_run, check_split and flip tables are gone, and
 a check row is the stored Check: each old check row, with its runs and its
@@ -529,6 +539,87 @@ def decision_values(rows: list[dict]) -> tuple[str, str, dict[str, list[dict]]]:
                             for k, i in enumerate(items, 1)]}
 
 
+def confirm_base(confirm: dict, runs: list[dict], replays: dict[str, dict]) -> tuple[str, str] | None:
+    """The base an old confirm replay was shown against, and its kind
+    (record.BASE_KINDS), as the history model chose it before the confirm
+    stored its Comparison: the run replayed beside it, else the newest replay
+    of its workflow run that no other candidate measured, else the newest
+    baseline of its candidate. `replays` maps a replay's run to its
+    measurement row."""
+    cid, rid = confirm.get("candidate_id"), confirm.get("run_id")
+    beside = [r["run_id"] for r in runs if r.get("role") == "beside_confirm" and r.get("candidate_id") == cid
+              and r.get("paired_with") == rid and r["run_id"] in replays]
+    if beside:
+        return max(beside), "beside"
+    measured = {r.get("run_id") for r in runs if r.get("role") != "baseline"}
+    wf = (replays.get(rid) or {}).get("workflow_run_id") or confirm.get("workflow_run_id")
+    same = [r for r, m in replays.items() if m.get("workflow_run_id") == wf and r != rid and r not in measured]
+    if same:
+        return max(same), "same_run"
+    base = [r["run_id"] for r in runs if r.get("role") == "baseline" and r.get("candidate_id") == cid
+            and r["run_id"] in replays]
+    return (max(base), "baseline") if base else None
+
+
+def confirm_values(confirm: dict, base: tuple[str, str], events: dict[str, list[dict]], m: dict,
+                   outcome: dict | None) -> dict[str, list[dict]]:
+    """One old confirm replay's Comparison with its base (confirm_base), and
+    the Decision its candidate's recorded `outcome` event (converted) holds,
+    as rows. `events` maps a replay's run to its items' replay rows."""
+    import dataclasses
+    from boxes import chain, decide, decide_rules, values
+    band = float(m.get("latency_band") or decide_rules.LATENCY_BAND)
+    floor = float(m.get("min_delta_ms") or decide_rules.MIN_DELTA_MS)
+    c = chain.rows_comparison(events[base[0]], events[confirm["run_id"]], band, floor)
+    c = dataclasses.replace(c, base_scorecard_id="", candidate_scorecard_id="", base_subject_id="",
+                            candidate_subject_id="")
+    row = {"workflow_run_id": confirm.get("workflow_run_id") or "", "target": confirm.get("target") or ""}
+    count = {w: sum(1 for i in c.items if i["moved"] == w) for w in ("gained", "lost", "same", "undecided", "set_aside")}
+    j = json.dumps
+    out: dict[str, list[dict]] = {
+        "comparison": [{**row, "comparison_id": c.id, "instrument": "replay", "workload_version": c.workload_version,
+                        **count, "base_totals_json": j(c.base_totals, sort_keys=True),
+                        "candidate_totals_json": j(c.candidate_totals, sort_keys=True),
+                        "candidate_id": confirm.get("candidate_id") or "", "base_run_id": base[0],
+                        "candidate_run_id": confirm["run_id"], "base_kind": base[1]}],
+        "comparison_item": [{**row, "comparison_id": c.id, "seq": k,
+                             **{x: j(v) if isinstance(v, list) else v for x, v in i.items()}}
+                            for k, i in enumerate(c.items, 1)]}
+    if outcome and outcome.get("event") in record.OUTCOMES:
+        d = values.Decision(comparison_id=c.id, candidate_id=confirm.get("candidate_id") or "",
+                            result=outcome["event"], rule=decide.replay_rule(band, floor), aims=[], conditions=[],
+                            lost=[], reason=f"{outcome['event']}: the outcome recorded before the confirm stored "
+                                            f"its decision", at=outcome.get("at") or "")
+        out["decision"] = [{**row, "candidate_id": d.candidate_id, "round": 1, "at": d.at, "rule": d.rule["name"],
+                            "result": d.result, "reason": outcome.get("reason") or "", "gained": count["gained"],
+                            "lost": count["lost"], "net": count["gained"] - count["lost"], "explanation": d.reason,
+                            "decision_id": d.id, "comparison_id": c.id, "instrument": "replay",
+                            "rule_json": j(d.rule, sort_keys=True), "conditions_json": "[]", "aims_json": "[]"}]
+    return out
+
+
+def old_confirms(runs: list[dict], replays: dict[str, dict], events: dict[str, list[dict]], compared: set,
+                 candidate_events: list[dict]) -> list[tuple[dict, dict[str, list[dict]]]]:
+    """Each confirm replay (a candidate_run row of role confirm) that has no
+    stored Comparison (`compared` names the runs that do) and whose base is
+    here, with its rows (confirm_values). `replays` maps a replay's run to its
+    measurement row, `events` to its items' replay rows."""
+    outcomes = sorted((convert_row("candidate_event", dict(e), {}) for e in candidate_events),
+                      key=lambda e: e.get("at") or "")
+    out = []
+    for r in runs:
+        if r.get("role") != "confirm" or r.get("run_id") in compared or r.get("run_id") not in events:
+            continue
+        base = confirm_base(r, runs, replays)
+        if base is None or base[0] not in events:
+            continue
+        since = (replays.get(r["run_id"]) or {}).get("started_at") or ""
+        outcome = next((e for e in outcomes if e.get("candidate_id") == r.get("candidate_id")
+                        and (e.get("at") or "") >= since and e.get("event") in record.OUTCOMES), None)
+        out.append((r, confirm_values(r, base, events, replays.get(r["run_id"]) or {}, outcome)))
+    return out
+
+
 CHECK_INTS = ("cases", "unscored", "no_golden", "doubted", "compared", "flips", "run_failed_flips",
               "passed_a", "passed_b")
 
@@ -681,6 +772,24 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         home = next(f for f, t, _ in got if t == "timing")
         for t, rows in made.items():
             new_files.setdefault(sibling(home, t), (t, []))[1].extend(rows)
+    # The confirm replays recorded before their Comparison was stored: each
+    # gets one, and the Decision its recorded outcome holds (confirm_values).
+    replays = {r: meas.get(r) or {} for r in ctx["replay_runs"]}
+    replays.update({r.get("run_id"): r for r in meas.values() if r.get("instrument") == "replay"})
+    events: dict[str, list[dict]] = {}
+    for f, (t, rows) in [*((f, (t, rows)) for f, (t, rows) in new_files.items()),
+                         *((f, (t, rows)) for f, (t, _, rows) in data.items())]:
+        if t == "measurement_item":
+            for r in rows:
+                if r.get("run_id") in replays:
+                    events.setdefault(r["run_id"], []).append(json.loads(r["event_json"]))
+    compared = {r.get("candidate_run_id") for f, (t, _, rows) in data.items() if t == "comparison" for r in rows}
+    runs_rows = [(f, r) for f, (t, _, rows) in data.items() if t == "candidate_run" for r in rows]
+    home = {id(r): f for f, r in runs_rows}
+    for r, made in old_confirms([r for _, r in runs_rows], replays, events, compared, [
+            r for f, (t, _, rows) in data.items() if t == "candidate_event" for r in rows]):
+        for t, rows in made.items():
+            new_files.setdefault(sibling(home[id(r)], t), (t, []))[1].extend(rows)
     # The decisions recorded before their questions were values: each
     # becomes a Comparison and the decision's reading of each question.
     ctx["decided"] = {}

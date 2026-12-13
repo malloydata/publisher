@@ -199,6 +199,44 @@ class Convert(unittest.TestCase):
         self.assertEqual({f: f.read_bytes() for f in self.rows.rglob("*.csv")}, before)
 
 
+class ConvertConfirm(unittest.TestCase):
+    def test_an_old_confirm_becomes_its_comparison_and_its_recorded_decision(self):
+        """A confirm replay recorded before its Comparison was stored: compared
+        with the base the history model chose then (the run's own replay), each
+        query's move by the default band, and its recorded outcome as the Decision."""
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        t = {"workflow_run_id": "w1", "target": "t"}
+
+        def put(table: str, batch: str, got: list[dict]) -> None:
+            (d / table).mkdir(exist_ok=True)
+            with (d / table / f"0__{batch}.csv").open("w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=sorted({k for r in got for k in r}))
+                w.writeheader()
+                w.writerows(got)
+        put("measurement", "m", [{**t, "run_id": "l-w1-1", "kind": "latency", "role": "baseline",
+                                  "started_at": "2026-12-10T10:00:00Z", "status": "complete"},
+                                 {**t, "run_id": "l-w1-2", "kind": "latency", "role": "confirm",
+                                  "started_at": "2026-12-10T11:00:00Z", "status": "complete"}])
+        put("candidate_run", "c", [{**t, "candidate_id": "w1_c1", "run_id": "l-w1-1", "role": "baseline"},
+                                   {**t, "candidate_id": "w1_c1", "run_id": "l-w1-2", "role": "confirm"}])
+        put("candidate_event", "e", [{**t, "candidate_id": "w1_c1", "event": "confirmed",
+                                      "at": "2026-12-10T11:05:00+00:00"}])
+        timing = lambda run, q, ms: {**t, "run_id": run, "query_id": q, "median_ms": ms, "rows_sha": "a",  # noqa: E731
+                                     "query_text": f"run: s -> {q}", "source_name": "s", "times_run": 1}
+        put("timing", "l", [timing("l-w1-1", "q1", 1000), timing("l-w1-1", "q2", 100),
+                            timing("l-w1-2", "q1", 200), timing("l-w1-2", "q2", 104)])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(convert_record.main([str(d)]), 0)
+        (c,) = [r for r in rows(d, "comparison") if r["instrument"] == "replay"]
+        self.assertEqual((c["candidate_id"], c["candidate_run_id"], c["base_run_id"], c["base_kind"]),
+                         ("w1_c1", "l-w1-2", "l-w1-1", "same_run"))
+        self.assertEqual({i["qid"]: i["move"] for i in rows(d, "comparison_item")}, {"q1": "faster", "q2": "within"})
+        (dc,) = rows(d, "decision")
+        self.assertEqual((dc["instrument"], dc["result"], dc["comparison_id"], dc["at"]),
+                         ("replay", "kept", c["comparison_id"], "2026-12-10T11:05:00+00:00"))
+
+
 class ConvertSet(unittest.TestCase):
     def test_only_a_stamp_that_changed_is_written_again(self):
         d = pathlib.Path(tempfile.mkdtemp())
