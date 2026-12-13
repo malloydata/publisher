@@ -68,6 +68,7 @@ import {
 import { registerHeldDuckDBInstance } from "./duckdb_instance_caps";
 import { withStatementGatesIfFree } from "./duckdb_statement_gate";
 import { escapeSQL, runSQLRows } from "./duckdb_session_setup";
+import { assertTestSeam } from "../test_seam";
 
 /** The `memory_limit` an idle instance is squeezed to, before its own is restored. */
 export const SQUEEZE_MEMORY_LIMIT = "32MB";
@@ -466,7 +467,10 @@ export function allocatorFlusher(
 }
 
 /** The real janitor opener, for specs that stub the native instance. */
-export const openJanitorForTesting = openJanitor;
+export function openJanitorForTesting(): Promise<JanitorConnection> {
+   assertTestSeam("openJanitorForTesting");
+   return openJanitor();
+}
 
 /** Flush the process's allocator through the janitor ({@link allocatorFlusher}). */
 export const flushDuckDBAllocator = allocatorFlusher(openJanitor);

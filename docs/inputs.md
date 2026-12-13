@@ -587,7 +587,7 @@ as above.
 
 **The 409.** A query that reaches a refused source answers **409 `SOURCE_REFUSED`** (or
 `MODEL_REFUSED` for a refused model file), with the finding, its `why` and its `fix`, and MCP advice
-as the `extract_unavailable` error kind gives today. Neither 409 is retried on another replica.
+that says the query is fine. Neither 409 is retried on another replica.
 
 **The invariant: no statement reaches the warehouse.** Routing and governance still generate SQL,
 and the refusal is checked after the access boundary and the gates and before the query runs. So a

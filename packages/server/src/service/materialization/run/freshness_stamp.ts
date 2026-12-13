@@ -244,13 +244,7 @@ export function stampDeclaredFreshness(
       // fallback and max. An extract's entry keeps the `dataAsOf` its build
       // read its rows at, which its age is measured from; its fallback is
       // `refuse`, fixed, and its max the declaration's (a host may tighten
-      // it on the manifest it binds, never loosen it). A failed build's
-      // entry (`error`) describes no table: no anchor, no columns, and the
-      // binder skips it.
-      if (entry.error !== undefined) {
-         stamped[address] = entry;
-         continue;
-      }
+      // it on the manifest it binds, never loosen it).
       const dataAsOf =
          entry.extract !== undefined ? entry.dataAsOf : anchorOf(address);
       stamped[address] = {
@@ -280,9 +274,7 @@ export function stampDataAsOf(
    const stamped: Record<string, ManifestEntry> = {};
    for (const [address, entry] of Object.entries(entries)) {
       const dataAsOf =
-         entry.extract === undefined && entry.error === undefined
-            ? anchorOf(address)
-            : undefined;
+         entry.extract === undefined ? anchorOf(address) : undefined;
       const anchored = dataAsOf !== undefined ? { ...entry, dataAsOf } : entry;
       // The host's window and fallback stand, but a declared `refuse` is
       // tighten-only, and the declaration's max a host may only tighten:

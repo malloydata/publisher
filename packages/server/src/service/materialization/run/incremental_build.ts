@@ -265,7 +265,6 @@ export interface IncrementalRunContext {
 const KNOWN_LEDGER_KEYS: ReadonlySet<string> = new Set([
    "connectionName",
    "physicalTableName",
-   "storageDestinationName",
    "coveredThrough",
    "coveredThroughType",
    "markRule",
@@ -301,7 +300,6 @@ export function indexCallerLedger(
       index.set(
          recordedTableKey({
             connectionName: entry.connectionName,
-            storageDestinationName: entry.storageDestinationName,
             physicalTableName: entry.physicalTableName,
          }),
          {
@@ -314,7 +312,6 @@ export function indexCallerLedger(
             derivedStrategy: entry.strategy,
             physicalTableName: entry.physicalTableName,
             connectionName: entry.connectionName,
-            storageDestinationName: entry.storageDestinationName,
             ...(extensions ? { extensions } : {}),
          },
       );
@@ -575,7 +572,7 @@ export async function planSourceRefresh(params: {
 
 /**
  * Whether the run's pre-run read held the table `lineage` names, the same
- * name in the same destination, for a delta to advance
+ * name in its connection's own warehouse, for a delta to advance
  * ({@link IncrementalRunContext.heldAdvanced}). True when the run keeps no
  * such set (a caller-supplied ledger, or a run that reads none).
  */
@@ -588,8 +585,8 @@ function heldForDelta(
    return (
       held !== undefined &&
       held.physicalTableName === lineage.physicalTableName &&
-      (held.storageDestinationName ?? undefined) ===
-         (lineage.storageDestinationName ?? undefined)
+      // A retained pre-0.19 entry in a storage destination is another table.
+      (held.storageDestinationName ?? undefined) === undefined
    );
 }
 
@@ -781,7 +778,6 @@ async function advanceLedger(params: {
          derivedStrategy: lineage.strategy,
          physicalTableName: lineage.physicalTableName,
          connectionName: lineage.connectionName,
-         storageDestinationName: lineage.storageDestinationName,
          advancedByMaterializationId: context.materializationId,
       });
    } catch (err) {
@@ -1404,11 +1400,6 @@ export function ledgerFields(
          ...extensions,
          connectionName: lineage.connectionName,
          physicalTableName: lineage.physicalTableName,
-         // Absent (not undefined) for a database table: absence MEANS database
-         // on the wire.
-         ...(lineage.storageDestinationName
-            ? { storageDestinationName: lineage.storageDestinationName }
-            : {}),
          coveredThrough: bound.value,
          coveredThroughType: bound.malloyType,
          markRule: rule,

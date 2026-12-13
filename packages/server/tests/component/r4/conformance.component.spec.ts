@@ -213,7 +213,7 @@ for (const lake of LAKES) {
             beforeAll(async () => {
                // One package per shape and variant, loaded, built and bound
                // under the shape's settings by a load pool spawned with them.
-               restore = withSwitch("cutover", settingsUnder(lake, shape.env));
+               restore = withSwitch(settingsUnder(lake, shape.env));
                try {
                   await freshLoadPool();
                   const cutoverLoader = await loadFixture(
@@ -451,7 +451,7 @@ describe("conformance: the parquet run reads Parquet", () => {
    // The Parquet run proves nothing if the rows stay inline in the catalog
    // (DuckLake's default inlining limit), where every type is kept.
    it("stores a database table as Parquet files", async () => {
-      const restore = withSwitch("cutover", settingsUnder("parquet"));
+      const restore = withSwitch(settingsUnder("parquet"));
       await freshLoadPool();
       const loader = await loadFixture(
          { ...DATA_FILES, ...renderFiles(SHAPES[0], "database") },

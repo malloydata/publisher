@@ -94,6 +94,7 @@ import {
    tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
 import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
+import { assertTestSeam } from "../test_seam";
 
 /** The node-api handle, as far as this module touches it. */
 interface NativeConnection {
@@ -668,6 +669,7 @@ export function deadInstanceClosed(
 
 /** Forget the death state specs made, except what must outlive them: abandoned instances, and listeners (each spec unsubscribes its own). */
 export function resetDuckDBDeathForTests(): void {
+   assertTestSeam("resetDuckDBDeathForTests");
    deadInstances = new WeakSet();
    for (const dead of pinned.values()) {
       if (dead.abandoned) abandonedForGood.push(dead);

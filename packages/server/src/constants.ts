@@ -36,9 +36,6 @@ export const CONFIGURATION_DOCS_URL =
 /** The reports guide, whose legacy `.malloynb` section gives each refusal's fix. */
 export const REPORTS_DOCS_URL =
    "https://github.com/malloydata/publisher/blob/main/docs/reports.md";
-/** The recipe for moving v1 `#@ persist` annotations to v2's. */
-export const MATERIALIZATION_MIGRATION_DOCS_URL =
-   "https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md";
 
 /**
  * The model file that declares a package's published surface. With no

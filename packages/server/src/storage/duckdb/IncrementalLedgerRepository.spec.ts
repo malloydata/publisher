@@ -427,35 +427,6 @@ describe("IncrementalLedgerRepository", () => {
                physicalTableName: TABLE,
             }),
          ).toBeNull();
-
-         // And the point of the new key: one source persisted in the database tier and
-         // another persisted into a destination under the same name are two
-         // different tables. Under the old key these shared a row and both seeded
-         // forever, each overwriting the other on the way out.
-         await repo.upsert(entry({ coveredThroughValue: "2024-07-01" }));
-         await repo.upsert(
-            entry({
-               storageDestinationName: "lake",
-               coveredThroughValue: "2024-08-01",
-            }),
-         );
-         expect(
-            (
-               await repo.get(ENV, {
-                  connectionName: CONN,
-                  physicalTableName: TABLE,
-               })
-            )?.coveredThroughValue,
-         ).toBe("2024-07-01");
-         expect(
-            (
-               await repo.get(ENV, {
-                  connectionName: CONN,
-                  storageDestinationName: "lake",
-                  physicalTableName: TABLE,
-               })
-            )?.coveredThroughValue,
-         ).toBe("2024-08-01");
       });
 
       it("leaves a store-keyed ledger and its boundaries alone", async () => {

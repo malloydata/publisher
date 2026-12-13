@@ -96,6 +96,7 @@ import {
    rollBackFailedSetup,
 } from "./duckdb_open_transaction";
 import { sqlString } from "./quoting";
+import { assertTestSeam } from "../test_seam";
 
 /** A connection's setupSQL must end every transaction it begins (duckdb_open_transaction.ts). */
 async function refuseOpenSetupTransaction(
@@ -1265,6 +1266,7 @@ export function heldDownConnections(): HeldDownConnection[] {
 
 /** Test seam: forget every listed connection (the refused keys and files stay refused). */
 export function resetHeldDownConnectionsForTests(): void {
+   assertTestSeam("resetHeldDownConnectionsForTests");
    heldDownScopes.clear();
    setupCrashes.clear();
 }
@@ -1579,16 +1581,19 @@ export function serializeAttachRun<T>(
 export function duckDBIsolationScopeKeyForTesting(
    connection: unknown,
 ): string | undefined {
+   assertTestSeam("duckDBIsolationScopeKeyForTesting");
    return connectionScopes.get(connection as object);
 }
 
 /** Test seam: how many connections hold attachment records on open instances. */
 export function attachmentOwnerCountForTesting(): number {
+   assertTestSeam("attachmentOwnerCountForTesting");
    return ownersWithAttachments.size;
 }
 
 /** Test seam: the files this process holds open through shared instances. */
 export function openDuckDBFilesForTesting(): string[] {
+   assertTestSeam("openDuckDBFilesForTesting");
    for (const [file, open] of openFiles) {
       if (!isLive(open)) openFiles.delete(file);
    }
@@ -1597,11 +1602,13 @@ export function openDuckDBFilesForTesting(): string[] {
 
 /** Test seam: the files whose dead instance has not closed yet. */
 export function deadDuckDBFilesForTesting(): string[] {
+   assertTestSeam("deadDuckDBFilesForTesting");
    return [...deadFiles.keys()];
 }
 
 /** Test seam: shorten how long a close waits for an open; undefined resets. */
 export function setDuckDBCloseWaitMsForTesting(ms: number | undefined): void {
+   assertTestSeam("setDuckDBCloseWaitMsForTesting");
    closeWaitMs = ms ?? CLOSE_WAIT_MS;
 }
 
@@ -1609,6 +1616,7 @@ export function setDuckDBCloseWaitMsForTesting(ms: number | undefined): void {
 export function setDuckDBLockedReopenWaitMsForTesting(
    ms: number | undefined,
 ): void {
+   assertTestSeam("setDuckDBLockedReopenWaitMsForTesting");
    lockedReopenWaitMs = ms ?? LOCKED_REOPEN_WAIT_MS;
 }
 

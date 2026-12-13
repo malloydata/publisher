@@ -69,7 +69,7 @@ describe("the origin of every reported table", () => {
    let dispose: () => Promise<void> = async () => {};
 
    beforeAll(async () => {
-      restore = withSwitch("cutover");
+      restore = withSwitch();
       await freshLoadPool();
       const loader = await loadFixture({
          ...DATA_FILES,

@@ -23,7 +23,8 @@ import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
-import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext } from "./extract_build";
+import { buildExtracts } from "../../../test_helpers/extract_builds";
 import { originReadFor } from "./extract_origin_read";
 import type { BuildSessionDeps } from "./materialization_build_session";
 import { snowflakeOriginRead } from "./snowflake_origin_read";
@@ -392,7 +393,7 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
                      ? {
                           mode: "incremental" as const,
                           base: {
-                             generation: base.extract!.generation,
+                             generation: base.generation!,
                              entry: base,
                           },
                        }

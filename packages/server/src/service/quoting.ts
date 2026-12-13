@@ -254,16 +254,6 @@ export function duckdbStringExpression(value: string): string {
    return `(${literal.replaceAll(DUCKDB_STATEMENT_SEPARATOR, cut)})`;
 }
 
-/**
- * `sql` with each of the dialect's identifier escapes decoded where it differs
- * from the quote-doubling every other dialect reads: on BigQuery a backslash
- * escape (`` \` ``, `\\`) becomes the character it escapes. For a reader that
- * compares identifiers in SQL text the warehouse spelled back.
- */
-export function decodeBackslashEscapes(sql: string, dialect: string): string {
-   return dialect === "standardsql" ? sql.replace(/\\(.)/g, "$1") : sql;
-}
-
 /** Dialect-quote each part of a table path and join them. */
 // MALLOY-GAP(unfiled): Dialect.renderTablePath
 function quotePathParts(parts: readonly string[], dialect: string): string {

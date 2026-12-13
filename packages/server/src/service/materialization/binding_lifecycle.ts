@@ -33,6 +33,7 @@ import {
    keyUniquenessOfContract,
    parseContract,
 } from "./domain/column_contract";
+import { declaredFreshnessIndex } from "./run/freshness_stamp";
 import { splitManifestEntries } from "./run/manifest_loader";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
@@ -44,13 +45,12 @@ import {
 } from "./serve/source_capability";
 import {
    expiresAt,
-   freshnessWindowSeconds,
    refusesPastBound,
    stampFreshnessFallback,
    stampFreshnessMax,
    storeFailureFallbackOf,
-   type FreshnessFallback,
 } from "./domain/freshness";
+import { entryGeneration } from "./domain/extract_generation";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
@@ -784,10 +784,10 @@ export class BindingLifecycle implements BoundTables {
       const { addresses, binding: asOfBuild } = this.asOfBuildTables();
       // Every table held to the one rule for its bound and its fallback:
       // the declaration's, tightened by the host's, never loosened
-      // (domain/freshness.ts).
-      const declaredMax = this.declaredFreshnessMax();
-      const declaredWindow = this.declaredFreshnessWindow();
-      const declaredFallback = this.declaredFreshnessFallback();
+      // (domain/freshness.ts). Sources sharing a table hold it to the
+      // strictest of theirs: the narrowest window and max, and `refuse`
+      // over `live` (declaredFreshnessIndex).
+      const declared = declaredFreshnessIndex(this.plan.servingPlan());
       const bindings = observed.bindings.map((b) => {
          const bounded = stampFreshnessMax(
             {
@@ -801,12 +801,12 @@ export class BindingLifecycle implements BoundTables {
                     }
                   : {}),
             },
-            declaredMax.get(b.virtualHandle),
-            declaredWindow.get(b.virtualHandle),
+            declared.factsAt(b.virtualHandle)?.freshnessMaxSeconds,
+            declared.factsAt(b.virtualHandle)?.freshnessWindowSeconds,
          );
          const stamped = stampFreshnessFallback(
             bounded,
-            declaredFallback.get(b.virtualHandle),
+            declared.factsAt(b.virtualHandle)?.freshnessFallback,
          );
          const resolved = storeFailureFallbackOf(
             stamped.kind,
@@ -837,10 +837,10 @@ export class BindingLifecycle implements BoundTables {
                stampFreshnessFallback(
                   stampFreshnessMax(
                      e,
-                     declaredMax.get(id),
-                     declaredWindow.get(id),
+                     declared.factsAt(id)?.freshnessMaxSeconds,
+                     declared.factsAt(id)?.freshnessWindowSeconds,
                   ),
-                  declaredFallback.get(id),
+                  declared.factsAt(id)?.freshnessFallback,
                ),
             ]),
       );
@@ -919,70 +919,6 @@ export class BindingLifecycle implements BoundTables {
                   ? { withdrawn: true }
                   : {}),
             });
-         }
-      }
-      return out;
-   }
-
-   /**
-    * Each planned table's declared `freshness.max`, in seconds, by content
-    * address (`PersistSourcePlan.freshnessMaxSeconds`).
-    */
-   /**
-    * Each planned table's declared `freshness.fallback`, by content address
-    * (`PersistSourcePlan.freshness.fallback`, folded across the sources a
-    * table serves): `refuse` when any of them refuses.
-    */
-   private declaredFreshnessFallback(): Map<string, FreshnessFallback> {
-      const out = new Map<string, FreshnessFallback>();
-      for (const source of Object.values(
-         this.plan.servingPlan()?.sources ?? {},
-      )) {
-         const fallback = source.freshness?.fallback;
-         if (fallback === undefined) continue;
-         const at = out.get(source.sourceEntityId);
-         if (at === undefined || refusesPastBound(fallback)) {
-            out.set(
-               source.sourceEntityId,
-               refusesPastBound(fallback) ? "refuse" : fallback,
-            );
-         }
-      }
-      return out;
-   }
-
-   /**
-    * Each planned table's declared `freshness.window`, in seconds, by content
-    * address (folded across the sources a table serves, the narrowest): the
-    * default bound, twice it, that a host's window may not loosen.
-    */
-   private declaredFreshnessWindow(): Map<string, number> {
-      const out = new Map<string, number>();
-      for (const source of Object.values(
-         this.plan.servingPlan()?.sources ?? {},
-      )) {
-         const window = source.freshness?.window;
-         const seconds =
-            typeof window === "string"
-               ? freshnessWindowSeconds(window)
-               : undefined;
-         if (seconds === undefined) continue;
-         const at = out.get(source.sourceEntityId);
-         out.set(
-            source.sourceEntityId,
-            at === undefined ? seconds : Math.min(at, seconds),
-         );
-      }
-      return out;
-   }
-
-   private declaredFreshnessMax(): Map<string, number> {
-      const out = new Map<string, number>();
-      for (const source of Object.values(
-         this.plan.servingPlan()?.sources ?? {},
-      )) {
-         if (source.freshnessMaxSeconds !== undefined) {
-            out.set(source.sourceEntityId, source.freshnessMaxSeconds);
          }
       }
       return out;
@@ -1866,7 +1802,7 @@ export class BindingLifecycle implements BoundTables {
             address,
             JSON.stringify([
                e.physicalTableName,
-               e.extract?.generation ?? null,
+               entryGeneration(e) ?? null,
                e.dataAsOf ?? null,
                e.builtAt ?? null,
             ]),
