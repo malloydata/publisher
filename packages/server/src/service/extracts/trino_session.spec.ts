@@ -352,6 +352,27 @@ describe("trinoPages", () => {
       }
    });
 
+   it("never follows a next page outside the server URL's path, a gateway's route to another cluster", async () => {
+      const s = trinoSessionOf(
+         trino({ server: "https://gw.internal/clusterA" }),
+      );
+      const calls: string[] = [];
+      await expect(
+         trinoQuery(s, "SELECT 1", {
+            fetchImpl: (async (url: string, init: RequestInit) => {
+               calls.push(`${init.method} ${url}`);
+               return new Response(
+                  JSON.stringify({
+                     nextUri: "https://gw.internal/clusterB/v1/statement/q/1",
+                  }),
+               );
+            }) as unknown as typeof fetch,
+         }),
+      ).rejects.toThrow("outside the server's path (/clusterA/)");
+      await Promise.resolve();
+      expect(calls).toEqual(["POST https://gw.internal/clusterA/v1/statement"]);
+   });
+
    it("waits as a 429's Retry-After asks before asking for the page again, and lets go of each refused body", async () => {
       let cancelled = 0;
       const refused = (status: number, headers: Record<string, string> = {}) =>

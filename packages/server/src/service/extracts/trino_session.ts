@@ -416,9 +416,10 @@ export async function* trinoPages(
          }
          next = body.nextUri;
          // A next page over plain HTTP from an HTTPS session would send its
-         // credentials in the clear, and one on another origin would send the
-         // session's headers and statement state where the connection never
-         // pointed: both refused, and the statement left to Trino's own
+         // credentials in the clear, and one on another origin, or outside
+         // the server URL's path (a gateway's route to another cluster), would
+         // send the session's headers and statement state where the
+         // connection never pointed: all refused, and the statement left to Trino's own
          // timeout rather than cancelled there.
          if (next !== undefined) {
             const url = new URL(next, session.base);
@@ -427,7 +428,9 @@ export async function* trinoPages(
                   ? "over plain HTTP from an HTTPS session"
                   : url.origin !== session.base.origin
                     ? `on another origin (${url.origin})`
-                    : undefined;
+                    : !url.pathname.startsWith(session.base.pathname)
+                      ? `outside the server's path (${session.base.pathname})`
+                      : undefined;
             if (refusal !== undefined) {
                next = undefined;
                throw new Error(
