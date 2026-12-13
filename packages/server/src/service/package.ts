@@ -771,6 +771,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * here: a version with no contract, a capture, or observe mode.
     */
    private inputVerdicts: Map<string, InputVerdict> | undefined;
+   /** The phase this copy's findings carry: `query` for a query's re-check. */
+   private findingPhase: "load" | "query" = "load";
    /**
     * The package's materialization state: build plan, eligibility, bound
     * manifest, serve routing and persistence-policy findings.
@@ -1439,7 +1441,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       for (const model of this.models.values()) {
          // A model built outside a load (a spec's double) may not take them.
          model.setInputRefusals?.(() => this.inputVerdicts);
-         model.setInputRecheck?.(() => this.inputRecheck?.());
+         model.setInputRecheck?.(() => {
+            if (this.rechecksOnWarehouseRejection()) this.inputRecheck?.();
+         });
       }
    }
 
@@ -2279,11 +2283,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // The binding check's findings (docs/inputs.md, §4). Observe mode:
       // reported on the load's answer and /status, never refused.
       const detectedAt = new Date();
+      pkg.findingPhase = inputs?.phase ?? "load";
       pkg.inputFindings = (outcome.inputs?.findings ?? []).map((draft) =>
          finishFinding(
             draft,
             { environment: environmentName, package: packageName, versionId },
             detectedAt,
+            pkg.findingPhase,
          ),
       );
       // A contract that could not be read (docs/inputs.md, decided
@@ -2301,6 +2307,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      versionId,
                   },
                   detectedAt,
+                  pkg.findingPhase,
                ),
             );
          }
@@ -2314,6 +2321,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   versionId,
                },
                detectedAt,
+               pkg.findingPhase,
             ),
          );
       }
@@ -2579,6 +2587,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   versionId: this.getVersionId(),
                },
                at,
+               this.findingPhase,
             ),
          );
       }
@@ -2719,6 +2728,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          });
       }
       return { refused, hiddenRefused, refusedInputs };
+   }
+
+   /**
+    * Whether a query the warehouse rejects checks this version's inputs
+    * again: a published version with a readable contract, under enforce.
+    * A copy that just captured its contract holds no verdicts yet and is
+    * eligible; observe mode, a package with no versions and an unreadable
+    * contract are not.
+    */
+   private rechecksOnWarehouseRejection(): boolean {
+      return (
+         this.getVersionId() !== undefined &&
+         this.inputs?.contract !== undefined &&
+         inputCheckMode() === "enforce"
+      );
    }
 
    /** What a query the warehouse rejects calls, to check this version's inputs again. */

@@ -717,6 +717,11 @@ export interface PackageLoadInputs {
     */
    previousVerdicts?: ReadonlyMap<string, InputVerdict>;
    /**
+    * `query` for the re-check a query's warehouse rejection started: its
+    * findings carry that phase (docs/inputs.md, §4). Default `load`.
+    */
+   phase?: "load" | "query";
+   /**
     * With `unreadable`, when the contract was refused because a declared
     * input's type holds columns the check cannot declare: the load reports
     * `load-input-type-unchecked` for each, in place of

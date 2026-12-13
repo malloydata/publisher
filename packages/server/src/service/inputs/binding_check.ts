@@ -752,11 +752,16 @@ export function loadFindingId(identity: {
       .slice(0, 16);
 }
 
-/** `draft` as the finding a load reports, for one version of one package. */
+/**
+ * `draft` as the finding a load reports, for one version of one package.
+ * `phase` is `query` for a re-check a query's warehouse rejection started
+ * (docs/inputs.md, §4, "At query time").
+ */
 export function finishFinding(
    draft: FindingDraft,
    where: { environment: string; package: string; versionId?: string },
    detectedAt: Date,
+   phase: "load" | "query" = "load",
 ): LoadFinding {
    const subject = draft.location?.sourceName ?? where.package;
    return {
@@ -772,7 +777,7 @@ export function finishFinding(
             : {}),
       }),
       ...draft,
-      phase: "load",
+      phase,
       detectedAt: detectedAt.toISOString(),
    };
 }

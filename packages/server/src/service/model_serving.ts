@@ -365,7 +365,8 @@ export interface ModelServingHost {
    inputVerdicts?(): ReadonlyMap<string, InputVerdict> | undefined;
    /**
     * A query the warehouse rejected because what it read does not exist:
-    * the version's inputs are checked again, in the background.
+    * the version's inputs are checked again, in the background, when the
+    * version enforces a contract (the package decides).
     */
    onWarehouseRejection?(): void;
    /**
@@ -646,16 +647,6 @@ export class ModelServing {
       } catch (error) {
          const reason = extractRefusalReasonOf(error);
          if (reason) recordExtractRefusal(reason);
-         // A column or table the version reads is gone at the warehouse:
-         // check its inputs again, so the source is refused rather than
-         // failing query by query (docs/inputs.md, §4, "At query time").
-         if (
-            this.host.inputVerdicts?.() &&
-            !isPublisherError(error) &&
-            isMissingRelationError(error)
-         ) {
-            this.host.onWarehouseRejection?.();
-         }
          throw error;
       }
    }
@@ -1755,6 +1746,13 @@ export class ModelServing {
    ): never {
       const { sourceName, queryName, query, givens, queryMetadataInput } =
          ctx.request;
+      // A column or table the version reads is gone at the warehouse:
+      // check its inputs again, so the source is refused rather than
+      // failing query by query (docs/inputs.md, §4, "At query time"). Read
+      // from the driver's own error, before it is mapped to a 400.
+      if (!isPublisherError(err) && isMissingRelationError(err)) {
+         this.host.onWarehouseRejection?.();
+      }
       const errorEndTime = performance.now();
       const errorExecutionTime = errorEndTime - ctx.startTime;
       queryExecutionHistogram().record(

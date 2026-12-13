@@ -3660,8 +3660,15 @@ export class Environment {
             onVersionArchived: (packageName, versionId) =>
                this.versionArchivedHook?.(packageName, versionId),
             onVersionDeleted: (packageName, versionId) => {
-               // A version published again under this id starts unmarked.
+               // A version published again under this id starts unmarked,
+               // with no verdicts.
                this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
+               this.lastVerdicts.delete(
+                  versionInputsKey(packageName, versionId),
+               );
+               this.queryRecheckAt.delete(
+                  versionInputsKey(packageName, versionId),
+               );
                this.versionDeletedHook?.(packageName, versionId);
             },
             reclaimOwedBy: async (packageName, versionId) => {
@@ -3750,8 +3757,31 @@ export class Environment {
     */
    private readonly lastVerdicts = new Map<
       string,
-      ReadonlyMap<string, InputVerdict>
+      {
+         /** The content they were reached for: never another content's. */
+         contentHash: string | undefined;
+         verdicts: ReadonlyMap<string, InputVerdict>;
+      }
    >();
+
+   /**
+    * The verdicts `version`'s last load reached, kept past an eviction, for
+    * the same content only: a version deleted and published again under its
+    * id inherits nothing.
+    */
+   private lastVerdictsFor(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+   ): ReadonlyMap<string, InputVerdict> | undefined {
+      const last = this.lastVerdicts.get(
+         versionInputsKey(packageName, version.versionId),
+      );
+      return last && last.contentHash === version.contentHash
+         ? last.verdicts
+         : undefined;
+   }
+   /** The versions whose re-check under way a query's warehouse rejection started. */
+   private readonly recheckByQuery = new Set<string>();
    /** A re-check of each version under way, which a second one joins. */
    private readonly rechecks = new Map<string, Promise<Package>>();
    /** When each version was last re-checked because a query failed at the warehouse. */
@@ -3801,8 +3831,11 @@ export class Environment {
             const resident = versions.cache.peek(packageName, versionId);
             if (resident) {
                this.recheckPrevious.set(key, resident.getInputVerdicts());
-               versions.cache.evict(packageName, versionId);
+               // A build of the version may still be running on this copy:
+               // its connections are released once the build settles.
+               this.takeOutOfService(packageName, versionId);
             }
+            if (trigger === "query") this.recheckByQuery.add(key);
             try {
                const now = await versions.getLoaded(packageName, versionId);
                if (!now) {
@@ -3813,6 +3846,7 @@ export class Environment {
                return now.loaded;
             } finally {
                this.recheckPrevious.delete(key);
+               this.recheckByQuery.delete(key);
             }
          }),
       );
@@ -4493,9 +4527,12 @@ export class Environment {
                      this.recheckPrevious.get(
                         versionInputsKey(packageName, version.versionId),
                      ) ??
-                     this.lastVerdicts.get(
-                        versionInputsKey(packageName, version.versionId),
-                     ),
+                     this.lastVerdictsFor(packageName, version),
+                  ...(this.recheckByQuery.has(
+                     versionInputsKey(packageName, version.versionId),
+                  )
+                     ? { phase: "query" as const }
+                     : {}),
                },
             },
          );
@@ -4504,8 +4541,14 @@ export class Environment {
          // finish.
          const verdicts = loaded.getInputVerdicts();
          const verdictKey = versionInputsKey(packageName, version.versionId);
-         if (verdicts) this.lastVerdicts.set(verdictKey, verdicts);
-         else this.lastVerdicts.delete(verdictKey);
+         if (verdicts) {
+            this.lastVerdicts.set(verdictKey, {
+               contentHash: version.contentHash,
+               verdicts,
+            });
+         } else {
+            this.lastVerdicts.delete(verdictKey);
+         }
          // A query the warehouse rejects (a column or table gone) checks the
          // version's inputs again (docs/inputs.md, §4, "At query time").
          loaded.setInputRecheck(() =>

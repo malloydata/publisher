@@ -174,6 +174,40 @@ describe("a source whose input fails its binding check, under enforce", () => {
    });
 });
 
+describe('a query the warehouse rejects (docs/inputs.md, §4, "At query time")', () => {
+   /** `pkg`'s re-check count as a query runs into a dropped column. */
+   async function rechecksOf(pkg: Package): Promise<number> {
+      let rechecks = 0;
+      pkg.setInputRecheck(() => rechecks++);
+      await writeOrders(false);
+      // revenue reads the dropped column: the warehouse's binder rejects it.
+      const error = await run(
+         pkg,
+         "run: orders -> { aggregate: revenue }",
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      return rechecks;
+   }
+
+   it("re-checks a version loaded against its contract, though the error is mapped to a 400", async () => {
+      setInputCheckModeForTests("enforce");
+      expect(await rechecksOf(await load({ contract }))).toBe(1);
+   });
+
+   it("re-checks a version whose load just captured its contract, which holds no verdicts yet", async () => {
+      setInputCheckModeForTests("enforce");
+      const captured = await load();
+      expect(captured.capturedInputContract()).toBe(true);
+      expect(captured.getInputVerdicts()).toBeUndefined();
+      expect(await rechecksOf(captured)).toBe(1);
+   });
+
+   it("re-checks nothing in observe mode", async () => {
+      setInputCheckModeForTests("observe");
+      expect(await rechecksOf(await load())).toBe(0);
+   });
+});
+
 describe("observe mode", () => {
    it("refuses nothing, and compiles live as before refusal shipped", async () => {
       setInputCheckModeForTests("observe");
