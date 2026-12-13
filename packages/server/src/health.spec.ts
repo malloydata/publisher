@@ -335,11 +335,11 @@ describe("readiness while the memory governor is stuck", () => {
          readiness: [503, "DOWN"],
       });
       const plain = await request(app).get("/health/readiness");
-      expect(plain.body.reason).toBe("CATALOG_UNREACHABLE");
+      expect(plain.body.reason).toBe("POSTGRES_STORE_UNREACHABLE");
       const strict = await request(app).get("/health/readiness?strict=true");
       expect([strict.status, strict.body.reason]).toEqual([
          503,
-         "CATALOG_UNREACHABLE",
+         "POSTGRES_STORE_UNREACHABLE",
       ]);
 
       reachable = true;

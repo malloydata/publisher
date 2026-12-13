@@ -41,7 +41,7 @@ export interface TemporaryLoadMode {
  * the file the startup found, and nothing that would read state or touch the
  * source (the bundled default, `--init`, watch-mode symlinks) on. The catalog
  * is the temporary root's own publisher.db, never a Postgres catalog the
- * startup names (`catalog.url`): that is a running server's state.
+ * startup names (`store.postgresUrl`): that is a running server's state.
  */
 export function pinnedLoadSettings(
    loaded: Settings,
@@ -55,7 +55,8 @@ export function pinnedLoadSettings(
       useBundledDefault: false,
       initializeStorage: false,
       watchEnvironments: [],
-      "catalog.url": undefined,
+      "store.backend": "duckdb",
+      "store.postgresUrl": undefined,
    };
    return Settings.fromWorkerData({
       ...data,

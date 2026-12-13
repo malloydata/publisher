@@ -149,7 +149,8 @@ The lease guards only its own renewal: a run's status writes are conditional on 
 
 ## A catalog on Postgres
 
-With `catalog.url` (`PUBLISHER_CATALOG_URL`) set to a `postgres://` URL, the catalog's records live in that
+With `store.backend=postgres` (`PUBLISHER_STORE_BACKEND`) and `store.postgresUrl` (`PUBLISHER_STORE_POSTGRES_URL`) set to a
+`postgres://` URL, the store's records live in that
 database instead of `publisher.db`: environments, connections, storage destinations, packages, versions, runs and
 the theme, in the connecting role's default schema, with their own `schema_migrations` ledger. Nothing is written to
 both. What is rebuilt from the models (the search index, embeddings and dimension values) stays in `publisher.db`,
@@ -162,14 +163,15 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
 - **One process per catalog,** as with the file: two servers on one Postgres catalog is not supported.
 - **The catalog and the server root are one state.** The records name the versions whose files are under
   `publisher_data/`, and startup removes a version folder no record names. So point a server root at one catalog for
-  its life: setting `catalog.url` on a root that has run on `publisher.db`, or clearing it on one that has run on
-  Postgres, opens records that do not describe its files. Moving an existing `publisher.db` into Postgres is not
+  its life: switching `store.backend` to `postgres` on a root that has run on `publisher.db`, or back on one that has
+  run on Postgres, opens records that do not describe its files. A URL set alone switches nothing: under the default
+  `store.backend=duckdb` it is ignored, with a `store_postgres_url_ignored` warning at boot. Moving an existing `publisher.db` into Postgres is not
   supported yet.
 - **Readiness follows the database.** A boot that cannot reach Postgres waits, not ready and alive, retrying with
   backoff until it answers; a refused password or a store too new fails the boot as before. While serving, a lost
-  connection fails readiness (`503`, `reason: CATALOG_UNREACHABLE`) until the catalog answers again, seen within
-  a few seconds by a `SELECT 1` ping; liveness stays `200`. `publisher_catalog_reachable` and
-  `publisher_catalog_unreachable_total` count it (configuration.md). A statement waits at most 30 seconds for the
+  connection fails readiness (`503`, `reason: POSTGRES_STORE_UNREACHABLE`) until the database answers again, seen within
+  a few seconds by a `SELECT 1` ping; liveness stays `200`. `publisher_store_reachable` and
+  `publisher_store_unreachable_total`, labelled `backend`, count it (configuration.md). A statement waits at most 30 seconds for the
   server's answer, so a connection that stops carrying traffic without closing is dropped and counted as an outage
   rather than holding the catalog. `store.onUnusable=recreate` never sets local files aside over a refusal from the
   Postgres catalog: that boot fails, naming the catalog.
@@ -188,7 +190,7 @@ Stop the server, then copy, as one set:
   folder and every `<connection>.duckdb` with its `.wal` are in it;
 - `publisher.config.json`;
 - for a DuckLake destination: its catalog database and its data bucket, which live outside the root.
-- with `catalog.url`: a dump of the Postgres catalog's schema, taken while the server is stopped. Its records
+- with `store.backend=postgres`: a dump of the store's Postgres schema, taken while the server is stopped. Its records
   name the version folders under `publisher_data/`, so restore the dump and the root together: a root
   restored beside an older dump has folders no record names, and startup removes them.
 

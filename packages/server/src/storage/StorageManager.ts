@@ -18,7 +18,10 @@ import { MaterializationRepository } from "./duckdb/MaterializationRepository";
 import { initializeSchema } from "./duckdb/schema";
 import { createRunLeasePolicy, RunLeasePolicy } from "./duckdb/run_lease";
 import type { CatalogDriver } from "./catalog_driver";
-import { isConnectionFailure } from "./postgres/catalog_health";
+import {
+   isConnectionFailure,
+   recordStoreBackend,
+} from "./postgres/catalog_health";
 import { PostgresCatalogDriver } from "./postgres/PostgresCatalogDriver";
 
 export interface StorageConfig {
@@ -27,10 +30,10 @@ export interface StorageConfig {
       path?: string;
    };
    /**
-    * `catalog.url`: a Postgres catalog. Unset, the catalog is the DuckDB file
+    * `store.postgresUrl`: a Postgres catalog. Unset, the catalog is the DuckDB file
     * above; set, that file keeps only what is rebuilt from the models.
     */
-   catalogUrl?: string;
+   postgresUrl?: string;
    /** How often the Postgres catalog is pinged (5s); a spec's own pace. */
    catalogPingMs?: number;
 }
@@ -164,7 +167,7 @@ function recordOpen(previous: PreviousClose): void {
 // repair a remote catalog, so it must never act on one of these.
 const remoteCatalogFailures = new WeakSet<object>();
 
-/** Whether `error` came from the Postgres catalog (catalog.url) rather than publisher.db. */
+/** Whether `error` came from the Postgres catalog (store.postgresUrl) rather than publisher.db. */
 export function isRemoteCatalogFailure(error: unknown): boolean {
    return typeof error === "object" && error !== null
       ? remoteCatalogFailures.has(error)
@@ -234,9 +237,9 @@ export class StorageManager {
       }
    }
 
-   /** Whether catalog.url is set: the catalog's records live in Postgres. */
+   /** Whether store.postgresUrl is set: the catalog's records live in Postgres. */
    usesRemoteCatalog(): boolean {
-      return Boolean(this.config.catalogUrl);
+      return Boolean(this.config.postgresUrl);
    }
 
    /**
@@ -314,9 +317,9 @@ export class StorageManager {
       }
 
       let catalog: CatalogDriver = connection;
-      if (this.config.catalogUrl) {
-         const remote = new PostgresCatalogDriver(this.config.catalogUrl);
-         remote.reachability.observe();
+      if (this.config.postgresUrl) {
+         const remote = new PostgresCatalogDriver(this.config.postgresUrl);
+         recordStoreBackend("postgres", () => remote.reachability.reachable);
          try {
             await this.initializeRemoteCatalog(remote, reinit);
          } catch (error) {
@@ -331,9 +334,10 @@ export class StorageManager {
          this.stopCatalogPing = remote.startHealthPing(
             this.config.catalogPingMs,
          );
-         logger.info("Catalog: Postgres (catalog.url)");
+         logger.info("Store records: Postgres (store.postgresUrl)");
       }
 
+      if (!this.config.postgresUrl) recordStoreBackend("duckdb");
       this.connection = connection;
       this.catalog = catalog;
       if (previous) recordOpen(previous);

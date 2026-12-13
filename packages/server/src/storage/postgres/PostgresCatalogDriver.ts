@@ -69,7 +69,7 @@ export interface PostgresCatalogOptions {
 }
 
 /**
- * The catalog on a Postgres server (`catalog.url`). Its statements run one at
+ * The catalog on a Postgres server (`store.postgresUrl`). Its statements run one at
  * a time, as on the embedded `publisher.db`: the repositories were written for
  * a single writer whose reads and writes never interleave, and one process per
  * catalog is still the rule (docs/publisher-v1.md, open question 4).

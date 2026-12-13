@@ -153,7 +153,7 @@ export async function migrate(
       (await hasTable(db, "environments"));
    if (await isForeignLedger(db)) {
       throw new Error(
-         `The catalog's schema already holds a ${LEDGER_TABLE} table that is not Publisher's (another tool's migration ledger). Give catalog.url a schema of its own.`,
+         `The catalog's schema already holds a ${LEDGER_TABLE} table that is not Publisher's (another tool's migration ledger). Give store.postgresUrl a schema of its own.`,
       );
    }
    await db.run(LEDGER_DDL);

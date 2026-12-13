@@ -41,30 +41,60 @@ export function isConnectionFailure(err: unknown): boolean {
    );
 }
 
+/** Where the store's records live: publisher.db, or a Postgres database (store.postgresUrl). */
+export type StoreBackend = "duckdb" | "postgres";
+
 const unreachableCounter = lazyCounter(
-   "publisher_catalog_unreachable_total",
-   "Times the Postgres catalog (catalog.url) became unreachable; readiness fails until it answers again.",
+   "publisher_store_unreachable_total",
+   "Times the store's Postgres database (store.postgresUrl) became unreachable; readiness fails until it answers again. Labelled by backend and seeded at 0 for the store in use, so it is always 0 on publisher.db.",
 );
 
-let gaugeState: () => boolean = () => true;
-const reachableGauge = lazyInstrument(() => {
-   const gauge = publisherMeter().createObservableGauge(
-      "publisher_catalog_reachable",
-      {
-         description:
-            "1 while the Postgres catalog (catalog.url) answers, 0 while it cannot be reached. Absent without catalog.url.",
-      },
-   );
-   gauge.addCallback((observation) => {
-      observation.observe(gaugeState() ? 1 : 0);
+let storeBackend: StoreBackend | null = null;
+let storeReachable: () => boolean = () => true;
+const storeGauges = lazyInstrument(() => {
+   const meter = publisherMeter();
+   const backend = meter.createObservableGauge("publisher_store_backend", {
+      description:
+         "1, labelled with where the store's records live: duckdb (publisher.db) or postgres (store.postgresUrl).",
    });
-   return gauge;
+   backend.addCallback((observation) => {
+      if (storeBackend) observation.observe(1, { backend: storeBackend });
+   });
+   const reachable = meter.createObservableGauge("publisher_store_reachable", {
+      description:
+         "1 while the store answers, 0 while its Postgres database (store.postgresUrl) cannot be reached; always 1 on publisher.db. Labelled by backend.",
+   });
+   reachable.addCallback((observation) => {
+      if (storeBackend) {
+         observation.observe(storeReachable() ? 1 : 0, {
+            backend: storeBackend,
+         });
+      }
+   });
+   return { backend, reachable };
 });
 
 /**
- * Whether the Postgres catalog answers, from the outcome of its queries and
- * pings. Each change is logged once: `catalog_unreachable` at warn when it
- * stops answering, `catalog_reachable` at info when it answers again.
+ * Report which backend the store is on, and how to read whether it answers,
+ * on `publisher_store_backend` and `publisher_store_reachable`, and seed
+ * `publisher_store_unreachable_total` at 0 for it: emitted for either
+ * backend, so one alert reads every server and an absent series means only
+ * a scrape that failed.
+ */
+export function recordStoreBackend(
+   backend: StoreBackend,
+   reachable: () => boolean = () => true,
+): void {
+   storeBackend = backend;
+   storeReachable = reachable;
+   storeGauges();
+   unreachableCounter().add(0, { backend });
+}
+
+/**
+ * Whether the store's Postgres database answers, from the outcome of its
+ * queries and pings. Each change is logged once: `store_unreachable` at warn
+ * when it stops answering, `store_reachable` at info when it answers again.
  */
 export class CatalogReachability {
    private up = true;
@@ -73,28 +103,22 @@ export class CatalogReachability {
       return this.up;
    }
 
-   /** Report this state on `publisher_catalog_reachable`. */
-   observe(): void {
-      gaugeState = () => this.up;
-      reachableGauge();
-   }
-
    succeeded(): void {
       if (this.up) return;
       this.up = true;
-      logger.info("The Postgres catalog answers again; ready", {
-         code: "catalog_reachable",
+      logger.info("The store's Postgres database answers again; ready", {
+         code: "store_reachable",
       });
    }
 
    failed(err: unknown): void {
       if (!isConnectionFailure(err) || !this.up) return;
       this.up = false;
-      unreachableCounter().add(1);
+      unreachableCounter().add(1, { backend: "postgres" });
       logger.warn(
-         "The Postgres catalog (catalog.url) cannot be reached; not ready until it answers",
+         "The store's Postgres database (store.postgresUrl) cannot be reached; not ready until it answers",
          {
-            code: "catalog_unreachable",
+            code: "store_unreachable",
             cause: (err as { code?: unknown }).code ?? (err as Error).message,
          },
       );

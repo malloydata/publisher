@@ -220,14 +220,18 @@ describe("the config check mode reads", () => {
       fs.writeFileSync(file, JSON.stringify({ environments: [] }));
       const startup = Settings.load({
          argv: ["--check", "--root", dir],
-         env: { PUBLISHER_CATALOG_URL: "postgres://u:p@db.example/catalog" },
+         env: {
+            PUBLISHER_STORE_BACKEND: "postgres",
+            PUBLISHER_STORE_POSTGRES_URL: "postgres://u:p@db.example/catalog",
+         },
          cwd: dir,
       });
-      expect(startup.get("catalog.url")).toBe(
+      expect(startup.get("store.postgresUrl")).toBe(
          "postgres://u:p@db.example/catalog",
       );
       const pinned = pinnedLoadSettings(startup, "/tmp/check-root", file);
-      expect(pinned.get("catalog.url")).toBeUndefined();
+      expect(pinned.get("store.backend")).toBe("duckdb");
+      expect(pinned.get("store.postgresUrl")).toBeUndefined();
    });
 });
 
