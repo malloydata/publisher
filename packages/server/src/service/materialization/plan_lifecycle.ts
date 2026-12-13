@@ -442,14 +442,15 @@ export class PlanLifecycle {
    }
 
    /**
-    * Stop serving the stored tables of `sourceIDs` (the addresses they are
-    * at) while this record keeps serving, so their queries answer live. For
-    * a failed reload whose refetch found these sources' upstream columns
-    * changed (`Package.withdrawChangedUpstreams`); the next derivation
-    * replaces the record, unless {@link holdWithdrawn} carries them into it. The bindings stay as they are, so the served copy
-    * is not recompiled (its files no longer compile against the refetched
-    * schemas): each query's pin leaves the withdrawn tables out
-    * (`domain/binding.ts`, `Snapshot.withdrawn`).
+    * Record the stored tables of `sourceIDs` (the addresses they are at) as
+    * built from an upstream that changed since, while this record keeps
+    * serving. For a failed reload whose refetch found these sources'
+    * upstream columns changed (`Package.withdrawChangedUpstreams`); the next
+    * derivation replaces the record, unless {@link holdWithdrawn} carries
+    * them into it. Since 0.25.0 serving does not read the record: a stored
+    * table keeps serving within its freshness bound whatever its upstream
+    * did (docs/inputs.md, §5). It names the tables in the package's
+    * warnings, and drives the background read of an unread upstream.
     *
     * `unread` are the sources whose upstream that refetch could not read,
     * so whether it changed is not known: withdrawn too, and recorded as

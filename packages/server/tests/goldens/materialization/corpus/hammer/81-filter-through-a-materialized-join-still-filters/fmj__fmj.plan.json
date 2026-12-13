@@ -167,6 +167,25 @@
             "dimension": "region_id"
           }
         ],
+        "joinedStored": [
+          {
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 89,
+                  "line": 3
+                },
+                "start": {
+                  "character": 8,
+                  "line": 3
+                }
+              },
+              "url": "<hammer>/fmj/fmj.malloy"
+            },
+            "sourceID": "regions@<hammer>/fmj/fmj.malloy",
+            "sourceName": "regions"
+          }
+        ],
         "persist": {
           "name": "fmj_north"
         },

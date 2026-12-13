@@ -382,3 +382,92 @@ describe("R-13: the read's one budget", () => {
       expect(Date.now() - started).toBeLessThan(4_000);
    });
 });
+
+describe("a plan's reading remembered from a capture", () => {
+   it("answers a capture's not_found as itself, never the table's old columns", async () => {
+      await duckdb.runSQL("CREATE TABLE t_gone AS SELECT 1 AS n");
+      // The table's last reading, from an earlier load.
+      await read(["t_gone"], duckdb, true);
+      await duckdb.runSQL("DROP TABLE t_gone");
+      // The capture reads it unrecorded: the table is gone.
+      const captured = await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_gone" }],
+         connection: async () => duckdb,
+         refresh: true,
+         recordReading: false,
+         timeoutMs: 5_000,
+      });
+      expect(captured[key("t_gone")]).toEqual({ unread: "not_found" });
+      for (const refresh of [true, false]) {
+         const planned = await readUpstreamSchemas({
+            tables: [{ connectionName: "duckdb", table: "t_gone" }],
+            connection: async () => duckdb,
+            refresh,
+            remember: captured,
+            timeoutMs: 5_000,
+         });
+         expect(planned[key("t_gone")]).toEqual({ unread: "not_found" });
+      }
+   });
+
+   it("answers a capture's failed read with the table's last columns, under a refresh too, as a failed read would", async () => {
+      await duckdb.runSQL("CREATE TABLE t_kept AS SELECT 1 AS n");
+      // Another load recorded the table's columns after the capture failed.
+      await read(["t_kept"], duckdb, true);
+      const failed = { [key("t_kept")]: { unread: "timed_out" as const } };
+      for (const refresh of [true, false]) {
+         const planned = await readUpstreamSchemas({
+            tables: [{ connectionName: "duckdb", table: "t_kept" }],
+            connection: async () => duckdb,
+            refresh,
+            remember: failed,
+            timeoutMs: 5_000,
+         });
+         expect(planned[key("t_kept")]).toMatchObject({
+            columns: [{ name: "n", nativeType: "INTEGER" }],
+         });
+      }
+   });
+
+   it("is not kept when it was read on a connection since replaced", async () => {
+      await duckdb.runSQL("CREATE TABLE t_moved AS SELECT 1 AS n");
+      const digestsRead = new Map<string, string>();
+      await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_moved" }],
+         connection: async () => duckdb,
+         refresh: true,
+         recordReading: false,
+         digestsRead,
+         timeoutMs: 5_000,
+      });
+      const current = digestsRead.get("duckdb")!;
+      // A reading the capture made on connection A, now remembered on B.
+      const fromA = {
+         [key("t_moved")]: {
+            columns: [{ name: "n", nativeType: "VARCHAR" }],
+         },
+      };
+      const planned = await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_moved" }],
+         connection: async () => duckdb,
+         refresh: true,
+         remember: fromA,
+         rememberDigests: { [key("t_moved")]: `${current}-other` },
+         timeoutMs: 5_000,
+      });
+      expect(planned[key("t_moved")]).toEqual({
+         columns: [{ name: "n", nativeType: "INTEGER" }],
+         dialect: "duckdb",
+      });
+      // On the same connection, it is kept.
+      const same = await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_moved" }],
+         connection: async () => duckdb,
+         refresh: true,
+         remember: fromA,
+         rememberDigests: { [key("t_moved")]: current },
+         timeoutMs: 5_000,
+      });
+      expect(same[key("t_moved")]).toEqual(fromA[key("t_moved")]);
+   });
+});

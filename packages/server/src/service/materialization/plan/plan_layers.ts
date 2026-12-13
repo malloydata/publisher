@@ -13,6 +13,7 @@ import type { Tag } from "@malloydata/malloy-tag";
 import { components } from "../../../api";
 import { readRoute } from "./declaration";
 import {
+   freshnessWindowSeconds,
    isFreshnessFallback,
    type DeclaredFreshness,
 } from "../domain/freshness";
@@ -44,6 +45,8 @@ export function tagFreshnessLayer(
    if (typeof window === "string") layer.window = window;
    const fallback = tag.text("freshness", "fallback");
    if (isFreshnessFallback(fallback)) layer.fallback = fallback;
+   const max = tag.text("freshness", "max");
+   if (typeof max === "string") layer.max = max;
    return layer;
 }
 
@@ -68,6 +71,7 @@ function modelTagLayers(
 export function modelFreshnessLayer(
    tag: ReadableTag | undefined,
 ): FreshnessLayer {
+   // `freshness.max` is read from the source's own declaration only.
    const [envelope, bare] = modelTagLayers(tag).map(tagFreshnessLayer);
    return {
       ...(bare.window !== undefined ? { window: bare.window } : {}),
@@ -144,6 +148,23 @@ export function resolveFreshness(
    if (window !== undefined) freshness.window = window;
    if (fallback !== undefined) freshness.fallback = fallback;
    return freshness;
+}
+
+/**
+ * The `freshness.max=` a source's own declaration gives, in seconds: the
+ * rollup's own declaration for a rollup, else the source's tag. Never
+ * inherited from the model file or the package (the declaration owns it,
+ * docs/freshness.md). Undefined when it declares none, or one that is not
+ * a duration (refused at load).
+ */
+export function declaredFreshnessMaxSeconds(
+   source: PersistSource,
+   rollup?: DeclaredFreshness,
+): number | undefined {
+   const max = rollup
+      ? rollup.max
+      : tagFreshnessLayer(safeSourceTag(source)).max;
+   return max === undefined ? undefined : freshnessWindowSeconds(max);
 }
 
 /**

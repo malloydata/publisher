@@ -25,11 +25,20 @@ import {
    runManifestOf,
    servedFromOf,
 } from "./materialization/serve/leg";
-import { AccessDeniedError, InvalidQueryRequestError } from "../errors";
+import {
+   AccessDeniedError,
+   ExtractUnavailableError,
+   internalErrorToHttpError,
+   InvalidQueryRequestError,
+   SourceRefusedError,
+} from "../errors";
+import { classifyToolError } from "../mcp/handler_utils";
+import { tableExpiredFinding } from "./inputs/binding_check";
 import { resetMaterializationTelemetryForTesting } from "../materialization_metrics";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
 import {
+   isMissingRelationError,
    ModelServing,
    type ModelServingHost,
    querySpanAttributes,
@@ -513,6 +522,97 @@ describe("the query pipeline over a fake leg list", () => {
       });
    }
 
+   it("run: an extract past its bound refused as its statement is admitted answers its 409 SOURCE_REFUSED, never a 400", async () => {
+      // As ExtractBoundConnection's admit throws it from inside the run.
+      const refused = new SourceRefusedError(
+         "duckdb.orders",
+         tableExpiredFinding(
+            "duckdb.orders",
+            { environment: "e", package: "p" },
+            new Date(0),
+         ),
+      );
+      const live = {
+         getPreparedResult: async () => ({
+            resultExplore: { limit: undefined },
+            connectionName: "duckdb",
+         }),
+         run: async () => {
+            throw refused;
+         },
+      } as unknown as QueryMaterializer;
+      const s = stages(host([]).host);
+      const ran = s.execute(ctxOf(), {
+         pinned: s.pin(),
+         viewManifest: undefined,
+         admitted,
+         prepared: { ...prepared, liveRunnable: live },
+         answer: LIVE_ANSWER,
+         governed: {
+            runnable: live,
+            request: { ceiling: undefined },
+            decision: { grafts: [], enforced: [] },
+            compiledSource: "orders",
+         },
+      });
+      await expect(ran).rejects.toBe(refused);
+   });
+
+   for (const [legacy, code, finding] of [
+      ["EXTRACT_REFUSED", "extract-type-unmapped", "extract-type-unmapped"],
+      ["EXTRACT_AWAITING_BUILD", undefined, "load-table-unbuilt"],
+   ] as const) {
+      it(`run: an extract whose reader is refused (${legacy}) answers 409 SOURCE_REFUSED through the query path, the old reason on detail.legacyReason`, async () => {
+         // As ExtractBoundConnection's admit throws it from inside the run.
+         const refused = new ExtractUnavailableError(
+            legacy,
+            "duckdb.orders",
+            { modelPath: "m.malloy", queryName: "orders_extract" },
+            undefined,
+            code ? { findingCode: code } : {},
+         );
+         const live = {
+            getPreparedResult: async () => ({
+               resultExplore: { limit: undefined },
+               connectionName: "duckdb",
+            }),
+            run: async () => {
+               throw refused;
+            },
+         } as unknown as QueryMaterializer;
+         const s = stages(host([]).host);
+         const error = await s
+            .execute(ctxOf(), {
+               pinned: s.pin(),
+               viewManifest: undefined,
+               admitted,
+               prepared: { ...prepared, liveRunnable: live },
+               answer: LIVE_ANSWER,
+               governed: {
+                  runnable: live,
+                  request: { ceiling: undefined },
+                  decision: { grafts: [], enforced: [] },
+                  compiledSource: "orders",
+               },
+            })
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         const http = internalErrorToHttpError(error as Error, { log: false });
+         expect([http.status, http.json.reason]).toEqual([
+            409,
+            "SOURCE_REFUSED",
+         ]);
+         expect(http.json.detail?.legacyReason).toBe(legacy);
+         expect(http.json.finding?.code).toBe(finding);
+         // The MCP advice still says not to rewrite the query.
+         expect(
+            classifyToolError("query", "m.malloy", error).suggestions[0],
+         ).toContain("Do not rewrite it");
+      });
+   }
+
    it("run: only an answer a leg ran is rounded as live on Postgres rounds it, never a live answer or the live retry of a failed one", async () => {
       // 2^53 + 1, which live on Postgres answers as 2^53.
       const above = 9007199254740993n;
@@ -708,6 +808,21 @@ describe("the path report of a query that read extracts", () => {
       });
    });
 
+   it("keeps the stale marker of a table read past its window beside the extracts", () => {
+      expect(
+         servedByExtracts(
+            {
+               kind: "materialized",
+               tableId: "database:credible.main.kept",
+               tier: "database",
+               stale: true,
+            },
+            [read],
+            undefined,
+         ),
+      ).toMatchObject({ kind: "extract", stale: true });
+   });
+
    it("is the extract report alone when a stored attempt fell back live", () => {
       expect(
          servedByExtracts(
@@ -728,5 +843,40 @@ describe("the path report of a query that read extracts", () => {
       const live = { kind: "live" as const };
       expect(servedByExtracts(live, [], undefined)).toBe(live);
       expect(servedByExtracts(live, undefined, undefined)).toBe(live);
+   });
+});
+
+describe("a warehouse rejection that starts an input re-check", () => {
+   it("recognizes each warehouse's missing table or column, and nothing else", () => {
+      for (const message of [
+         'relation "public.orders" does not exist',
+         'Binder Error: Referenced column "amount" not found',
+         "Not found: Table my-proj:sales.orders was not found in location US",
+         "Unrecognized name: amount at [1:8]",
+         "SQL compilation error: invalid identifier 'AMOUNT'",
+         "Catalog Error: Table with name orders does not exist!",
+         "Unknown column 'amount' in 'field list'",
+         // SQL Server, as sqlserver_describe.spec.ts:155 records it.
+         "Invalid object name 'dbo.missing'.",
+         "Invalid column name 'amount'.",
+         // Databricks: database_swap.spec.ts:374, and its column form.
+         "[TABLE_OR_VIEW_NOT_FOUND] The table or view `orders` cannot be found.",
+         "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `amount` cannot be resolved.",
+         // Trino.
+         "line 1:15: Table 'hive.s.orders' does not exist",
+         "line 1:8: Column 'amount' cannot be resolved",
+         // BigQuery, as target_container_read.spec.ts:74 records it.
+         "Not found: Dataset",
+      ]) {
+         expect(isMissingRelationError(new Error(message))).toBe(true);
+      }
+      for (const message of [
+         "permission denied for table orders",
+         // A query's own mistakes, which the warehouse's binder rejects.
+         "Catalog Error: Scalar Function with name nope_fn does not exist!",
+         "Binder Error: No function matches the given name and argument types 'abs(STRING_LITERAL, INTEGER_LITERAL)'.",
+      ]) {
+         expect(isMissingRelationError(new Error(message))).toBe(false);
+      }
    });
 });

@@ -5,7 +5,7 @@
 // against its contract holds each input to it and reports what changed,
 // with the Appendix A codes, and refuses nothing.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { MalloyConfig } from "@malloydata/malloy";
+import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -17,16 +17,22 @@ import {
 } from "../../test_helpers/temp_package";
 import {
    checkDeclaredPrecision,
+   checkIncomplete,
    checkInferred,
+   checkReadInput,
    declaredDrafts,
-   INPUT_CHECK_MODE,
+   incompleteInputCount,
+   inputCheckMode,
    loadFindingId,
+   nothingServable,
    setInputCheckModeForTests,
+   statusFinding,
    nativeChange,
    type LoadFinding,
 } from "./binding_check";
 import type { PackageLoadInputs, VersionContract } from "./contract";
 import { typeDeclaration } from "../materialization";
+import { withSettings } from "../../test_helpers/settings_env";
 
 usePackageLoadPool();
 
@@ -95,8 +101,21 @@ afterAll(async () => {
 });
 
 describe("the binding check, observe mode", () => {
-   it("is in observe mode", () => {
-      expect(INPUT_CHECK_MODE).toBe("observe");
+   beforeAll(() => setInputCheckModeForTests("observe"));
+   afterAll(() => setInputCheckModeForTests(undefined));
+
+   it("enforces by default, and observes with refuseOnDrift off", () => {
+      setInputCheckModeForTests(undefined);
+      try {
+         expect(inputCheckMode()).toBe("enforce");
+         expect(
+            withSettings({ env: { PUBLISHER_REFUSE_ON_DRIFT: "false" } }, () =>
+               inputCheckMode(),
+            ),
+         ).toBe("observe");
+      } finally {
+         setInputCheckModeForTests("observe");
+      }
    });
 
    it("finds nothing when the inputs match their contract", async () => {
@@ -165,6 +184,100 @@ describe("the binding check, observe mode", () => {
          );
          await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
          await parquet("gone", "SELECT 1 AS k");
+      }
+   });
+});
+
+describe("a declared input over a warm schema cache", () => {
+   beforeAll(() => setInputCheckModeForTests("observe"));
+   afterAll(() => setInputCheckModeForTests(undefined));
+
+   it("reports a declared number that became a string, read live past the cache", async () => {
+      const dir = writeTempPackage(
+         {
+            "c.malloy": `##! experimental.virtual_source
+type: T is { n :: number }
+source: s is wh.virtual('t')::T
+`,
+         },
+         { name: "warm" },
+      );
+      const wh = new DuckDBConnection("wh", path.join(dir.dir, "wh.db"));
+      await wh.runSQL("CREATE TABLE t AS SELECT 1::INTEGER AS n");
+      const config = () => {
+         const c = new MalloyConfig({ connections: {} });
+         c.wrapConnections(
+            () => new FixedConnectionMap(new Map([["wh", wh]]), "wh"),
+         );
+         return c;
+      };
+      const loadWarm = async (inputs?: PackageLoadInputs) => {
+         const pkg = await Package.create(
+            "env",
+            "warm",
+            dir.dir,
+            config(),
+            false,
+            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
+         );
+         loaded.push(pkg);
+         return pkg;
+      };
+      try {
+         const captured = (await loadWarm()).getInputContract()!;
+         // A load with the contract warms the worker's schema cache.
+         expect(
+            (await loadWarm({ contract: captured })).getInputFindings(),
+         ).toEqual([]);
+         await wh.runSQL("ALTER TABLE t ALTER n TYPE VARCHAR");
+         const pkg = await loadWarm({ contract: captured });
+         expect(
+            pkg
+               .getInputFindings()
+               .filter((f) => f.detail?.virtualName === "t")
+               .map((f) => f.code),
+         ).toContain("load-type-field-mismatch");
+      } finally {
+         await wh.close();
+         dir.cleanup();
+      }
+   });
+});
+
+describe("two declarations of one virtual() handle", () => {
+   it("warns load-virtual-type-conflict when they type a column differently", async () => {
+      const dir = writeTempPackage(
+         {
+            "v.malloy": `##! experimental.virtual_source
+type: A is { n :: number, s :: string }
+type: B is { n :: string }
+source: a is duckdb.virtual('data/events.parquet')::A
+source: b is duckdb.virtual('data/events.parquet')::B
+`,
+         },
+         { name: "conflict" },
+      );
+      try {
+         const pkg = await Package.create(
+            "env",
+            "conflict",
+            dir.dir,
+            new MalloyConfig({ connections: {} }),
+            false,
+            { versionId: "1.0.0" },
+         );
+         loaded.push(pkg);
+         const conflicts = pkg
+            .getInputFindings()
+            .filter((f) => f.code === "load-virtual-type-conflict");
+         expect(conflicts.map((f) => f.location?.sourceName).sort()).toEqual([
+            "a",
+            "b",
+         ]);
+         expect(conflicts[0].severity).toBe("warn");
+         expect(conflicts[0].detail?.tableColumns).toEqual(["n"]);
+      } finally {
+         dir.cleanup();
       }
    });
 });
@@ -482,6 +595,36 @@ describe("the binding check's rules", () => {
       ).toEqual(["load-type-field-mismatch"]);
    });
 
+   it("finds nothing for a record column whose name only changed case, and still sees a member's change", () => {
+      const record = (name: string, member: string) => ({
+         fields: [
+            {
+               name,
+               type: "record",
+               join: "one",
+               fields: [{ name: member, type: "number" }],
+            },
+         ],
+      });
+      const input = {
+         connectionName: "lake",
+         handle: "sql:q",
+         kind: "sql" as const,
+         origin: "inferred" as const,
+         columns: [{ name: "Payload", type: "record" }],
+         wholeRelation: true as const,
+         schema: record("Payload", "child"),
+      };
+      expect(
+         checkInferred(input, { schema: record("payload", "child") }, ["s"]),
+      ).toEqual([]);
+      expect(
+         checkInferred(input, { schema: record("payload", "other") }, [
+            "s",
+         ]).map((f) => f.code),
+      ).toContain("load-type-field-mismatch");
+   });
+
    it("redacts a declared input's compile message before it reaches a finding", () => {
       const [draft] = declaredDrafts(
          {
@@ -552,6 +695,37 @@ describe("the binding check's rules", () => {
       }
    });
 
+   it("never reads a live native type a contract could not hold as unchanged", () => {
+      const input = {
+         connectionName: "wh",
+         handle: "t",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [
+            {
+               name: "mood",
+               type: "sql native",
+               nativeType: "ENUM('a', 'b')",
+            },
+         ],
+      };
+      const live = (native: string) => ({
+         schema: { fields: [{ name: "mood", type: "sql native" }] },
+         nativeTypes: new Map([["mood", native]]),
+      });
+      expect(checkInferred(input, live("ENUM('a', 'b')"), ["s"])).toEqual([]);
+      // A label with a backslash, and a type past the length a contract
+      // holds: neither is kept on the column, both still compared.
+      for (const changed of [
+         "ENUM('a', 'b\\c')",
+         `ENUM(${"'x', ".repeat(200)}'y')`,
+      ]) {
+         expect(
+            checkInferred(input, live(changed), ["s"]).map((f) => f.code),
+         ).toEqual(["load-type-field-mismatch"]);
+      }
+   });
+
    it("sees a change inside an array of records", () => {
       // An array of records keeps its members on the array's own `fields`.
       const records = (childType: string) => ({
@@ -585,6 +759,163 @@ describe("the binding check's rules", () => {
    });
 });
 
+describe("the incomplete-inputs count", () => {
+   it("counts each input once, however many sources read it", () => {
+      const input = {
+         connectionName: "duckdb",
+         handle: "orders",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [],
+      };
+      const finished = (drafts: ReturnType<typeof checkIncomplete>) =>
+         drafts.map(
+            (d, i) =>
+               ({
+                  ...d,
+                  id: String(i),
+                  phase: "load",
+                  detectedAt: "t",
+               }) as LoadFinding,
+         );
+      const two = finished(checkIncomplete(input, ["structure"], ["a", "b"]));
+      expect(two).toHaveLength(2);
+      expect(incompleteInputCount(two)).toBe(1);
+      // A declared read of the same handle is another input.
+      const declared = finished(
+         checkIncomplete(
+            { ...input, kind: "virtual", origin: "declared" },
+            ["structure"],
+            ["c"],
+         ),
+      );
+      expect(incompleteInputCount([...two, ...declared])).toBe(2);
+   });
+});
+
+describe("a version with nothing servable, as /status reports it", () => {
+   it("keeps its own wording, not a read failure's", () => {
+      const draft = nothingServable();
+      const reported = statusFinding({
+         ...draft,
+         id: "f",
+         phase: "load",
+         detectedAt: "t",
+      } as LoadFinding);
+      expect(reported.message).toBe(draft.message);
+      expect(reported.why).toBe(draft.why);
+      expect(reported.why).not.toContain("grant");
+   });
+});
+
+describe("a contract captured on DuckDB 1.x, checked on 2.0", () => {
+   // DuckDB 2.0 reports an untyped NULL column as "NULL" where 1.x reported
+   // INTEGER; read as 1.x's, so an upgrade refuses no source.
+   it("reads 2.0's \"NULL\" as 1.x's INTEGER, alone, in an array and in a struct", () => {
+      expect(nativeChange("INTEGER", '"NULL"')).toBe("same");
+      expect(nativeChange('"NULL"', "INTEGER")).toBe("same");
+      expect(nativeChange("INTEGER[]", '"NULL"[]')).toBe("same");
+      expect(nativeChange("STRUCT(x INTEGER)", 'STRUCT(x "NULL")')).toBe(
+         "same",
+      );
+      expect(nativeChange("VARCHAR", '"NULL"')).toBe("changed");
+      expect(
+         nativeChange("MAP(VARCHAR, INTEGER)", 'MAP(VARCHAR, "NULL")'),
+      ).toBe("same");
+   });
+
+   it('keeps an enum label or a member named "NULL" as written', () => {
+      expect(nativeChange("ENUM('INTEGER')", `ENUM('"NULL"')`)).toBe("changed");
+      expect(
+         nativeChange('STRUCT("NULL" VARCHAR)', "STRUCT(INTEGER VARCHAR)"),
+      ).toBe("changed");
+      expect(nativeChange(`ENUM('"NULL"', 'b')`, `ENUM('"NULL"', 'b')`)).toBe(
+         "same",
+      );
+   });
+
+   it('finds nothing for a column 1.x captured as an integer that 2.0 reports as sql native "NULL"', () => {
+      const input = {
+         connectionName: "duckdb",
+         handle: "sql:s",
+         kind: "sql" as const,
+         origin: "inferred" as const,
+         columns: [
+            {
+               name: "n",
+               type: "number",
+               numberKind: "integer" as const,
+               nativeType: "INTEGER",
+            },
+         ],
+         wholeRelation: true as const,
+         schema: {
+            fields: [{ name: "n", type: "number", numberType: "integer" }],
+         },
+      };
+      const live = {
+         schema: {
+            fields: [{ name: "n", type: "sql native", rawType: '"NULL"' }],
+         },
+      };
+      expect(checkInferred(input, live, ["s"])).toEqual([]);
+      const changed = {
+         schema: { fields: [{ name: "n", type: "string" }] },
+      };
+      expect(checkInferred(input, changed, ["s"]).map((f) => f.code)).toEqual([
+         "load-type-field-mismatch",
+      ]);
+   });
+});
+
+describe("a check that could not read all of an input", () => {
+   it("warns load-check-incomplete, naming what it did not read, and refuses nothing", () => {
+      const input = {
+         connectionName: "duckdb",
+         handle: "orders",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [],
+      };
+      const [finding] = checkIncomplete(input, ["native"], ["orders"]);
+      expect(finding.code).toBe("load-check-incomplete");
+      expect(finding.severity).toBe("warn");
+      expect(finding.why).toContain("its native types");
+      expect(finding.detail?.virtualName).toBe("orders");
+   });
+
+   it("compares nothing of an inferred input whose native types were not read, so it refuses nothing", () => {
+      const input = {
+         connectionName: "duckdb",
+         handle: "orders",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [{ name: "amount", type: "number" as const }],
+      };
+      // Its columns were read and `amount` now reads as a string, but its
+      // native types were not: the check did not finish, so the handle
+      // keeps its verdict (decided item 24).
+      const live = {
+         schema: { fields: [{ name: "amount", type: "string" }] },
+         incomplete: ["native" as const],
+      };
+      const checked = checkReadInput(input, live, ["orders"], ["orders"]);
+      expect(checked.findings.map((f) => f.code)).toEqual([
+         "load-check-incomplete",
+      ]);
+      expect(checked.declared).toBe(false);
+      // Read whole, the same change is drift.
+      expect(
+         checkReadInput(
+            input,
+            { schema: live.schema },
+            ["orders"],
+            ["orders"],
+         ).findings.map((f) => f.code),
+      ).toEqual(["load-type-field-mismatch"]);
+   });
+});
+
 describe("a capture the contract decoder would refuse", () => {
    /** A `.sql()` source whose one column nests `depth` records deep. */
    async function loadNested(depth: number): Promise<Package> {
@@ -610,9 +941,13 @@ describe("a capture the contract decoder would refuse", () => {
       }
    }
 
-   it("is no capture, and the load stands (a leaf 33 records deep)", async () => {
-      expect((await loadNested(32)).getInputContract()).toBeDefined();
-      expect((await loadNested(33)).getInputContract()).toBeUndefined();
+   it("is left out of the capture, and the load stands (a leaf 33 records deep)", async () => {
+      expect((await loadNested(32)).getInputContract()?.inputs.length).toBe(1);
+      // The input a stored contract could not hold is left out, and compiles
+      // live, rather than make the whole contract unreadable.
+      expect(
+         (await loadNested(33)).getInputContract()?.inputs.length ?? 0,
+      ).toBe(0);
    });
 });
 

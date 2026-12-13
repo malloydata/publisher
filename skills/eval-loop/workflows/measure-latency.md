@@ -78,10 +78,12 @@ can build and confirm a candidate here (`../reference/optimizing-locally.md`,
 4. **Decide whether the number stands.** Say how many queries failed or could
    not be replayed, and leave them out of any comparison. A query an extract
    answered is labelled `extract` with `dataAsOf`: give that age beside its
-   time. A query an extract refused failed; it did not run live.
-   `EXTRACT_AWAITING_BUILD` and `EXTRACT_EXPIRED` were retried once;
-   `EXTRACT_REFUSED`, `EXTRACT_REFINEMENT_REFUSED` and
-   `EXTRACT_TIMEZONE_REFUSED` are never retried. On a confirm replay any of
+   time. A query an extract refused failed; it did not run live. On
+   Publisher 0.25.0 the refusal is `SOURCE_REFUSED`, and the reason the
+   replay names is its `detail.legacyReason`. `EXTRACT_AWAITING_BUILD` was
+   retried once. `EXTRACT_EXPIRED` (the copy is past its bound; only a
+   newer build clears it), `EXTRACT_REFUSED`, `EXTRACT_REFINEMENT_REFUSED`
+   and `EXTRACT_TIMEZONE_REFUSED` are never retried. On a confirm replay any of
    them means the extract does not answer the workload: say which queries.
 5. `R end`.
 6. **The history app:** `build-history-app.md`, "Rebuild the app", says

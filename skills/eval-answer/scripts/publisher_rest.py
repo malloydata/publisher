@@ -250,8 +250,9 @@ def timed_query(base: str, environment: str, package: str, model: str,
     which REST can do and the MCP tools cannot.
 
     A refused query also carries `httpStatus` and, when the error body names
-    one, its `errorReason` (`EXTRACT_AWAITING_BUILD`, ...): a caller branches
-    on that, never on the message.
+    one, its `errorReason` (`SOURCE_REFUSED`, ...) and, for an extract's
+    refusal on Publisher 0.25.0, `errorLegacyReason` (`EXTRACT_AWAITING_BUILD`,
+    ...): a caller branches on those, never on the message.
     """
     body: dict[str, Any] = {"query": malloy, "compactJson": True}
     if givens:
@@ -274,11 +275,18 @@ def timed_query(base: str, environment: str, package: str, model: str,
         out["error"] = f"HTTP {exc.code}: {text[:300]}"
         out["httpStatus"] = exc.code
         try:
-            reason = json.loads(text).get("reason")
+            parsed = json.loads(text)
+            reason = parsed.get("reason")
+            # Publisher 0.25.0 answers an extract's refusal as SOURCE_REFUSED,
+            # with the reason 0.24.x answered on `detail.legacyReason`.
+            detail = parsed.get("detail")
+            legacy = detail.get("legacyReason") if isinstance(detail, dict) else None
         except (ValueError, AttributeError):
-            reason = None
+            reason, legacy = None, None
         if isinstance(reason, str) and reason:
             out["errorReason"] = reason
+        if isinstance(legacy, str) and legacy:
+            out["errorLegacyReason"] = legacy
         return out
     except Exception as exc:                        # noqa: BLE001
         out["error"] = f"{exc}"[:300] or exc.__class__.__name__

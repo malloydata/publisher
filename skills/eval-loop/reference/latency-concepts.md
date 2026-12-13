@@ -71,8 +71,10 @@ answers live: a query it cannot answer fails. Check all of these before
 proposing one, and say which you checked and how:
 
 - **Freshness.** Set `freshness.window` to the build interval the owner
-  accepts. Leave `freshness.max` out unless the owner wants queries to fail
-  (409 `EXTRACT_EXPIRED`) rather than read old data.
+  accepts. Past its bound (its `freshness.max`, or twice its window when it
+  declares none) an extract's queries fail (409 `SOURCE_REFUSED`,
+  `load-table-expired`) rather than read old data. Set `freshness.max` only
+  when the owner wants a bound other than twice the window.
 - **What the workload asks.** `simulate` reports the queries that would fail
   (`queries_failing`). It must be 0.
 - **Joins.** Every source those queries join is extracted too, into the same

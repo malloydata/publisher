@@ -152,6 +152,25 @@
             "dimension": "orders"
           }
         ],
+        "joinedStored": [
+          {
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 8
+                },
+                "start": {
+                  "character": 8,
+                  "line": 5
+                }
+              },
+              "url": "<hammer>/dcr/dcr.malloy"
+            },
+            "sourceID": "counts@<hammer>/dcr/dcr.malloy",
+            "sourceName": "counts"
+          }
+        ],
         "persist": {
           "name": "dcr_rollup"
         },

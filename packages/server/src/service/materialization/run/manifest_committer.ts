@@ -523,6 +523,11 @@ export class ManifestCommitter {
                ...(e.ledger ? { ledger: e.ledger } : {}),
                // How old its rows are, for an extract built over it.
                ...(e.dataAsOf ? { dataAsOf: e.dataAsOf } : {}),
+               // Its columns, which every stored entry carries.
+               ...(e.schema?.length ? { schema: e.schema } : {}),
+               ...(e.nativeSchema?.length
+                  ? { nativeSchema: e.nativeSchema }
+                  : {}),
                // A repeated merge_key= its build found, so a run that does
                // not build it does not drop the warning every replica shows.
                ...(e.mergeKeyNotUnique
@@ -754,6 +759,13 @@ function withoutForeignBuild(
          ref.connectionName !== base.connectionName);
    if (otherBuiltAt || otherAdvance || otherTable) {
       delete out.mergeKeyNotUnique;
+   }
+   // Another table's columns are not this one's: a reference that names
+   // another table and no schema leaves the entry for the carried-schema
+   // read to fill, never paired with the bound table's columns.
+   if (otherTable) {
+      delete out.schema;
+      delete out.nativeSchema;
    }
    return out;
 }
