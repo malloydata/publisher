@@ -16,3 +16,15 @@ for configuration. Flag code that goes around one. Work that grows with a model 
 load worker, which holds no native state and reaches connections through `package_load/protocol.ts`.
 Publisher authenticates no one; its access controls hold behind the gateway
 (docs/security-posture.md).
+
+Main thread: walking a whole ModelDef, compiling Malloy, building a `QueryModel`
+(`loadModelFromDef`), computing metadata, or looping over sources or `#(index)` dimensions does not
+run on the main thread in `/status`, a bind or re-bind, a listing, a poll or a load's tail; a loop
+that must stay there yields every 10 ms, and a plan crosses to the worker as plain data
+(docs/performance-profile.md). The main-thread A/B in CI drives only its storm's operations at
+fixture size, so judge such work at worker size. New long-running work (a background loop,
+scheduler, pool, heavy route or detached job) is counted by the memory governor
+(`package_memory_governor.ts`), or the governor can declare the pod stuck and exit, and a heavy path
+goes through admission and the per-pod concurrency gate (`query_concurrency.ts`). The logs store and
+the access record are readable by anyone who reaches the server: a new field is a disclosure, and
+carries an error's code, never its message or a `#(secure)` value.

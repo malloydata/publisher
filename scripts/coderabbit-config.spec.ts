@@ -42,7 +42,11 @@ function documents(): Document[] {
     .filter((f) => f.endsWith(".md") && path.basename(f) !== "README.md")
     .sort()
     .map((file) => {
-      const text = readFileSync(path.join(DIR, file), "utf8");
+      // A Windows checkout may turn these to CRLF; CodeRabbit reads them either way.
+      const text = readFileSync(path.join(DIR, file), "utf8").replace(
+        /\r\n/g,
+        "\n",
+      );
       const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text);
       return {
         file,

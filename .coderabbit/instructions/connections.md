@@ -3,6 +3,8 @@ id: connections
 paths:
   - "packages/server/src/service/dialects/**"
   - "packages/server/src/service/connection*.ts"
+  - "packages/server/src/service/sessions/**"
+  - "packages/server/src/service/managed_catalog_scope.ts"
 ---
 <!--
 Copyright (c) Credible Data Inc.
@@ -12,3 +14,10 @@ SPDX-License-Identifier: MIT
 Maps a connection's configuration onto the upstream `@malloydata/db-*` classes and adds DuckDB
 attaches, DuckLake, MotherDuck and storage destinations; the driver, dialect and query execution are
 upstream. Flag a connection secret that reaches a log line or an API response.
+
+Credentials are write-only: a new credential field joins the withheld set and `withheldFields`
+(names only), is omitted from responses rather than masked, survives a `PATCH` that leaves it out,
+and never enters the configuration digest. Every Postgres statement runs on a session lent by the
+broker (`service/sessions/`), which holds one budget per database; a new `pg` client or pool outside
+it bypasses the cap. DuckLake is attached lazily, never on the startup path, and a `managed`
+connection reads only the schemas `managed_catalog_scope.ts` allows.

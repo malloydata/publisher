@@ -160,8 +160,9 @@ with a `Test gate` job: a checkout with full history, then the local action `.gi
 (`scripts/ci/test-gate.mjs`), which outputs `skip` and a one-line `reason`. It skips for two reasons:
 
 - **A documentation-only change**, on a pull request or in the queue (`scripts/ci/docs-only.mjs`):
-  every file is `.coderabbit.yaml` or a Markdown file at the top level or under `docs/`,
-  `changelog/`, `.changeset/` or `.github/`, added or modified. A deleted or renamed doc, Markdown
+  every file is a Markdown file at the top level or under `docs/`, `changelog/`, `.changeset/` or
+  `.github/`, added or modified. `.coderabbit.yaml` and `.coderabbit/` run the suites, which check
+  them (`scripts/coderabbit-config.spec.ts`). A deleted or renamed doc, Markdown
   under `skills/`, `packages/` or `examples/`, and the docs a spec reads (`CHECKED_DOCS`: the root
   `README.md` and five under `docs/`) all run the suites. `scripts/ci/checked-docs.spec.ts` fails
   when a spec reads a top-level or `docs/` Markdown file that `CHECKED_DOCS` leaves out. The diff is from the pull request's base

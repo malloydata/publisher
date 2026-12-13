@@ -15,13 +15,20 @@ and [RELEASING.md](RELEASING.md) hold the full rules, and win where this file di
 reads the whole change. It walks [the checklist](#the-checklist) below in order, every item for
 every changed file, and raises every finding it has in that one review: blocking ones, follow-ups
 and nits, with no limit on how many. A later review must not find something this one could
-have seen, so do not hold anything back for later. A point that already has an open thread on
-this pull request is not raised again.
+have seen, so do not hold anything back for later. Before posting, go through the checklist once
+more and confirm each item was applied to each changed file. A point that already has an open
+thread on this pull request is not raised again.
+
+**Before a finding is posted**, check it: find the code that produces the input or state it needs,
+and read the guard, `catch` or transaction around the line. If nothing produces it, or a guard
+already handles it, drop it. Say what the code does in exact words (throws, is caught and returns
+`X`, is swallowed), and lead with what breaks for a user or operator.
 
 **A later review** (`@coderabbitai review`, `@coderabbitai resume`, or a push reviewed on its own)
-checks the fixes. It comments only on lines changed since the last review, and raises no nits.
-A fix that is incomplete, or that breaks something, is a finding on the changed line. A line
-the earlier review read and did not comment on gets no comment now.
+checks the fixes. It reads each earlier finding against the code now, and comments only on lines
+changed since the last review, with no nits. A fix that is incomplete, or that breaks something,
+is a finding on the changed line. A line the earlier review read and did not comment on gets no
+comment now.
 
 **Every finding is an inline comment** on the line where the fix goes. That includes an
 architecture, design, security or rollout finding: put it on the line that would change, not
@@ -32,83 +39,143 @@ in the review body, with the file and line.
 ## The checklist
 
 Walk these in this order on every first review, so two reviews of the same change look at the
-same things. Each item says what to look for; skip an item only when the change has nothing it
-applies to.
-
-1. **Correctness.** The code does what the title, description and comments say, for the edges a
-   user sees: exclusive range ends, nulls, empty results, a default row limit that silently
-   truncates, totals that are not sums (averages, distinct counts). Name the input or state that
-   goes wrong.
-2. **Data.** Nothing written is lost, half-written or left behind. A migration is forward-only, a
-   new file, never an edit to a shipped one ([docs/migrations.md](docs/migrations.md)).
-   Materialization's scheduler or a local run leaves host-driven packages (with a
-   `manifestLocation`) alone ([docs/materialization.md](docs/materialization.md), "Standalone vs. hosted").
-3. **Security.**
-   - A read, list, export, embed or search path applies every gate its sibling paths apply:
-     `#(authorize)`, `#(carries)`, `private:` and visibility, the egress preset, the discovery
-     and query boundaries. A path that skips one fails open.
-   - SQL identifiers go through `quoteIdentifier` or `quoteTablePath` for the dialect, DuckDB
-     literals through `escapeSQL`, and the logic holds in BigQuery, Postgres and Snowflake, not
-     only DuckDB.
-   - A path built from a request, package name or model path goes through `assertSafe*` and
-     `safeJoinUnderRoot` (`path_safety.ts`).
-   - Code that serves or builds opens and configures DuckDB (`DuckDBConnection`, `ATTACH`,
-     `LOAD`, `INSTALL`, `CREATE SECRET`) only through the lockdown options in
-     `duckdb_lockdown.ts`.
-   - A log line or response carries an error's code (`errorCodeOf`), not its message or stack,
-     and redacts credentials (`redactSensitive`, `SENSITIVE_KEY_NAMES`).
-   - No customer, tenant or private names in code, tests, docs or comments: this repository is
-     public.
-4. **Compatibility.** A public surface keeps its old form working beside the new one, and the old
-   form warns; a later `!` pull request removes it
-   ([RELEASING.md](RELEASING.md#what-counts-as-breaking)).
-
-   | Surface | Source of truth | How the old form warns |
-   | --- | --- | --- |
-   | REST API | `api-doc.yaml` (clients are generated from it at build time); resources live under `/environments/...`, and `/projects/...` (`server-old.ts`) is the deprecated alias | `deprecated: true` in the spec; `Deprecation: true` and `Link; rel="deprecation"` headers |
-   | MCP tools | `packages/server/src/mcp/`; `get_context` matches a hosted retrieval API's shape | Keeps working; its description names the replacement |
-   | Package format | `publisher.json` keys, annotations, file types | A package warning in `service/deprecated/lints.ts` |
-   | Settings | `packages/server/src/settings/registry/` | The old name stays as an alias |
-   | SDK | Exports, component props and their defaults | `@deprecated` TSDoc naming the replacement |
-   | CLI | Commands and flags | The old flag works and warns |
-
-   Each deprecated feature is counted with `recordDeprecatedUsage`. A higher minimum Node.js
-   version is breaking; something documented as experimental is not. When the `@malloydata/*`
-   version changes, compare the two versions in malloydata/malloy (releases and `CHANGELOG.md`
-   between the `vX.Y.Z` tags; breaking entries are marked `*`) and give a heads-up, as a
-   Follow-up, for new syntax or reserved words, compiler or SQL changes for a dialect Publisher
-   serves, an experimental feature (`##! experimental.<name>`) promoted, renamed or removed,
-   annotations or render tags parsed differently, deprecated APIs Publisher calls, and anything
-   that makes a package that loaded before fail or warn now. A patch in `patches/` names the old
-   version.
-5. **Docs made untrue.** Docs, skills and code comments outside the diff that describe the
-   changed behavior are still true. A pull request that implements part of a plan in `docs/`
-   (each has a status line: proposed, decided, plan of record, shipped) says where it departs
-   from it; one that changes a plan is checked against the code it describes and the contracts it
-   cites.
-6. **Tests that cannot catch the regression.** Would the test fail if the change were wrong? A
-   test that cannot fail, passes for the wrong reason, or is flaky (timing, ordering, shared
-   state, real network). Where DuckDB or a warehouse defines the right answer, the conformance
-   and integration suites test against the real engine.
-7. **Cost.** A loop, fan-out or load-time step has a budget, timeout, cap or cache, does nothing
-   when its feature is off, and a timeout cancels the work it gave up on. Compiling Malloy,
-   building a model or scanning annotations belongs in the package load worker, not in a request
-   handler or `/status` ([tests/perf/main-thread/README.md](packages/server/tests/perf/main-thread/README.md)).
-8. **Observability.** An error or refusal is an error class in `errors.ts` with an `ERROR_TABLE`
-   row; its status fits the cause; its retry advice is true (a condition only a reload clears is
-   not "retry"); a 5xx carrying a driver's, worker's or the filesystem's text answers generically
-   and logs the detail with `logInternalFailure`. Matching a whole SQLSTATE class or an error
-   string is too broad when one code is meant. A `catch`, skip or refusal logs the cause and is
-   counted or recorded like its siblings; an empty `catch` hides a failure.
-9. **A simpler or existing way.** The repository has one mechanism for each concern; code that
-   goes around one, or rebuilds what already exists, says why. The Malloy language, compiler,
-   dialects and connections live in malloydata/malloy: a problem there is fixed upstream, not
-   worked around here.
+same things. Each bullet starts with what in the diff calls for it; skip an item only when the
+change has nothing it applies to.
 
 Publisher runs three ways: a local server (the author's own credentials), a standalone deployment
 behind the operator's gateway (its own scheduler; restarted on `/health/liveness`, traffic on
 `/health/readiness`), and a worker driven by a control plane such as Credible's (environments
-pushed over the API, builds driven by the host). A finding names the mode it affects.
+pushed over the API, builds driven by the host, many packages and versions per worker). A
+finding names the mode it affects, and judges cost at the size that mode runs at.
+
+1. **Correctness.**
+   - Any change → it does what the title, description and comments say, for the edges a user
+     sees: exclusive range ends, nulls, empty results, a default row limit that silently
+     truncates, totals that are not sums (averages, distinct counts).
+   - A comment, doc line or description states a guarantee ("only when", "never", "exactly
+     one") → the code keeps it.
+   - A new default, fallback (`??`, `||`), `catch`, `switch` default or parse of a setting or
+     string → trace the unset, empty, misspelled and unknown value to what the user sees, and
+     the message names the value.
+   - A path that can answer from a stored or materialized copy → it gives the same rows as the
+     live query for the types, time zones, collations and dialects the change touches, or
+     declines.
+2. **Data.**
+   - A write, rename, delete or multi-step update → running it twice (a retry, a restart, a
+     reconcile) or stopping between two steps leaves a state the next run handles.
+   - A migration → forward-only, a new file, never an edit to a shipped one
+     ([docs/migrations.md](docs/migrations.md)).
+   - Materialization's scheduler or a local run changes → it leaves host-driven packages (with a
+     `manifestLocation`) alone ([docs/materialization.md](docs/materialization.md), "Standalone vs. hosted").
+3. **Concurrency and lifecycle.**
+   - A check and the write it guards are separated by an `await`, or load, unload, reload, bind,
+     publish and delete of one package or version can interleave → say which orderings the code
+     handles, and find the one it does not.
+   - A long-lived connection, session, socket, tunnel, stream or child process is opened → it
+     has an `'error'` listener and a deadline, and it is closed on unload and on shutdown. A
+     detached promise has a `.catch`: an unhandled rejection or `'error'` event ends the process.
+   - State kept per package, version, environment or connection (a module-level map, cache,
+     DuckDB instance) → it is released when that thing is unloaded or deleted, and bounded.
+   - A step joins the shutdown path, or readiness changes → it fits inside the termination grace
+     period, and readiness is true only while requests succeed.
+4. **Security.**
+   - A read, list, export, embed or search path → it applies every gate its sibling paths apply:
+     `#(authorize)`, `#(carries)`, `private:` and visibility, the egress preset, the discovery
+     and query boundaries. A path that skips one fails open.
+   - SQL is built → identifiers go through `quoteIdentifier` or `quoteTablePath` for the dialect,
+     string literals are escaped as the target dialect reads them (`escapeSQL` for DuckDB), and
+     the logic holds in BigQuery, Postgres and Snowflake, not only DuckDB.
+   - A path is built from a request, package name or model path → `assertSafe*` and
+     `safeJoinUnderRoot` (`path_safety.ts`).
+   - Code that serves or builds opens or configures DuckDB (`DuckDBConnection`, `ATTACH`,
+     `LOAD`, `INSTALL`, `CREATE SECRET`) → only through the lockdown options in
+     `duckdb_lockdown.ts`.
+   - A log line or response carries an error or a connection's config → the error's code
+     (`errorCodeOf`), not its message or stack, and credentials redacted (`redactSensitive`,
+     `SENSITIVE_KEY_NAMES`).
+   - Any text → no customer, tenant or private names in code, tests, docs or comments: this
+     repository is public.
+5. **Compatibility.**
+   - A public surface changes → the new form goes beside the old one, the old one keeps working
+     and warns, and a later `!` pull request removes it
+     ([RELEASING.md](RELEASING.md#what-counts-as-breaking)).
+
+     | Surface | Source of truth | How the old form warns |
+     | --- | --- | --- |
+     | REST API | `api-doc.yaml` (clients are generated from it at build time); resources live under `/environments/...`, and `/projects/...` (`server-old.ts`) is the deprecated alias | `deprecated: true` in the spec; `Deprecation: true` and `Link; rel="deprecation"` headers |
+     | Control-plane contract | What a host acts on: `/status` and its fields (`includeLoading`, loading versus absent), load and bind responses, which failures are a retryable 503 and which are final, an identical re-bind doing nothing | A host on the old contract keeps working |
+     | MCP tools | `packages/server/src/mcp/`; `get_context` matches a hosted retrieval API's shape | Keeps working; its description names the replacement |
+     | Package format | `publisher.json` keys, annotations, file types | A package warning in `service/deprecated/lints.ts` |
+     | Settings | `packages/server/src/settings/registry/` | The old name stays as an alias |
+     | SDK | Exports, component props and their defaults | `@deprecated` TSDoc naming the replacement |
+     | CLI | Commands and flags | The old flag works and warns |
+
+     Each deprecated feature is counted with `recordDeprecatedUsage`. A higher minimum Node.js
+     version is breaking; something documented as experimental is not.
+   - The store, a persisted file or a wire format changes → both directions hold: the previous
+     release reading what this one wrote (a rollback, `compatibleWithPrior`), this release
+     reading what the previous one wrote, and a worker under an older or newer control plane.
+   - The `@malloydata/*` version changes → compare the two versions in malloydata/malloy
+     (releases and `CHANGELOG.md` between the `vX.Y.Z` tags; breaking entries are marked `*`)
+     and give a heads-up, as a Follow-up, for new syntax or reserved words, compiler or SQL
+     changes for a dialect Publisher serves, an experimental feature (`##! experimental.<name>`)
+     promoted, renamed or removed, annotations or render tags parsed differently, deprecated
+     APIs Publisher calls, and anything that makes a package that loaded before fail or warn
+     now. A patch in `patches/` names the old version.
+6. **Docs made untrue.**
+   - Behavior changes → docs, skills, examples and code comments outside the diff that describe
+     it are still true.
+   - A name, flag, route, tool, annotation or setting is renamed or removed → search for the old
+     spelling in docs, skills, examples, MCP tool descriptions and tests.
+   - A plan in `docs/` (each has a status line: proposed, decided, plan of record, shipped) →
+     a pull request that implements part of one says where it departs from it; one that changes
+     a plan is checked against the code it describes and the contracts it cites.
+7. **Tests that cannot catch the regression.**
+   - Tests are added or changed → each would fail if the change were wrong. Look for a test
+     that cannot fail, passes for the wrong reason, asserts only that an error is absent, is
+     flaky (timing, ordering, shared state, real network), uses a stub or fixture that makes
+     the dangerous case impossible, or pins a known defect as the expected behavior.
+   - Where DuckDB or a warehouse defines the right answer → the conformance and integration
+     suites test against the real engine.
+8. **Main thread and the load path.**
+   - A walk, loop, compile or `QueryModel` build over a model, its sources, dimensions, versions
+     or annotations, on a path the main thread runs (a request handler, `/status`, load commit,
+     bind, reload, a scheduler, governor or heartbeat tick, an MCP or entities read) → judge it
+     at worker size (hundreds of sources, thousands of indexed dimensions, tens of packages and
+     versions), not at the size of the tests. Work that grows with the model belongs in the
+     package load worker, or behind a cache that is bounded and keyed so it hits
+     ([tests/perf/main-thread/README.md](packages/server/tests/perf/main-thread/README.md)).
+   - Something now happens on every load, bind, reload or poll that used to happen once, or an
+     identical re-bind, re-publish or same-location update now recomputes → say so.
+9. **Cost and fan-out.**
+   - A loop, fan-out or load-time step → it has a budget, timeout, cap or cache, does nothing
+     when its feature is off, and a timeout cancels the work it gave up on.
+   - Queries, sessions or connections opened on the load or bind path → count them per field,
+     source, model and version, times every package reloading at once after a deploy; a retry
+     is limited to the one error that warrants it.
+   - A persisted plan, fingerprint, schema read or protocol version changes → say whether every
+     loaded package recomputes or reloads at first boot after the upgrade.
+   - A concurrency limit, pool size or memory setting changes → state the peak memory it allows
+     (jobs at once times memory per job), counting DuckDB's native memory, not only the
+     JavaScript heap.
+10. **Observability.**
+    - An error or refusal is added → an error class in `errors.ts` with an `ERROR_TABLE` row; its
+      status fits the cause; its retry advice is true (a condition only a reload clears is not
+      "retry"); a 5xx carrying a driver's, worker's or the filesystem's text answers generically
+      and logs the detail with `logInternalFailure`. Matching a whole SQLSTATE class or an error
+      string is too broad when one code is meant.
+    - A `catch`, skip or refusal is added → it logs the cause and is counted or recorded like its
+      siblings. An empty `catch` hides a failure.
+    - A metric changes → its meaning and labels stay what dashboards read (or the change says
+      so), labels stay low-cardinality, and a measurement inside a retry loop counts what it
+      claims to.
+11. **A simpler or existing way.**
+    - New code → the repository has one mechanism for each concern; code that goes around one,
+      or rebuilds what already exists, says why.
+    - A new setting, route, table or dependency, or a list kept in step by hand in several
+      places → name the simpler alternative, or derive the copies from one.
+    - A problem in the Malloy language, compiler, dialects or connections → it is fixed upstream
+      in malloydata/malloy, not worked around here.
 
 ## Labels
 
@@ -131,20 +198,24 @@ origin:
 | **made worse** | It is on `main`, and this pull request makes it worse or more frequent |
 | **pre-existing** | It is on `main` and unchanged; always a Follow-up, never blocking |
 
-A hazard that needs a state no supported run mode reaches is a Follow-up, not a Must fix: two
-server processes on one root (one process per store is the rule), an operator changing
-permissions on or hand-editing files the server owns between boots, the clock repeating a
-millisecond, a value in a file only the server writes that the server never writes. When the
-description, a code comment or a doc says a behavior is deliberate, say so rather than calling
-it a bug.
+Every finding other than a Nit names what observably breaks; one that cannot is a Nit. A hazard
+that needs a state no supported run mode reaches is a Follow-up, not a Must fix: two server
+processes on one root (one process per store is the rule), an operator changing permissions on
+or hand-editing files the server owns between boots, a value in a file only the server writes
+that the server never writes. Reachability is about states, not callers: new code that nothing
+calls yet is judged as the pull request means it to be called. When the description, a code
+comment or a doc says a behavior is deliberate, check that the code does what it says; if it
+does, say the behavior is deliberate rather than calling it a bug.
 
 ## Do not report
 
-- What CI enforces: formatting, lint (including raw `process.env` reads), types, the title and
-  changeset level (changesets and release notes are not reviewed), DCO sign-off, the generated
-  settings and annotation references, migration checksums, the skills bundle, the error table's
-  completeness, the never-log rule in materialization and query serving, and the main-thread
-  budget.
+- What CI enforces: formatting and types of the packages CI checks; lint, including raw
+  `process.env` reads in `packages/server/src`; that the title's `!`, the changeset's level and
+  its presence agree (changesets and release notes are not reviewed, but whether the change is
+  breaking, and so needs `!`, is); DCO sign-off; the generated settings and annotation
+  references; migration checksums; the skills bundle; that every error class has an error-table
+  row; the never-log check in the modules it lists; and the main-thread check's verdict on the
+  operations and package sizes it drives (checklist item 8 covers the rest).
 - Generated files: the REST clients and `src/api.ts` are built at build time and never in a diff.
 - Style the formatter owns.
 
