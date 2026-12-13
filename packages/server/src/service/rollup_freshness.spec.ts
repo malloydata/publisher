@@ -725,6 +725,34 @@ query: q1 is orders -> { group_by: category; aggregate: total }
       ).toBe("answered");
    });
 
+   it("answers from the base a query that leaves out the unbuilt rollup's fan-out dimension", async () => {
+      const pkg = await load(`${HEAD}
+source: items is duckdb.sql("SELECT 1 AS item_id, 10 AS order_id, 'k' AS kind") extend {
+   primary_key: item_id
+}
+source: orders is duckdb.sql("SELECT 10 AS order_id, 'A' AS category, 5 AS amount") extend {
+   primary_key: order_id
+   join_many: items on items.order_id = order_id
+   #(rollup) grain=["category", "items.kind"] freshness.window="1h" freshness.fallback="refuse"
+   measure: total is amount.sum()
+}
+`);
+      // Without `items.kind` the rollup would count each order once per
+      // kind: it does not cover the query, so the base answers.
+      expect(
+         await outcome(
+            pkg,
+            "run: orders -> { group_by: category; aggregate: total }",
+         ),
+      ).toBe("answered");
+      expect(
+         await outcome(
+            pkg,
+            "run: orders -> { group_by: category, items.kind; aggregate: total }",
+         ),
+      ).toBe("load-table-unbuilt");
+   });
+
    it("answers from the base a query the unbuilt rollup does not cover, though it names only its grain", async () => {
       const pkg = await load(`${HEAD}
 source: orders is ${ROWS} extend {

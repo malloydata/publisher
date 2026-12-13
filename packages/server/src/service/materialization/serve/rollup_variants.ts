@@ -1218,13 +1218,17 @@ export class RollupVariantServe {
       // compile, before the table is looked up: a query the rollup could
       // never answer is no query it covers, so no missing or expired table
       // of it refuses that query (model_serving.ts, refusingCoveringTable).
-      const tableless = tablelessCoverageDecline(
-         queryLevelFacts(await readPreparedQuery(args.authorRunnable)),
+      const levels = queryLevelFacts(
+         await readPreparedQuery(args.authorRunnable),
       );
+      const tableless = tablelessCoverageDecline(levels);
       if (tableless) throw tableless;
       const table = this.tableOf(plan, args.pinned);
       if (!table) {
-         throw this.noFreshTable(plan, args.pinned);
+         throw (
+            fanOutDecline(plan, levels, read.declared) ??
+            this.noFreshTable(plan, args.pinned)
+         );
       }
       // A gate that reads a stored column no read gives live's values (the
       // bind's, or the read plan's) could not be grafted on the variant: the
@@ -1284,7 +1288,10 @@ export class RollupVariantServe {
                  ?.tableName
             : undefined;
       if (!table.virtualMap && !databaseTable) {
-         throw this.noFreshTable(plan, args.pinned, table.sourceEntityId);
+         throw (
+            fanOutDecline(plan, levels, read.declared) ??
+            this.noFreshTable(plan, args.pinned, table.sourceEntityId)
+         );
       }
       let result;
       try {
@@ -2903,6 +2910,33 @@ function tablelessCoverageDecline(
          "rollup_count_semantics",
          "a having: filter aggregates the rollup's rows, not a stored measure",
       );
+   }
+   return undefined;
+}
+
+/**
+ * With no table to compile over (not built, or past its bound): the fan-out
+ * rule of {@link checkCoverage}, read from the caller's own compile, so a
+ * query that leaves a fan-out dimension of the grain neither grouped nor
+ * fixed declines `rollup_grain_too_coarse`, which is not covering, as it
+ * would over a table, rather than the missing table's covering decline.
+ * Undefined when the levels could not be read, or the rule passes.
+ */
+function fanOutDecline(
+   plan: RollupVariantPlan,
+   levels: QueryLevelFacts | undefined,
+   declared: readonly DerivedMeasure[],
+): LegDecline | undefined {
+   if (!levels) return undefined;
+   try {
+      checkCoverage(plan, levels, declared);
+   } catch (error) {
+      if (
+         error instanceof LegDecline &&
+         error.code === "rollup_grain_too_coarse"
+      ) {
+         return error;
+      }
    }
    return undefined;
 }
