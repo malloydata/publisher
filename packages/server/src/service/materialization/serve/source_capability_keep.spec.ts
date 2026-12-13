@@ -44,12 +44,23 @@ describe("keepingLastRead", () => {
       });
    });
 
-   it("keeps a field and a connection a failed read left absent", () => {
+   it("keeps the fields and the connection of a source whose whole read failed", () => {
       const last = caps({ a: { collation: "deterministic" } });
-      const next = caps({}, false);
+      const failed = caps({}, false);
+      const next: StringCapabilities = {
+         ...failed,
+         sources: new Map([
+            ["s", { ...failed.sources.get("s")!, unread: true as const }],
+         ]),
+      };
       const kept = keepingLastRead(last, next);
       expect(field(kept, "a")).toEqual({ collation: "deterministic" });
       expect(kept.connections.get("pg")?.defaultCollation).toBe("binary");
+   });
+
+   it("never restores a field a read that succeeded left absent (judged, not unread)", () => {
+      const last = caps({ a: { collation: "binary" } });
+      expect(field(keepingLastRead(last, caps({})), "a")).toBeUndefined();
    });
 
    it("replaces the last read with whatever this one read, a change to unknown included", () => {
