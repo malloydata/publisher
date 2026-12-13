@@ -55,6 +55,14 @@ type Seam = {
    name: string;
    guarded: boolean;
    node: ts.Node;
+   /**
+    * Every name the seam is bound to in this tree: its exported name, plus
+    * its local name when `export { local as nameForTests }` renames it, so
+    * a same-file call through the local name is still a use.
+    */
+   bindings: readonly string[];
+   /** The nodes that declare it, which the use scan does not look inside. */
+   declarations: readonly ts.Node[];
 };
 
 function productionFiles(): string[] {
@@ -130,6 +138,7 @@ function seamsOf(file: string, sf: ts.SourceFile): Seam[] {
       body: ts.Block | undefined,
       node: ts.Node,
       guardNames: readonly string[] = [name],
+      also: { bindings?: string[]; declarations?: ts.Node[] } = {},
    ) => {
       if (!isSeamName(file, name)) return;
       seams.push({
@@ -137,6 +146,8 @@ function seamsOf(file: string, sf: ts.SourceFile): Seam[] {
          name,
          guarded: guardNames.some((g) => opensWithGuard(body, g)),
          node,
+         bindings: [name, ...(also.bindings ?? [])],
+         declarations: [node, ...(also.declarations ?? [])],
       });
    };
 
@@ -174,7 +185,10 @@ function seamsOf(file: string, sf: ts.SourceFile): Seam[] {
          const decl = locals.get(local);
          // A seam by either name; the guard may name either.
          const name = isSeamName(file, exported) ? exported : local;
-         add(name, decl?.body, decl?.node ?? spec, [local, exported]);
+         add(name, decl?.body, decl?.node ?? spec, [local, exported], {
+            bindings: [local, exported].filter((n) => n !== name),
+            declarations: [spec],
+         });
       }
    }
 
@@ -233,14 +247,23 @@ function seamUsesIn(
    return uses;
 }
 
+function useScanInputs(seams: readonly Seam[]): {
+   names: Set<string>;
+   seamNodes: Set<ts.Node>;
+} {
+   return {
+      names: new Set(seams.flatMap((s) => s.bindings)),
+      seamNodes: new Set(seams.flatMap((s) => s.declarations)),
+   };
+}
+
 function scan(): {
    seams: Seam[];
    productionUses: string[];
 } {
    const parsed = productionFiles().map((f) => ({ file: f, sf: parse(f) }));
    const seams = parsed.flatMap(({ file, sf }) => seamsOf(file, sf));
-   const names = new Set(seams.map((s) => s.name));
-   const seamNodes = new Set(seams.map((s) => s.node));
+   const { names, seamNodes } = useScanInputs(seams);
    const productionUses = parsed.flatMap(({ sf }) =>
       seamUsesIn(sf, names, seamNodes),
    );
@@ -373,6 +396,30 @@ describe("the seam scan", () => {
          "bForTests guarded",
          "cForTests unguarded",
          "dForTests unguarded",
+      ]);
+   });
+});
+
+describe("discovery and the use scan together", () => {
+   it("catches a same-file call through the local name of a renamed export", () => {
+      const file = path.join(SRC_DIR, "service/fixture.ts");
+      const sf = ts.createSourceFile(
+         file,
+         [
+            `function open() { assertTestSeam("open"); }`,
+            `export { open as dForTests };`,
+            `open();`,
+         ].join("\n"),
+         ts.ScriptTarget.Latest,
+         true,
+      );
+      const seams = seamsOf(file, sf);
+      expect(seams.map((s) => `${s.name} ${s.guarded}`)).toEqual([
+         "dForTests true",
+      ]);
+      const { names, seamNodes } = useScanInputs(seams);
+      expect(seamUsesIn(sf, names, seamNodes)).toEqual([
+         "service/fixture.ts:3 open",
       ]);
    });
 });
