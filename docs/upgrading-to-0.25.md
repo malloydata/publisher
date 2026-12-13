@@ -189,6 +189,10 @@ and [freshness.md](freshness.md).
 | A `#(rollup)` past its window | Skipped (`rollup_stale`): the query fell to the base | Answers within its bound; past it the query falls to the base, which follows the same rule | Nothing |
 | The `*_stale` decline codes (`rollup_stale`, `view_stale`, `query_stale`, `served_copy_stale`), the serve verdict's `stale` reason and the path report's `STALE` skip reason | Meant past the table's `freshness.window` | **[breaking] Mean past its bound** (its `freshness.max=`, or twice its window): a table between its window and its bound serves, marked `stale: true` on the path report, and is never declined. The metric `publisher_materialization_pin_excluded_total{reason}` reads `expired` where it read `stale` | Read a `*_stale` code as "past the bound"; read `servedBy.stale` for a table served past its window. Move dashboards and alerts on `pin_excluded{reason="stale"}` to `reason="expired"` |
 
+**Rolling back.** A 0.24.x server rejects a build manifest that a 0.25.0 run wrote when any entry
+carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest written by a
+0.25.0 run. To roll back, serve from a manifest a 0.24.x run wrote, or rebuild under 0.24.x.
+
 ### A BigQuery build that reads two dataset locations (#2452)
 
 | Written | 0.24.x | 0.25.0 | What to do |
