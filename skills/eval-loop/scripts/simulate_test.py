@@ -2550,6 +2550,15 @@ class MinimumGain(unittest.TestCase):
         # Another table needs it.
         self.assertTrue(sim.earns(base, {**base, "feasible": False}, SLOWOBJ))
 
+    def test_widening_the_keep_rule_s_band_for_noise_does_not_change_which_tables_earn(self):
+        # Run 1: latency_band 0.99, set for noise, took `fastest` from 6 tables to 3.
+        # The table's own gain bar is min_table_gain, whose default is its own.
+        base = {"feasible": True, "slow_runs_after": 0, "objective_after": 100.0, "saved_ms_per_day": 0.0}
+        wide = {**SLOWOBJ, "latency_band": 0.99}
+        self.assertTrue(sim.earns(base, {**base, "objective_after": 121.0}, wide))
+        self.assertEqual(sim.gain_band(wide), 0.2)
+        self.assertEqual(sim.gain_band({**wide, "min_table_gain": 0.5}), 0.5)
+
 
 class Pareto(unittest.TestCase):
     def test_the_fastest_search_keeps_the_sets_no_other_beats_on_all_three(self):

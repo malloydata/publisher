@@ -63,8 +63,8 @@ run often enough to keep the data within `max_staleness_hours`. Every assumption
 The option `fastest` is the set of tables with the lowest objective that meets
 every limit; cost (`max_usd_per_day`) is a limit, and breaks ties. Each table
 in it earns its place: without it some run is back over `slow_query_ms`, the
-objective is worse by more than the noise band (`min_table_gain`, else
-`latency_band`), or the workload loses at least `min_table_saved_ms_per_day`
+objective is worse by more than `min_table_gain` (20%; its own number,
+not the keep rule's band), or the workload loses at least `min_table_saved_ms_per_day`
 (10 s) of query time a day. `pareto` in options.json is the search's Pareto
 front: the sets it scored that no other beats on the objective, the table
 count and the build time a day all at once.
@@ -2412,18 +2412,17 @@ def option_label(t: dict[str, Any]) -> str:
 
 
 # A table in the fastest set must earn its place: without it, some run is
-# back over slow_query_ms, the objective is worse by more than the noise band,
+# back over slow_query_ms, the objective is worse by more than min_table_gain,
 # or the workload loses at least this much query time a day.
 MIN_TABLE_SAVED_MS_PER_DAY = 10_000.0
 
 
 def gain_band(obj: dict[str, Any]) -> float:
-    """The noise band a table's gain must clear: `min_table_gain`, else
-    `latency_band` (eval.toml always has one: its default is config's)."""
-    for k in ("min_table_gain", "latency_band"):
-        if obj.get(k) is not None:
-            return float(obj[k])
-    return float(config.BUILTIN[("performance", "latency_band")])
+    """The share a table's gain must clear: `min_table_gain`. Its own number,
+    not the keep rule's `latency_band`: widening that band for a noisy
+    machine must not take useful tables out of `fastest`."""
+    value = obj.get("min_table_gain")
+    return float(config.BUILTIN[("performance", "min_table_gain")] if value is None else value)
 
 
 def earns(with_: dict[str, Any], without: dict[str, Any], obj: dict[str, Any]) -> bool:

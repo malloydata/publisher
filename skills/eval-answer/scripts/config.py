@@ -240,6 +240,10 @@ BUILTIN: dict[tuple[str, str], Any] = {
     # own noise.
     ("performance", "latency_band"): 0.2,
     ("performance", "min_delta_ms"): 30.0,
+    # The share a table's gain must clear to earn its place in a simulated
+    # option (eval-loop's simulate.py gain_band). Its own number: widening
+    # latency_band for a noisy machine must not drop useful tables.
+    ("performance", "min_table_gain"): 0.2,
     # The cheapest option that meets every domain's targets (eval-loop's
     # domains.py): fast first, then cheap.
     ("performance", "objective"): "targets",
