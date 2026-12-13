@@ -145,6 +145,10 @@
    "result": "dropped",
    "words": "kept at search but its answer check lost a question that passed before"
   },
+  "lost_with_search_edits": {
+   "result": "dropped",
+   "words": "its answer check also measured edits kept at search and lost a question that passed before: nothing tells which edit lost it"
+  },
   "more_runs": {
    "result": "undecided",
    "words": "more tries are needed before the keep rule can say"
