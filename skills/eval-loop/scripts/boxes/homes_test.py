@@ -50,7 +50,7 @@ HOMES = {
                     "FLOAT_REL_TOL", "rows_close", "canon_coarse", "SCORE_LINE", "NONE_DECIDED", "SCORE_TRIES", "TRIES_WORDS", "score_parts",
                     "score_line", "ANSWER_OUTCOMES", "answer_outcome", "SEARCH_STATUS_WORDS", "TRY_OUTCOMES", "RIGHT_OUTCOMES",
                     "WRONG_TAGS", "POLICY_REPLIES", "ROUTE_CHECKS", "NO_ROUTES", "route_check", "try_outcome",
-                    "person_outcome", "ANSWER_SEARCH_WORDS"],
+                    "person_outcome", "ANSWER_SEARCH_WORDS", "rerun_is_another_query"],
     "diagnose_rules": ["OWNERS", "OWNER_WORDS", "OWNERS_BY_KIND", "REVIEW_OWNERS", "REPORTED_ONLY", "ANSWER_OWNER",
                        "answer_owner", "NEVER_ASKED_OWNER", "never_asked_owner", "COMPONENTS", "STORED_CODES", "owner_for",
                        "finding_key", "FLIP_CLASSES", "FLIP_OWNER", "FLIP_DIMENSIONS", "flip_owner", "flip_class",

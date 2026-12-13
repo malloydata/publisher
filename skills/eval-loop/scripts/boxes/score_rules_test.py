@@ -323,5 +323,23 @@ class TryOutcomes(unittest.TestCase):
         self.assertFalse(R.found_by_answer({"source": None, "fields": []}, []))
 
 
+class TheRowsAJudgeIsShown(unittest.TestCase):
+    """score_rules.rerun_is_another_query: when the rows run again are not the answer's result."""
+    OTHER = [{"query": "run: a -> model", "rows": [{"total_sales": 267422.5299999996}]}]
+
+    def test_rows_that_do_not_hold_the_leading_figure_while_another_query_s_did(self):
+        got = R.rerun_is_another_query("267422.53", [{"total_sales": 243317.77}], self.OTHER)
+        self.assertEqual(got["query"], "run: a -> model")
+
+    def test_nothing_is_said_when_the_rows_hold_it_or_nothing_else_did(self):
+        self.assertIsNone(R.rerun_is_another_query("267422.53", [{"total_sales": 267422.53}], self.OTHER))
+        # A figure the answer worked out itself is in no result: the rows run again are still its own.
+        self.assertIsNone(R.rerun_is_another_query("12.70", [{"total_sales": 243317.77}], []))
+        self.assertIsNone(R.rerun_is_another_query("12.70", [{"total_sales": 243317.77}], self.OTHER))
+        # No leading figure, or nothing run again (it failed, or the result was cut).
+        self.assertIsNone(R.rerun_is_another_query(None, [{"total_sales": 243317.77}], self.OTHER))
+        self.assertIsNone(R.rerun_is_another_query("267422.53", None, self.OTHER))
+
+
 if __name__ == "__main__":
     unittest.main()

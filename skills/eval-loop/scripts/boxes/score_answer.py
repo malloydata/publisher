@@ -476,6 +476,43 @@ def queries_for_judge(att: dict[str, Any]) -> str:
     return "\n\n".join(out) or "(none)"
 
 
+# What the judge reads above the rows run again. The second form is for an
+# answer whose leading figure came from another query than the one run again
+# (score_rules.rerun_is_another_query): it states which rows are which, and
+# the judge's skill holds the rule for reading them.
+RERUN_TITLE = ("RE-EXECUTED RESULT of the answerer's final query, run against the same model it\n"
+               "queried:")
+OTHER_QUERY_SAID = (
+    "TWO RESULTS. The answer leads with {lead}. The query run again for you (query {rerun}) did not "
+    "return that figure, and query {other}, which the answerer also ran, did. So the rows run again are "
+    "the result of query {rerun}, not the result the answer's leading figure came from. Both are shown.\n\n"
+    "RESULT OF QUERY {other}, as the answerer's own transcript recorded it (not run again): it holds the "
+    "figure the answer leads with.\n{other_rows}\n\n"
+    "RE-EXECUTED RESULT of query {rerun}, run against the same model it queried:")
+
+
+def _query_number(att: dict[str, Any], query: str | None) -> str:
+    """`[n]` for a query as queries_for_judge numbers it (its last run), or how it is named when it is not listed."""
+    hits = [i for i, q in enumerate(att.get("queries") or [], 1) if q == query]
+    return f"[{hits[-1]}]" if hits else "(not in the list above)"
+
+
+def evidence_for_judge(att: dict[str, Any], prediction: str, rows: Any) -> str:
+    """The rows the judge is shown, under a line that says what they are.
+    `prediction` is the final query's rows run again, rendered; `rows` the
+    same rows as values (None when nothing was run again, it failed, or the
+    result was cut). When they do not hold the figure the answer leads with
+    and another query the answerer ran did, both results are shown and the
+    judge is told which is which."""
+    lead = measure_rules.lead_figure(att.get("answer_text"))
+    other = score_rules.rerun_is_another_query(lead, rows, att.get("lead_queries"))
+    if other is None:
+        return RERUN_TITLE + "\n" + prediction
+    return OTHER_QUERY_SAID.format(
+        lead=lead, rerun=_query_number(att, att.get("final_query")), other=_query_number(att, other.get("query")),
+        other_rows=format_rows(other.get("rows") or [])) + "\n" + prediction
+
+
 JUDGE_PROMPT = """/eval-judge
 
 Follow skill:eval-judge. It holds every rule for this verdict, and the
@@ -509,9 +546,7 @@ THE ANSWER UNDER JUDGEMENT:
 QUERIES THE ANSWERER RAN, in order:
 {query}
 
-RE-EXECUTED RESULT of the answerer's final query, run against the same model it
-queried:
-{prediction}
+{evidence}
 
 MODEL THE ANSWERER QUERIED (source, including docs):
 {model}"""
@@ -1160,7 +1195,8 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
         answer=(att["answer_text"] or "(the answerer returned no prose; judge "
                 "from the queries and the re-executed rows)"),
         query=queries_for_judge(att),
-        prediction=prediction_for(case, att, a, art, reexec),
+        evidence=evidence_for_judge(att, prediction_for(case, att, a, art, reexec),
+                                    predicted_rows(case, att, art)),
         model=model_src or "(model source unavailable)")
 
     # The judge gets a DELIBERATELY NARROWER set than the answerer: enough

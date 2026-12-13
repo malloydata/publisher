@@ -214,6 +214,48 @@ class JudgePrompt(unittest.TestCase):
             self.assertIn(f, sa.JUDGE_PROMPT)
 
 
+class TheRowsTheJudgeIsShown(unittest.TestCase):
+    """Paid run 8: an answer that led with the right figure got no verdict, because the judges were
+    handed its variant's rows as "the answerer's final query" result."""
+    ATT = {"answer_text": "**Summer 2025 sales were $267,422.53.** Realised revenue is $243,317.77.",
+           "queries": ["run: a -> broken", "run: a -> realised", "run: a -> model"],
+           "final_query": "run: a -> realised",
+           "lead_queries": [{"query": "run: a -> model", "rows": [{"total_sales": 267422.5299999996, "order_count": 1392}]}]}
+    RERUN = [{"total_sales": 243317.7699999998, "order_count": 1260}]
+
+    def test_the_usual_case_reads_as_before(self):
+        rows = [{"total_sales": 267422.53}]
+        said = sa.evidence_for_judge({**self.ATT, "final_query": "run: a -> model", "lead_queries": []},
+                                     sa.format_rows(rows), rows)
+        self.assertEqual(said, "RE-EXECUTED RESULT of the answerer's final query, run against the same model it\n"
+                               "queried:\n" + sa.format_rows(rows))
+
+    def test_rows_of_another_query_are_said_to_be_and_both_results_are_shown(self):
+        said = sa.evidence_for_judge(self.ATT, sa.format_rows(self.RERUN), self.RERUN)
+        self.assertTrue(said.startswith("TWO RESULTS. The answer leads with 267422.53. The query run again for you "
+                                        "(query [2]) did not return that figure, and query [3], which the answerer "
+                                        "also ran, did."), said)
+        self.assertIn("not the result the answer's leading figure came from", said)
+        self.assertNotIn("of the answerer's final query", said)
+        # Both results, each under a line that says whose it is.
+        self.assertIn("RESULT OF QUERY [3], as the answerer's own transcript recorded it (not run again)", said)
+        self.assertIn("267422.5299999996 | 1392", said)
+        self.assertTrue(said.endswith("RE-EXECUTED RESULT of query [2], run against the same model it queried:\n"
+                                      + sa.format_rows(self.RERUN)), said)
+
+    def test_nothing_run_again_says_nothing_of_another_query(self):
+        # No rows (the server was not serving this model, the re-run failed, or its result was cut).
+        said = sa.evidence_for_judge(self.ATT, "(re-execution failed: boom)", None)
+        self.assertTrue(said.startswith("RE-EXECUTED RESULT of the answerer's final query"), said)
+
+    def test_the_prompt_carries_the_evidence_and_the_skill_the_rule(self):
+        self.assertIn("{evidence}", sa.JUDGE_PROMPT)
+        self.assertNotIn("{prediction}", sa.JUDGE_PROMPT)
+        skill = " ".join((pathlib.Path(sa.__file__).resolve().parents[3] / "eval-judge" / "SKILL.md").read_text().split())
+        self.assertIn("When the prompt says TWO RESULTS, the query run again is not the one the answer's leading "
+                      "figure came from.", skill)
+
+
 class TruncatedAttempt(unittest.TestCase):
     """An attempt the turn cap cut off is not judged.
 

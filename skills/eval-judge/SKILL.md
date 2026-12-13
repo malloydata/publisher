@@ -5,7 +5,7 @@ description: 'Decide whether ONE answer matches its golden, and say whether you 
 
 # The judge
 
-JUDGE_VERSION: 11
+JUDGE_VERSION: 12
 
 This skill is the judge's doctrine. One fresh judge is started per attempt,
 with this skill installed and the case in its prompt. The judge sees the
@@ -55,6 +55,12 @@ it must clear:
 
 - Where the rows and the answer's prose disagree about a number, the rows are
   the prediction.
+- An answer may run two queries and print both: its own figure, and a variant
+  it offers. When the prompt says TWO RESULTS, the query run again is not the
+  one the answer's leading figure came from. Check the leading figure against
+  the result that holds it, shown as the answerer's transcript recorded it.
+  Read the rows run again as the other query's result, and never fail or hold
+  an answer because they differ from its leading figure.
 - A value read from the rows, or computed from them (a running total, a
   ratio, a change), is a legitimate answer. Do not require one query to return
   the figure, and do not count the queries.

@@ -28,6 +28,7 @@ import math
 from typing import Any, Iterable
 
 from boxes import golden_rules  # Golden's: whether a golden can be scored, the one number comparison
+from boxes import measure_rules  # Measure's: the figure an answer leads with, and what a result holds
 
 # ------------------------------------------------------------ the verdicts
 # The judge's three words for the value (score_answer.JUDGE_PROMPT). "Near
@@ -393,6 +394,29 @@ def rejudge_reason(first: dict[str, Any], previous: str | None) -> str | None:
     if previous is not None and outcome(first.get("raw_verdict")) != previous:
         return "verdict_changed"
     return None
+
+
+# ------------------------------------------------------------ the rows a judge is shown
+# The judge is shown the rows of the answer's final query, run again. They are
+# the answer's result only when that query is the one the answer rests on.
+# Measure picks it by the figure the answer leads with (measure_rules.rests_on)
+# and keeps the other queries whose own result holds that figure
+# (`lead_queries`). When the rows run again do not hold the leading figure and
+# another query's result did, the rows are another query's: the judge is told
+# so and shown both, never told they are the answer's result (paid run 8: an
+# answer that led with the right figure was left for a person, because the
+# judges were handed its variant's rows as its result).
+
+def rerun_is_another_query(lead: str | None, rerun_rows: Any,
+                           lead_queries: Iterable[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """The query whose own result holds the figure an answer leads with
+    (`lead`, measure_rules.lead_figure), when the rows run again for the judge
+    do not hold it: its `query` and `rows`, as Measure kept them. None when the
+    answer leads with no figure, nothing was run again, the rows run again hold
+    the figure, or no other query's result did."""
+    if not lead or not isinstance(rerun_rows, list) or measure_rules.holds_figure(rerun_rows, lead):
+        return None
+    return next((q for q in lead_queries or [] if measure_rules.holds_figure(q.get("rows"), lead)), None)
 
 
 # ------------------------------------------------------------ the check
