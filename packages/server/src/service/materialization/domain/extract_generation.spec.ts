@@ -15,6 +15,7 @@ import {
    autoGeneration,
    autoMode,
    chainedDataAsOf,
+   entryGeneration,
    extractFindingOf,
    extractManifestEntry,
    tableGeneration,
@@ -163,7 +164,11 @@ describe("a host's instructions for an extract", () => {
 
    it("refuses, with a 400's text, every instruction the contract does not admit", () => {
       const cases: [BuildInstruction, PlannedExtract, RegExp][] = [
-         [instruction({ extract: undefined }), planned(), /carry no extract/],
+         [
+            instruction({ extract: undefined }),
+            planned(),
+            /carry no generation/,
+         ],
          [
             instruction({ sourceEntityId: "other" }),
             planned(),
@@ -590,5 +595,105 @@ describe("a refused extract's finding", () => {
          into: { connection: "credible", table: "orders" },
       });
       expect(extractFindingOf(planned())).toBeUndefined();
+   });
+});
+
+describe("the top-level generation, and extract.generation its deprecated alias", () => {
+   const check = (i: BuildInstruction) =>
+      checkExtractInstructions([i], [planned()]);
+   const at = {
+      target: "credible.orders",
+      address: ADDRESS,
+      destination: "credible",
+   };
+
+   it("takes a generation sent at the top level alone, with or without an extract block", () => {
+      for (const i of [
+         instruction({ generation: 1, extract: undefined }),
+         instruction({ generation: 1, extract: {} as never }),
+      ]) {
+         const { extracts, problems, generationAliases } = check(i);
+         expect(problems).toEqual([]);
+         expect(generationAliases).toBe(0);
+         expect(extracts.map((e) => [e.generation, e.mode])).toEqual([
+            [1, "full"],
+         ]);
+         // The order's instruction names it in both places.
+         expect(extracts[0].instruction.generation).toBe(1);
+         expect(extracts[0].instruction.extract?.generation).toBe(1);
+      }
+   });
+
+   it("reads extract.generation alone as the alias, and counts it", () => {
+      const { extracts, problems, generationAliases } = check(instruction());
+      expect(problems).toEqual([]);
+      expect(generationAliases).toBe(1);
+      expect(extracts[0].instruction.generation).toBe(1);
+   });
+
+   it("takes both when they agree, and refuses them when they differ", () => {
+      expect(
+         check(instruction({ generation: 1, extract: { generation: 1 } }))
+            .problems,
+      ).toEqual([]);
+      const { problems } = check(
+         instruction({ generation: 2, extract: { generation: 1 } }),
+      );
+      expect(problems.join()).toContain(
+         "its generation 2 and its extract.generation 1 differ",
+      );
+   });
+
+   it("refuses an extract's instruction that names no generation, and a generation on any other", () => {
+      expect(
+         check(instruction({ extract: undefined })).problems.join(),
+      ).toContain("carry no generation");
+      const { problems } = checkExtractInstructions(
+         [
+            {
+               sourceEntityId: "stored",
+               materializedTableId: "m2",
+               physicalTableName: "t",
+               generation: 3,
+            } as BuildInstruction,
+         ],
+         [planned()],
+      );
+      expect(problems.join()).toContain(
+         "carry generation, which only an extract's instruction takes",
+      );
+   });
+
+   it("writes the entry's generation at the top level and in its deprecated mirror", () => {
+      const [order] = check(instruction({ generation: 1 })).extracts;
+      const entry = extractManifestEntry({
+         order,
+         dataAsOf: "2026-12-03T10:00:00.000Z",
+         builtAt: "2026-12-03T10:01:00.000Z",
+         snapshot: 7,
+         schema: [{ name: "id", type: "BIGINT" }],
+         rowCount: 1,
+         buildDurationMs: 1,
+      });
+      expect([entry.generation, entry.extract?.generation]).toEqual([1, 1]);
+   });
+
+   it("reads an echoed entry's top-level generation first, its alias when it has none, and refuses two that differ", () => {
+      const { generation: _g, ...bare } = entryOf(3).extract!;
+      const topOnly = { ...entryOf(3), generation: 3, extract: bare };
+      expect(readEchoedGeneration(topOnly, at)).toMatchObject({
+         generation: 3,
+      });
+      expect(entryGeneration(topOnly)).toBe(3);
+      expect(readEchoedGeneration(entryOf(3), at)).toMatchObject({
+         generation: 3,
+      });
+      expect(entryGeneration(entryOf(3))).toBe(3);
+      const differ = { ...entryOf(3), generation: 4 };
+      expect(readEchoedGeneration(differ, at)).toEqual({
+         problem:
+            "its generation 4 and its extract.generation 3 differ: send generation alone (extract.generation is its deprecated alias)",
+      });
+      expect(entryGeneration(differ)).toBeUndefined();
    });
 });
