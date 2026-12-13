@@ -1825,10 +1825,10 @@ export function questionsCard(live, scorable) {
   if (!live) return { numbers: [], say: 'No question is stored yet.' }
   return { numbers: [['Questions', String(live)], ['Can be scored', String(scorable)]], say: 'The questions every measurement answers, and where they came from.' }
 }
-/** Quality › Score over time: measurements and the newest score. */
+/** Quality › Score over time: the checks (a point each) and the newest score. */
 export function scoreCard(points, newest) {
   if (!points) return { numbers: [], say: 'No full measurement yet: a quick one (one try) is not a point over time.' }
-  return { numbers: [['Measurements', String(points)], ['Latest', newest || 'not scored']], say: 'Each measurement and each change, in time order, with the number to quote.' }
+  return { numbers: [['Checks', String(points)], ['Latest', newest || 'not scored']], say: 'Each check (two measurements of every question) and each change, in time order, with the number to quote.' }
 }
 /** When the quality history has no point: a quick measurement may still be listed beside it, so this never says "none". */
 export const NO_QUALITY = 'No full measurement yet. A point over time is a valid check of two tries over every question; a quick measurement (one try) is listed, but is not one. A measure-quality run records a check.'

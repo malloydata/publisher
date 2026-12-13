@@ -1044,7 +1044,9 @@ test('the Latency cards say two or three numbers and one sentence', async () => 
 })
 test('the Quality cards say two numbers and one sentence', async () => {
   assert.deepEqual(questionsCard(40, 38).numbers, [['Questions', '40'], ['Can be scored', '38']])
-  assert.deepEqual(scoreCard(3, '37 of 40').numbers, [['Measurements', '3'], ['Latest', '37 of 40']])
+  // Paid run 4 read "Measurements 2" where six measurements ran: the card counts checks, and says so.
+  assert.deepEqual(scoreCard(3, '37 of 40').numbers, [['Checks', '3'], ['Latest', '37 of 40']])
+  assert.match(scoreCard(3, '37 of 40').say, /^Each check \(two measurements of every question\)/)
   assert.deepEqual(failuresCard(2, 1).numbers, [['Not right', '2'], ['Of those, search missed a field', '1']])
   assert.deepEqual(candidatesCard(4, 1).numbers, [['Tried', '4'], ['Kept', '1']])
   // A quick measurement is listed beside these words, so they say "no full measurement", never "none yet".
