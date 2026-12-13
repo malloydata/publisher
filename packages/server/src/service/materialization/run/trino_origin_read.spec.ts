@@ -3,6 +3,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { describe, expect, it } from "bun:test";
+import { originReadConformance } from "../../../test_helpers/conformance/dialect_origin_read";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -27,6 +28,60 @@ const col = (name: string, originType: string) => ({
    strings: [],
 });
 
+const SUB_US = [
+   col("ts", "timestamp(9)"),
+   col("tz", "timestamp(12) with time zone"),
+   col("t", "time(9)"),
+   col("ok", "timestamp(6)"),
+   col("arr", "array(timestamp(9))"),
+];
+
+const subUs = (column: string, type: string, value: string) => ({
+   column,
+   message: `orders_extract.${column} holds ${value} on tr, a ${type} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
+   why: "an extract must hold every value exactly, and its timestamps hold microseconds",
+});
+
+originReadConformance("trino", {
+   planned,
+   described: SUB_US,
+   read: trinoOriginRead,
+   checks: [0, 1, 2, 3].map((i) => `__publisher_sub_us_${i}`),
+   witnesses: Object.fromEntries(
+      [0, 1, 2, 3].map((i) => [
+         `__publisher_sub_us_${i}`,
+         `__publisher_sub_us_value_${i}`,
+      ]),
+   ),
+   clean: [{}, { __publisher_sub_us_0: 1n }],
+   flagged: [
+      {
+         row: {
+            __publisher_sub_us_0: 0n,
+            __publisher_sub_us_value_0: "2020-01-01 00:00:00.123456789",
+            __publisher_sub_us_1: 1,
+            __publisher_sub_us_3: 0,
+            __publisher_sub_us_value_3: "2020-01-01 00:00:00.000000001",
+         },
+         findings: [
+            {
+               ...subUs("ts", "timestamp(9)", "2020-01-01 00:00:00.123456789"),
+               cast: {
+                  expression: 'ts::"timestamp(6)"',
+                  note: "rounds to the microsecond at the origin",
+               },
+            },
+            // A member inside an array has no cast to offer.
+            subUs(
+               "arr",
+               "array(timestamp(9))",
+               "2020-01-01 00:00:00.000000001",
+            ),
+         ],
+      },
+   ],
+});
+
 describe("the Trino staged read", () => {
    it("projects every column by name and type, moving a zoned timestamp to UTC at any depth", () => {
       const read = trinoOriginRead(planned, [
@@ -48,84 +103,21 @@ describe("the Trino staged read", () => {
       );
    });
 
-   it("adds a check per column that may hold a digit past the microsecond, and fails on its first value", () => {
-      const read = trinoOriginRead(planned, [
-         col("ts", "timestamp(9)"),
-         col("tz", "timestamp(12) with time zone"),
-         col("t", "time(9)"),
-         col("ok", "timestamp(6)"),
-         col("arr", "array(timestamp(9))"),
-      ]);
-      expect(read.checks).toEqual([
-         "__publisher_sub_us_0",
-         "__publisher_sub_us_1",
-         "__publisher_sub_us_2",
-         "__publisher_sub_us_3",
-      ]);
+   it("checks each column that may hold a digit past the microsecond, its witness the value's text", () => {
+      const sql = trinoOriginRead(planned, SUB_US).wrap(planned.sql);
       // Each check is an integer, 0 on a flagged row (the staged build
       // stores it as a BIGINT); its witness holds the value's text.
-      expect(read.wrap(planned.sql)).toContain(
+      expect(sql).toContain(
          'CASE WHEN __o."ts" <> CAST(__o."ts" AS timestamp(6)) THEN 0 ELSE 1 END AS "__publisher_sub_us_0"',
       );
-      expect(read.wrap(planned.sql)).toContain(
+      expect(sql).toContain(
          'CASE WHEN __o."ts" <> CAST(__o."ts" AS timestamp(6)) THEN CAST(__o."ts" AS varchar) END AS "__publisher_sub_us_value_0"',
       );
-      expect(read.witnesses).toEqual({
-         __publisher_sub_us_0: "__publisher_sub_us_value_0",
-         __publisher_sub_us_1: "__publisher_sub_us_value_1",
-         __publisher_sub_us_2: "__publisher_sub_us_value_2",
-         __publisher_sub_us_3: "__publisher_sub_us_value_3",
-      });
-      expect(read.wrap(planned.sql)).toContain(
-         'CAST(__o."tz" AS timestamp(6) with time zone)',
-      );
-      expect(read.wrap(planned.sql)).toContain('CAST(__o."t" AS time(6))');
-      expect(read.wrap(planned.sql)).toContain(
+      expect(sql).toContain('CAST(__o."tz" AS timestamp(6) with time zone)');
+      expect(sql).toContain('CAST(__o."t" AS time(6))');
+      expect(sql).toContain(
          'any_match(__o."arr", __e0 -> __e0 <> CAST(__e0 AS timestamp(6)))',
       );
-      expect(read.findings({})).toEqual([]);
-      expect(read.findings({ __publisher_sub_us_0: 1n })).toEqual([]);
-      expect(
-         read.findings({
-            __publisher_sub_us_0: 0n,
-            __publisher_sub_us_value_0: "2020-01-01 00:00:00.123456789",
-            __publisher_sub_us_1: 1,
-            __publisher_sub_us_3: 0,
-            __publisher_sub_us_value_3: "2020-01-01 00:00:00.000000001",
-         }),
-      ).toEqual([
-         {
-            code: "extract-precision-lost",
-            severity: "error",
-            location: {
-               file: "orders.malloy",
-               line: 3,
-               queryName: "orders_extract",
-               column: "ts",
-            },
-            message:
-               "orders_extract.ts holds 2020-01-01 00:00:00.123456789 on tr, a timestamp(9) with a digit past the microsecond; the extract stores timestamps to the microsecond",
-            why: "an extract must hold every value exactly, and its timestamps hold microseconds",
-            fix: [
-               {
-                  requiresConfirmation: true,
-                  note: "rounds to the microsecond at the origin",
-                  edits: [
-                     {
-                        kind: "set_query_column",
-                        queryName: "orders_extract",
-                        column: "ts",
-                        expression: 'ts::"timestamp(6)"',
-                     },
-                  ],
-               },
-            ],
-         },
-         expect.objectContaining({
-            location: expect.objectContaining({ column: "arr" }),
-            fix: [],
-         }),
-      ]);
    });
 
    it("writes a row's witness with one timestamp field without coalesce, which Trino refuses with one argument, and quotes a name in its fix", () => {

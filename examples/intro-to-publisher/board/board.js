@@ -123,18 +123,12 @@ frame.addEventListener('load', () => {
   syncControls()
 })
 
-/** "Back to this step" when the frame is off the step's page; "Open in new tab" for whatever
- *  the frame shows. Both only while This step is in front. */
+/** "Back to this step" when the frame is off the step's page, only while This step is in front. */
 function syncControls() {
-  const inFront = page === 'frame'
   const href = frameHref()
   // An address the tour bar cannot read means the frame left this server: that is off the page too.
   const away = !!(shown.url && ((framedUrl && framedUrl !== shown.url) || (home && href !== home)))
-  $('back-to-step').hidden = !(inFront && away)
-  const open = $('open-tab')
-  const target = href && href !== 'about:blank' ? href : shown.url
-  open.hidden = !(inFront && target)
-  if (target) open.href = target
+  $('back-to-step').hidden = !(page === 'frame' && away)
 }
 
 /** The page a progress file asks for, as a URL the tour bar may frame, or null. */

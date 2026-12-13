@@ -213,10 +213,6 @@ import {
 } from "./extract_target_shape";
 import { extractPhysicalName, scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
-import { databricksNameParts } from "./databricks_names";
-import { snowflakeNameParts } from "./snowflake_table_path";
-import { sqlserverTableParts } from "./sqlserver_table_path";
-import { trinoNameParts } from "./trino_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
@@ -907,14 +903,10 @@ export function unqualifiedRead(
       path === undefined
          ? []
          : snowflake
-           ? snowflakeNameParts(path)
-           : type === "databricks"
-             ? (databricksNameParts(path) ?? [])
-             : type === "trino"
-               ? trinoNameParts(path)
-               : type === "sqlserver"
-                 ? (sqlserverTableParts(path) ?? [])
-                 : path.split(".");
+           ? TablePath.catalogParse(path, "snowflake")
+           : type === "databricks" || type === "trino" || type === "sqlserver"
+             ? (TablePath.catalogParse(path, type)?.map((p) => p.value) ?? [])
+             : path.split(".");
    if (named === undefined) {
       return {
          code: "extract-table-unqualified",

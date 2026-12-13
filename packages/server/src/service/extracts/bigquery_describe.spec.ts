@@ -2,17 +2,27 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The BigQuery describe's string verdicts where the dry run cannot prove a
- * string byte-wise, on a stand-in connection: a plain projection read from
- * its table's schema (D15), anything else unknown with the reason, and a
- * dry run that fails or carries no schema as an unreachable origin. The
- * real dry runs are `describe_extract_bigquery.spec.ts`.
+ * The BigQuery describe's conformance table on a stand-in connection: its
+ * types, its string verdicts where the dry run cannot prove a string
+ * byte-wise (a plain projection read from its table's schema, D15; anything
+ * else unknown with the reason), and a dry run that fails, hangs or carries
+ * no schema as an unreachable origin. The real dry runs are
+ * `describe_extract_bigquery.spec.ts`.
  */
 
 import type { Connection } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import recordedDryRuns from "../../test_helpers/bigquery_dry_run_fixtures.json";
 import { DRY_RUN_CANARY_SQL } from "../materialization";
+import {
+   bytewise,
+   collationTable,
+   describeSessionConformance,
+   equality,
+   type FakeOrigin,
+   typeTable,
+   unknown,
+} from "../../test_helpers/conformance/dialect_describe";
 import { describeExtractColumns } from "./describe_extract";
 
 interface StandIn {
@@ -117,175 +127,193 @@ async function kindOf(s: StandIn, projection = false) {
    return { comparison: d.columns[0]?.strings[0]?.comparison, d };
 }
 
-describe("describeExtractColumns on a BigQuery stand-in", () => {
-   it("maps DATETIME to TIMESTAMP, and gives a STRUCT with an unmapped member a fix", async () => {
-      const d = await describeExtractColumns(
-         standIn({
+/** The stand-in as a fake origin; a dry run sends nothing worth recording. */
+const origin = (s: StandIn): FakeOrigin => ({
+   connection: standIn(s),
+   sent: () => [],
+});
+
+/** A result-schema field: its BigQuery type, and a RECORD's members. */
+interface BigQueryField {
+   readonly type: string;
+   readonly fields?: readonly { name: string; type: string }[];
+}
+
+typeTable<BigQueryField>(
+   "BigQuery types as an extract stores them",
+   [
+      {
+         title: "DATETIME",
+         native: { type: "DATETIME" },
+         origin: "DATETIME",
+         stored: "TIMESTAMP",
+      },
+      {
+         // A STRUCT with an unmapped member: a fix that adds the member as
+         // its own column.
+         title: "STRUCT<bn BIGNUMERIC, n INT64>",
+         native: {
+            type: "RECORD",
             fields: [
-               { name: "dt", type: "DATETIME", mode: "NULLABLE" },
-               {
-                  name: "st",
-                  type: "RECORD",
-                  mode: "NULLABLE",
-                  fields: [
-                     { name: "bn", type: "BIGNUMERIC" },
-                     { name: "n", type: "INTEGER" },
-                  ],
-               },
+               { name: "bn", type: "BIGNUMERIC" },
+               { name: "n", type: "INTEGER" },
             ],
+         },
+         origin: "STRUCT<bn BIGNUMERIC, n INT64>",
+         refused: {
+            at: "{}.bn",
+            adds: "{}_bn",
+            fix: ['{}.bn::"NUMERIC"'],
+            confirm: true,
+            note: "adds the member as its own column, {}_bn; it does not remove {}, which still refuses the extract until it is taken out of the query",
+         },
+      },
+   ],
+   (native, column) =>
+      describeExtractColumns(
+         standIn({
+            fields: [{ name: column, mode: "NULLABLE", ...native }],
             referenced: [{ table: "t", type: "TABLE" }],
          }),
-         { sql: "SELECT dt, st FROM d.t", columns: [] },
+         { sql: `SELECT ${column} FROM d.t`, columns: [] },
          { target: { queryName: "q" } },
-      );
-      expect(
-         d.columns.map((c) => [c.name, c.originType, c.duckdbType]),
-      ).toEqual([
-         ["dt", "DATETIME", "TIMESTAMP"],
-         ["st", "STRUCT<bn BIGNUMERIC, n INT64>", undefined],
-      ]);
-      expect(d.findings).toEqual([
-         expect.objectContaining({
-            code: "extract-type-unmapped",
-            location: { queryName: "q", column: "st.bn" },
-            fix: [
-               {
-                  requiresConfirmation: true,
-                  note: expect.stringContaining(
-                     "adds the member as its own column, st_bn; it does not remove st, which still refuses the extract until it is taken out of the query",
-                  ),
-                  edits: [
-                     {
-                        kind: "set_query_column",
-                        queryName: "q",
-                        column: "st_bn",
-                        expression: 'st.bn::"NUMERIC"',
-                     },
-                  ],
-               },
-            ],
-         }),
-      ]);
-   });
+      ),
+);
 
-   it("takes the collation the result schema names, even when the dry run lists no table it reads", async () => {
+const PROJECTED_TABLE = (collation?: string) => ({
+   t: {
+      type: "TABLE",
+      schema: {
+         fields: [
+            {
+               name: "s",
+               type: "STRING",
+               ...(collation ? { collation } : {}),
+            },
+            { name: "other", type: "STRING", collation: "und:ci" },
+         ],
+      },
+   },
+});
+
+collationTable<readonly [string, StandIn, boolean?]>(
+   "how a BigQuery string compares",
+   [
       // An authorized view's tables are left out of the list; the result
       // schema still carries the collation (serve/collation/bigquery.ts).
-      const { comparison } = await kindOf({
-         fields: [{ ...STRING, collation: "und:ci" }],
-         referenced: [],
-      });
-      expect(comparison).toEqual({
-         kind: "equality",
-         reason: "compares under the collation und:ci",
-      });
-   });
-
-   it("gives up on a dry run or a tables.get that never answers, as an unreachable origin", async () => {
-      for (const s of [
-         { fields: [STRING], hang: true },
-         {
-            fields: [STRING],
-            referenced: [{ table: "t", type: "TABLE" }],
-            hangTableGet: true,
-         },
-      ]) {
-         const started = Date.now();
-         const d = await describeExtractColumns(
-            standIn(s),
-            { sql: "SELECT s FROM d.t", columns: [] },
-            { target: { queryName: "q" }, timeoutMs: 300 },
-         );
-         expect(Date.now() - started).toBeLessThan(5_000);
-         expect(d.findings).toEqual([
-            expect.objectContaining({
-               code: "extract-origin-unreachable",
-               message: expect.stringMatching(/timeout|timed out/i),
-            }),
-         ]);
-      }
-   });
-
-   it("proves a string byte-wise when every listed table is a base table holding no collation", async () => {
-      const { comparison } = await kindOf({
-         fields: [STRING],
-         referenced: [{ table: "t", type: "TABLE" }],
-      });
-      expect(comparison).toEqual({ kind: "bytewise" });
-   });
-
-   it("leaves a string unknown, saying why, when a listed table holds a collation or is not a base table", async () => {
-      expect(
-         (
-            await kindOf({
+      [
+         [
+            "the collation the result schema names, no table listed",
+            { fields: [{ ...STRING, collation: "und:ci" }], referenced: [] },
+         ],
+         equality("compares under the collation und:ci"),
+      ],
+      [
+         [
+            "every listed table a base table holding no collation",
+            { fields: [STRING], referenced: [{ table: "t", type: "TABLE" }] },
+         ],
+         bytewise,
+      ],
+      [
+         [
+            "a listed table holding a collation",
+            {
                fields: [STRING],
                referenced: [{ table: "t", type: "TABLE", collated: true }],
-            })
-         ).comparison,
-      ).toEqual({
-         kind: "unknown",
-         reason: "a table the query reads holds a collated column",
-      });
-      expect(
-         (
-            await kindOf({
+            },
+         ],
+         unknown("a table the query reads holds a collated column"),
+      ],
+      [
+         [
+            "a listed table that is not a base table",
+            {
                fields: [STRING],
                referenced: [{ table: "t", type: "EXTERNAL" }],
-            })
-         ).comparison,
-      ).toEqual({
-         kind: "unknown",
-         reason:
-            "a table the query reads is not a base table (a view, an external table)",
-      });
-      expect(
-         (await kindOf({ fields: [STRING], canary: false })).comparison,
-      ).toEqual({
-         kind: "unknown",
-         reason:
-            "this connection's dry runs are not proved to report collation",
-      });
-   });
-
-   it("reads a plain projection's collation from its own table when the dry run proves nothing", async () => {
-      const t = (collation?: string) => ({
-         t: {
-            type: "TABLE",
-            schema: {
-               fields: [
-                  {
-                     name: "s",
-                     type: "STRING",
-                     ...(collation ? { collation } : {}),
-                  },
-                  { name: "other", type: "STRING", collation: "und:ci" },
-               ],
             },
-         },
-      });
-      const clean = await kindOf(
-         {
-            fields: [STRING],
-            referenced: [{ table: "t", type: "TABLE", collated: true }],
-            tables: t(),
-         },
-         true,
-      );
-      expect(clean.comparison).toEqual({ kind: "bytewise" });
-      const collated = await kindOf(
-         {
-            fields: [STRING],
-            referenced: [{ table: "t", type: "TABLE", collated: true }],
-            tables: t("und:ci"),
-         },
-         true,
-      );
-      expect(collated.comparison).toEqual({
-         kind: "equality",
-         reason: "compares under the collation und:ci",
-      });
-   });
+         ],
+         unknown(
+            "a table the query reads is not a base table (a view, an external table)",
+         ),
+      ],
+      [
+         [
+            "dry runs not proved to report collation",
+            { fields: [STRING], canary: false },
+         ],
+         unknown(
+            "this connection's dry runs are not proved to report collation",
+         ),
+      ],
+      // A plain projection's collation, read from its own table when the
+      // dry run proves nothing.
+      [
+         [
+            "a projection of a column its table holds no collation for",
+            {
+               fields: [STRING],
+               referenced: [{ table: "t", type: "TABLE", collated: true }],
+               tables: PROJECTED_TABLE(),
+            },
+            true,
+         ],
+         bytewise,
+      ],
+      [
+         [
+            "a projection of a collated column",
+            {
+               fields: [STRING],
+               referenced: [{ table: "t", type: "TABLE", collated: true }],
+               tables: PROJECTED_TABLE("und:ci"),
+            },
+            true,
+         ],
+         equality("compares under the collation und:ci"),
+      ],
+   ],
+   async ([, s, projection]) => {
+      const { comparison } = await kindOf(s, projection);
+      return comparison as never;
+   },
+   ([title]) => title,
+);
 
+describeSessionConformance("BigQuery", {
+   driverError: {
+      origin: origin({ fields: [STRING], fail: true }),
+      sql: "SELECT s FROM d.t",
+      message: "bq could not describe q: Access Denied: Table p:d.t",
+      exact: true,
+   },
+   deadlines: [
+      {
+         title: "a dry run that never answers",
+         origin: () => origin({ fields: [STRING], hang: true }),
+         timeoutMs: 300,
+         message: /timeout|timed out/i,
+      },
+      {
+         title: "a tables.get that never answers",
+         origin: () =>
+            origin({
+               fields: [STRING],
+               referenced: [{ table: "t", type: "TABLE" }],
+               hangTableGet: true,
+            }),
+         timeoutMs: 300,
+         message: /timeout|timed out/i,
+      },
+   ],
+   // The dry run reads it as anything but one SELECT.
+   notOneSelect: {
+      origin: (statementType) => origin({ fields: [STRING], statementType }),
+      sqls: ["SCRIPT", "DELETE", "CREATE_TABLE"],
+   },
+});
+
+describe("describeExtractColumns on a BigQuery stand-in", () => {
    it("never reads a projection's table the dry run does not list", async () => {
       let read = false;
       const connection = standIn({
@@ -368,30 +396,6 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
          );
          expect(read, projectId).toBe(expected);
       }
-   });
-
-   it("refuses SQL the dry run reads as anything but one SELECT", async () => {
-      for (const statementType of ["SCRIPT", "DELETE", "CREATE_TABLE"]) {
-         const { d } = await kindOf({ fields: [STRING], statementType });
-         expect(d.columns).toEqual([]);
-         expect(d.findings).toEqual([
-            expect.objectContaining({
-               code: "extract-origin-unreachable",
-               message: expect.stringContaining("is not one SELECT"),
-            }),
-         ]);
-      }
-   });
-
-   it("reports a dry run that fails as an unreachable origin", async () => {
-      const { d } = await kindOf({ fields: [STRING], fail: true });
-      expect(d.columns).toEqual([]);
-      expect(d.findings).toEqual([
-         expect.objectContaining({
-            code: "extract-origin-unreachable",
-            message: "bq could not describe q: Access Denied: Table p:d.t",
-         }),
-      ]);
    });
 
    it("refuses a dialect with no describe", async () => {

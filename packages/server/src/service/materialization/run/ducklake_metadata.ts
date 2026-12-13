@@ -10,6 +10,7 @@
  */
 
 import { escapeSQL } from "../../duckdb_session_setup";
+import { POSTGRES_ESCAPE, stringLiteral } from "../domain/sql_literal";
 import {
    METADATA_CATALOG_PREFIX,
    metadataCatalogRef,
@@ -37,9 +38,8 @@ export interface MetadataReader {
  * A Postgres string literal that reads the same whatever
  * `standard_conforming_strings` is: an escape string, `\` and `'` doubled.
  */
-export function postgresLiteral(value: string): string {
-   return `E'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
-}
+export const postgresLiteral = (value: string): string =>
+   stringLiteral(value, POSTGRES_ESCAPE);
 
 /** The kind of database DuckLake catalog `catalog` keeps its metadata in. */
 function catalogTypeSql(catalog: string): string {

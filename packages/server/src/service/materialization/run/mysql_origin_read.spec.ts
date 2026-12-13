@@ -11,10 +11,11 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { originReadConformance } from "../../../test_helpers/conformance/dialect_origin_read";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
-import { DESCRIBED_PASSTHROUGHS, originReadFor } from "./extract_origin_read";
+import { DESCRIBED_PASSTHROUGHS } from "./extract_origin_read";
 import { mysqlOriginRead } from "./mysql_origin_read";
 
 const column = (
@@ -34,13 +35,34 @@ const HINT = "/*+ SET_VAR(group_concat_max_len = 10000000) */";
 const ESCAPES =
    "CASE WHEN @@SESSION.sql_mode LIKE '%NO_BACKSLASH_ESCAPES%' THEN 0 ELSE 1 END AS `__publisher_escapes`";
 
+const DATED = [
+   column("d", "date", "DATE"),
+   column("ts", "timestamp", "TIMESTAMP"),
+   column("n", "int", "INTEGER"),
+];
+
+originReadConformance("mysql", {
+   planned,
+   described: DATED,
+   read: mysqlOriginRead,
+   describedAtBuild: true,
+   checks: [
+      "__publisher_zero_date_0",
+      "__publisher_zero_date_1",
+      "__publisher_escapes",
+   ],
+   clean: [
+      {
+         __publisher_zero_date_0: 1,
+         __publisher_zero_date_1: null,
+         __publisher_escapes: 1,
+      },
+   ],
+});
+
 describe("a MySQL origin's read", () => {
-   it("is described at build, and is the read production builds use for a MySQL origin", () => {
+   it("is described at build", () => {
       expect(DESCRIBED_PASSTHROUGHS.has("mysql")).toBe(true);
-      const described = [column("id", "int", "INTEGER")];
-      expect(
-         originReadFor("mysql", planned, undefined, described).checks,
-      ).toEqual(["__publisher_escapes"]);
       expect(() => mysqlOriginRead(planned)).toThrow(
          new ExtractBuildRefusedError(
             "its origin my is described at build, which this run cannot",
@@ -73,26 +95,10 @@ describe("a MySQL origin's read", () => {
    });
 
    it("checks each date, datetime and timestamp column for MySQL's zero date, and fails the build on one", () => {
-      const read = mysqlOriginRead(planned, [
-         column("d", "date", "DATE"),
-         column("ts", "timestamp", "TIMESTAMP"),
-         column("n", "int", "INTEGER"),
-      ]);
-      expect(read.checks).toEqual([
-         "__publisher_zero_date_0",
-         "__publisher_zero_date_1",
-         "__publisher_escapes",
-      ]);
+      const read = mysqlOriginRead(planned, DATED);
       expect(read.wrap(planned.sql)).toContain(
          "CASE WHEN __o.`ts` IS NOT NULL AND (MONTH(__o.`ts`) = 0 OR DAYOFMONTH(__o.`ts`) = 0) THEN 0 ELSE 1 END AS `__publisher_zero_date_1`",
       );
-      expect(
-         read.findings({
-            __publisher_zero_date_0: 1,
-            __publisher_zero_date_1: null,
-            __publisher_escapes: 1,
-         }),
-      ).toEqual([]);
       expect(() =>
          read.findings({
             __publisher_zero_date_0: 1,

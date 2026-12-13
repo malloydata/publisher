@@ -31,13 +31,13 @@ import type {
 } from "../bigquery_table_get";
 import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import {
-   bqPathSegments,
    canaryPassed,
    catalogIO,
    DRY_RUN_CANARY_SQL,
    dryRunResult,
 } from "../materialization";
 import { bigqueryNamesNoCollation } from "../materialization/domain/collation";
+import { TablePath } from "../quoting";
 import {
    type DescribeDeadline,
    DescribeTimeoutError,
@@ -331,12 +331,12 @@ export async function describeBigQueryColumns(
       );
    const tables = new Map<string, Promise<BigQueryTableResource | undefined>>();
    const projectionTable = (tablePath: string) => {
-      if (!readByQuery(bqPathSegments(tablePath))) {
+      if (!readByQuery(TablePath.segments(tablePath, "standardsql"))) {
          return Promise.resolve(undefined);
       }
       let t = tables.get(tablePath);
       if (!t) {
-         t = tableGet(bqPathSegments(tablePath)).catch(
+         t = tableGet(TablePath.segments(tablePath, "standardsql")).catch(
             deadline.orElse<BigQueryTableResource | undefined>(undefined),
          );
          tables.set(tablePath, t);

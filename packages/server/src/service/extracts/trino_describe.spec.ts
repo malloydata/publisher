@@ -1,8 +1,18 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+/**
+ * The Trino describe's conformance table (each type as the judge reads
+ * `trinoOriginType`), then its type parser and its PREPARE / DESCRIBE
+ * OUTPUT / DEALLOCATE session on a recording coordinator.
+ */
+
 import type { Connection } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
+import {
+   bytewise,
+   typeTable,
+} from "../../test_helpers/conformance/dialect_describe";
 import { DescribeDeadline } from "./describe_timeout";
 import { judgeExtractColumns } from "./extract_types";
 import {
@@ -15,74 +25,75 @@ import { parseTrinoType } from "./trino_type";
 
 const conn = { name: "tr", dialectName: "trino" } as unknown as Connection;
 
-/** What the judge makes of a column of Trino type `type`. */
-function judged(type: string, exactCompare: string[] = []) {
+/** What the judge makes of a column `column` of Trino type `type`. */
+function judged(type: string, column = "c") {
    return judgeExtractColumns(
-      [{ name: "c", type: trinoOriginType(parseTrinoType(type)) }],
-      { connectionName: "tr", exactCompare },
+      [{ name: column, type: trinoOriginType(parseTrinoType(type)) }],
+      { connectionName: "tr", exactCompare: [] },
    );
 }
 
-describe("Trino types as an extract stores them", () => {
-   it("keeps every scalar Trino holds exactly as DuckDB's own", () => {
-      const cases: [string, string][] = [
-         ["boolean", "BOOLEAN"],
-         ["tinyint", "TINYINT"],
-         ["smallint", "SMALLINT"],
-         ["integer", "INTEGER"],
-         ["bigint", "BIGINT"],
-         ["real", "FLOAT"],
-         ["double", "DOUBLE"],
-         ["decimal(38,10)", "DECIMAL(38,10)"],
-         ["decimal(5,0)", "DECIMAL(5,0)"],
-         ["date", "DATE"],
-         ["uuid", "UUID"],
-         ["varchar", "VARCHAR"],
-         ["varchar(5)", "VARCHAR"],
-         ["timestamp(3)", "TIMESTAMP"],
-         ["timestamp(9)", "TIMESTAMP"],
-         ["timestamp(12)", "TIMESTAMP"],
-         ["timestamp(6) with time zone", "TIMESTAMP WITH TIME ZONE"],
-         ["timestamp(9) with time zone", "TIMESTAMP WITH TIME ZONE"],
-         ["time(3)", "TIME"],
-      ];
-      for (const [trino, duckdb] of cases) {
-         const d = judged(trino);
-         expect({ trino, findings: d.findings }).toEqual({
-            trino,
-            findings: [],
-         });
-         expect(d.columns[0].duckdbType).toBe(duckdb);
-         expect(d.columns[0].originType).toBe(trino);
-      }
-   });
+/** A type no DuckDB type holds: refused, with a cast to varchar or none. */
+const unmapped = (type: string, fix: string[]) => ({
+   native: type,
+   refused: {
+      message: `{} is ${type} on tr; no DuckDB type holds it exactly`,
+      fix,
+   },
+});
 
-   it("compares varchar byte for byte, so it needs no declaration", () => {
-      expect(judged("varchar(10)").columns[0].strings).toEqual([
-         { path: "c", comparison: { kind: "bytewise" }, acknowledged: false },
-      ]);
-   });
+typeTable(
+   "Trino types as an extract stores them",
+   [
+      ["boolean", "BOOLEAN"],
+      ["tinyint", "TINYINT"],
+      ["smallint", "SMALLINT"],
+      ["integer", "INTEGER"],
+      ["bigint", "BIGINT"],
+      ["real", "FLOAT"],
+      ["double", "DOUBLE"],
+      ["decimal(38,10)", "DECIMAL(38,10)"],
+      ["decimal(5,0)", "DECIMAL(5,0)"],
+      // Never unconstrained: Trino fixes every decimal's precision and scale.
+      ["decimal(38,2)", "DECIMAL(38,2)"],
+      ["date", "DATE"],
+      ["uuid", "UUID"],
+      ["varchar", "VARCHAR"],
+      ["varchar(5)", "VARCHAR"],
+      // Compared byte for byte, so it needs no declaration.
+      { native: "varchar(10)", stored: "VARCHAR", text: bytewise },
+      ["timestamp(3)", "TIMESTAMP"],
+      ["timestamp(9)", "TIMESTAMP"],
+      ["timestamp(12)", "TIMESTAMP"],
+      ["timestamp(6) with time zone", "TIMESTAMP WITH TIME ZONE"],
+      ["timestamp(9) with time zone", "TIMESTAMP WITH TIME ZONE"],
+      ["time(3)", "TIME"],
+      unmapped("time(3) with time zone", ['{}::"VARCHAR"']),
+      unmapped("interval day to second", ['{}::"VARCHAR"']),
+      unmapped("interval year to month", ['{}::"VARCHAR"']),
+      unmapped("ipaddress", ['{}::"VARCHAR"']),
+      unmapped("varbinary", []),
+      unmapped("json", []),
+      unmapped("map(varchar, integer)", []),
+      unmapped("row(integer, varchar)", []),
+      unmapped("HyperLogLog", []),
+      unmapped("geometry", []),
+      {
+         // char(n) compares padded: the cast to varchar and compare=exact, one fix.
+         native: "char(3)",
+         refused: {
+            code: "extract-collation-unacknowledged",
+            says: "is char(3), which pads with spaces",
+            fix: ['{}::"VARCHAR"', "compare=exact"],
+            confirm: true,
+         },
+      },
+   ],
+   async (native, column) => judged(native, column),
+   { echoesOrigin: true },
+);
 
-   it("refuses char(n), whose comparison pads, with the cast to varchar and compare=exact as one fix", () => {
-      const d = judged("char(3)");
-      expect(d.findings).toHaveLength(1);
-      expect(d.findings[0]).toMatchObject({
-         code: "extract-collation-unacknowledged",
-         fix: [
-            {
-               requiresConfirmation: true,
-               edits: [
-                  { kind: "set_query_column", expression: 'c::"VARCHAR"' },
-                  { kind: "set_column_compare", value: "exact" },
-               ],
-            },
-         ],
-      });
-      expect(d.findings[0].message).toContain(
-         "is char(3), which pads with spaces",
-      );
-   });
-
+describe("Trino types past the table", () => {
    it("keeps arrays and named rows member by member, every member name quoted", () => {
       const d = judged(
          // As DESCRIBE OUTPUT writes it: names as they are, never quoted.
@@ -96,42 +107,6 @@ describe("Trino types as an extract stores them", () => {
          "c[].Label",
          "c[].tags[]",
       ]);
-   });
-
-   it("refuses a type no DuckDB type holds, with a cast to varchar where Trino has one", () => {
-      for (const type of [
-         "time(3) with time zone",
-         "interval day to second",
-         "interval year to month",
-         "ipaddress",
-      ]) {
-         const d = judged(type);
-         expect(d.findings[0]).toMatchObject({
-            code: "extract-type-unmapped",
-            message: `c is ${type} on tr; no DuckDB type holds it exactly`,
-            fix: [{ edits: [{ expression: 'c::"VARCHAR"' }] }],
-         });
-         expect(d.columns[0].duckdbType).toBeUndefined();
-      }
-      for (const type of [
-         "varbinary",
-         "json",
-         "map(varchar, integer)",
-         "row(integer, varchar)",
-         "HyperLogLog",
-         "geometry",
-      ]) {
-         const d = judged(type);
-         expect({
-            type,
-            code: d.findings[0]?.code,
-            fix: d.findings[0]?.fix,
-         }).toEqual({ type, code: "extract-type-unmapped", fix: [] });
-      }
-   });
-
-   it("never refuses a decimal as unconstrained: Trino fixes every decimal's precision and scale", () => {
-      expect(judged("decimal(38,2)").findings).toEqual([]);
    });
 });
 
