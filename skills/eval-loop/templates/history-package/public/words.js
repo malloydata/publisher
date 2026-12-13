@@ -44,7 +44,7 @@ export const GLOSSARY = [
   { term: 'Run', match: ['runs'], plain: 'One request to the eval loop, start to finish: for example "improve quality on this package".' },
   { term: 'Measurement', match: ['measurements'], plain: 'One pass over the questions (each answered once and judged) or over the workload queries (each timed).' },
   { term: 'Check', match: ['checks', 'try 1', 'try 2', 'tries'], plain: 'The same model measured twice, try 1 and try 2, so a lucky answer is not taken for a real change. A number from a check is the average of its two tries.' },
-  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, a near match, or, when the judges disagreed or were not sure, left for a person to decide. The share right is right answers over right and wrong ones: a near match and one left for a person are neither, and are counted on their own.' },
+  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, a near match, or, when the judges disagreed or were not sure, left for a person to decide. The share right is right answers over right and wrong ones: a near match and one left for a person are neither right nor wrong, and are counted on their own.' },
   { term: 'Near match', match: ['near matches'], plain: 'The judge found the answer close to the right one, but not the same. It is neither right nor wrong: left out of the share right, and counted on its own.' },
   { term: 'Right answer', match: ['key', 'keys', 'golden', 'golden'], plain: 'The answer a question should get: a value worked out ahead of time by two different queries on the raw data, without the model. The judge compares each answer’s result with it.' },
   { term: 'Split', match: ['working questions', 'test split'], plain: 'Each question’s one use, chosen once: a working question (the loop reads it to choose a change) or a holdout question.' },
@@ -357,15 +357,15 @@ export const hitUnmatched = (h) => !isTrue(h?.matched)
 
 // The gates R candidate went past (record.py's CANDIDATE_GATES), in words, as rules.json says them (record.py GATE_WORDS).
 export const GATE_WORDS = new Proxy({}, { get: (_, k) => RULES?.gates?.[k] })
-/** "1 of 3 tries, 1 neither": the tries a question was wrong, from a decision row's `fails` (wrong) and `failed` (every try
+/** "1 of 3 tries, 1 neither right nor wrong": the tries a question was wrong, from a decision row's `fails` (wrong) and `failed` (every try
  * that did not pass, a near match or an unsure judge included, which is neither right nor wrong). */
 export const wrongOfTries = (fails, failed, attempts) => {
   const neither = Number(failed || 0) - Number(fails || 0)
-  return `${Number(fails || 0)} of ${plural(Number(attempts || 0), 'try', 'tries')}${neither > 0 ? `, ${neither} neither` : ''}`
+  return `${Number(fails || 0)} of ${plural(Number(attempts || 0), 'try', 'tries')}${neither > 0 ? `, ${neither} neither right nor wrong` : ''}`
 }
 /** The changes that ended the search phase early, with search findings open, and stored why (record.py's search_first and search_open gates). */
 export const searchEndedBy = (cands) => (cands || []).filter((c) => c.why && String(c.gates || '').split(',').some((g) => g === 'search_first' || g === 'search_open'))
-export const gateWords = (gates) => cap1(String(gates || '').split(',').filter(Boolean).map((g) => GATE_WORDS[g] || g).join('; ') || 'a gate')
+export const gateWords = (gates) => cap1(String(gates || '').split(',').filter(Boolean).map((g) => GATE_WORDS[g] || g).join('; ') || 'a check that asks for a reason')
 /**
  * What a measurement answered, in words: "Focus: the targets of a candidate, … (17 questions)", "Every question in
  * the set (40 questions); focus was asked for and fell back: the candidate names fewer than 3 targets".
@@ -564,14 +564,14 @@ export function notScored(q, latest) {
   if (!q || isScored(q)) return null
   const disagreed = latest && latest.agree === false
   if (q.effective_status === 'no_golden') return { why: 'it has no golden', todo: 'A golden has to be derived for it. No workflow does that yet for a question already in the set: ask for one, or retire the question with the review-set workflow so runs stop listing it.' }
-  if (q.effective_status === 'invalid') return { why: 'a person rejected its golden in review', todo: 'Accept the golden instead with the review-set workflow (R review --accept), ask for a new key to be derived, or retire the question (R review --retire).' }
+  if (q.effective_status === 'invalid') return { why: 'a person rejected its golden in review', todo: 'Accept the golden instead with the review-set workflow (`R review --accept`), ask for a new golden to be derived, or retire the question (`R review --retire`).' }
   // Why it needs a review is what Key stored with it (needs_review_because), never worked out here.
   const g = (latest && parse(latest.golden_json)) || {}
   const because = latest?.needs_review_because
   const why = reviewBecause(because) || 'a person has to decide its golden'
-  if (q.effective_status === 'needs_review' && because === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with R repair --decide; it records that it chose).` }
-  if (q.effective_status === 'needs_review') return { why, todo: 'Read the golden below. If it is right, accept it with the review-set workflow (R review --accept); if not, reject it (R review --reject). An accepted key is scored from the next run on.' }
-  return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (R review --retire) so runs stop listing it.' }
+  if (q.effective_status === 'needs_review' && because === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with \`R repair --decide\`; it records that it chose).` }
+  if (q.effective_status === 'needs_review') return { why, todo: 'Read the golden below. If it is right, accept it with the review-set workflow (`R review --accept`); if not, reject it (`R review --reject`). An accepted golden is scored from the next run on.' }
+  return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (`R review --retire`) so runs stop listing it.' }
 }
 
 // ---- Did search find what each answer needed (score_rules.SEARCH_SPLIT) ----

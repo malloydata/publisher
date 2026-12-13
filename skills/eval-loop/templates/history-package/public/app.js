@@ -298,13 +298,13 @@ function editView(e, c = {}) {
   const pr = webUrl(e.pr_url) || webUrl(c.pr_url)
   const sha = (v) => (v ? h('code', { text: shortCommit(v), title: v }) : null)
   return h('div', { class: 'edit' }, h('p', { class: 'edit__count', text: editCount(e) }),
-    facts([['Its commit', e.commit ? sha(e.commit) : e.base_commit ? 'Not committed yet: R stores the commit when the next candidate opens or the run ends' : null], ['Started from', sha(e.base_commit)], ['Branch', e.branch], ['Pull request', pr ? ext(pr, pr) : null]]),
+    facts([['Its commit', e.commit ? sha(e.commit) : e.base_commit ? 'Not committed yet: the commit is stored when the next candidate opens or the run ends' : null], ['Started from', sha(e.base_commit)], ['Branch', e.branch], ['Pull request', pr ? ext(pr, pr) : null]]),
     files.map((f, i) => fileDiff(f, i === 0 && lines <= DIFF_OPEN_LINES)), editCut(e) ? missing(editCut(e)) : null)
 }
 // A candidate's own change, then the change it undoes (a flaw planted for a demo is named so).
 function editParts(c, mine, undone) {
   const own = arr(mine)[0]
-  return [part('What changed', own ? h('div', { 'data-guide': 'change-diff' }, editView(own, c)) : missing('Its change to the model’s files was not stored. R stores it from the model’s git repository when the run decides it.')),
+  return [part('What changed', own ? h('div', { 'data-guide': 'change-diff' }, editView(own, c)) : missing('Its change to the model’s files was not stored. It is stored from the model’s git repository when the run decides it.')),
     arr(undone).filter((e) => e.edit_id !== own?.edit_id).map((e) => part(undoneTitle(e), String(e.caveat ?? '').trim() !== String(c.run_caveat ?? '').trim() ? runCaveat(e.caveat) : null, editView(e)))]
 }
 // A pull request, with its address written out: a frame may refuse to open a new tab, and text can be copied.
@@ -1106,7 +1106,7 @@ const qualityQuestionsPage = detailPage('quality-questions', 'The questions each
             arr(events).length ? more('How the questions changed', h('ol', { class: 'timeline timeline--dated' }, events.map((e) => h('li', {}, h('span', { class: 'timeline__at', text: day(e.on_day) }),
               h('span', { class: 'timeline__label' }, (SET_EVENT[e.what] || (() => e.what))(e), e.workflow_run_id && names.run.has(e.workflow_run_id) ? [' · ', link('run', e.workflow_run_id, runName(e.workflow_run_id))] : ''), h('span', { class: 'timeline__status' }))))) : null,
             more('How the set was checked, and how search ranked', searchModeLine(arr(modes), runName) ? h('p', { class: 'lead2__say', text: searchModeLine(arr(modes), runName) }) : null,
-              au ? h('p', { class: au.gaps.length ? 'missing' : 'lead2__say', text: au.result }) : h('p', { class: 'missing', text: 'No set audit is stored yet: R begin runs one before the next quality run.' }),
+              au ? h('p', { class: au.gaps.length ? 'missing' : 'lead2__say', text: au.result }) : h('p', { class: 'missing', text: 'No set audit is stored yet: one runs before the next quality run starts.' }),
               au?.gaps.length ? h('ul', { class: 'story' }, au.gaps.map((g) => h('li', { text: `${g.what}. Fix: ${g.fix}.` }))) : null,
               au?.skip ? h('p', { class: 'missing', text: au.skip }) : null))
         },
@@ -1928,7 +1928,7 @@ function candidatePage(s) {
     detail(blocks(
       block({
         kicker: 'What happened', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidate(id), Q.life(id), Q.options, Q.evidence(id), Q.candidatePairs(id), Q.candidateEdits(id), Q.undoneEdits(id), Q.builtTables(id)],
-        what: `The candidate’s story in one line, then what it changed in the model’s files (added lines in green, removed in red; a long diff opens closed), then the detail. Helped or hurt is how many more questions each of its two tries got right over the whole set than the same try on the model it started from. The targets line pools every try: how often its target questions failed before and with it, with ${rule('min_tries')} tries a side (${rule('min_tries_one_target')} for a single target). The keep rule decides on every dev question: a question is gained when it passes more of its tries with the candidate, lost when fewer, and net is gained minus lost. A candidate is kept when the pass rate over the dev questions rises, net is above 0, and no holdout question that passed every try before fails with it. The targets’ own pass rate decides nothing by itself. Every lost question is listed. A lot of movement (lost at least as many as net), a lost question that passed every try before, a lost question tagged critical, or undoing an earlier kept candidate asks the conductor to explain the trade, and that explanation is shown here. Why it ended as it did is written from that evidence, not from the name of the rule.`,
+        what: `The candidate’s story in one line, then what it changed in the model’s files (added lines in green, removed in red; a long diff opens closed), then the detail. Helped or hurt is how many more questions each of its two tries got right over the whole set than the same try on the model it started from. The targets line pools every try: how often its target questions failed before and with it, with ${rule('min_tries')} tries a side (${rule('min_tries_one_target')} for a single target). The keep rule decides on every working question: a question is gained when it passes more of its tries with the candidate, lost when fewer, and net is gained minus lost. A candidate is kept when the pass rate over the working questions rises, net is above 0, and no holdout question that passed every try before fails with it. The targets’ own pass rate decides nothing by itself. Every lost question is listed. A lot of movement (lost at least as many as net), a lost question that passed every try before, a lost question tagged critical, or undoing an earlier kept candidate asks the conductor to explain the trade, and that explanation is shown here. Why it ended as it did is written from that evidence, not from the name of the rule.`,
         headline: (rs) => {
           const c = row(rs)
           if (!c) return 'This candidate is not in the history.'
@@ -1955,7 +1955,7 @@ function candidatePage(s) {
             st.score && st.score.explanation ? more('The reasons the agent running the loop gave for keeping it (its own words)', h('p', { class: 'text text--prose', text: withoutMoney(st.score.explanation) })) : null,
                         st.regressions.length ? part(st.regressions.length === 1 ? 'The question that regressed' : `The ${st.regressions.length} questions that regressed`, h('ul', { class: 'story' }, st.regressions.map((r) => h('li', {}, link('question', r.qid, r.question || r.qid), `: passed ${r.base_attempts - r.base_failed} of ${r.base_attempts} tries before, failed ${r.candidate_failed} of ${r.candidate_attempts} with this candidate. `,
               r.failed_answer_key ? link('answer', r.failed_answer_key, 'Open a failing answer') : null, r.failed_judge_reason ? [' The judge said: “', r.failed_judge_reason, '”', wasCut(r.failed_judge_reason) ? ` ${CUT_NOTE}` : ''] : '')))) : null,
-            c.why ? part('Why it went past a gate', h('p', { class: 'lead2__say', text: `${cap(gateWords(c.gates))}.` }), more('The reason the agent running the loop gave (its own words)', h('p', { class: 'text text--prose', text: withoutMoney(c.why) }))) : null,
+            c.why ? part('Why it went past a check', h('p', { class: 'lead2__say', text: `${cap(gateWords(c.gates))}.` }), more('The reason the agent running the loop gave (its own words)', h('p', { class: 'text text--prose', text: withoutMoney(c.why) }))) : null,
             part('What it changed, and why', c.summary ? h('p', { class: 'text text--prose', text: c.summary }) : missing(c.titled ? 'No summary was recorded with it. Its pull request describes the candidate.' : 'Its title and summary were not stored: an older run did not record them. The run’s reply or pull request describes the candidate.')),
             facts([['Kind', c.kind_label], ['Status', status(statusOf(c), candidateStatus(c))], ['Run', link('run', c.workflow_run_id, runName(c.workflow_run_id))],
               ['Built on', c.base_candidate_id ? link('candidate', c.base_candidate_id, `Kept candidate: ${candidateName(c.base_candidate_id)}`) : `The published model${c.base_version ? `, version ${c.base_version}` : ''}`],
@@ -1991,7 +1991,7 @@ function candidatePage(s) {
       }),
       tableBlock({
         kicker: 'Each time the keep rule read it', queries: () => [Q.decisions(id)], hideEmpty: true,
-        what: 'Each round, as the keep rule stored it. A round that asked for more runs named questions to rerun; the last round is the decision. The questions it aimed at are counted over every try of them so far. A round that reran only other questions shows the same counts as the round before, and says so. Gained, lost and net count dev questions; the keep rule needs net above 0. Judgement names what asked the conductor to explain the trade.',
+        what: 'Each round, as the keep rule stored it. A round that asked for more runs named questions to rerun; the last round is the decision. The questions it aimed at are counted over every try of them so far. A round that reran only other questions shows the same counts as the round before, and says so. Gained, lost and net count working questions; the keep rule needs net above 0. Judgement names what asked the conductor to explain the trade.',
         rows: ([rows]) => rows.map((d, i) => ({ ...d, shown_round: Number(d.round) + 1, outcome: decisionWords(d), targets: [aimedAtLine(d), repeatedRound(d, rows[i - 1])].filter(Boolean).join(' '),
           churn: d.net == null ? '' : `+${d.gained} / −${d.lost}, net ${d.net > 0 ? '+' : ''}${d.net}`, judged: String(d.explain_triggers || '').split(',').filter(Boolean).map((k) => TRIGGER_WORDS[k] || k).join('; ') })),
         columns: [{ key: 'shown_round', label: 'Round' }, { key: 'at', label: 'When', format: when }, { key: 'outcome', label: 'Result' }, { key: 'churn', label: 'Gained / lost, net' }, { key: 'targets', label: 'The questions it aimed at' }, { key: 'regressions', label: 'Regressions' }, { key: 'judged', label: 'Judgement asked for' }, { key: 'explanation', label: 'The reason the agent running the loop gave', format: (v) => (v ? withoutMoney(v) : '') }],
@@ -2369,7 +2369,7 @@ function answerPage(s) {
       }),
       block({
         kicker: 'Every call it made', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.toolCalls(key), Q.searchTargets(key), Q.searchHits(key)],
-        what: 'Each tool call the answerer made, in order. Under each search, each search target, then what came back for it: the sources in the order they arrived and, within each, that target’s entities best first. ✓ marks a thing the right answer needs. The order is the ranking: search sends no score. Sources that matched no target are listed after the targets.',
+        what: 'Each tool call the answerer made, in order. Under each search, each search target, then what came back for it: the sources in the order they arrived and, within each, that target’s matches, best first. ✓ marks a thing the right answer needs. The order is the ranking: search sends no score. Sources that matched no target are listed after the targets.',
         headline: ([calls]) => (calls.length ? [b(plural(calls.length, 'call')), `: ${plural(calls.filter((c) => c.tool === 'get_context').length, 'search', 'searches')}, ${plural(calls.filter((c) => c.tool === 'execute_query').length, 'query', 'queries')}${calls.some((c) => c.error) ? `, ${plural(calls.filter((c) => c.error).length, 'error')}` : ''}.`] : null),
         draw: ([calls, targets, hits], body) => {
           if (!calls.length) return put(body, missing('No call of this answer is stored: it was measured before search and tool calls were recorded, and its run folder was not loaded again.'))
@@ -2454,7 +2454,7 @@ function questionPage(s) {
         },
         draw: ([[q], revs], body) => {
           const no = q ? notScored(q, revs[0]) : null
-          put(body, no ? h('p', { class: 'asked', text: `What to do: ${no.todo}` }) : null, rightAnswer(revs[0]), workedOut(revs[0]),
+          put(body, no ? h('p', { class: 'asked' }, 'What to do: ', withCode(no.todo)) : null, rightAnswer(revs[0]), workedOut(revs[0]),
             revs.length > 1 ? more(`${plural(revs.length - 1, 'earlier right answer')} for this question`, revs.slice(1).map((r) => h('div', { class: 'key' }, h('p', { class: 'lead2__say', text: `Revision ${r.revision}, worked out ${day(r.derived_at) || ''}` }), rightValue(r)))) : null)
         },
       }),

@@ -331,7 +331,7 @@ test('a candidate dropped on the score says what it gained and lost', () => {
 })
 test('the gates a candidate went past read as words', () => {
   assert.equal(gateWords('max_tries,doubted_target'), 'More than 3 candidates that cost an answer check in one workflow run; a target whose golden the judge doubted in the baseline check')
-  assert.equal(gateWords(''), 'A gate')
+  assert.equal(gateWords(''), 'A check that asks for a reason')
 })
 test('a list cut to its newest rows says so, with the total', () => {
   assert.equal(listedOf(500, 812, 'run'), 'Showing the newest 500 of 812 runs; the older ones are not listed.')
@@ -1755,7 +1755,7 @@ test('the Search page names the change that ended the search phase early, with i
 
 test('a question is wrong only on its fails: a near match is neither, and said so', async () => {
   const { wrongOfTries } = await import('./words.js')
-  assert.equal(wrongOfTries(1, 2, 3), '1 of 3 tries, 1 neither')
+  assert.equal(wrongOfTries(1, 2, 3), '1 of 3 tries, 1 neither right nor wrong')
   assert.equal(wrongOfTries(2, 2, 3), '2 of 3 tries')
   assert.equal(wrongOfTries(0, 0, 1), '0 of 1 try')
 })
