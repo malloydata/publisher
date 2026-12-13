@@ -5243,8 +5243,8 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     for q in broke:
         reason = inherited_filter_reason(errors.get(q))
         (by_reason.setdefault(reason, []) if reason else other).append(q)
-    parts = [f"# candidate {cid} is refused: its confirm replay did not show that it returns the "
-             f"baseline's rows."]
+    # The verdict is decision_line's; this says why, without a second one.
+    parts = [f"# why: its confirm replay did not show that it returns the baseline's rows."]
     if changed:
         parts.append(f"# {len(changed)} returned other rows ({_qids(changed)}): a wrong answer. Find the "
                      f"table that answered each (its path in results.jsonl) and take that annotation out; a "

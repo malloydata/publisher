@@ -3727,6 +3727,9 @@ class LatencyTest(Base):
         self.assertIn("dropped", ev)
         self.assertIn("# 1 returned other rows (w1): a wrong answer.", self.err)
         self.assertNotIn("kept", ev)
+        # One verdict line: the reasons follow it without a second one.
+        self.assertEqual(len([l for l in self.err.splitlines() if l.startswith("# candidate ") and " is " in l
+                              and ("kept" in l or "refused" in l)]), 1, self.err)
 
     def test_a_confirm_replay_with_a_slower_query_drops_it_and_says_which(self):
         ev = self.confirm({"w2": {"median_ms": 900.0}}, served={"w0": "materialized"})
