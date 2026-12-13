@@ -16,7 +16,12 @@ import { initializeSchema, RETRIEVAL_CACHE_TABLES } from "../duckdb/schema";
 import { MIGRATIONS } from "./index";
 import { MIGRATION_CHECKSUMS, MIGRATION_PREVIOUS_CHECKSUMS } from "./checksums";
 import { fileChecksums, mergeChecksums } from "./file_checksums";
-import { type Migration, migrationChecksum, migrationLabel } from "./migration";
+import {
+   type Migration,
+   migrationChecksum,
+   migrationLabel,
+   migrationPreviousChecksums,
+} from "./migration";
 import {
    LEDGER_TABLE,
    migrate,
@@ -264,7 +269,14 @@ describe("the ledger", () => {
       const ledger = await readLedger(db);
       expect(
          ledger.map((row) => [row.version, row.name, row.checksum]),
-      ).toEqual(MIGRATIONS.map((m) => [m.id, m.name, migrationChecksum(m)]));
+      ).toEqual(
+         // A rewritten migration records its original checksum (runner.ts).
+         MIGRATIONS.map((m) => [
+            m.id,
+            m.name,
+            migrationPreviousChecksums(m)[0] ?? migrationChecksum(m),
+         ]),
+      );
       expect(ledger.every((row) => row.compatible_with_prior)).toBe(true);
 
       const second = await migrate(db);
@@ -579,17 +591,17 @@ describe("a migration rewritten after it shipped", () => {
    const earlierOf2 = (m: Migration): readonly string[] =>
       m.id === 2 ? [EARLIER] : [];
 
-   it("opens a store that recorded an accepted earlier copy, keeps the checksum it recorded, and logs it", async () => {
+   it("opens a store that recorded an accepted earlier copy, keeps the checksum it recorded, and logs it at debug, since every store holds the original", async () => {
       const db = await store();
       await migrate(db);
       await db.run(
          `UPDATE ${LEDGER_TABLE} SET checksum = ? WHERE version = 2`,
          [EARLIER],
       );
-      const info = spyOn(logger, "info");
+      const debug = spyOn(logger, "debug");
       try {
          await migrate(db, MIGRATIONS, migrationChecksum, earlierOf2);
-         const accepted = (info.mock.calls as unknown[][]).find(
+         const accepted = (debug.mock.calls as unknown[][]).find(
             (call) =>
                (call[1] as { code?: string } | undefined)?.code ===
                "store_migration_earlier_copy",
@@ -599,7 +611,7 @@ describe("a migration rewritten after it shipped", () => {
             "0002_environments_packages_connections",
          );
       } finally {
-         info.mockRestore();
+         debug.mockRestore();
       }
       // Not restamped: the release before this one still recognizes the row.
       const row = (await readLedger(db)).find((r) => r.version === 2);

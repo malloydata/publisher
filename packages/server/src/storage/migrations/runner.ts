@@ -182,7 +182,9 @@ export async function migrate(
       throw new StoreMigrationChangedError(changed);
    }
    if (earlierCopies.length > 0) {
-      logger.info(
+      // Every store holds a rewritten migration's original checksum, so this
+      // is the normal case on every boot, not an event.
+      logger.debug(
          "publisher.db applied an earlier copy of migrations this release rewrote; their checksums are accepted and kept as recorded",
          { code: "store_migration_earlier_copy", migrations: earlierCopies },
       );
