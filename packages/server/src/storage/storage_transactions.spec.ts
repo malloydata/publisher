@@ -94,6 +94,13 @@ const ALLOWED: Array<{ delete: string; why: string }> = [
       delete: statement,
       why: "runs on the transaction that writes or deletes the row owning the secret",
    })),
+   {
+      // At open: one statement, idempotent, removing what a rollback's
+      // deletes left; a crash before it runs leaves the next open to do it.
+      delete:
+         "storage/secrets.ts :: DELETE FROM secrets WHERE ref NOT IN ( SELECT 'connections/' || id FROM connections UNION ALL SELECT 'storage_destinations/' || id FROM storage_destinations )",
+      why: "a single idempotent statement at open that removes the secrets of rows a rollback deleted",
+   },
 ];
 
 const STORAGE_DIR = __dirname;

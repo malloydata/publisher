@@ -38,17 +38,35 @@ function place(
 ): void {
    if (isSecretFieldName(key)) {
       secrets[key] = value;
-   } else if (value && typeof value === "object" && !Array.isArray(value)) {
-      const nestedSettings: Record<string, unknown> = {};
-      const nestedSecrets: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(value)) {
-         place(k, v, nestedSettings, nestedSecrets);
-      }
-      settings[key] = nestedSettings;
-      if (Object.keys(nestedSecrets).length > 0) secrets[key] = nestedSecrets;
-   } else {
-      settings[key] = value;
+      return;
    }
+   const { kept, secret } = split(value);
+   settings[key] = kept;
+   if (secret !== undefined) secrets[key] = secret;
+}
+
+/**
+ * A value's settings and its secrets: an object's fields placed one by one,
+ * an array's elements at their indices in both (an element with no secret is
+ * null among the secrets), anything else kept whole.
+ */
+function split(value: unknown): { kept: unknown; secret?: unknown } {
+   if (Array.isArray(value)) {
+      const parts = value.map(split);
+      return parts.some((p) => p.secret !== undefined)
+         ? {
+              kept: parts.map((p) => p.kept),
+              secret: parts.map((p) => p.secret ?? null),
+           }
+         : { kept: parts.map((p) => p.kept) };
+   }
+   if (value && typeof value === "object") {
+      const kept: Record<string, unknown> = {};
+      const secret: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) place(k, v, kept, secret);
+      return Object.keys(secret).length > 0 ? { kept, secret } : { kept };
+   }
+   return { kept: value };
 }
 
 /** The secret a row owns: derived from the row, so a delete can find it. */
@@ -84,9 +102,29 @@ export async function writeSettings(
          );
       }
    }
-   await q.run(
-      `UPDATE ${table} SET settings = ?, secret_ref = ? WHERE id = ?`,
+   const owned = await q.all(
+      `UPDATE ${table} SET settings = ?, secret_ref = ? WHERE id = ? RETURNING id`,
       [JSON.stringify(settings), secrets === null ? null : ref, id],
+   );
+   if (owned.length === 0) {
+      // Its row went (a delete committed after the caller looked it up):
+      // throwing rolls back the secret written above with the rest.
+      throw new Error(`${table} row ${id} not found`);
+   }
+}
+
+/**
+ * Delete every secret whose row is gone. The release before, after a
+ * rollback, deletes a connection's or destination's row without its secret;
+ * run at every open, this removes what such a delete left.
+ */
+export async function sweepOrphanSecrets(q: CatalogQueries): Promise<void> {
+   await q.run(
+      `DELETE FROM secrets WHERE ref NOT IN (
+         SELECT 'connections/' || id FROM connections
+         UNION ALL
+         SELECT 'storage_destinations/' || id FROM storage_destinations
+      )`,
    );
 }
 

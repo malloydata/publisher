@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { CatalogDriver } from "../catalog_driver";
 import type { ResourceRepository } from "../DatabaseInterface";
-import { splitSettings } from "../secrets";
+import { splitSettings, sweepOrphanSecrets, writeSettings } from "../secrets";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import { createDuckDBRepository } from "./DuckDBRepository";
 
@@ -42,6 +42,40 @@ describe("splitSettings", () => {
          secrets: { postgresConnection: { password: "hunter2" } },
       });
       expect(splitSettings(warehouse()).secrets).toBeNull();
+   });
+
+   it("splits inside arrays, keeping each element's index in both", () => {
+      expect(
+         splitSettings({
+            duckdbConnection: {
+               attachedDatabases: [
+                  { name: "local", type: "duckdb" },
+                  {
+                     name: "lake",
+                     s3Connection: { accessKeyId: "AK", secretAccessKey: "SK" },
+                  },
+               ],
+            },
+         }),
+      ).toEqual({
+         settings: {
+            schemaVersion: 1,
+            duckdbConnection: {
+               attachedDatabases: [
+                  { name: "local", type: "duckdb" },
+                  { name: "lake", s3Connection: { accessKeyId: "AK" } },
+               ],
+            },
+         },
+         secrets: {
+            duckdbConnection: {
+               attachedDatabases: [
+                  null,
+                  { s3Connection: { secretAccessKey: "SK" } },
+               ],
+            },
+         },
+      });
    });
 });
 
@@ -137,6 +171,36 @@ describe("settings and secrets beside config", () => {
       await make("five");
       expect(await secretCount()).toBe(2);
       await repo.deleteEnvironment(envId);
+      expect(await secretCount()).toBe(0);
+   });
+
+   it("keeps no secret for a row that is gone by the time its settings are written", async () => {
+      const err = await db
+         .transaction((tx) =>
+            writeSettings(
+               tx,
+               "connections",
+               "no-such-row",
+               warehouse("hunter2"),
+               new Date().toISOString(),
+            ),
+         )
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(await secretCount()).toBe(0);
+   });
+
+   it("removes, at open, the secret of a row the release before deleted alone", async () => {
+      const created = await repo.createConnection({
+         environmentId: envId,
+         name: "w",
+         type: "postgres",
+         config: warehouse("hunter2"),
+      });
+      // As that release deletes: the row, and nothing it does not know of.
+      await db.run("DELETE FROM connections WHERE id = ?", [created.id]);
+      expect(await secretCount()).toBe(1);
+      await sweepOrphanSecrets(db);
       expect(await secretCount()).toBe(0);
    });
 

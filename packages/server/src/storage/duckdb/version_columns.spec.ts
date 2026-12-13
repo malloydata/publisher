@@ -80,7 +80,16 @@ describe("a version's seq, origin, parent and pin", () => {
    it("backfills a store's existing versions in the order they were made, as publishes", async () => {
       await publish("a", "2.0.0");
       await publish("a", "1.0.0");
-      // As a release before the columns left the rows.
+      // Made a minute apart, so the order does not rest on the clock's
+      // resolution; then as a release before the columns left the rows.
+      await db.run(
+         "UPDATE versions SET created_at = ? WHERE version_id = '2.0.0'",
+         ["2026-01-01T00:00:00.000Z"],
+      );
+      await db.run(
+         "UPDATE versions SET created_at = ? WHERE version_id = '1.0.0'",
+         ["2026-01-01T00:01:00.000Z"],
+      );
       await db.run(
          "UPDATE versions SET seq = NULL, origin = NULL, pinned = NULL",
       );

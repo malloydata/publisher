@@ -22,6 +22,7 @@ import {
    isConnectionFailure,
    recordStoreBackend,
 } from "./postgres/catalog_health";
+import { sweepOrphanSecrets } from "./secrets";
 import { PostgresCatalogDriver } from "./postgres/PostgresCatalogDriver";
 
 export interface StorageConfig {
@@ -343,6 +344,13 @@ export class StorageManager {
       if (previous) recordOpen(previous);
       const lease = this.leases.policy ?? createRunLeasePolicy();
       this.repository = createDuckDBRepository(catalog, lease);
+      // A secret whose row the release before deleted (after a rollback).
+      // Not fatal: the store works with one left over.
+      await sweepOrphanSecrets(catalog).catch((error: unknown) =>
+         logger.warn("Could not remove the secrets of deleted rows", {
+            code: errorCodeOf(error),
+         }),
+      );
 
       // Skipped under simulated materialization (`materialize.simulate`),
       // which makes no materialization write: the runs a previous server
