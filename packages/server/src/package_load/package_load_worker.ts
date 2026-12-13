@@ -193,6 +193,7 @@ import {
    checkDeclaredPrecision,
    checkInferred,
    checkIncomplete,
+   virtualTypeConflict,
    contractLarge,
    declaredDrafts,
    type FindingDraft,
@@ -2497,6 +2498,9 @@ async function checkInputs(
          job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,
       );
       if (large) findings.push(large);
+      findings.push(
+         ...[...jobInputs.reads.inputs.values()].flatMap(virtualTypeConflict),
+      );
       return { findings };
    } catch (error) {
       logger.warn("The binding check did not run", {
@@ -2745,7 +2749,11 @@ async function captureContract(
          contract,
          job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,
       );
-      return { contract, ...(large ? { findings: [large] } : {}) };
+      const findings = [
+         ...(large ? [large] : []),
+         ...reads.flatMap(virtualTypeConflict),
+      ];
+      return { contract, ...(findings.length > 0 ? { findings } : {}) };
    } catch (error) {
       return { captureError: errMessage(error) };
    }

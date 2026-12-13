@@ -963,6 +963,7 @@ code upper-cased.
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
 | `load-contract-unreadable` | warn | the version's contract (a recorded location, a stored contract, the store) could not be read; cause `contract`. The version compiles live, unchecked, and is never captured again on its own | nothing |
+| `load-virtual-type-conflict` (name pending: Kyle) | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
 | `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the load's deadline | nothing: the handle keeps the verdict it had |
 | `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 

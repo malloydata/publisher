@@ -240,6 +240,44 @@ source: s is wh.virtual('t')::T
    });
 });
 
+describe("two declarations of one virtual() handle", () => {
+   it("warns load-virtual-type-conflict when they type a column differently", async () => {
+      const dir = writeTempPackage(
+         {
+            "v.malloy": `##! experimental.virtual_source
+type: A is { n :: number, s :: string }
+type: B is { n :: string }
+source: a is duckdb.virtual('data/events.parquet')::A
+source: b is duckdb.virtual('data/events.parquet')::B
+`,
+         },
+         { name: "conflict" },
+      );
+      try {
+         const pkg = await Package.create(
+            "env",
+            "conflict",
+            dir.dir,
+            new MalloyConfig({ connections: {} }),
+            false,
+            { versionId: "1.0.0" },
+         );
+         loaded.push(pkg);
+         const conflicts = pkg
+            .getInputFindings()
+            .filter((f) => f.code === "load-virtual-type-conflict");
+         expect(conflicts.map((f) => f.location?.sourceName).sort()).toEqual([
+            "a",
+            "b",
+         ]);
+         expect(conflicts[0].severity).toBe("warn");
+         expect(conflicts[0].detail?.tableColumns).toEqual(["n"]);
+      } finally {
+         dir.cleanup();
+      }
+   });
+});
+
 describe("a column the table gained after publish", () => {
    it("is reported as info, naming the column, on the load's answer", async () => {
       await parquet(

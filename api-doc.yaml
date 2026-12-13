@@ -6492,7 +6492,9 @@ components:
             so the version compiles live and is not checked),
             `load-check-incomplete` (warn: the check could not read all of
             an input by the load's deadline; the source keeps the verdict it
-            had) or `load-input-columns-added`. An open set.
+            had), `load-virtual-type-conflict` (warn: two declarations of one
+            `virtual()` handle type a column differently, and only the first
+            type is checked) or `load-input-columns-added`. An open set.
         severity:
           type: string
           enum: [error, warn, info]
