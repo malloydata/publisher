@@ -1996,10 +1996,16 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          { ...good, extract: { ...good.extract, generation: 0 } },
          { ...good, destination: "elsewhere" },
          { ...good, destination: undefined },
+         // The field's retired name is not read, even naming the destination.
          {
             ...good,
             destination: undefined,
             storageDestinationName: "elsewhere",
+         },
+         {
+            ...good,
+            destination: undefined,
+            storageDestinationName: "credible",
          },
          { ...good, extract: { ...good.extract, generation: 2 ** 53 } },
          // A dataAsOf that is not ISO 8601, or is ahead of this server's
@@ -2011,14 +2017,6 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          manifest.splice(0, manifest.length, bad);
          expect([bad, await reason()]).toEqual([bad, "EXTRACT_AWAITING_BUILD"]);
       }
-      // The field's earlier name, still accepted on input for one release,
-      // names the destination.
-      manifest.splice(0, manifest.length, {
-         ...good,
-         destination: undefined,
-         storageDestinationName: "credible",
-      });
-      expect(await reason()).toBeUndefined();
       // Two entries for one target bind neither.
       manifest.splice(0, manifest.length, good, good);
       expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
