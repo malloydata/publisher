@@ -70,7 +70,7 @@ class _Loop(record_test.SearchFirstTest):
             self.served = "good"
             self.R("measure", "--search")
         shutil.copytree(self.out, wait)
-        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "holdout held": {"ok": True}}
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0.3, "gained": ["q0", "q1", "q2"], "lost": [], "net": 3}
         for side in "ab":
             self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"modelSha": "hash-good"}
@@ -100,7 +100,7 @@ class _ConfirmLost(record_test.SearchFirstTest):
             self.R("candidate", "--targets", targets, "--title", title)
             self.served = served
             self.R("measure", "--search")
-        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": ["q3"], "net": 1}
         self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
         shutil.copytree(self.out, dest)

@@ -548,7 +548,7 @@ class ImproveQualityTest(Base):
         self.R("candidate", "--targets", "q1,q2,q4", "--title", "fix three questions at once")
         self.R("measure"), self.R("measure"), self.R("check")
         self.fake.accept_rc = 1
-        self.fake.accept_rules = {"score rises": {"ok": False, "detail": "net +0"}, "holdout held": {"ok": True}}
+        self.fake.accept_rules = {"score rises": {"ok": False, "detail": "net +0"}, "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0, "gained": ["q1"], "lost": ["q3"], "net": 0}
         tries = {"baseFailures": 2, "baseAttempts": 2, "candidateFailures": 2, "candidateAttempts": 2,
                  "baseFails": 2, "candidateFails": 2}
@@ -1797,7 +1797,7 @@ class SearchFirstTest(Base):
         self.served = "c3"
         self.fake.accept_rc = 0 if kept else 1
         self.fake.accept_rules = {"score rises": {"ok": kept, "detail": "net +1" if kept else "net +0"},
-                                  "holdout held": {"ok": True}}
+                                  "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0.1, "gained": ["q4"] if kept else [], "lost": list(lost),
                                   "net": (1 if kept else 0) - len(lost)}
         self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
