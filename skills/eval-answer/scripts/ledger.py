@@ -173,7 +173,11 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # the judge's word about the golden (`judge_doubt`); and a
                      # `judge_doubt` word outside the judge's four, dropped
                      # from `judge_doubt` and kept here so it is reported.
-                     "golden_status", "judge_doubt_unknown"},
+                     "golden_status", "judge_doubt_unknown",
+                     # How a wrong answer was wrong, and how an unclear
+                     # question was handled: the judge's words, as
+                     # score_answer.parse_verdict keeps them.
+                     "wrong_tag", "policy"},
     },
     "retrieval_score": {
         "required": {"intentId", "term"},

@@ -141,6 +141,21 @@ class VerdictObject(unittest.TestCase):
         self.assertEqual(len(gaps), sa.MODEL_GAP_MAX)
         self.assertEqual(len(gaps[1]), sa.MODEL_GAP_CHARS)
 
+    def test_every_field_a_vote_can_carry_is_one_the_score_event_takes(self):
+        # A real run crashed after every answer was paid for: the judge's reply carried `policy`, the vote
+        # kept it, and the score event's schema refused it. A reply with every field the parser keeps must
+        # be storable.
+        reply = {"why": "another count of customers", "verdict": "no_match", "confidence": 8,
+                 "wrong_tag": next(iter(sa.score_rules.WRONG_TAGS)), "policy": sa.score_rules.POLICY_REPLIES[0],
+                 "column_pairing": "by name", "judge_doubt": sa.score_rules.JUDGE_DOUBTS[0],
+                 "judge_doubt_note": "n", "depends_on": [1], "model_gap": ["summer"]}
+        for doubt in (reply["judge_doubt"], "a word of its own"):
+            v = sa.parse_verdict(json.dumps({**reply, "judge_doubt": doubt}))
+            self.assertEqual((v["wrong_tag"], v["policy"]), (reply["wrong_tag"], reply["policy"]))
+            stored = {k: x for k, x in v.items() if k not in sa.VOTE_ONLY_KEYS}
+            event = sa.ledger.event("score", qid="q", sample=0, phase="baseline", **stored)
+            self.assertEqual(event["policy"], reply["policy"])
+
     def test_no_model_gap_writes_no_field(self):
         self.assertNotIn("model_gap", sa.parse_verdict(self.GOOD))
         self.assertNotIn("model_gap", sa.parse_verdict(
