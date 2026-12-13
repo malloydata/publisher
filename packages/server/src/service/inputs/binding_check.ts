@@ -600,6 +600,25 @@ export function checkIncomplete(
 }
 
 /**
+ * How many inputs `findings` report incomplete: each input once, however
+ * many of its sources a `load-check-incomplete` names. A `table('t')` and a
+ * `virtual('t')::T` of one handle are two inputs (decided item 25).
+ */
+export function incompleteInputCount(findings: readonly LoadFinding[]): number {
+   return new Set(
+      findings
+         .filter((f) => f.code === "load-check-incomplete")
+         .map((f) =>
+            JSON.stringify([
+               f.detail?.connection,
+               f.detail?.virtualName,
+               f.detail?.contractOrigin,
+            ]),
+         ),
+   ).size;
+}
+
+/**
  * One input held to what the check read of its bound relation. What the
  * check could not read is not compared (decided item 24): an input whose
  * columns were not read reports only `load-check-incomplete`, and so does an

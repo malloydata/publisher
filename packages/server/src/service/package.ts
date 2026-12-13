@@ -7,6 +7,7 @@ import { settings } from "../settings";
 import {
    contractUnreadable,
    finishFinding,
+   incompleteInputCount,
    inputTypeUnchecked,
    nothingServable,
    inputCheckMode,
@@ -780,6 +781,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private inputs: LoadInputsResult | undefined;
    /** Whether this load captured {@link inputs}' contract, rather than being handed it. */
    private capturedContract = false;
+   /**
+    * Whether a binding check has run on this copy: on its load when it was
+    * handed its contract, or on a later manifest bind when it captured it.
+    */
+   private inputsChecked = false;
    /** The binding check's findings at this load. */
    private inputFindings: LoadFinding[] = [];
    /** The `contractLocation` this load read its contract from, if any. */
@@ -2287,6 +2293,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ? { contract: inputs.contract }
          : outcome.inputs;
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
+      pkg.inputsChecked = !pkg.capturedContract;
       // The binding check's findings (docs/inputs.md, §4). Observe mode:
       // reported on the load's answer and /status, never refused.
       const detectedAt = new Date();
@@ -2332,10 +2339,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             ),
          );
       }
-      recordInputCheckIncomplete(
-         pkg.inputFindings.filter((f) => f.code === "load-check-incomplete")
-            .length,
-      );
+      recordInputCheckIncomplete(incompleteInputCount(pkg.inputFindings));
       pkg.applyInputVerdicts(inputs?.previousVerdicts, detectedAt);
       // An `info` finding (a column the table gained) is no mismatch.
       const mismatches = pkg.inputFindings.filter((f) => f.severity !== "info");
@@ -2507,7 +2511,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    } {
       const contract = this.getInputContract();
       if (!contract) return {};
-      const checked = !this.capturedContract;
+      const checked = this.inputsChecked;
       return {
          inferredContracts: inferredContractsOf(contract),
          inputs: inputRowsOf(contract).map((row) => {
@@ -2562,11 +2566,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       at: Date,
    ): void {
       const contract = this.inputs?.contract;
-      if (
-         !contract ||
-         this.capturedContract ||
-         inputCheckMode() !== "enforce"
-      ) {
+      if (!contract || !this.inputsChecked || inputCheckMode() !== "enforce") {
          this.inputVerdicts = undefined;
          return;
       }
@@ -5339,10 +5339,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                this.findingPhase,
             ),
          );
-         recordInputCheckIncomplete(
-            this.inputFindings.filter((f) => f.code === "load-check-incomplete")
-               .length,
-         );
+         recordInputCheckIncomplete(incompleteInputCount(this.inputFindings));
+         this.inputsChecked = true;
          this.applyInputVerdicts(undefined, at);
       }
       // A version's binding is serving state on its registry row, which a

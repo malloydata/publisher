@@ -21,6 +21,7 @@ import {
    checkInferred,
    checkReadInput,
    declaredDrafts,
+   incompleteInputCount,
    inputCheckMode,
    loadFindingId,
    nothingServable,
@@ -755,6 +756,40 @@ describe("the binding check's rules", () => {
             (f) => f.code,
          ),
       ).toEqual(["load-type-field-mismatch"]);
+   });
+});
+
+describe("the incomplete-inputs count", () => {
+   it("counts each input once, however many sources read it", () => {
+      const input = {
+         connectionName: "duckdb",
+         handle: "orders",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [],
+      };
+      const finished = (drafts: ReturnType<typeof checkIncomplete>) =>
+         drafts.map(
+            (d, i) =>
+               ({
+                  ...d,
+                  id: String(i),
+                  phase: "load",
+                  detectedAt: "t",
+               }) as LoadFinding,
+         );
+      const two = finished(checkIncomplete(input, ["structure"], ["a", "b"]));
+      expect(two).toHaveLength(2);
+      expect(incompleteInputCount(two)).toBe(1);
+      // A declared read of the same handle is another input.
+      const declared = finished(
+         checkIncomplete(
+            { ...input, kind: "virtual", origin: "declared" },
+            ["structure"],
+            ["c"],
+         ),
+      );
+      expect(incompleteInputCount([...two, ...declared])).toBe(2);
    });
 });
 

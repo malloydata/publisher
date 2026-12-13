@@ -262,6 +262,32 @@ describe("what a refused version reports", () => {
       expect(JSON.stringify(served)).toContain("ann");
    });
 
+   it("checks its inputs on a manifest bind of the copy that captured its contract", async () => {
+      setInputCheckModeForTests("enforce");
+      const captured = await load();
+      expect(captured.capturedInputContract()).toBe(true);
+      await writeOrders(false);
+      await captured.reloadAllModels({});
+      expect(captured.refusedInputCount()).toBe(1);
+      const error = await run(
+         captured,
+         "run: orders -> { aggregate: n is count() }",
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(SourceRefusedError);
+      const served = await run(
+         captured,
+         "run: customers -> { group_by: name }",
+      );
+      expect(JSON.stringify(served)).toContain("ann");
+      // Its inputs report the bind's findings.
+      const row = captured
+         .inputsAnswer()
+         .inputs?.find((i) => i.handle === "'data/orders.parquet'");
+      expect(row?.findings?.map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+   });
+
    it("serves nothing when its only source is refused, beside a given", async () => {
       const lone = writeTempPackage(
          {
