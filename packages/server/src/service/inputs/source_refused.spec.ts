@@ -136,6 +136,33 @@ describe("a source whose input fails its binding check, under enforce", () => {
       ]);
    });
 
+   it.each(["dropped", "renamed"] as const)(
+      "is refused when its table is %s, as DuckDB itself reports it",
+      async (change) => {
+         setInputCheckModeForTests("enforce");
+         const file = path.join(data, "orders.parquet");
+         const fs = await import("fs");
+         if (change === "dropped") fs.rmSync(file);
+         else fs.renameSync(file, path.join(data, "orders_renamed.parquet"));
+         try {
+            const pkg = await load({ contract });
+            expect(pkg.refusedInputCount()).toBe(1);
+            const error = await run(
+               pkg,
+               "run: orders -> { aggregate: n is count() }",
+            ).catch((e: unknown) => e);
+            expect(error).toBeInstanceOf(SourceRefusedError);
+            expect((error as SourceRefusedError).finding.code).toBe(
+               "load-table-missing",
+            );
+         } finally {
+            fs.rmSync(path.join(data, "orders_renamed.parquet"), {
+               force: true,
+            });
+         }
+      },
+   );
+
    it("answers a caller its gate denies with the gate's 403, never the refusal", async () => {
       setInputCheckModeForTests("enforce");
       await writeOrders(false);

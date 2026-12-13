@@ -8,6 +8,9 @@
  *   refuses, on its next check, the source that reads it and everything that
  *   depends on it (409 SOURCE_REFUSED), and serves the rest. When the column
  *   comes back, the next check heals it with no republish.
+ * - A table dropped, or one whose grant is revoked, refuses its readers: on
+ *   Postgres both read as db-postgres's "Unable to read schema.", which the
+ *   check takes as the table gone, never as a read that said nothing.
  * - F-58, full isolation: an extract whose origin table is dropped refuses
  *   only its own readers. The file that declares it still compiles from the
  *   version's contract, even where a definition names one of the extract's
@@ -60,8 +63,15 @@ source: reader is credible.table('iso_src') extend {
 source: other is pg.table('public.customers')
 `;
 
+// Read through a role that is not a superuser, so a revoked grant holds.
+const REFUSAL = `source: gone is pgr.table('public.gone')
+source: secret is pgr.table('public.secret')
+source: kept is pgr.table('public.customers')
+`;
+
 describe.skipIf(!url)("drift to refusal, on Postgres", () => {
    const token = Math.random().toString(36).slice(2, 8);
+   const reader = `inputs_reader_${token}`;
    const catalogDb = `inputs_catalog_${token}`;
    const originDb = `inputs_origin_${token}`;
    let admin: PostgresConnection;
@@ -125,6 +135,15 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
          "CREATE TABLE public.src (id bigint primary key, amount numeric(12,2))",
       );
       await origin.runSQL("INSERT INTO public.src VALUES (1, 1.10)");
+      for (const t of ["gone", "secret"]) {
+         await origin.runSQL(`CREATE TABLE public.${t} (id bigint)`);
+         await origin.runSQL(`INSERT INTO public.${t} VALUES (1)`);
+      }
+      await admin.runSQL(`CREATE ROLE ${reader} LOGIN PASSWORD 'pw'`);
+      await origin.runSQL(`GRANT USAGE ON SCHEMA public TO ${reader}`);
+      await origin.runSQL(
+         `GRANT SELECT ON public.gone, public.secret, public.customers TO ${reader}`,
+      );
 
       const data = tempDir("inputs-lake-");
       cleanups.push(data.cleanup);
@@ -151,6 +170,7 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
       for (const [name, file, text] of [
          ["drift", "drift.malloy", DRIFT],
          ["isolated", "isolated.malloy", ISOLATED],
+         ["refusal", "refusal.malloy", REFUSAL],
       ]) {
          const dir = tempDir(`inputs-${name}-`);
          cleanups.push(dir.cleanup);
@@ -184,6 +204,16 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
                      name: "pg",
                      type: "postgres",
                      postgresConnection: { ...pg, databaseName: originDb },
+                  },
+                  {
+                     name: "pgr",
+                     type: "postgres",
+                     postgresConnection: {
+                        ...pg,
+                        userName: reader,
+                        password: "pw",
+                        databaseName: originDb,
+                     },
                   },
                   {
                      name: "credible",
@@ -220,6 +250,9 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
             ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
             .catch(() => undefined);
       }
+      await admin
+         ?.runSQL(`DROP ROLE IF EXISTS ${reader}`)
+         .catch(() => undefined);
       await admin?.close();
       for (const cleanup of cleanups) cleanup();
    });
@@ -267,6 +300,45 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
          reason: "healed",
       });
       expect((await query("drift", "drift.malloy", count)).status).toBe(200);
+   });
+
+   it("refuses a dropped table's readers, and a table whose grant is revoked, and serves the rest", async () => {
+      for (const s of ["gone", "secret", "kept"]) {
+         const answer = await query(
+            "refusal",
+            "refusal.malloy",
+            `run: ${s} -> { aggregate: n is count() }`,
+         );
+         expect([s, answer.status]).toEqual([s, 200]);
+      }
+      await origin.runSQL("DROP TABLE public.gone");
+      await origin.runSQL(`REVOKE SELECT ON public.secret FROM ${reader}`);
+      const after = await recheck("refusal");
+      for (const t of ["gone", "secret"]) {
+         expect([t, after.find((i) => i.handle.includes(t))?.verdict]).toEqual([
+            t,
+            "refused",
+         ]);
+         const refused = await query(
+            "refusal",
+            "refusal.malloy",
+            `run: ${t} -> { aggregate: n is count() }`,
+         );
+         expect([t, refused.status, refused.body.reason]).toEqual([
+            t,
+            409,
+            "SOURCE_REFUSED",
+         ]);
+      }
+      expect(
+         (
+            await query(
+               "refusal",
+               "refusal.malloy",
+               "run: kept -> { aggregate: n is count() }",
+            )
+         ).status,
+      ).toBe(200);
    });
 
    it("F-58: refuses only an undescribable extract's readers; the rest of its file serves", async () => {

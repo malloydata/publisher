@@ -5,7 +5,10 @@
 // load's deadline is never started, and a table whose native-type read
 // failed is unknown, never taken as unchanged.
 import { describe, expect, it } from "bun:test";
-import type { LiveRelation } from "../service/inputs/binding_check";
+import {
+   affirmativeUnreadCode,
+   type LiveRelation,
+} from "../service/inputs/binding_check";
 import {
    applyNativeReadings,
    beforeDeadline,
@@ -100,6 +103,49 @@ describe("a check read the database turned away", () => {
          "PERMISSION_DENIED: User does not have SELECT on table",
       ]) {
          expect(unreadForNow({ error })).toEqual({ error });
+      }
+   });
+
+   it("refuses each dialect's missing table, in the driver's own words", () => {
+      for (const [error, code] of [
+         // db-postgres: postgres_connection.js:291 throws it when
+         // information_schema has no rows, and :336 prefixes it.
+         [
+            "Error fetching schema for public.t: Unable to read schema.",
+            "load-table-missing",
+         ],
+         // Databricks: as database_swap.spec.ts:374 records it.
+         [
+            "Error fetching schema for main.s.orders: [TABLE_OR_VIEW_NOT_FOUND] The table or view `orders` cannot be found.",
+            "load-table-missing",
+         ],
+         // SQL Server: as sqlserver_describe.spec.ts:155 records it.
+         ["Invalid object name 'dbo.missing'.", "load-table-missing"],
+         // BigQuery: as errors.spec.ts:1197 records it.
+         [
+            "Not found: Table proj:dataset.table was not found in location US",
+            "load-table-missing",
+         ],
+         // Snowflake: as errors.spec.ts:1076 records it.
+         [
+            "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
+            "load-table-missing",
+         ],
+         // SQL Server: as connection.controller.spec.ts:2825 records it.
+         [
+            "Error fetching schema for table dbo.t: 229: The SELECT permission was denied",
+            "load-table-unreadable",
+         ],
+         // BigQuery: as bigquery_describe.spec.ts:45 records it.
+         ["Access Denied: Table p:d.t", "load-table-unreadable"],
+         // Snowflake: as upstream_unread_plan.spec.ts:67 records it.
+         [
+            "SQL access control error: Insufficient privileges to operate on schema 'ANALYTICS'",
+            "load-table-unreadable",
+         ],
+      ] as const) {
+         expect(unreadForNow({ error })).toEqual({ error });
+         expect(affirmativeUnreadCode(error)).toBe(code);
       }
    });
 

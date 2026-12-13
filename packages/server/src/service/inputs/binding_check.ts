@@ -36,6 +36,7 @@ import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { redactSecrets } from "../../redaction";
 import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
+import { isPostgresSchemaUnread, isTableNotFound } from "../../relation_errors";
 
 /**
  * Whether a failed binding check refuses what it breaks (`enforce`) or is
@@ -298,6 +299,16 @@ function nestedShape(field: unknown): string {
 }
 
 /**
+ * What a `load-table-missing` from db-postgres's empty schema read adds to
+ * its `why`: Postgres answers a missing table and a missing grant alike.
+ */
+function postgresUnreadNote(error: string | undefined): string {
+   return error !== undefined && isPostgresSchemaUnread(error)
+      ? " Postgres reports a table that does not exist and one the connection may not read the same way, so either may be the cause."
+      : "";
+}
+
+/**
  * The code of a failed read of a bound relation that says something of the
  * relation itself: `load-table-missing` when the database says it is not
  * there, `load-table-unreadable` when it says the read is not permitted.
@@ -310,9 +321,9 @@ export function affirmativeUnreadCode(
 ): "load-table-missing" | "load-table-unreadable" | undefined {
    if (!error) return undefined;
    if (
-      /\b(does not exist|doesn't exist|not found|no files found|no such (table|file)|catalog error)\b/i.test(
-         error,
-      )
+      isTableNotFound(error) ||
+      isPostgresSchemaUnread(error) ||
+      /\b(no files found|no such file|catalog error)\b/i.test(error)
    ) {
       return "load-table-missing";
    }
@@ -387,7 +398,7 @@ export function checkInferred(
       if (!code) return checkIncomplete(input, ["structure"], sources);
       return drafts(input, sources, code, "error", {
          // The driver's text, with any credential or storage URL in it redacted.
-         why: `${wording(code, sources[0] ?? "").why} The read failed: ${redactSecrets(live.error ?? "no schema")}`,
+         why: `${wording(code, sources[0] ?? "").why}${postgresUnreadNote(live.error)} The read failed: ${redactSecrets(live.error ?? "no schema")}`,
       });
    }
    const liveColumns: ContractColumn[] = [];
@@ -765,9 +776,9 @@ export function declaredDrafts(
    sources: readonly string[],
 ): FindingDraft[] {
    return problems.flatMap((p) => {
-      const code = /not found|does not exist|catalog error/i.test(p.message)
-         ? "load-table-missing"
-         : declaredProblemCode(p.code);
+      const code = p.code?.startsWith("user-type-")
+         ? declaredProblemCode(p.code)
+         : (affirmativeUnreadCode(p.message) ?? declaredProblemCode(p.code));
       // Malloy's message, redacted (it may quote a driver's text); never
       // parsed for a field name.
       return drafts(input, sources, code, "error", {
