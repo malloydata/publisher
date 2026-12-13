@@ -182,6 +182,13 @@ is never chosen.
   answered gets no noise allowance: the noise was measured live. A query at
   0 ms before is slower once it passes the floor and its noise. The rule is
   `decide_rules.speed`.
+- **A query the change cannot have touched** was answered live before and
+  with the change, and compiled to the same SQL on both sides. It is never
+  faster or slower: its move is the machine's noise, printed and stored as
+  the confirm's control. Each replay row keeps a hash of its query's SQL
+  (`sql_sha`, from Publisher's compile route, since a query's answer carries
+  no SQL). A query with no SQL recorded on a side counts as any live query.
+  The rule is `decide_rules.untouched`.
 - **A query's noise** is the largest of three ranges (largest time minus
   smallest), each measured with nothing changed: its typical time over every
   replay of the unchanged model in the workflow run, its timed calls within
@@ -213,7 +220,7 @@ decides:
 | A query that answered before now fails, whatever its data did | dropped (`query_failed`) |
 | The host says every query it was aimed at was answered live | undecided (`none_from_storage`) |
 | No comparison with the baseline could be read | undecided (`compare_unreadable`) |
-| A query not set aside got slower by more than the band, the floor and, when it ran live, its noise | dropped (`slower`) |
+| A query the change could touch, not set aside, got slower by more than the band, the floor and, when it ran live, its noise | dropped (`slower`) |
 | An answer could not be checked: missing, cut off by the row limit, hashed at another precision, or answered by a stored table and never compared (an undeclared rewrite) | undecided (`answers_unchecked`) |
 | A query it was aimed at was set aside (its data moved) | undecided (`data_moved`) |
 | Nothing was left to compare | undecided (`nothing_compared`) |
