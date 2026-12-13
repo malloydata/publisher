@@ -62,8 +62,11 @@ def check_cases(cfg: config.Config, workload_only: bool = False) -> tuple[list[s
         return [], ["no cases yet: add questions first (skill:eval-import, or the "
                     "sample-logs workflow); measuring an empty set scores nothing"]
     cases, problems = import_cases.read_cases(path)
+    # set.json's conventions, which a golden's attested definitions name: the
+    # importer checks each case against them, so this check does too.
+    conventions = cfg.set_meta.get("conventions")
     for n, case in enumerate(cases, start=1):
-        found, _ = import_cases.check_case(case, f"cases.jsonl:{n}")
+        found, _ = import_cases.check_case(case, f"cases.jsonl:{n}", conventions)
         problems += found
     lines = sum(1 for l in path.read_text().splitlines() if l.strip())
     return problems, import_cases.summarize(cases, lines)[:4]
@@ -290,7 +293,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"! {line}")
     gaps = recorded_run_gaps(a.set_dir.resolve(), a.workload_only)
     if problems:
-        print(f"\n{len(problems)} problem(s)")
+        # A problem blocks a run and exits 1. A line with no `!` is a note: it blocks nothing.
+        print(f"\n{len(problems)} problem(s), each marked `!`: not ready (exit 1)")
     elif gaps:
         print(f"\nready for a direct run (eval.py run): nothing blocks it. Refused by R begin: a recorded quality "
               f"run, for the {len(gaps)} set audit gap{'s' if len(gaps) != 1 else ''} above ({RECORDED_ONLY}). "

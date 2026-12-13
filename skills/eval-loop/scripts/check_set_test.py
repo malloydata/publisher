@@ -192,6 +192,29 @@ class Report(unittest.TestCase):
         problems, _ = self.report(a_set(MODEL, [bad]))
         self.assertIn("holds a bare int", "\n".join(problems))
 
+    def test_an_attested_definition_is_checked_against_the_sets_conventions(self):
+        # Paid run 6: three goldens named a convention set.json lists, and the check, which read the
+        # cases without the set's conventions, called each one a problem.
+        case = {**CASE, "golden": {**CASE["golden"], "authority": "business_definition", "definitions": [
+            {"term": "summer", "source": "attested", "convention": "summer"}]}}
+        d = a_set(MODEL, [case])
+        meta = json.loads((d / "set.json").read_text())
+        (d / "set.json").write_text(json.dumps({**meta, "conventions": [
+            {"id": "summer", "term": "summer", "means": "25 May to 15 September", "questions": ["q1"],
+             "source": {"by": "the business", "when": "2026-09-21"}}]}))
+        problems, _ = self.report(d)
+        self.assertEqual([p for p in problems if "convention" in p], [])
+        (d / "set.json").write_text(json.dumps(meta))
+        problems, _ = self.report(d)
+        self.assertIn("names no convention of the set", "\n".join(problems))
+
+    def test_the_shipped_storefront_set_has_no_case_problem(self):
+        shipped = pathlib.Path(__file__).resolve().parents[3] / "examples" / "storefront-evals" / "storefront-tour"
+        if not shipped.is_dir():
+            self.skipTest("the example set is not in this tree")
+        problems, _ = check_set.check_cases(check_set.config.load(shipped))
+        self.assertEqual(problems, [])
+
     def test_a_line_that_is_not_an_object_is_a_problem_not_a_crash(self):
         problems, _ = self.report(a_set(MODEL, [CASE, []]))
         self.assertTrue(problems)
@@ -215,6 +238,33 @@ class Report(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertTrue(any("http://localhost:4811" in n and "not started by" in n
                             for n in notes), notes)
+
+class Exit(unittest.TestCase):
+    """What the command prints last and exits with: problems exit 1, notes alone exit 0."""
+
+    def run_main(self, d):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with mock.patch.object(check_set.serve, "listening", return_value=False), \
+                mock.patch.object(check_set.config.Config, "publisher_dir", return_value=pathlib.Path("/built")), \
+                contextlib.redirect_stdout(out):
+            code = check_set.main(["--set", str(d)])
+        return code, out.getvalue()
+
+    def test_problems_exit_1_and_say_not_ready(self):
+        bad = {**CASE, "golden": {**CASE["golden"], "value": 1}}
+        code, said = self.run_main(a_set(MODEL, [bad]))
+        self.assertEqual(code, 1)
+        self.assertIn("1 problem(s), each marked `!`: not ready (exit 1)", said)
+        self.assertNotIn("ready: nothing blocks", said)
+
+    def test_notes_alone_exit_0_and_never_say_problem(self):
+        code, said = self.run_main(a_set(MODEL, [CASE]))
+        self.assertEqual(code, 0)
+        self.assertNotIn("problem(s)", said)
+        self.assertFalse([l for l in said.splitlines() if l.startswith("!")])
+
 
 if __name__ == "__main__":
     unittest.main()
