@@ -311,12 +311,12 @@ describe("a caller's text loses storage locations, not every link", () => {
 
 /**
  * A connection digest is hashed into every stored table's address, so its input
- * masking moves only for a special scheme's userinfo (`https:///u:pw@h`; a
- * `ws:` after a non-word character, `/data/ws:2024:q1@v2.duckdb`, is masked too,
- * so two such paths differing only inside the masked span share a digest):
- * each input's masked form as the digest computes it, the passes added since (a
- * bare JWT, unquoted `:` values, new names) included in the inputs to show they
- * do not apply, and look-alikes with no such opener, which keep their text.
+ * masking moves only for a special scheme's userinfo with no `//` after the
+ * scheme (`https:///u:pw@h`), and only where a URL can start, so a path
+ * (`/data/ws:2024:q1@v2`) keeps its text: each input's masked form as the digest
+ * computes it, the passes added since (a bare JWT, unquoted `:` values, new
+ * names) included in the inputs to show they do not apply, and look-alikes with
+ * no such opener. A `scheme://` is masked wherever it sits, as it always was.
  */
 describe("a digest's input masking is frozen", () => {
    const FROZEN: [string, string][] = [
@@ -353,7 +353,15 @@ describe("a digest's input masking is frozen", () => {
       ],
       ["https:///u:pw@trino.example.com", "https:///u:***@trino.example.com"],
       ["/data/rows:2024:q1@v2.duckdb", "/data/rows:2024:q1@v2.duckdb"],
-      ["/data/ws:2024:q1@v2.duckdb", "/data/ws:2024:***@v2.duckdb"],
+      ["/data/ws:2024:q1@v2.duckdb", "/data/ws:2024:q1@v2.duckdb"],
+      ["C:\\data\\ws:2024:q1@v2.duckdb", "C:\\data\\ws:2024:q1@v2.duckdb"],
+      ["/proxy/https:/u:pw@h", "/proxy/https:/u:pw@h"],
+      ["server=https:u:pw@h", "server=https:u:***@h"],
+      ['{"server":"https:///u:pw@h"}', '{"server":"https:///u:***@h"}'],
+      ["jdbc:mysql://u:pw@h", "jdbc:mysql://u:***@h"],
+      ["jdbc:trino:https://u:pw@h", "jdbc:trino:https://u:***@h"],
+      ["pkg:s3://u:pw@h/x", "pkg:s3://u:***@h/x"],
+      ["x:https://u:pw@h", "x:https://u:***@h"],
       ["file:u:pw@h", "file:u:pw@h"],
       ["sftp:u:pw@h", "sftp:u:pw@h"],
       [

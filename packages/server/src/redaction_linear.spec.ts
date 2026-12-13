@@ -41,7 +41,7 @@ const ADVERSARIAL: [string, string][] = [
    ["one long slash run", "https:" + "/".repeat(SIZE) + "u:"],
    ["slash runs, userinfo, no @", repeated("https:///u:p,")],
    ["colons with no @", repeated("a:b")],
-   // 3 MB: slicing to the run's last `@` per match is quadratic (390 ms at 800 KB, 11 s here).
+   // 3 MB: slicing to the run's last `@` per match is quadratic (390 ms at 800 KB, 11 s here); `,` is a URL start, so the digest's opener opens on each too.
    [
       "special schemes, user and password, no slash or @",
       "https:u:p,".repeat(300_000) + "!",

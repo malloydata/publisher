@@ -44,7 +44,8 @@
 // The scheme before a `://` has no leading `\b`/anchor on purpose: a scheme
 // abutting a word char (`x_postgres://u:pw@h`) should still redact. A special
 // scheme without `//` is anchored, or `rows:2024:q1@v2` would open at its
-// `ws:`. Over-matching is the safe direction; usernames stay visible to aid debugging. Over-redacted
+// `ws:`. A connection digest's opener is stricter still (DIGEST_URL_OPENER). Over-matching is the
+// safe direction; usernames stay visible to aid debugging. Over-redacted
 // non-secret shapes include `?password=a&sslmode=b` (loses `&sslmode=b`), a
 // passwordless `@`-username URI with a raw `@` later in its query/fragment
 // (`postgres://u@srv:5432/db?x=a@b`, tail replaced by `***`), and a special
@@ -67,16 +68,17 @@
 // and `(?:postgres|postgresql)://[^:/?#\s]*:[^@\s]+@`, case-insensitive)
 // matches, in one left-to-right pass (40,000 letters: 1.6s for the pass-1 regex, under
 // 1ms for its scanner). The keyword pass is linear and stays a regex.
-function redactPgSecrets(s: string): string {
+function redactPgSecrets(s: string, urlOpener = URL_OPENER): string {
    return redactUserinfoPasswords(
-      redactUserinfoPasswords(s, ANY_SCHEME_LAST_AT),
+      redactUserinfoPasswords(s, ANY_SCHEME_LAST_AT, urlOpener),
       PG_SCHEME_FIRST_AT,
+      urlOpener,
    ).replace(/password=('(?:\\.|[^'\\])*'|"[^"]*"|\S+)/gi, "password=***");
 }
 
 // One URI-userinfo pass: which openers it accepts and where the password ends.
 interface UserinfoPass {
-   // Whether this pass accepts `opener`, a {@link URL_OPENER} match: a special
+   // Whether this pass accepts `opener`, a match of the URL opener: a special
    // scheme's, or the `://` of a scheme that ends there and starts at or after
    // `floor`, the end of the previous match.
    accepts(s: string, opener: RegExpExecArray, floor: number): boolean;
@@ -150,6 +152,10 @@ const PG_SCHEME_FIRST_AT: UserinfoPass = {
 // A special scheme (not inside a longer scheme name) opens an authority after any run of `/` and `\`, any other scheme after `://`; the search resumes at each match's end, so the pass stays linear.
 const URL_OPENER = /(?<![a-z0-9+.-])(?:https?|wss?|ftp):[/\\]*|:\/\//gi;
 
+// A connection digest's opener: a special scheme without `//` needs a URL start, so a path like `/data/ws:2024:q1@v2` keeps its text.
+const DIGEST_URL_OPENER =
+   /(?<=^|[\s"'=(<[,;])(?:https?|wss?|ftp):[/\\]*|:\/\//gi;
+
 function runEnd(run: RegExp, s: string, from: number): number {
    run.lastIndex = from;
    run.exec(s); // A run may be empty, so this always matches.
@@ -158,7 +164,11 @@ function runEnd(run: RegExp, s: string, from: number): number {
 
 // Replace each `scheme://user:password@` password (or `https:user:password@`,
 // for a special scheme) with `***`, leaving the scheme and username as they were.
-function redactUserinfoPasswords(s: string, pass: UserinfoPass): string {
+function redactUserinfoPasswords(
+   s: string,
+   pass: UserinfoPass,
+   urlOpener: RegExp,
+): string {
    let out = "";
    // Everything before `copied` is already in `out`; no match starts before it.
    let copied = 0;
@@ -180,9 +190,9 @@ function redactUserinfoPasswords(s: string, pass: UserinfoPass): string {
       }
       return lastAt;
    };
-   URL_OPENER.lastIndex = 0;
+   urlOpener.lastIndex = 0;
    let opener: RegExpExecArray | null;
-   while ((opener = URL_OPENER.exec(s)) !== null) {
+   while ((opener = urlOpener.exec(s)) !== null) {
       if (!pass.accepts(s, opener, copied)) continue;
       const userEnd = runEnd(USERNAME_RUN, s, opener.index + opener[0].length);
       let at = -1;
@@ -198,7 +208,7 @@ function redactUserinfoPasswords(s: string, pass: UserinfoPass): string {
       if (at === -1) continue;
       out += s.slice(copied, userEnd + 1) + "***@";
       copied = at + 1;
-      URL_OPENER.lastIndex = copied;
+      urlOpener.lastIndex = copied;
    }
    return out + s.slice(copied);
 }
@@ -532,7 +542,8 @@ const DIGEST_BARE = secretBarePattern(DIGEST_FIELD_NAMES);
  * The shape pass a connection digest's inputs take: the passes, and the
  * names, as they stood when digests were first computed (no bare JWT, no
  * unquoted `:` values, {@link DIGEST_FIELD_NAMES}), so that no stored
- * table's address moves when a pass is added for output.
+ * table's address moves when a pass is added for output. Its special-scheme
+ * opener needs a URL start ({@link DIGEST_URL_OPENER}).
  */
 function digestSecretShapes(s: string): string {
    return redactPgSecrets(
@@ -543,6 +554,7 @@ function digestSecretShapes(s: string): string {
          .replace(PEM_UNTERMINATED_PATTERN, "***")
          .replace(DIGEST_QUOTED, "$1***")
          .replace(DIGEST_BARE, "$1***"),
+      DIGEST_URL_OPENER,
    );
 }
 
@@ -787,6 +799,7 @@ export function initFailedLine(message: string): string {
 /** The passes {@link redactSecrets} composes, for their specs only. */
 export const REDACTION_PASSES_FOR_TESTS = {
    redactPgSecrets,
+   DIGEST_URL_OPENER,
    redactConnectionSecretShapes,
    redactStorageUrls,
    redactSignedUrlParams,

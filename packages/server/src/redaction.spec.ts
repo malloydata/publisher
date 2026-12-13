@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { REDACTION_PASSES_FOR_TESTS } from "./redaction";
 
-const { redactConnectionSecretShapes, redactPgSecrets } =
+const { DIGEST_URL_OPENER, redactConnectionSecretShapes, redactPgSecrets } =
    REDACTION_PASSES_FOR_TESTS;
 
 describe("redactPgSecrets", () => {
@@ -284,79 +284,93 @@ describe("redactPgSecrets", () => {
       expect(out).toBe(input);
    });
 
-   it("matches the regular-expression form of each URI pass", () => {
-      // The regex form is the specification the scanners implement. It is
-      // quadratic on long input, so it is exercised here on short strings
-      // drawn from the characters each pass branches on.
-      const regexForm = (s: string) =>
-         s
-            .replace(
-               /((?:(?<![a-z0-9+.-])(?:https?|wss?|ftp):[/\\]*|[a-z][a-z0-9+.-]*:\/\/)[^:/?#\s]*):([^/\s]+)@/gi,
-               "$1:***@",
-            )
-            .replace(
-               /((?:postgres|postgresql):\/\/[^:/?#\s]*):([^@\s]+)@/gi,
-               "$1:***@",
-            )
-            .replace(
-               /password=('(?:\\.|[^'\\])*'|"[^"]*"|\S+)/gi,
-               "password=***",
-            );
-      const pieces = [
-         "postgres",
-         "postgresql",
-         "POSTGRES",
-         "postgres://",
-         "a://",
-         "https:",
-         "HTTP:",
-         "ftp:",
-         "ws:",
-         "wss:",
-         "\\",
-         "u:p@",
-         "://",
-         ":",
-         "/",
-         "@",
-         "?",
-         "#",
-         " ",
-         "\n",
-         "\u00a0",
-         "a",
-         "Z",
-         "1",
-         "+",
-         ".",
-         "-",
-         "_",
-         "password=",
-         "'",
-         "\u212a",
-      ];
-      // A fixed-seed generator, so a failure reproduces.
-      let seed = 1;
-      const next = () => {
-         seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-         return seed / 0x80000000;
-      };
-      const mismatches: string[] = [];
-      let redacted = 0;
-      for (let i = 0; i < 20_000; i++) {
-         let s = "";
-         const length = 1 + Math.floor(next() * 16);
-         for (let j = 0; j < length; j++) {
-            s += pieces[Math.floor(next() * pieces.length)];
+   // The regex form is the specification the scanners implement. It is
+   // quadratic on long input, so it is exercised here on short strings drawn
+   // from the characters each pass branches on, once per opener.
+   const OPENERS: [string, string, RegExp | undefined][] = [
+      ["output", String.raw`(?<![a-z0-9+.-])`, undefined],
+      ["digest", String.raw`(?<=^|[\s"'=(<[,;])`, DIGEST_URL_OPENER],
+   ];
+   it.each(OPENERS)(
+      "matches the regular-expression form of each URI pass, for the %s opener",
+      (_mode, startGuard, urlOpener) => {
+         const regexForm = (s: string) =>
+            s
+               .replace(
+                  new RegExp(
+                     String.raw`((?:${startGuard}(?:https?|wss?|ftp):[/\\]*|[a-z][a-z0-9+.-]*:\/\/)[^:/?#\s]*):([^/\s]+)@`,
+                     "gi",
+                  ),
+                  "$1:***@",
+               )
+               .replace(
+                  /((?:postgres|postgresql):\/\/[^:/?#\s]*):([^@\s]+)@/gi,
+                  "$1:***@",
+               )
+               .replace(
+                  /password=('(?:\\.|[^'\\])*'|"[^"]*"|\S+)/gi,
+                  "password=***",
+               );
+         const pieces = [
+            "postgres",
+            "postgresql",
+            "POSTGRES",
+            "postgres://",
+            "a://",
+            "https:",
+            "HTTP:",
+            "ftp:",
+            "ws:",
+            "wss:",
+            "\\",
+            '"',
+            "=",
+            ",",
+            "(",
+            "u:p@",
+            "://",
+            ":",
+            "/",
+            "@",
+            "?",
+            "#",
+            " ",
+            "\n",
+            "\u00a0",
+            "a",
+            "Z",
+            "1",
+            "+",
+            ".",
+            "-",
+            "_",
+            "password=",
+            "'",
+            "\u212a",
+         ];
+         // A fixed-seed generator, so a failure reproduces.
+         let seed = 1;
+         const next = () => {
+            seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+            return seed / 0x80000000;
+         };
+         const mismatches: string[] = [];
+         let redacted = 0;
+         for (let i = 0; i < 20_000; i++) {
+            let s = "";
+            const length = 1 + Math.floor(next() * 16);
+            for (let j = 0; j < length; j++) {
+               s += pieces[Math.floor(next() * pieces.length)];
+            }
+            const expected = regexForm(s);
+            if (redactPgSecrets(s, urlOpener) !== expected) mismatches.push(s);
+            if (expected.includes(":***@")) redacted++;
          }
-         const expected = regexForm(s);
-         if (redactPgSecrets(s) !== expected) mismatches.push(s);
-         if (expected.includes(":***@")) redacted++;
-      }
-      expect(mismatches).toEqual([]);
-      // The comparison means something only if the URI passes fire often.
-      expect(redacted).toBeGreaterThan(1_000);
-   });
+         expect(mismatches).toEqual([]);
+         // The comparison means something only if the URI passes fire often.
+         expect(redacted).toBeGreaterThan(1_000);
+      },
+   );
 });
 
 describe("redactConnectionSecretShapes", () => {

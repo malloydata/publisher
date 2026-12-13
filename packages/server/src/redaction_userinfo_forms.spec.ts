@@ -53,6 +53,18 @@ describe("the userinfo pass hides a password after any run of slashes", () => {
          }
       }
    });
+
+   it("masks a special scheme after a path in a caller's text and a log, never in a digest", () => {
+      for (const [input, redacted] of [
+         ["/data/ws:2024:q1@v2.duckdb", "/data/ws:2024:***@v2.duckdb"],
+         ["C:\\data\\ws:2024:q1@v2.duckdb", "C:\\data\\ws:2024:***@v2.duckdb"],
+         ["/proxy/https:/u:pw@h", "/proxy/https:/u:***@h"],
+      ]) {
+         expect(redactSecrets(input, "caller")).toBe(redacted);
+         expect(redactSecrets(input, "operator")).toBe(redacted);
+         expect(redactSecrets(input, "digest")).toBe(input);
+      }
+   });
 });
 
 /** A small deterministic generator, so a failure replays. */
@@ -108,6 +120,8 @@ describe("the userinfo pass against the URL parser, over generated URLs", () => 
       ["error: ", "\nnext line"],
       ["(", ")"],
       ['"', '" and "other"'],
+      ["server=", ";next=1"],
+      ['{"server":"', '","x":1}'],
    ];
 
    it("hides the password of a generated URL the parser reads, alone or in log text", () => {
