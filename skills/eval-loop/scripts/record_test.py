@@ -1662,6 +1662,44 @@ class SearchFirstTest(Base):
                "--why", "search found it, but the answer still reads the wrong total")
         self.assertEqual(self.R("measure")[0], 0)
 
+    def unsearched_field(self):
+        """Paid run 4's case: q3 needs a field the answerer never searched for as a dimension, and a returned
+        source's description names it. The base check gets q3 wrong. q4 needs a dimension no search asks for
+        (never asked), so search never finds every item and the loop's own stop rule does not end the phase."""
+        import run_baseline
+        home = "dimension:s:home_city"
+        golden = {"kind": "rubric", "rubric": "anything", "status": "verified"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps({
+            "qid": q, "split": "dev", "golden": golden,
+            "expectedEntities": {"required": [self.REGION if q in self.MISSING else home
+                                              if q in self.MISSING_CITY else "dimension:s:zone" if q == "q4"
+                                              else self.TOTAL]}}) + "\n"
+            for q in QIDS))
+        self.fake.searches = lambda q: [{"target_type": "measure", "search_text": f"total {q}"}] + (
+            [{"target_type": "dimension", "search_text": f"region {q}"}] if q in self.MISSING else [])
+        self.fake.default = {**self.fake.default, "q3": "no_match"}
+
+        def mcp_call(url, tool, args, timeout=None):
+            got = search_response({"base": [self.TOTAL], "good": [self.TOTAL, self.REGION]}[self.served], args)
+            for s in got["sources"]:
+                s["source_info"]["doc"] = "Each order ships to the customer's home_city."
+            return got
+        run_baseline.mcp_call = mcp_call
+
+    def test_a_finding_no_answerer_searched_for_does_not_hold_the_search_phase_open(self):
+        self.unsearched_field()
+        self.baseline()
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "region")
+        self.served = "good"
+        self.R("measure", "--search")
+        # The region's edit was kept. q3's finding is listed, with why search cannot fix it, and holds nothing open.
+        shown = self.R("show")[1]
+        self.assertIn("only named in a description: dimension:s:home_city", shown)
+        self.assertIn("search cannot fix this: no answerer searched for it as its kind of field", shown)
+        # So the search phase is over, and an answer candidate needs no --why to pass it.
+        self.assertEqual(self.phase()["phase"], "answer")
+
     def test_an_edit_a_confirm_check_of_several_dropped_is_confirmed_again_on_its_own(self):
         self.baseline()
         wf = self.state()["workflow"]

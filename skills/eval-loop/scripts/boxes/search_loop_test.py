@@ -104,7 +104,7 @@ class Phase(unittest.TestCase):
         # and its answer check covers them.
         self.assertEqual(self.phase(next_step="answer_check", next_why="10 tried; bar"), ("answer", "10 tried; bar"))
         self.assertEqual(self.phase(next_step="stop", next_why="3 dropped in a row"), ("answer", "3 dropped in a row"))
-        self.assertEqual(self.phase(open_findings=0), ("answer", "no search finding search can test is left open"))
+        self.assertEqual(self.phase(open_findings=0), ("answer", "no search finding a search edit can act on is left open"))
         self.assertEqual(self.phase(ended="not worth it"), ("answer", "not worth it"))
 
     def test_after_the_search_loop_closed_the_answer_phase_follows(self):

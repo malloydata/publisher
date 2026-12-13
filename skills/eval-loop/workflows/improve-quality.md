@@ -60,9 +60,12 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    `model` or `package-skill` is open.
 
    **The order.** `R show` names the phase and what comes next.
-   1. Search: only edits for findings search can test (not returned, low
-      rank, only under a sibling source), each checked by `R measure
-      --search`. A finding stays open, and may be tried again in new words
+   1. Search: only edits for findings a search edit can act on, each
+      checked by `R measure --search`. The rule is Diagnose's
+      (`search_fixable` in `scripts/boxes/diagnose_rules.py`): not returned,
+      low rank, only under a sibling source or only in a description, for a
+      field some answerer searched for. `R show` lists any other search
+      finding as "search cannot fix this", with what would. A finding stays open, and may be tried again in new words
       with no `--why`, until an edit aimed at it is kept; its questions are
       targets. The phase ends at the search loop's stop rule or when no such
       finding is open, not at the bar. Until then `R candidate --skip-search`

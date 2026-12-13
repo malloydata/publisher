@@ -93,6 +93,34 @@ def search_testable(cause: str | None) -> bool:
     return cause in SEARCH_TESTABLE_CAUSES
 
 
+# Whether a search edit can act on one search finding (search_fixable): its
+# cause is one search can test, and some item sent a search of the needed
+# field's kind (diagnose_search.searches_for). With no such search, no edit
+# changes what the search check sees for that field. Paid run 4: customer_id
+# was "only named in a description", and no answerer sent a dimension search.
+# What would fix it is an answer-phase edit (a doc or guide that leads the
+# agent to ask for the field), checked by an answer run. Whether the field
+# could be given a description of its own (a raw column cannot, short of a
+# dimension declared over it) is not in the record, so the rule does not ask.
+SEARCH_UNFIXABLE_WORDS = {
+    "cause": "{cause} is a cause only an answer run tests; what would: an answer-phase edit",
+    "unsearched": ("no answerer searched for it as its kind of field, so no search edit changes what search "
+                   "returns for it; what would: an answer-phase edit (a doc or guide that leads the agent to "
+                   "ask for it), checked by an answer run"),
+}
+
+
+def search_fixable(cause: str | None, items: Iterable[dict[str, Any]]) -> str:
+    """"" when a search edit can act on a search finding with this cause and
+    these items (each with the `searches` Diagnose names); else why it cannot,
+    and what would."""
+    if not search_testable(cause):
+        return SEARCH_UNFIXABLE_WORDS["cause"].format(cause=cause or "no cause")
+    if not any(it.get("searches") for it in items):
+        return SEARCH_UNFIXABLE_WORDS["unsearched"]
+    return ""
+
+
 def answer_owner(cause: str | None) -> str:
     """The owner of what Score says happened to a case; "" when no rule names one."""
     return ANSWER_OWNER.get(cause or "", "")

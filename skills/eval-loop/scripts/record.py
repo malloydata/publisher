@@ -1771,7 +1771,7 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     acc = search_account(a, st)
     if acc is None:
         return []
-    from boxes import search_loop, store as box_store
+    from boxes import diagnose_rules, search_loop, store as box_store
     store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
     out = list(search_loop.account_lines(acc))
     found = store.findings(acc["current_scorecard_id"])
@@ -1780,8 +1780,10 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     for f in found:
         work = [i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS]
         held = len(f.items) - len(work)
+        cannot = diagnose_rules.search_fixable(f.cause, f.items)
         out.append(f"  {f.id}: {f.cause}: {f.need} ({f.code or 'no code'}, owner {f.owner}): "
-                   f"{', '.join(work) or 'no working question'}" + (f" and {held} held out" if held else ""))
+                   f"{', '.join(work) or 'no working question'}" + (f" and {held} held out" if held else "")
+                   + (f"; search cannot fix this: {cannot}" if cannot else ""))
     return out
 
 
@@ -4335,8 +4337,8 @@ def search_account(a, st: State, new: tuple | None = None) -> dict | None:
 
 
 def open_search_findings(a, st: State, acc: dict) -> list:
-    """The findings of the search loop's current Scorecard that search can
-    test (diagnose_rules.search_testable) and that name a working question no
+    """The findings of the search loop's current Scorecard a search edit can
+    act on (diagnose_rules.search_fixable) and that name a working question no
     kept edit was aimed at. One whose edits were all dropped stays open: a
     new wording is tried again for free."""
     from boxes import diagnose_rules, store as box_store
@@ -4346,7 +4348,7 @@ def open_search_findings(a, st: State, acc: dict) -> list:
     out = []
     for f in store.findings(acc["current_scorecard_id"]):
         work = {i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS}
-        if diagnose_rules.search_testable(f.cause) and work and not work & aimed:
+        if not diagnose_rules.search_fixable(f.cause, f.items) and work and not work & aimed:
             out.append(f)
     return out
 
