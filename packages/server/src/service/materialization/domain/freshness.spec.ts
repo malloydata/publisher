@@ -212,6 +212,22 @@ describe("freshnessWindowSeconds", () => {
 });
 
 describe("declaredFreshnessFacts", () => {
+   it("holds a shared table to the tighter of one source's max and twice another's window", () => {
+      expect(
+         declaredFreshnessFacts([{ window: "1h" }, { window: "1h", max: "6h" }])
+            ?.freshnessMaxSeconds,
+      ).toBe(7200);
+      expect(
+         declaredFreshnessFacts([{ window: "4h" }, { window: "1h", max: "6h" }])
+            ?.freshnessMaxSeconds,
+      ).toBe(6 * 3600);
+      // None declares a max: the default bound, twice the narrowest window.
+      expect(
+         declaredFreshnessFacts([{ window: "1h" }, { window: "2h" }])
+            ?.freshnessMaxSeconds,
+      ).toBeUndefined();
+   });
+
    it("is undefined when nothing is declared", () => {
       expect(declaredFreshnessFacts([])).toBeUndefined();
       expect(declaredFreshnessFacts([null, undefined, {}])).toBeUndefined();

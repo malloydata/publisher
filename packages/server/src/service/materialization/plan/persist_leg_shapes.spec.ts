@@ -63,6 +63,8 @@ interface Planned {
    tables: Record<string, unknown>;
    /** Each planned source's wire `freshness`, by name: what a host stamps from. */
    wire: Record<string, unknown>;
+   /** `code subject` of each annotation finding, sorted. */
+   findings: string[];
 }
 
 /**
@@ -142,6 +144,9 @@ async function plan(text: string, prefix = "p"): Promise<Planned> {
             .map((r) => `${r.name}: ${r.reason}`)
             .sort(),
          gate: runLoadGateText(packagePlan, { versionScoped: false }),
+         findings: packagePlan.annotationFindings
+            .map((f) => `${f.code} ${f.subject ?? ""}`)
+            .sort(),
       };
    } finally {
       restore();
@@ -363,5 +368,49 @@ describe("a table takes the narrowest freshness of every source served through i
          `${FLAGS}${T}#@ persist freshness.window="24h"\nsource: q is ${QUERY}\n#@ -persist freshness.window="1h"\nsource: e is q extend { dimension: z is 1 }\n`,
       );
       expect(out.tables).toEqual({ q: { freshnessWindowSeconds: 86400 } });
+   });
+});
+
+describe("a shared table's bound and the retired stale_ok", () => {
+   it("holds a table two sources share to the tighter bound, one's own max or twice the other's window", async () => {
+      // q alone would expire at 2h (twice its window); q2 declares 6h.
+      const out = await plan(
+         `${FLAGS}${T}#@ persist freshness.window="1h"\nsource: q is ${QUERY}\n#@ persist freshness.window="1h" freshness.max="6h"\nsource: q2 is ${QUERY}\n`,
+      );
+      expect(new Set(out.planned.map((p) => p.split("=")[1])).size).toBe(1);
+      for (const name of ["q", "q2"]) {
+         expect(out.tables[name]).toMatchObject({
+            freshnessWindowSeconds: 3600,
+            freshnessMaxSeconds: 7200,
+         });
+      }
+   });
+
+   it("keeps a longer max no sharer tightens", async () => {
+      const out = await plan(
+         `${FLAGS}${T}#@ persist freshness.window="1h" freshness.max="6h"\nsource: q is ${QUERY}\n#@ persist freshness.window="4h"\nsource: q2 is ${QUERY}\n`,
+      );
+      expect(out.tables.q).toMatchObject({ freshnessMaxSeconds: 6 * 3600 });
+   });
+
+   for (const spelling of ["#@ persist", "#(materialize)"]) {
+      it(`folds a served-through extension's own max into a ${spelling} table's bound`, async () => {
+         const out = await plan(
+            `${FLAGS}${T}${spelling} freshness.window="1h" freshness.max="24h"\nsource: q is ${QUERY}\n#@ freshness.max="2h"\nsource: e is q extend { dimension: z is 1 }\n`,
+         );
+         expect(out.planned.map((p) => p.split("=")[0])).toEqual(["q"]);
+         expect(out.tables.q).toMatchObject({ freshnessMaxSeconds: 7200 });
+      });
+   }
+
+   it("warns each source that wrote stale_ok, though its table folds with another's", async () => {
+      const out = await plan(
+         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ persist freshness.fallback="refuse"\nsource: q2 is ${QUERY}\n`,
+      );
+      expect(new Set(out.planned.map((p) => p.split("=")[1])).size).toBe(1);
+      expect(
+         out.findings.filter((f) => f.startsWith("freshness-stale-ok-retired")),
+      ).toEqual(["freshness-stale-ok-retired q"]);
+      expect(out.tables.q).toMatchObject({ freshnessFallback: "refuse" });
    });
 });

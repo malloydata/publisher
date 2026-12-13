@@ -389,17 +389,20 @@ export function declaredFreshnessFacts(
    declarations: readonly (DeclaredFreshness | null | undefined)[],
 ): DeclaredFreshnessFacts | undefined {
    let window: number | undefined;
-   let max: number | undefined;
+   const bounds: { windowSeconds?: number; maxSeconds?: number }[] = [];
    let declared = false;
    let live = false;
    let refuse = false;
    for (const d of declarations) {
       const maxSeconds =
          d?.max === undefined ? undefined : freshnessWindowSeconds(d.max);
-      if (maxSeconds !== undefined) {
-         declared = true;
-         max = max === undefined ? maxSeconds : Math.min(max, maxSeconds);
-      }
+      if (maxSeconds !== undefined) declared = true;
+      const windowSeconds =
+         d?.window === undefined ? undefined : freshnessWindowSeconds(d.window);
+      bounds.push({
+         ...(windowSeconds !== undefined ? { windowSeconds } : {}),
+         ...(maxSeconds !== undefined ? { maxSeconds } : {}),
+      });
       // A source with no fallback of its own answers live past the bound.
       if (d?.fallback === undefined) live = true;
       if (!d) continue;
@@ -417,6 +420,7 @@ export function declaredFreshnessFacts(
       }
    }
    if (!declared) return undefined;
+   const max = sharedFreshnessMax(bounds);
    // The strictest wins: one source that refuses a
    // live answer refuses for every source on the table.
    const fallback: FreshnessFallback | undefined = refuse
@@ -429,6 +433,28 @@ export function declaredFreshnessFacts(
       ...(fallback !== undefined ? { freshnessFallback: fallback } : {}),
       ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
    };
+}
+
+/**
+ * The `freshness.max`, in seconds, of a table several sources share: the
+ * smallest of each source's own bound, its declared max, else twice its
+ * window, so no source's table serves past the bound it alone would have.
+ * Undefined when none declares a max: the default bound, twice the
+ * narrowest window, is then already the smallest.
+ */
+export function sharedFreshnessMax(
+   sources: readonly { windowSeconds?: number; maxSeconds?: number }[],
+): number | undefined {
+   if (!sources.some((s) => s.maxSeconds !== undefined)) return undefined;
+   return Math.min(
+      ...sources.flatMap((s) =>
+         s.maxSeconds !== undefined
+            ? [s.maxSeconds]
+            : s.windowSeconds !== undefined
+              ? [s.windowSeconds * 2]
+              : [],
+      ),
+   );
 }
 
 /**

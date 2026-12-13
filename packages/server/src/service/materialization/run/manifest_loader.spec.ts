@@ -191,6 +191,30 @@ describe("fetchManifestEntries", () => {
       }
    });
 
+   it("refuses a null freshnessMaxSeconds rather than read it as zero, and keeps an omitted one valid", async () => {
+      const entry = (extra: Record<string, unknown>) => ({
+         entries: {
+            odd: {
+               sourceEntityId: "odd",
+               physicalTableName: "schema.odd_mz",
+               freshnessWindowSeconds: 3600,
+               ...extra,
+            },
+         },
+      });
+      const refused = await fetchManifestEntries(
+         await writeManifest(entry({ freshnessMaxSeconds: null })),
+      ).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(ManifestUnusableError);
+      expect((refused as Error).message).toContain(
+         "(odd) whose freshnessMaxSeconds is null, which is not a whole number of seconds greater than zero",
+      );
+      await fetchManifestEntries(await writeManifest(entry({})));
+   });
+
    it("refuses a manifest whose entry carries any other freshnessFallback outside live and refuse", async () => {
       const file = await writeManifest({
          entries: {

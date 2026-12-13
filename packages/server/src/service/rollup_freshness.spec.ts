@@ -174,6 +174,36 @@ source: plain is ${ROWS} extend {
       });
    }
 
+   it("a rollup max shorter than the window its base or another measure gives it", async () => {
+      await expect(
+         load(`${HEAD}
+#(materialize) freshness.window="24h"
+source: persisted is ${ROWS} -> { select: * } extend {
+  #(rollup) grain=["category"] freshness.max="1h"
+  measure: total is amount.sum()
+}
+`),
+      ).rejects.toThrow("shorter than its freshness.window=");
+      await expect(
+         load(`${HEAD}
+source: plain is ${ROWS} extend {
+  #(rollup) grain=["category"] freshness.window="24h"
+  measure: total is amount.sum()
+  #(rollup) grain=["category"] freshness.max="1h"
+  measure: n is count()
+}
+`),
+      ).rejects.toThrow("shorter than its freshness.window=");
+      // A max at or past the inherited window loads.
+      await load(`${HEAD}
+#(materialize) freshness.window="30m"
+source: persisted is ${ROWS} -> { select: * } extend {
+  #(rollup) grain=["category"] freshness.max="1h"
+  measure: total is amount.sum()
+}
+`);
+   });
+
    it("two measures of one rollup with different windows in the two spellings", async () => {
       await expect(
          load(`${HEAD}

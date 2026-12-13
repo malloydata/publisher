@@ -1365,7 +1365,8 @@ answer, so past its bound its readers are refused.
   still fresh.
 - **`freshness.max`** is the table's bound: past it the table loses its binding. The declaration
   owns it, for every kind, read from the source's own declaration only (never inherited from the
-  model file or the package); a table several sources share takes the narrowest. A control plane
+  model file or the package); a table several sources share takes the narrowest bound, counting
+  twice the window of a source that declares no max. A control plane
   may tighten it with a manifest entry's `freshnessMaxSeconds`, never loosen it: a larger value is
   clamped to the declaration's. With no `freshness.max`, the bound is twice the window. One shorter
   than the window fails the load.
@@ -1419,7 +1420,8 @@ its base go stale together unless the rollup says otherwise (see
 **One table, the narrowest window of every source it serves.** Several sources can read one table:
 two that build the same SQL into it (two rollups of bases with the same SQL among them), or an extension (or a parameter application) that only inherits
 its base's `#(materialize)` (or `#@ persist`), which has no table of its own and is served through its base's. The table
-takes the narrowest window and the narrowest `freshness.max` among them, and the strictest
+takes the narrowest window and the narrowest bound among them (each source's own `freshness.max`,
+or twice its own window when it declares none), and the strictest
 fallback: `refuse` when any one of them refuses live (`refuse`, or the retired `stale_ok`, which
 is stamped `refuse`), and `live` otherwise (since 0.25.0, decided 2026-12-12; before, `refuse`
 held only when every source said so). So no source is served past its own window or bound, and

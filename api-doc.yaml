@@ -14931,7 +14931,8 @@ components:
             `#(materialize)` or `#@ persist` source, a rollup, a persisted
             view or named query, and an extract, each on its own declaration
             only, never inherited; a table shared by several sources takes
-            the narrowest. The declaration owns it: a host may tighten it, never loosen it
+            the narrowest bound, counting twice the window of a source that
+            declares no max. The declaration owns it: a host may tighten it, never loosen it
             (a manifest entry's `freshnessMaxSeconds`; a looser value is
             clamped to this one). Absent when no declaration
             sets one: the bound is then twice the freshness window, and with

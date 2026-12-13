@@ -57,7 +57,8 @@ Read the cited sections for the rules. In brief:
   `freshness.fallback` is `live` (the default) or `refuse`; `stale_ok` is retired in 0.25.0 (read
   as `refuse`, with the load warning `freshness-stale-ok-retired`) and `fail` before it. Each key
   resolves on its own, most specific first; one table served to several sources takes the narrowest
-  window and the narrowest max, and the strictest fallback: `refuse` when any source says so
+  window and the narrowest bound (a source's own max, or twice its own window when it declares
+  none), and the strictest fallback: `refuse` when any source says so
 (decided 2026-12-12). One grammar is checked
   at load on every mechanism.
 - **Schedule beside freshness** ([the publish gate](materialization.md#the-persistence-policy-the-publish-gate),

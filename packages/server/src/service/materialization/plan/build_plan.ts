@@ -260,6 +260,7 @@ import {
    freshnessWindowSeconds,
    narrowestFreshness,
    RETIRED_STALE_OK,
+   sharedFreshnessMax,
    type DeclaredFreshness,
 } from "../domain/freshness";
 import {
@@ -1829,10 +1830,18 @@ function servedThroughMaterializeFreshness(
    ];
    const window = layers.map((l) => l.window).find((v) => v !== undefined);
    const fallback = layers.map((l) => l.fallback).find((v) => v !== undefined);
-   if (window === undefined && fallback === undefined) return null;
+   // `freshness.max=` is read from the source's own declaration only, never
+   // its model's or package's (plan_layers.ts).
+   const max = tagFreshnessLayer(
+      ownAtTag(annotations) as ReadableTag | undefined,
+   ).max;
+   if (window === undefined && fallback === undefined && max === undefined) {
+      return null;
+   }
    return {
       ...(window !== undefined ? { window } : {}),
       ...(fallback !== undefined ? { fallback } : {}),
+      ...(max !== undefined ? { max } : {}),
    };
 }
 
@@ -1892,21 +1901,28 @@ function foldServedThroughFreshness(
    packageMaterialization: WirePackageMaterialization | null | undefined,
 ): void {
    const byOwner = new Map<string, DeclaredFreshness[]>();
-   const maxOfServed = new Map<string, number[]>();
+   const boundOfServed = new Map<
+      string,
+      { freshnessMaxSeconds?: number; freshness: { window?: string } }[]
+   >();
    for (const { owner, freshness } of Object.values(served ?? {})) {
       if (!wireSources[owner]) continue;
       const max =
          freshness?.max === undefined
             ? undefined
             : freshnessWindowSeconds(freshness.max);
-      if (max !== undefined) {
-         maxOfServed.set(owner, [...(maxOfServed.get(owner) ?? []), max]);
-      }
       const pkg = packageMaterialization?.freshness;
       const window = freshness?.window ?? pkg?.window ?? undefined;
       const fallback =
          freshness?.fallback ??
          (isFreshnessFallback(pkg?.fallback) ? pkg?.fallback : undefined);
+      boundOfServed.set(owner, [
+         ...(boundOfServed.get(owner) ?? []),
+         {
+            ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+            freshness: window !== undefined ? { window } : {},
+         },
+      ]);
       // A source with no freshness still votes: as no fallback means, stale
       // answers live, so it can tighten the table's fallback, never loosen it.
       byOwner.set(owner, [
@@ -1925,12 +1941,7 @@ function foldServedThroughFreshness(
       ]);
       // The bound folds as the window does: the narrowest max of every
       // source the table serves, each its own declaration's.
-      const max = narrowestMax([
-         source,
-         ...(maxOfServed.get(owner) ?? []).map((m) => ({
-            freshnessMaxSeconds: m,
-         })),
-      ]);
+      const max = narrowestMax([source, ...(boundOfServed.get(owner) ?? [])]);
       const { max: _max, ...wire } = folded ?? {};
       wireSources[owner] = {
          ...source,
@@ -2001,14 +2012,31 @@ function markNeverLive(
    }
 }
 
-/** The narrowest `freshnessMaxSeconds` of `sources`, or undefined with none. */
+/**
+ * The `freshnessMaxSeconds` of a table `sources` share
+ * ({@link sharedFreshnessMax}): the smallest of each one's bound, its own
+ * max, else twice its own window. Undefined when none declares a max.
+ */
 function narrowestMax(
-   sources: readonly Pick<WirePersistSourcePlan, "freshnessMaxSeconds">[],
+   sources: readonly {
+      freshnessMaxSeconds?: number;
+      freshness?: { window?: string | null } | null;
+   }[],
 ): number | undefined {
-   const maxes = sources.flatMap((s) =>
-      s.freshnessMaxSeconds !== undefined ? [s.freshnessMaxSeconds] : [],
+   return sharedFreshnessMax(
+      sources.map((s) => {
+         const windowSeconds =
+            typeof s.freshness?.window === "string"
+               ? freshnessWindowSeconds(s.freshness.window)
+               : undefined;
+         return {
+            ...(windowSeconds !== undefined ? { windowSeconds } : {}),
+            ...(s.freshnessMaxSeconds !== undefined
+               ? { maxSeconds: s.freshnessMaxSeconds }
+               : {}),
+         };
+      }),
    );
-   return maxes.length > 0 ? Math.min(...maxes) : undefined;
 }
 
 /** A plan entry's `freshnessMaxSeconds`, present only when declared. */
@@ -3366,7 +3394,11 @@ export function derivePackagePlan(
    const { refusalNotices } = projected;
    const annotationFindings = [
       ...projected.annotationFindings,
-      ...staleOkRetiredFindings(projected.plan, materializationConfig),
+      ...staleOkRetiredFindings(
+         projected.plan,
+         materializationConfig,
+         compiled.tables,
+      ),
    ];
    const refusedPlan = withRefusalOrigins(
       projected.plan,
@@ -3432,6 +3464,12 @@ export function derivePackagePlan(
 function staleOkRetiredFindings(
    plan: BuildPlan | null,
    materializationConfig: WirePackageMaterialization | null,
+   /**
+    * The planned tables, for each source's own resolved fallback: a table
+    * several sources share carries their fold on the wire, `refuse` in
+    * place of the `stale_ok` one of them wrote.
+    */
+   tables: Readonly<Record<string, TablePlan>> = {},
 ): PackageAnnotationFinding[] {
    const findings: PackageAnnotationFinding[] = [];
    const finding = (
@@ -3452,16 +3490,39 @@ function staleOkRetiredFindings(
       findings.push(finding(undefined, undefined));
    }
    const entries = [
-      ...Object.values(plan?.sources ?? {}),
-      ...Object.values(plan?.refusedSources ?? {}),
-   ] as {
-      name?: string;
-      modelPath?: string;
-      freshness?: { fallback?: string } | null;
-   }[];
+      ...Object.entries(plan?.sources ?? {}),
+      ...Object.entries(plan?.refusedSources ?? {}),
+   ] as [
+      string,
+      {
+         name?: string;
+         modelPath?: string;
+         freshness?: { fallback?: string } | null;
+      },
+   ][];
+   const ownFallback = (id: string): string | undefined => {
+      const table = tables[id];
+      if (!table) return undefined;
+      try {
+         return (
+            resolveFreshness(
+               table.source,
+               materializationConfig,
+               table.rollup?.freshness,
+            )?.fallback ?? undefined
+         );
+      } catch {
+         return undefined;
+      }
+   };
    const seen = new Set<string>();
-   for (const e of entries) {
-      if (e.freshness?.fallback !== RETIRED_STALE_OK) continue;
+   for (const [id, e] of entries) {
+      if (
+         e.freshness?.fallback !== RETIRED_STALE_OK &&
+         ownFallback(id) !== RETIRED_STALE_OK
+      ) {
+         continue;
+      }
       const key = `${e.modelPath ?? ""}\u0000${e.name ?? ""}`;
       if (seen.has(key)) continue;
       seen.add(key);

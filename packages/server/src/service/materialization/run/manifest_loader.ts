@@ -368,9 +368,12 @@ export async function fetchManifestEntries(
          "freshnessMaxSeconds",
       ] as const) {
          const value = (entry as Record<string, unknown> | null)?.[field];
+         // A null max is refused, never read as no bound or as zero: the
+         // field is a host's tightening, and omitting it is how a host
+         // sends none.
          if (
             value !== undefined &&
-            value !== null &&
+            (value !== null || field === "freshnessMaxSeconds") &&
             !(
                typeof value === "number" &&
                Number.isSafeInteger(value) &&
