@@ -96,11 +96,31 @@ export const TERMS = [
 export const plainOf = (term) => GLOSSARY.find((g) => g.term === term)?.plain ?? null
 
 // ---- How it works: the two loops ----
-/** What the app is, before any number: said first on the How it works page. */
-export const STORY = [
-  'In real use, people and agents ask your model questions and run queries. You need the answers to be right (quality) and fast (latency): how long each answer takes.',
-  'This is a recording of both, run on real FeederWatch questions and queries.',
-]
+/**
+ * What the app is, before any number: said first on the How it works page, of the record it shows. `target` is the
+ * package the record is of; `quality` and `latency` say which it measured. With neither known yet (the names are not
+ * in), only the first line.
+ */
+export function storyLines({ target = '', quality = null, latency = null } = {}) {
+  const first = 'In real use, people and agents ask your model questions and run queries. You need the answers to be right (quality) and fast (latency): how long each answer takes.'
+  if (quality === null && latency === null) return [first]
+  const of = target ? ` of ${target}` : ''
+  const said = quality && latency ? `This is a recording of both${of}: whether its answers were right, and how long they took.`
+    : quality ? `This is a recording of quality only${of}: whether its answers were right. It holds no latency measurement, so the latency loop below is how one would run.`
+      : latency ? `This is a recording of latency only${of}: how long its answers took. It holds no quality measurement, so the quality loop below is how one would run.`
+        : `This is a recording${of} with no measurement in it yet: the loops below are how one would run.`
+  return [first, said]
+}
+/**
+ * The line under the rings that opens each loop's real example from this record: only the loops it measured. Null
+ * when it measured neither. `links` names the pages in order: 'question' (Life of a question), 'table' (Life of a
+ * stored table).
+ */
+export function examplesLine({ quality = false, latency = false } = {}) {
+  if (!quality && !latency) return null
+  return quality && latency ? { say: 'Each loop with a real example from this record: ', links: ['question', 'table'] }
+    : { say: `The ${quality ? 'quality' : 'latency'} loop with a real example from this record: `, links: [quality ? 'question' : 'table'] }
+}
 /**
  * The two loops, one step each. `say` is the step on the ring, `more` what the step does, and `page` the page of this
  * app that shows it, as [page, id]. A step with `from` shows a page that depends on the record (the newest kept

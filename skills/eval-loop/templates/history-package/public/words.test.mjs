@@ -8,7 +8,7 @@ setRules(JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown } from './words.js'
+  repairMarks, placeRepairs, TERMS, plainOf, storyLines, examplesLine, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown } from './words.js'
 
 test('the tests a check failed, and a flip class, read in the words of rules.json', () => {
   assert.equal(testWords('unscored,quick'), 'too many answers had no verdict; it is one measurement, not two')
@@ -1151,7 +1151,7 @@ test('every word a page defines on first use has a plain meaning, and each jargo
   assert.equal(caught('Afterwards'), null)
 })
 test('How it works tells the story first, and every step of both loops opens a page', () => {
-  assert.match(STORY.join(' '), /right \(quality\) and fast \(latency\)/)
+  assert.match(storyLines().join(' '), /right \(quality\) and fast \(latency\)/)
   const pages = new Set([...DETAIL_PAGES.map((d) => d.id), 'quality', 'latency', 'life-of-a-question', 'life-of-a-stored-table'])
   for (const s of [...QUALITY_LOOP, ...LATENCY_LOOP]) {
     assert.ok(s.say && s.more, 'a step has its words')
@@ -1170,6 +1170,23 @@ test('How it works tells the story first, and every step of both loops opens a p
   assert.match(QUALITY_LOOP[at + 1].more, /No answer run is paid/)
   assert.match(QUALITY_LOOP.at(-1).more, /search fix stays if no answer got worse/)
   assert.equal(LATENCY_LOOP.length, 5)
+})
+// Paid run 5: a storefront record with no latency said "This is a recording of both, run on real FeederWatch questions
+// and queries." The story says what the record holds, of its own package.
+test('How it works says which loops this record holds, of its own package', () => {
+  assert.deepEqual(storyLines(), [storyLines({ quality: true })[0]])
+  assert.equal(storyLines({ target: 'storefront', quality: true, latency: false })[1],
+    'This is a recording of quality only of storefront: whether its answers were right. It holds no latency measurement, so the latency loop below is how one would run.')
+  assert.equal(storyLines({ target: 'feederwatch', quality: true, latency: true })[1],
+    'This is a recording of both of feederwatch: whether its answers were right, and how long they took.')
+  assert.match(storyLines({ target: 't', quality: false, latency: true })[1], /^This is a recording of latency only of t: how long its answers took\. It holds no quality measurement/)
+  assert.match(storyLines({ target: 't', quality: false, latency: false })[1], /with no measurement in it yet/)
+  for (const q of [true, false]) for (const l of [true, false]) assert.doesNotMatch(storyLines({ target: 'x', quality: q, latency: l }).join(' '), /FeederWatch/)
+  // The examples line links only the loops the record measured.
+  assert.deepEqual(examplesLine({ quality: true, latency: false }), { say: 'The quality loop with a real example from this record: ', links: ['question'] })
+  assert.deepEqual(examplesLine({ quality: true, latency: true }).links, ['question', 'table'])
+  assert.deepEqual(examplesLine({ quality: false, latency: true }).links, ['table'])
+  assert.equal(examplesLine({}), null)
 })
 // The rings never move by themselves: a ring shows the step under the pointer, and falls back to the picked one.
 test('a ring shows the pointed step, else the picked one', () => {

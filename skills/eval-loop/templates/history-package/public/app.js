@@ -48,7 +48,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  repairMarks, placeRepairs, TERMS, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
+  repairMarks, placeRepairs, TERMS, storyLines, examplesLine, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
   measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
@@ -2826,16 +2826,32 @@ function howPage() {
       }
     })
   }, () => {})
+  // The story says what this record holds, of its own package: quality, latency or both, from the measurements the
+  // names list. Until they are in, only the line that holds for any record.
+  const story = h('div', { class: 'how__story' }, storyLines().map((t) => h('p', { text: t })))
+  const examples = h('p', { class: 'how__examples' })
+  examples.hidden = true
+  const pages = { question: () => link(LIFE_OF_A_QUESTION, null, 'Life of a question'), table: () => link(LIFE_OF_A_TABLE, null, 'Life of a stored table') }
+  whenNamed().then(() => {
+    const kinds = new Set([...names.measurement.values()].map((m) => m.kind))
+    const held = { quality: kinds.has('quality'), latency: kinds.has('latency') }
+    story.replaceChildren(...storyLines({ target: TARGET, ...held }).map((t) => h('p', { text: t })))
+    const ex = examplesLine(held)
+    if (ex) {
+      examples.replaceChildren(ex.say, ...ex.links.flatMap((k, i) => [i ? ' and ' : '', pages[k]()]), '.')
+      examples.hidden = false
+    }
+  })
   // Where to go next, under the story: the Overview first. A word the reader does not know is underlined where it is
   // used, and the glossary is one link away, so no list of definitions stands between the reader and the first page.
   return [pageHead('How it works', 'What this app records, before any number.'),
-    h('div', { class: 'how__story' }, STORY.map((t) => h('p', { text: t }))),
+    story,
     h('section', { class: 'how__guides', 'aria-label': 'Show me around' }, h('h2', { class: 'how__guides-title', text: 'Show me around' }),
       h('p', { class: 'how__guides-say', text: 'A short guided walk through this app, on a real example from this record. It points at what to look at, and what to click.' }), guideChoices(guide)),
     h('p', { class: 'how__start how__start--top', 'data-guide': 'how-start' }, h('a', { href: store.linkTo('overview'), class: 'how__go', text: 'Start with the Overview →' }), ' ', link('glossary', null, 'What the words mean')),
     h('p', { class: 'how__loops', text: LOOPS_LINE }),
     h('div', { class: 'rings' }, rings),
-    h('p', { class: 'how__examples' }, 'Each loop with a real example from this record: ', link(LIFE_OF_A_QUESTION, null, 'Life of a question'), ' and ', link(LIFE_OF_A_TABLE, null, 'Life of a stored table'), '.')]
+    examples]
 }
 
 // The first time a page shows a word from words.js TERMS, it is underlined and says its plain meaning on hover or
