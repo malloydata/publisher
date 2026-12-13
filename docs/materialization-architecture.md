@@ -139,6 +139,9 @@ three modules, one per kind, plus a fourth for a raw file's row count (`packages
 
 - **Neither brand can generate SQL by itself.** Neither is assignable to a Malloy
   `QueryMaterializer`.
+- **The brands are the primary enforcement.** Only `govern()` makes a `CallerRunnable`, and
+  nothing else can be handed to the run. The specs below are the backstop for code that never
+  holds a brand.
 - **The specs that pin the rule:**
   - `governance/sql_generation_sites.spec.ts` uses the type checker to find every read of a
     Malloy SQL member: `QueryMaterializer`'s `run`, `getPreparedResult`, `getSQL` and the rest,
@@ -156,7 +159,14 @@ three modules, one per kind, plus a fourth for a raw file's row count (`packages
     - every SQL-bearing value passed to a parameter typed `unknown`, `any`, `object` or `{}`, or a
       function's bare type parameter (`Reflect.get`, a generic indexed helper).
 
-    The pinned sites are the compiled-IR readers' views.
+    The pinned sites are the compiled-IR readers' views. The hand-off ratchet exempts a call into
+    a SQL module, which holds because none of their exports returns a parameter it took as
+    `unknown`, `any` or a bare type parameter; the spec pins that too. Only a standard or
+    library container's type parameter (`Map<K, V>`, `Promise<T>`) is treated as keeping a
+    value typed.
+  - Its check for "holds a SQL member" is one level deep: a value wrapped in an object or an
+    array (`{ q }`, `[q]`) is not seen.
+  - It also checks that `compile_facts.ts` never runs a query.
   - A probe module in the spec proves each form is caught, the ratchets' included.
   - `governance/governed_runnable_audit.spec.ts` uses the type checker, so it sees through
     aliases. It pins who mints and unwraps each brand, flags any cast to a brand, and pins the

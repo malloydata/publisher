@@ -3,27 +3,41 @@
 
 /**
  * Architecture rule K-1, "policy over data"
- * (docs/materialization-architecture.md, "Policy over data"), held by type.
+ * (docs/materialization-architecture.md, "Policy over data").
  *
- * A compiled query becomes SQL in exactly three modules, one per kind, and
- * nowhere else:
+ * The primary enforcement is the type brands: only `govern()` makes a
+ * `CallerRunnable`, and neither brand has a SQL method or is a
+ * `QueryMaterializer` (`governed_runnable.ts`, pinned by
+ * `governed_runnable_audit.spec.ts`). This spec is the backstop for code that
+ * never holds a brand: it finds, with the type checker, every read of a
+ * Malloy SQL member (matched by its declaring symbol; see
+ * {@link MALLOY_SQL_MEMBERS}) outside the modules where a compiled query may
+ * become SQL, one per kind:
  *
- * - `service/query_execution.ts`: a `CallerRunnable`, which only
- *   `QueryGovernor.govern()` makes, into a caller's rows or that run's SQL;
+ * - `service/query_execution.ts`: a `CallerRunnable` into a caller's rows or
+ *   that run's SQL;
  * - `service/build_statement.ts`: a `BuildRunnable` (an author's
  *   declaration, or a query routed over stored tables that
  *   `QueryGovernor.governBuild()` let through) into a build's SQL;
- * - `service/compile_facts.ts`: an inspection into facts, never SQL text.
+ * - `service/compile_facts.ts`: an inspection into facts, never SQL text,
+ *   and never a run;
+ * - `service/raw_table_facts.ts`: a package data file's row count.
  *
- * Every call or read of a Malloy SQL method (`run`, `runStream`,
- * `getPreparedResult`, `getSQL`, `loadPreparedResult`, `estimateQueryCost`,
- * `preparedResult`) is found by the type checker: a method of anything that
- * compiles a query (its receiver's type has `getPreparedResult`,
- * `getPreparedQuery`, `getSQL` or `loadPreparedResult`), or of a receiver
- * typed `any`. There is no allowlist of sites. A connection's own methods
- * (`runSQL`, `estimateQueryCost` on SQL text) are not compiles: the raw SQL
- * routes, which hold no model, are the one documented exception
- * (docs/security-posture.md), and they never reach these modules.
+ * There is no allowlist of sites. Two ratchets pin what hides a SQL member
+ * from the scan (casts, and hand-offs to erasing parameters), by file and
+ * enclosing symbol.
+ *
+ * Limits, stated so no one reads more into it:
+ * - The SQL-bearing check is one level deep: a value wrapped in an object
+ *   or an array (`{ q }`, `[q]`) is not seen as holding a SQL member.
+ * - The hand-off ratchet exempts a call into a SQL module, which assumes no
+ *   SQL module exports an erasing pass-through; a test below pins that none
+ *   returns a parameter it took as unknown, any or a bare type parameter.
+ *
+ * A connection's own methods (`runSQL`, `estimateQueryCost` on SQL text) are
+ * not compiles: the raw SQL routes, which hold no model, are the one
+ * documented exception (docs/security-posture.md), and they never reach these
+ * modules.
  */
 
 import { beforeAll, describe, expect, it } from "bun:test";
@@ -328,13 +342,20 @@ function erasing(typeNode: ts.TypeNode | undefined): boolean {
    }
    const type = checker.getTypeFromTypeNode(typeNode);
    if ((type.flags & ts.TypeFlags.TypeParameter) === 0) return false;
-   // A container's own parameter (`Map<K, V>.set`) keeps what it stores
-   // typed; a function's (`<T>(x: T, k: keyof T)`) can index it blind.
+   // A standard or library container's own parameter (`Map<K, V>.set`,
+   // `Promise<T>`) keeps what it stores typed. Anything else's, our own
+   // `Box<T>` or a function's (`<T>(x: T, k: keyof T)`), may index it blind.
    const owner = type.symbol?.declarations?.[0]?.parent;
-   return !(
-      owner &&
-      (ts.isClassDeclaration(owner) || ts.isInterfaceDeclaration(owner))
-   );
+   if (
+      !owner ||
+      !(ts.isClassDeclaration(owner) || ts.isInterfaceDeclaration(owner))
+   ) {
+      return true;
+   }
+   const declaredIn = owner.getSourceFile().fileName;
+   const standard = /[\\/]lib\.[^\\/]*\.d\.ts$/.test(declaredIn);
+   const outsideServer = !path.resolve(declaredIn).startsWith(SRC + path.sep);
+   return !(standard || outsideServer);
 }
 
 /**
@@ -448,6 +469,67 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
       );
       // A module with no site is a stale rule: the scan stopped seeing it.
       expect([...inModule].sort()).toEqual([...SQL_MODULES].sort());
+   });
+
+   it("compile_facts.ts compiles and reads, and never runs a query", () => {
+      const runs = sqlSites()
+         .filter((s) => s.file === FACTS_MODULE)
+         .filter((s) =>
+            /(^|\.)(run|runStream|loadPreparedResult)$/.test(s.member),
+         )
+         .map((s) => `${s.line} ${s.member}`);
+      expect(runs).toEqual([]);
+   });
+
+   it("no SQL module passes a value back through an erasing parameter", () => {
+      // The hand-off ratchet exempts a call into a SQL module, which holds
+      // only while none of their exports returns a parameter it took as
+      // unknown, any or a bare type parameter.
+      const passThrough: string[] = [];
+      for (const module of SQL_MODULES) {
+         const sf = files.find((f) => rel(f.fileName) === module)!;
+         for (const statement of sf.statements) {
+            if (
+               !ts.isFunctionDeclaration(statement) ||
+               !statement.name ||
+               !statement.modifiers?.some(
+                  (m) => m.kind === ts.SyntaxKind.ExportKeyword,
+               )
+            ) {
+               continue;
+            }
+            const returned = statement.type
+               ? checker.getTypeFromTypeNode(statement.type)
+               : undefined;
+            for (const param of statement.parameters) {
+               if (!erasing(param.type) || !ts.isIdentifier(param.name)) {
+                  continue;
+               }
+               const name = param.name.text;
+               const paramType = checker.getTypeAtLocation(param);
+               let returnsIt =
+                  returned !== undefined &&
+                  (returned === paramType ||
+                     (returned.isUnion() &&
+                        returned.types.includes(paramType)));
+               const visit = (node: ts.Node): void => {
+                  if (
+                     ts.isReturnStatement(node) &&
+                     node.expression &&
+                     ts.isIdentifier(node.expression) &&
+                     node.expression.text === name
+                  ) {
+                     returnsIt = true;
+                  }
+                  ts.forEachChild(node, visit);
+               };
+               if (statement.body) visit(statement.body);
+               if (returnsIt)
+                  passThrough.push(`${module} ${statement.name.text}(${name})`);
+            }
+         }
+      }
+      expect(passThrough).toEqual([]);
    });
 
    it("query_execution.ts takes only a CallerRunnable", () => {
@@ -570,6 +652,8 @@ export function wear(v: unknown) { return v as QueryMaterializer; }
 export function reflect(q: QueryMaterializer) { return Reflect.get(q, "run"); }
 function indexed<T>(x: T, k: keyof T) { return x[k]; }
 export function generic(q: QueryMaterializer) { return indexed(q, "getSQL"); }
+class Box<T> { constructor(readonly value: T) {} read(k: keyof T) { return this.value[k]; } }
+export function boxed(q: QueryMaterializer) { return new Box(q); }
 `;
 
 describe("K-1: the scan catches every bypass form", () => {
@@ -607,6 +691,7 @@ describe("K-1: the scan catches every bypass form", () => {
          expect(erasedArgumentSites()).toEqual({
             [`${at}#reflect`]: 1,
             [`${at}#generic`]: 1,
+            [`${at}#boxed`]: 1,
          });
          // A re-export with a .js specifier and a dynamic import both count.
          const probeImports = importsOf(files[0])
