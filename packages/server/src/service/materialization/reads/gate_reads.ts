@@ -34,6 +34,7 @@ import {
    readPreparedQuery,
    resolveStructRefSource,
 } from "../../governance/ir/prepared_query";
+import { activeName, fieldAt, fieldsByName } from "../../governance/ir/fields";
 import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
 import { malloyIdentifiers } from "../../query_text";
 
@@ -143,7 +144,7 @@ function nonStringType(t: unknown): boolean {
 
 /** The type of the field a path names on `source`, through joins. */
 function typeAt(source: unknown, path: readonly string[]): unknown {
-   return fieldAt(source, path)?.type;
+   return fieldAt<FieldLike>(source, path, true)?.type;
 }
 
 /** The IR nodes an equality-only comparison is built from. */
@@ -199,19 +200,6 @@ interface FieldLike {
    expressionType?: unknown;
 }
 
-function activeName(f: FieldLike): string {
-   return String(f.as ?? f.name);
-}
-
-function fieldsOf(struct: unknown): Map<string, FieldLike> {
-   const out = new Map<string, FieldLike>();
-   for (const f of ((struct as { fields?: unknown[] } | undefined)?.fields ??
-      []) as FieldLike[]) {
-      out.set(activeName(f), f);
-   }
-   return out;
-}
-
 /** One stage of a compiled query, as the query-filter walk reads it. */
 interface QueryStage {
    filterList?: unknown;
@@ -257,21 +245,6 @@ const LATER_STAGE = Symbol("later stage");
 
 function asArray(x: unknown): unknown[] {
    return Array.isArray(x) ? x : [];
-}
-
-/** The field a path names on `source`, through joins, or undefined. */
-function fieldAt(
-   source: unknown,
-   path: readonly string[],
-): (FieldLike & { expressionType?: unknown }) | undefined {
-   let at: unknown = source;
-   let field: FieldLike | undefined;
-   for (const name of path) {
-      field = fieldsOf(at).get(name);
-      if (field === undefined) return undefined;
-      at = field;
-   }
-   return field;
 }
 
 /**
@@ -529,7 +502,7 @@ class GateReadWalk {
          if ((at as { query?: unknown } | undefined)?.query !== undefined) {
             return false;
          }
-         field = fieldsOf(at).get(name);
+         field = fieldsByName<FieldLike>(at, true).get(name);
          if (field === undefined) return false;
          at = field;
       }
@@ -699,7 +672,7 @@ class GateReadWalk {
    joinsCompareNoString(source: unknown, path: readonly string[]): boolean {
       let at = source;
       for (const name of path.slice(0, -1)) {
-         const f = fieldsOf(at).get(name);
+         const f = fieldsByName<FieldLike>(at, true).get(name);
          if (f === undefined) return false;
          if (f.join !== undefined) {
             const on = (f as { onExpression?: unknown }).onExpression;
@@ -782,7 +755,7 @@ class GateReadWalk {
          this.unresolved = true;
          return;
       }
-      const f = fieldsOf(source).get(path[0]);
+      const f = fieldsByName<FieldLike>(source, true).get(path[0]);
       this.names.add(path[0]);
       if (f === undefined) {
          this.unresolved = true;
@@ -863,7 +836,7 @@ class GateReadWalk {
       let owner = source;
       let f: FieldLike | undefined;
       for (const [i, name] of path.entries()) {
-         f = fieldsOf(owner).get(name);
+         f = fieldsByName<FieldLike>(owner, true).get(name);
          if (f === undefined) return false;
          if (i < path.length - 1) owner = f;
       }
@@ -1455,12 +1428,14 @@ class GateReadWalk {
    /** A term on the entry point's fields, read from the join at `prefix`. */
    private entryTerm(ctx: FilterContext, e: unknown, prefix: string[]): void {
       const owner =
-         prefix.length === 0 ? ctx.entry : fieldAt(ctx.entry, prefix);
+         prefix.length === 0
+            ? ctx.entry
+            : fieldAt<FieldLike>(ctx.entry, prefix, true);
       const paths = fieldPathsIn(e).map((p) => [...prefix, ...p]);
       // A measure's value compares as a number does; its own filters are
       // followed as terms of their own.
       const measure = (p: string[]) => {
-         const f = fieldAt(ctx.entry, p);
+         const f = fieldAt<FieldLike>(ctx.entry, p, true);
          return f?.expressionType === "aggregate" && nonStringType(f.type);
       };
       for (const p of paths) if (measure(p)) this.namedMeasure(ctx, p);
@@ -1476,8 +1451,10 @@ class GateReadWalk {
          if (
             measure(p) &&
             this.valueComparesNoString(
-               fieldAt(ctx.entry, p)?.e,
-               p.length === 1 ? ctx.entry : fieldAt(ctx.entry, p.slice(0, -1)),
+               fieldAt<FieldLike>(ctx.entry, p, true)?.e,
+               p.length === 1
+                  ? ctx.entry
+                  : fieldAt<FieldLike>(ctx.entry, p.slice(0, -1), true),
             )
          ) {
             continue;
@@ -1544,13 +1521,15 @@ class GateReadWalk {
             return this.valueComparesNoString(n.kids?.e, source, depth + 1);
          case "field": {
             const path = n.path as string[];
-            const f = Array.isArray(path) ? fieldAt(source, path) : undefined;
+            const f = Array.isArray(path)
+               ? fieldAt<FieldLike>(source, path, true)
+               : undefined;
             if (f === undefined) return false;
             if (f.expressionType === "aggregate" && f.e !== undefined) {
                const owner =
                   path.length === 1
                      ? source
-                     : fieldAt(source, path.slice(0, -1));
+                     : fieldAt<FieldLike>(source, path.slice(0, -1), true);
                return this.measureComparesNoString(f.e, owner, depth + 1);
             }
             // A value read as it is: its nulls and its value, as a null test
@@ -1595,10 +1574,12 @@ class GateReadWalk {
    ): boolean {
       if (depth > 32 || !this.leavesNotString(e, source)) return false;
       return fieldPathsIn(e).every((p) => {
-         const f = fieldAt(source, p);
+         const f = fieldAt<FieldLike>(source, p, true);
          if (f === undefined) return false;
          const owner =
-            p.length === 1 ? source : fieldAt(source, p.slice(0, -1));
+            p.length === 1
+               ? source
+               : fieldAt<FieldLike>(source, p.slice(0, -1), true);
          if (f.e !== undefined) {
             // A measure is judged at its definition, never taken on trust.
             return f.expressionType === "aggregate"
@@ -1649,8 +1630,8 @@ class GateReadWalk {
          qf.expressionType === "aggregate" ||
          (qf.type === "fieldref" &&
             Array.isArray(qf.path) &&
-            fieldAt(input, qf.path as string[])?.expressionType ===
-               "aggregate");
+            fieldAt<FieldLike>(input, qf.path as string[], true)
+               ?.expressionType === "aggregate");
       const scalar = (qf: (typeof outputs)[number]): unknown => {
          if (qf.type === "fieldref" && Array.isArray(qf.path)) {
             return { node: "field", path: qf.path };
@@ -1704,7 +1685,7 @@ class GateReadWalk {
       for (const t of filteredTerms(e)) out.push(under(t));
       for (const p of fieldPathsIn(e)) {
          const path = [...prefix, ...p];
-         const f = fieldAt(source, path);
+         const f = fieldAt<FieldLike>(source, path, true);
          if (f?.expressionType === "aggregate" && f.e !== undefined) {
             if (
                !this.aggregateReads(
@@ -1761,7 +1742,7 @@ class GateReadWalk {
       const key = path.join(".");
       if (ctx.followed.has(key) || this.tooDeep()) return;
       ctx.followed.add(key);
-      const f = fieldAt(ctx.entry, path);
+      const f = fieldAt<FieldLike>(ctx.entry, path, true);
       if (f?.expressionType !== "aggregate" || f.e === undefined) return;
       const prefix = path.slice(0, -1);
       for (const t of filteredTerms(f.e)) this.entryTerm(ctx, t, prefix);

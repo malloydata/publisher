@@ -10,6 +10,7 @@
  * author's compiled sources and the binding; nothing here compiles.
  */
 
+import { activeName, fieldNameOf } from "../../governance/ir/fields";
 import type { Reroot } from "./served_copy";
 import {
    readSourceClassifications,
@@ -103,8 +104,7 @@ function recordTypeText(fields: unknown, depth: number): string | undefined {
    if (!Array.isArray(fields) || fields.length === 0) return undefined;
    const parts: string[] = [];
    for (const raw of fields) {
-      const field = raw as { name?: unknown; as?: unknown };
-      const name = field.as ?? field.name;
+      const name = fieldNameOf(raw);
       const type = liveTypeText(raw, depth + 1);
       if (typeof name !== "string" || type === undefined) return undefined;
       parts.push(`${name}::${type}`);
@@ -584,9 +584,9 @@ export function materializedReadPlan(
       join?: unknown;
       expressionType?: unknown;
    }[]) {
-      const name = f.as ?? f.name;
+      const name = fieldNameOf(f);
       if (
-         typeof name !== "string" ||
+         name === undefined ||
          typeof f.type !== "string" ||
          f.join !== undefined ||
          (f.expressionType !== undefined && f.expressionType !== "scalar")
@@ -825,13 +825,6 @@ export function joinedColumnNotes(
    };
 }
 
-/** A compiled field's name on its source (`as`, else `name`). */
-function fieldNameOf(field: unknown): string | undefined {
-   const f = (field ?? {}) as { name?: unknown; as?: unknown };
-   const name = f.as ?? f.name;
-   return typeof name === "string" ? name : undefined;
-}
-
 /**
  * The fields of the source reached through `path` (join names from the
  * re-rooted source down), read off the author's compiled fields; empty when
@@ -927,7 +920,7 @@ function inlinedJoinsOf(
          // A join the author hides is replaced by a record under the
          // join's own modifier ({@link InlinedJoin.access}).
          .filter((f) => f.join === "one")
-         .map((f) => [String(f.as ?? f.name), f] as const),
+         .map((f) => [activeName(f), f] as const),
    );
    const out: InlinedJoin[] = [];
    const leftOut: { name: string; why: string }[] = [];
@@ -942,7 +935,7 @@ function inlinedJoinsOf(
                as?: unknown;
                timeframe?: unknown;
             }[]
-         ).map((f) => [String(f.as ?? f.name), f] as const),
+         ).map((f) => [activeName(f), f] as const),
       );
       const columns: JoinedColumn[] = [];
       const annotatedFields: string[] = [];

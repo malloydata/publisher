@@ -44,6 +44,7 @@
  */
 
 import { compileFacts, type CompileFacts } from "../../compile_facts";
+import { activeName } from "../../governance/ir/fields";
 import { parseSourceID } from "../../source_identity";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
@@ -1060,7 +1061,7 @@ function viewShape(
            }
          | undefined;
       const view = def?.fields?.find(
-         (f) => f.type === "turtle" && (f.as ?? f.name) === plan.viewName,
+         (f) => f.type === "turtle" && activeName(f) === plan.viewName,
       );
       return {
          annotations: view?.annotations,
