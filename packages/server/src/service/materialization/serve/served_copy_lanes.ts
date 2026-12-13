@@ -68,6 +68,7 @@ export function compileInputOf(b: Binding): string {
          freshnessWindowSeconds: _window,
          freshnessFallback: _fallback,
          freshnessMaxSeconds: _max,
+         storeFailureFallback: _onFailure,
          retypedColumns: _retyped,
          ...read
       } = b;

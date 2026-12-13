@@ -156,7 +156,11 @@ const rollupRoute: RouteDecision<LegAnswer> = {
    served: "variant",
    kind: "rollup",
    runnable,
-   extra: legAnswer({ rollupMember: "orders__by_day" }),
+   // As the rollup leg resolves it: a store failure falls to the base.
+   extra: legAnswer({
+      rollupMember: "orders__by_day",
+      storeFailureFallback: "base",
+   }),
    considered: [
       { kind: "served", outcome: "skipped", reason: "does_not_answer" },
       { kind: "rollup", outcome: "used" },

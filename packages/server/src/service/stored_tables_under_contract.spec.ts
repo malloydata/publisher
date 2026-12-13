@@ -28,6 +28,7 @@ import {
 } from "./materialization/domain/binding";
 import type { FreshnessManifest } from "./materialization/domain/types";
 import { type Answer, canDegradeToLive } from "./materialization/serve/leg";
+import { storeFailureFallbackOf } from "./materialization/domain/freshness";
 import { ModelServing, type ModelServingHost } from "./model_serving";
 
 const NOW = new Date("2026-12-12T12:00:00.000Z");
@@ -407,6 +408,8 @@ describe("a stored answer whose fallback refuses live", () => {
          virtualMap: undefined,
          graftScope: undefined,
          rollupBaseSourceID: base.sourceIDs![0],
+         // As the rollup leg resolves it (serve/leg.ts).
+         storeFailureFallback: "base",
       },
       pastEntryPointGate: false,
       runFailed: false,
@@ -522,5 +525,64 @@ describe("a refusing rollup, persisted view or persisted query with no table", (
             pinned,
          ),
       ).toBeUndefined();
+   });
+});
+
+/**
+ * The store-failure fallback is resolved with the freshness, never read off
+ * the kind (materialization architecture, divergence 11): a rollup falls to
+ * its base, except under `refuse`.
+ */
+describe("a stored answer's store-failure fallback", () => {
+   const servedOver = (b: Binding): Answer => ({
+      leg: "served",
+      considered: [],
+      answer: {
+         runnable: stored,
+         tablesRead: [b],
+         shapeBindings: [b],
+         virtualMap: new Map() as never,
+         graftScope: undefined,
+      },
+      pastEntryPointGate: false,
+      runFailed: false,
+      databaseRead: new Set(),
+   });
+   const rollupBinding = (fallback: Binding["freshnessFallback"]): Binding => ({
+      ...table(60, fallback),
+      kind: "rollup",
+   });
+   const opts = { hasLiveRunnable: true, aborted: false };
+   const failed = new Error("the store failed");
+
+   it("lets a rollup binding fall to its base under live, and never under refuse, with no kind check", () => {
+      expect(
+         canDegradeToLive(servedOver(rollupBinding("live")), failed, opts),
+      ).toBe(true);
+      expect(
+         canDegradeToLive(servedOver(rollupBinding("refuse")), failed, opts),
+      ).toBe(false);
+   });
+
+   it("refuses rather than degrades on a stored-schema error (drift) under refuse", () => {
+      const drift = new Error(
+         'Binder Error: Referenced column "amount" not found',
+      );
+      expect(
+         canDegradeToLive(servedOver(table(60, "refuse")), drift, {
+            ...opts,
+            refusesLive: true,
+         }),
+      ).toBe(false);
+      expect(canDegradeToLive(servedOver(table(60, "live")), drift, opts)).toBe(
+         true,
+      );
+   });
+
+   it("resolves the rule once: refuse refuses, a rollup falls to its base, live retries live, none returns the error", () => {
+      expect(storeFailureFallbackOf("rollup", "refuse")).toBe("refuse");
+      expect(storeFailureFallbackOf("rollup", undefined)).toBe("base");
+      expect(storeFailureFallbackOf("materialize", "live")).toBe("live");
+      expect(storeFailureFallbackOf("materialize", undefined)).toBeUndefined();
    });
 });

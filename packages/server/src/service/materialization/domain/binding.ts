@@ -28,8 +28,10 @@
 import type { StoredTier, TableKind } from "./vocabulary";
 import {
    freshnessOf,
+   storeFailureFallbackOf,
    type Freshness,
    type FreshnessFallback,
+   type StoreFailureFallback,
 } from "./freshness";
 import type {
    BuildManifest,
@@ -106,6 +108,12 @@ export interface Binding {
    freshnessFallback?: FreshnessFallback;
    /** The effective `freshness.max`, stamped by the snapshot (see `stampFreshnessMax`). */
    freshnessMaxSeconds?: number;
+   /**
+    * What a run-time store failure of this table does, resolved with its
+    * freshness (`domain/freshness.ts` `storeFailureFallbackOf`). Absent on a
+    * hand-made binding, which resolves it the same way when read.
+    */
+   storeFailureFallback?: StoreFailureFallback;
 }
 
 /**
@@ -583,4 +591,14 @@ export function checkedKeyIs(
    key: string | undefined,
 ): boolean {
    return key !== undefined && columns?.[sourceID] === key;
+}
+
+/** `b`'s resolved store-failure fallback (see {@link Binding.storeFailureFallback}). */
+export function storeFailureFallbackOfBinding(
+   b: Binding,
+): StoreFailureFallback | undefined {
+   return (
+      b.storeFailureFallback ??
+      storeFailureFallbackOf(b.kind, b.freshnessFallback)
+   );
 }

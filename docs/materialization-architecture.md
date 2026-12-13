@@ -144,11 +144,13 @@ open finding: to be removed, or kept with a stated reason. Paths are under
     (`materialization/plan/index_upstreams.ts:105-123`) counts the persist plan, build connections
     and rollup bases, and not extracts; its own comment (`:100-103`) says an index reading an extract
     would then list no upstreams and never be re-embedded. Not yet confirmed by a test.
-11. **Serving verdict: a rollup answers live on any store failure, whatever its fallback.** A
-    stored table answers live on a run-time read failure only under `freshness.fallback="live"`,
-    and returns the error otherwise; a rollup always degrades to its base, "since a rollup only
-    accelerates" (`materialization/serve/leg.ts:259-266`;
-    [materialization](materialization.md#freshness-a-window-and-a-fallback)).
+11. **Removed (0.25.0): a rollup answered live on any store failure, whatever its fallback.** The
+    behaviour Decision 6 decided stays (a rollup falls to its base source), but it is now the
+    freshness rule's, not a kind test: each binding's store-failure fallback is resolved with its
+    freshness (`domain/freshness.ts` `storeFailureFallbackOf`: `refuse` refuses, a rollup falls to
+    its base, `live` retries live), and `serve/leg.ts` reads only that. Under `refuse` a store
+    failure, a stored-schema error (drift) included, is never retried on the warehouse, a rollup
+    over a `refuse` base included ([materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
 Checked and not a divergence: the standalone scheduler fires whole-package runs with no
 kind-specific logic (`materialization/run/materialization_scheduler.ts:469-484`).

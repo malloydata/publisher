@@ -428,3 +428,23 @@ export function narrowestFreshness(
       ...(max !== undefined ? { max } : {}),
    };
 }
+
+/**
+ * What a stored answer does when its store fails at run time: `live`, retry
+ * it on the warehouse; `base`, fall to the base source (a rollup, which only
+ * accelerates: Decision 6, "a rollup falls to its base source"); `refuse`,
+ * never answer from the warehouse; undefined, return the error. One rule,
+ * resolved where a binding's freshness is: a `refuse` (or retired
+ * `stale_ok`) fallback refuses whatever the kind (materialization
+ * architecture, divergence 11).
+ */
+export type StoreFailureFallback = "live" | "base" | "refuse";
+
+export function storeFailureFallbackOf(
+   kind: string,
+   fallback: FreshnessFallback | undefined,
+): StoreFailureFallback | undefined {
+   if (refusesPastBound(fallback)) return "refuse";
+   if (kind === "rollup") return "base";
+   return fallback === "live" ? "live" : undefined;
+}

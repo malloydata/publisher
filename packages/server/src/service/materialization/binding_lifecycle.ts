@@ -46,6 +46,7 @@ import {
    expiresAt,
    refusesPastBound,
    stampFreshnessMax,
+   storeFailureFallbackOf,
 } from "./domain/freshness";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
@@ -792,7 +793,17 @@ export class BindingLifecycle implements BoundTables {
             },
             declaredMax.get(b.virtualHandle),
          );
-         return asOfBuild(stamped) ? { ...stamped, asOfBuild: true } : stamped;
+         const resolved = storeFailureFallbackOf(
+            stamped.kind,
+            stamped.freshnessFallback,
+         );
+         const withFailure =
+            resolved !== undefined
+               ? { ...stamped, storeFailureFallback: resolved }
+               : stamped;
+         return asOfBuild(withFailure)
+            ? { ...withFailure, asOfBuild: true }
+            : withFailure;
       });
       // A table a stored read failed on serves nothing until the rebind
       // judges it again.
