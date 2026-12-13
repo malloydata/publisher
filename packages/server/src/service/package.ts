@@ -8,6 +8,7 @@ import {
    contractUnreadable,
    finishFinding,
    modelRefused,
+   inputTypeUnchecked,
    nothingServable,
    inputCheckMode,
    type LoadFinding,
@@ -2496,7 +2497,23 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       ];
       // A contract that could not be read (docs/inputs.md, decided
       // 2026-12-12): the version compiles live and nothing is checked.
-      if (inputs?.unreadable !== undefined) {
+      if (inputs?.uncheckedTypes?.length) {
+         // The contract was refused for a declared type the check cannot
+         // declare: say which, not only that it is unreadable.
+         for (const unchecked of inputs.uncheckedTypes) {
+            pkg.inputFindings.push(
+               finishFinding(
+                  inputTypeUnchecked(unchecked),
+                  {
+                     environment: environmentName,
+                     package: packageName,
+                     versionId,
+                  },
+                  detectedAt,
+               ),
+            );
+         }
+      } else if (inputs?.unreadable !== undefined) {
          pkg.inputFindings.push(
             finishFinding(
                contractUnreadable(inputs.unreadable),

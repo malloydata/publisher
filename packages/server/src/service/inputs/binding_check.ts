@@ -209,6 +209,12 @@ function wording(
             message: `The input of source ${source} was not fully checked.`,
             why: "The binding check could not read all of the input by the load's deadline. What it did not read is unknown: the source keeps the verdict it had (a refused source stays refused), and the next check reads it again.",
          };
+      case "load-input-type-unchecked":
+         return {
+            message:
+               "A declared input type holds a column the binding check cannot declare.",
+            why: "The version's contract is refused, so the version runs with no input checks: it compiles against its tables as they are, and nothing is refused for drift. Remove the column from the declared type, or cast it to a type a `type:` can declare (string, number, boolean, date, timestamp), and publish again.",
+         };
       case "load-contract-unreadable":
          return {
             message: "The version's input contract could not be read.",
@@ -536,6 +542,34 @@ export function contractUnreadable(why: string): FindingDraft {
       message: words.message,
       why: words.why,
       detail: { reason: why },
+   } as FindingDraft;
+}
+
+/**
+ * `load-input-type-unchecked` for a declared input whose type holds columns
+ * the check cannot declare (docs/inputs.md, decided 2026-12-12): its contract
+ * is refused, so the version runs unchecked. A warning, naming the input and
+ * the columns in the operator's detail.
+ */
+export function inputTypeUnchecked(unchecked: {
+   connectionName: string;
+   handle: string;
+   fields: readonly string[];
+}): FindingDraft {
+   const words = wording("load-input-type-unchecked", "");
+   return {
+      scope: "package",
+      cause: "contract",
+      code: "load-input-type-unchecked",
+      severity: "warn",
+      message: `${words.message} Input ${unchecked.handle}: ${unchecked.fields.join(", ")}.`,
+      why: words.why,
+      detail: {
+         virtualName: unchecked.handle,
+         connection: unchecked.connectionName,
+         contractOrigin: "declared",
+         tableColumns: [...unchecked.fields],
+      },
    } as FindingDraft;
 }
 

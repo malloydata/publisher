@@ -292,8 +292,11 @@ export async function readContractLocation(
          error instanceof ContractUnreadableError
             ? error.message
             : "it is not JSON";
-      throw new BadRequestError(
-         `The contract at ${location} is unusable: ${why}`,
+      // The decode's error rides along, so a later load can tell an
+      // unchecked declared type from another unreadable contract.
+      throw Object.assign(
+         new BadRequestError(`The contract at ${location} is unusable: ${why}`),
+         { cause: error },
       );
    }
 }
