@@ -99,31 +99,8 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
 /** H1: modules with no header. None is allowed. */
 export const MATERIALIZATION_HEADER_ALLOWLIST = {};
 
-/**
- * H2: ticket numbers, phase or step labels, plan labels and dates in
- * comments. Each entry is a plan label in a file an open pull request
- * changes (`open-pr`): its comment-only fix waits so the two do not
- * conflict, and the entry leaves with it.
- */
-export const MATERIALIZATION_HISTORY_ALLOWLIST = {
-   "service/materialization/plan/materialize_compile.ts": {
-      count: 1,
-      step: "open-pr",
-   },
-   "service/materialization/plan/rollup_plan.ts": { count: 1, step: "open-pr" },
-   "service/materialization/run/incremental_apply.ts": {
-      count: 2,
-      step: "open-pr",
-   },
-   "service/materialization/serve/rollup_variants.ts": {
-      count: 1,
-      step: "open-pr",
-   },
-   "service/materialization/serve/served_copy_serve.ts": {
-      count: 1,
-      step: "open-pr",
-   },
-};
+/** H2: ticket numbers, phase or step labels and dates in comments. None is allowed. */
+export const MATERIALIZATION_HISTORY_ALLOWLIST = {};
 
 /** H4: exports with no production use, "<file>#<name>": step. None is allowed. */
 export const MATERIALIZATION_UNIMPORTED_EXPORTS = {};

@@ -499,10 +499,9 @@ const importDirectionRule = {
 //       `rule R12`, `case 2`, `decision 6`): spell the concept. History belongs
 //       in the commit message.
 //
-// Their lists in materialization_allowlists.mjs name the exceptions: none for
-// H1, and for H2 only plan labels in files an open pull request changes.
-// src/service/materialization/layer_rules.spec.ts fails on any violation the
-// lists do not name, and on an entry whose violation is gone.
+// Both allow no exceptions: their lists in materialization_allowlists.mjs are
+// empty, and src/service/materialization/layer_rules.spec.ts fails on any
+// violation.
 // ---------------------------------------------------------------------------
 const mzFileOf = (context) => {
    const filename = context.filename ?? context.getFilename();

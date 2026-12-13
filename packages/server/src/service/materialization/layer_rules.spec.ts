@@ -43,11 +43,10 @@ const LAYERS = ["domain", "text", "reads", "plan", "run", "serve"] as const;
 /**
  * A step of the plan, as an entry's tag names it (`D2` to `D4`: the dialect
  * abstraction's collation readers, connection registry, and passthrough
- * builds), `table`: a count frozen as part of the dialect table, which no
- * step removes and only a reviewed change grows, or `open-pr`: a comment-only
- * fix waiting on an open pull request that changes the same file.
+ * builds), or `table`: a count frozen as part of the dialect table, which no
+ * step removes and only a reviewed change grows.
  */
-const STEP = /^(L|R|2[a-r]|2g\.[1-4]|5|D[2-4]|table|open-pr)$/;
+const STEP = /^(L|R|2[a-r]|2g\.[1-4]|5|D[2-4]|table)$/;
 
 function walk(dir: string): string[] {
    return fs
