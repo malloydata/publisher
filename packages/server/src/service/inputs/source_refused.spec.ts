@@ -262,6 +262,32 @@ describe("what a refused version reports", () => {
       expect(JSON.stringify(served)).toContain("ann");
    });
 
+   it("checks its inputs on a manifest bind of the copy that captured its contract", async () => {
+      setInputCheckModeForTests("enforce");
+      const captured = await load();
+      expect(captured.capturedInputContract()).toBe(true);
+      await writeOrders(false);
+      await captured.reloadAllModels({});
+      expect(captured.refusedInputCount()).toBe(1);
+      const error = await run(
+         captured,
+         "run: orders -> { aggregate: n is count() }",
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(SourceRefusedError);
+      const served = await run(
+         captured,
+         "run: customers -> { group_by: name }",
+      );
+      expect(JSON.stringify(served)).toContain("ann");
+      // Its inputs report the bind's findings.
+      const row = captured
+         .inputsAnswer()
+         .inputs?.find((i) => i.handle === "'data/orders.parquet'");
+      expect(row?.findings?.map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+   });
+
    it("serves nothing when its only source is refused, beside a given", async () => {
       const lone = writeTempPackage(
          {
@@ -301,6 +327,24 @@ source: orders is duckdb.table('data/orders.parquet')
          expect(pkg.getInputFindings().map((f) => f.code)).toContain(
             "load-nothing-servable",
          );
+         // A copy a query's re-check made, bound again by a manifest whose
+         // check refuses its last source: the loss is the bind's, a load's.
+         await writer.runSQL(
+            `COPY (SELECT 1 AS id, 2.5::DOUBLE AS amount) TO '${file}' (FORMAT PARQUET)`,
+         );
+         const requeried = await loadLone({
+            contract: captured,
+            phase: "query",
+         });
+         expect(requeried.refusedInputCount()).toBe(0);
+         await writer.runSQL(
+            `COPY (SELECT 1 AS id) TO '${file}' (FORMAT PARQUET)`,
+         );
+         await requeried.reloadAllModels({});
+         const nothing = requeried
+            .getInputFindings()
+            .find((f) => f.code === "load-nothing-servable");
+         expect(nothing?.phase).toBe("load");
       } finally {
          lone.cleanup();
       }

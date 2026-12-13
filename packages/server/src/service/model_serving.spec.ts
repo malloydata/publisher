@@ -38,6 +38,7 @@ import { resetMaterializationTelemetryForTesting } from "../materialization_metr
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
 import {
+   isMissingRelationError,
    ModelServing,
    type ModelServingHost,
    querySpanAttributes,
@@ -842,5 +843,24 @@ describe("the path report of a query that read extracts", () => {
       const live = { kind: "live" as const };
       expect(servedByExtracts(live, [], undefined)).toBe(live);
       expect(servedByExtracts(live, undefined, undefined)).toBe(live);
+   });
+});
+
+describe("a warehouse rejection that starts an input re-check", () => {
+   it("recognizes each warehouse's missing table or column, and nothing else", () => {
+      for (const message of [
+         'relation "public.orders" does not exist',
+         'Binder Error: Referenced column "amount" not found',
+         "Not found: Table my-proj:sales.orders was not found in location US",
+         "Unrecognized name: amount at [1:8]",
+         "SQL compilation error: invalid identifier 'AMOUNT'",
+      ]) {
+         expect(isMissingRelationError(new Error(message))).toBe(true);
+      }
+      expect(
+         isMissingRelationError(
+            new Error("permission denied for table orders"),
+         ),
+      ).toBe(false);
    });
 });

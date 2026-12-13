@@ -8,6 +8,7 @@ import {
    contractUnreadable,
    finishFinding,
    modelRefused,
+   incompleteInputCount,
    inputTypeUnchecked,
    nothingServable,
    inputCheckMode,
@@ -865,12 +866,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private inputs: LoadInputsResult | undefined;
    /** Whether this load captured {@link inputs}' contract, rather than being handed it. */
    private capturedContract = false;
+   /**
+    * Whether a binding check has run on this copy: on its load when it was
+    * handed its contract, or on a later manifest bind when it captured it.
+    */
+   private inputsChecked = false;
    /** The binding check's findings at this load. */
    private inputFindings: LoadFinding[] = [];
    /** The `contractLocation` this load read its contract from, if any. */
    private loadedContractLocation: string | undefined;
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
    private inputRecheck: (() => void) | undefined;
+   /** What a manifest bind's check tells of the verdicts it reached. */
+   private inputVerdictsChanged:
+      | ((verdicts: ReadonlyMap<string, InputVerdict> | undefined) => void)
+      | undefined;
    /**
     * Each input's binding (docs/inputs.md, §3): bound, or refused by its
     * binding check, by {@link inputKey}. Undefined when nothing is refused
@@ -2490,6 +2500,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ? { contract: inputs.contract }
          : outcome.inputs;
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
+      pkg.inputsChecked = !pkg.capturedContract;
       // The binding check's findings (docs/inputs.md, §4), and each model
       // file the load refused: reported on the load's answer and /status.
       pkg.findingPhase = inputs?.phase ?? "load";
@@ -2541,10 +2552,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             ),
          );
       }
-      recordInputCheckIncomplete(
-         pkg.inputFindings.filter((f) => f.code === "load-check-incomplete")
-            .length,
-      );
+      recordInputCheckIncomplete(incompleteInputCount(pkg.inputFindings));
       pkg.applyInputVerdicts(inputs?.previousVerdicts, detectedAt);
       // An `info` finding (a column the table gained) is no mismatch.
       const mismatches = pkg.inputFindings.filter((f) => f.severity !== "info");
@@ -2716,7 +2724,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    } {
       const contract = this.getInputContract();
       if (!contract) return {};
-      const checked = !this.capturedContract;
+      const checked = this.inputsChecked;
       return {
          inferredContracts: inferredContractsOf(contract),
          inputs: inputRowsOf(contract).map((row) => {
@@ -2770,19 +2778,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private applyInputVerdicts(
       previous: ReadonlyMap<string, InputVerdict> | undefined,
       at: Date,
-      /**
-       * A check after this copy's load (a manifest bind's recompile): it
-       * checked the inputs against the contract, so its verdicts hold even
-       * on a copy whose load captured that contract.
-       */
-      laterCheck = false,
    ): void {
       const contract = this.inputs?.contract;
-      if (
-         !contract ||
-         (this.capturedContract && !laterCheck) ||
-         inputCheckMode() !== "enforce"
-      ) {
+      if (!contract || !this.inputsChecked || inputCheckMode() !== "enforce") {
          this.inputVerdicts = undefined;
          return;
       }
@@ -3017,6 +3015,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          this.inputs?.contract !== undefined &&
          inputCheckMode() === "enforce"
       );
+   }
+
+   /** What a manifest bind's check calls with the verdicts it reached. */
+   public setInputVerdictsListener(
+      listener: (
+         verdicts: ReadonlyMap<string, InputVerdict> | undefined,
+      ) => void,
+   ): void {
+      this.inputVerdictsChanged = listener;
    }
 
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
@@ -5579,6 +5586,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // finish keeps each verdict it had.
       if (outcome.inputs?.findings !== undefined) {
          const at = new Date();
+         // A bind's check is a load's, whatever check made this copy.
+         this.findingPhase = "load";
          // A model file still refused (kept by keepLastGoodModels) keeps
          // its finding; the worker's check reports none for it.
          const stillRefused = [...this.models.values()].flatMap((m) => {
@@ -5596,14 +5605,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      versionId: this.getVersionId(),
                   },
                   at,
+                  this.findingPhase,
                ),
             ),
          ];
-         recordInputCheckIncomplete(
-            this.inputFindings.filter((f) => f.code === "load-check-incomplete")
-               .length,
-         );
-         this.applyInputVerdicts(undefined, at, true);
+         recordInputCheckIncomplete(incompleteInputCount(this.inputFindings));
+         this.inputsChecked = true;
+         this.applyInputVerdicts(undefined, at);
+         this.inputVerdictsChanged?.(this.inputVerdicts);
       }
       // A version's binding is serving state on its registry row, which a
       // reload keeps; its publisher.json is immutable content. Only a package

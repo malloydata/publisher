@@ -19,10 +19,14 @@ import {
    checkDeclaredPrecision,
    checkIncomplete,
    checkInferred,
+   checkReadInput,
    declaredDrafts,
+   incompleteInputCount,
    inputCheckMode,
    loadFindingId,
+   nothingServable,
    setInputCheckModeForTests,
+   statusFinding,
    nativeChange,
    type LoadFinding,
 } from "./binding_check";
@@ -755,6 +759,55 @@ describe("the binding check's rules", () => {
    });
 });
 
+describe("the incomplete-inputs count", () => {
+   it("counts each input once, however many sources read it", () => {
+      const input = {
+         connectionName: "duckdb",
+         handle: "orders",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [],
+      };
+      const finished = (drafts: ReturnType<typeof checkIncomplete>) =>
+         drafts.map(
+            (d, i) =>
+               ({
+                  ...d,
+                  id: String(i),
+                  phase: "load",
+                  detectedAt: "t",
+               }) as LoadFinding,
+         );
+      const two = finished(checkIncomplete(input, ["structure"], ["a", "b"]));
+      expect(two).toHaveLength(2);
+      expect(incompleteInputCount(two)).toBe(1);
+      // A declared read of the same handle is another input.
+      const declared = finished(
+         checkIncomplete(
+            { ...input, kind: "virtual", origin: "declared" },
+            ["structure"],
+            ["c"],
+         ),
+      );
+      expect(incompleteInputCount([...two, ...declared])).toBe(2);
+   });
+});
+
+describe("a version with nothing servable, as /status reports it", () => {
+   it("keeps its own wording, not a read failure's", () => {
+      const draft = nothingServable();
+      const reported = statusFinding({
+         ...draft,
+         id: "f",
+         phase: "load",
+         detectedAt: "t",
+      } as LoadFinding);
+      expect(reported.message).toBe(draft.message);
+      expect(reported.why).toBe(draft.why);
+      expect(reported.why).not.toContain("grant");
+   });
+});
+
 describe("a contract captured on DuckDB 1.x, checked on 2.0", () => {
    // DuckDB 2.0 reports an untyped NULL column as "NULL" where 1.x reported
    // INTEGER; read as 1.x's, so an upgrade refuses no source.
@@ -766,6 +819,19 @@ describe("a contract captured on DuckDB 1.x, checked on 2.0", () => {
          "same",
       );
       expect(nativeChange("VARCHAR", '"NULL"')).toBe("changed");
+      expect(
+         nativeChange("MAP(VARCHAR, INTEGER)", 'MAP(VARCHAR, "NULL")'),
+      ).toBe("same");
+   });
+
+   it('keeps an enum label or a member named "NULL" as written', () => {
+      expect(nativeChange("ENUM('INTEGER')", `ENUM('"NULL"')`)).toBe("changed");
+      expect(
+         nativeChange('STRUCT("NULL" VARCHAR)', "STRUCT(INTEGER VARCHAR)"),
+      ).toBe("changed");
+      expect(nativeChange(`ENUM('"NULL"', 'b')`, `ENUM('"NULL"', 'b')`)).toBe(
+         "same",
+      );
    });
 
    it('finds nothing for a column 1.x captured as an integer that 2.0 reports as sql native "NULL"', () => {
@@ -816,6 +882,37 @@ describe("a check that could not read all of an input", () => {
       expect(finding.severity).toBe("warn");
       expect(finding.why).toContain("its native types");
       expect(finding.detail?.virtualName).toBe("orders");
+   });
+
+   it("compares nothing of an inferred input whose native types were not read, so it refuses nothing", () => {
+      const input = {
+         connectionName: "duckdb",
+         handle: "orders",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [{ name: "amount", type: "number" as const }],
+      };
+      // Its columns were read and `amount` now reads as a string, but its
+      // native types were not: the check did not finish, so the handle
+      // keeps its verdict (decided item 24).
+      const live = {
+         schema: { fields: [{ name: "amount", type: "string" }] },
+         incomplete: ["native" as const],
+      };
+      const checked = checkReadInput(input, live, ["orders"], ["orders"]);
+      expect(checked.findings.map((f) => f.code)).toEqual([
+         "load-check-incomplete",
+      ]);
+      expect(checked.declared).toBe(false);
+      // Read whole, the same change is drift.
+      expect(
+         checkReadInput(
+            input,
+            { schema: live.schema },
+            ["orders"],
+            ["orders"],
+         ).findings.map((f) => f.code),
+      ).toEqual(["load-type-field-mismatch"]);
    });
 });
 

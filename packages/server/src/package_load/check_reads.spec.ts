@@ -9,6 +9,7 @@ import type { LiveRelation } from "../service/inputs/binding_check";
 import {
    applyNativeReadings,
    beforeDeadline,
+   declaredFindings,
    LATE,
    unreadForNow,
 } from "./check_reads";
@@ -93,5 +94,28 @@ describe("a check read the database turned away", () => {
       ]) {
          expect(unreadForNow({ error })).toEqual({ error });
       }
+   });
+
+   it("is incomplete when the declared check file's own read was turned away, and refuses on a real problem", () => {
+      const input = {
+         connectionName: "pg",
+         handle: "public.t",
+         kind: "virtual" as const,
+         origin: "declared" as const,
+         columns: [],
+      };
+      const codes = (message: string) =>
+         declaredFindings(input, [{ message }], ["s"]).map((f) => [
+            f.code,
+            f.severity,
+         ]);
+      expect(
+         codes(
+            "Error fetching schema for public.t: canceling statement due to statement timeout",
+         ),
+      ).toEqual([["load-check-incomplete", "warn"]]);
+      expect(codes('relation "public.t" does not exist')).toEqual([
+         ["load-table-missing", "error"],
+      ]);
    });
 });

@@ -9,7 +9,13 @@
  */
 
 import { databaseBusyMarker } from "../errors";
-import type { LiveRelation } from "../service/inputs/binding_check";
+import {
+   checkIncomplete,
+   declaredDrafts,
+   type FindingDraft,
+   type LiveRelation,
+} from "../service/inputs/binding_check";
+import type { InputContract } from "../service/inputs/contract";
 import { isFailedRead } from "../service/materialization/domain/types";
 import type { UpstreamSchemaReading } from "../service/materialization/domain/upstream_schemas";
 import { isTransientDatabaseMessage } from "../transient_database_errors";
@@ -84,14 +90,38 @@ export function applyNativeReadings(
  * never a refusal (`load-table-unreadable`) of a table that may be fine.
  */
 export function unreadForNow(relation: LiveRelation): LiveRelation {
-   const error = relation.error;
-   if (
-      relation.schema !== undefined ||
-      error === undefined ||
-      (databaseBusyMarker(error) === undefined &&
-         !isTransientDatabaseMessage(error))
-   ) {
+   if (relation.schema !== undefined || !turnedAwayForNow(relation.error)) {
       return relation;
    }
    return { incomplete: ["structure"] };
+}
+
+/**
+ * Whether `message` is a read the database turned away for now (busy, out of
+ * sessions, its statement timeout, a dropped session), which says nothing
+ * of the table.
+ */
+function turnedAwayForNow(message: string | undefined): boolean {
+   return (
+      message !== undefined &&
+      (databaseBusyMarker(message) !== undefined ||
+         isTransientDatabaseMessage(message))
+   );
+}
+
+/**
+ * A declared input's problems from its check file as findings. The check
+ * file's compile reads the table again, so a problem that is a read the
+ * database turned away for now makes the input incomplete, like the first
+ * read's (decided item 24), never a refusal of a table that may be fine.
+ */
+export function declaredFindings(
+   input: InputContract,
+   problems: readonly { code?: string; message: string }[],
+   sources: readonly string[],
+): FindingDraft[] {
+   if (problems.some((p) => turnedAwayForNow(p.message))) {
+      return checkIncomplete(input, ["structure"], sources);
+   }
+   return declaredDrafts(input, problems, sources);
 }

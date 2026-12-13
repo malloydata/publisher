@@ -136,7 +136,11 @@ export function nativeChange(
 export function withNullAsInteger(t: string): string {
    const bare = t.trim();
    if (bare === "NULL" || bare === '"NULL"') return "INTEGER";
-   return t.replace(/"NULL"/g, "INTEGER");
+   // Only where a type stands: before the end, `)`, `,` or `[`; never inside
+   // a quoted enum label, nor a member named "NULL", which a type follows.
+   return t.replace(/'(?:[^']|'')*'|"NULL"(?=\s*(?:$|[),[]))/g, (m) =>
+      m.startsWith("'") ? m : "INTEGER",
+   );
 }
 
 /**
@@ -250,6 +254,11 @@ function wording(
          return {
             message: `No stored table of ${source} is built yet.`,
             why: "It never answers live (it is an extract, or its freshness.fallback is refuse), and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+         };
+      case "load-nothing-servable":
+         return {
+            message: "Every source of the version is refused.",
+            why: "Each source reads an input that fails its binding check, or depends on one that does. The version stays loaded and serves again, with no reload, as its inputs pass their check.",
          };
       case "load-connection-unavailable":
          return {
@@ -605,8 +614,7 @@ export function nothingServable(): FindingDraft {
       cause: "origin",
       code: "load-nothing-servable",
       severity: "error",
-      message: "Every source of the version is refused.",
-      why: "Each source reads an input that fails its binding check, or depends on one that does. The version stays loaded and serves again, with no reload, as its inputs pass their check.",
+      ...wording("load-nothing-servable", ""),
    } as FindingDraft;
 }
 
@@ -659,6 +667,62 @@ export function checkIncomplete(
          .map((u) => (u === "structure" ? "its columns" : "its native types"))
          .join(" and ")}.`,
    }).map((d) => ({ ...d, cause: "origin" }));
+}
+
+/**
+ * How many inputs `findings` report incomplete: each input once, however
+ * many of its sources a `load-check-incomplete` names. A `table('t')` and a
+ * `virtual('t')::T` of one handle are two inputs (decided item 25).
+ */
+export function incompleteInputCount(findings: readonly LoadFinding[]): number {
+   return new Set(
+      findings
+         .filter((f) => f.code === "load-check-incomplete")
+         .map((f) =>
+            JSON.stringify([
+               f.detail?.connection,
+               f.detail?.virtualName,
+               f.detail?.contractOrigin,
+            ]),
+         ),
+   ).size;
+}
+
+/**
+ * One input held to what the check read of its bound relation. What the
+ * check could not read is not compared (decided item 24): an input whose
+ * columns were not read reports only `load-check-incomplete`, and so does an
+ * inferred one whose native types were not read, since its comparison reads
+ * them, so either keeps the verdict it had. A declared input is checked by
+ * its check file, which reads the table itself: `declared` is true when that
+ * check runs next.
+ */
+export function checkReadInput(
+   input: InputContract,
+   relation: LiveRelation,
+   sources: readonly string[],
+   untypedSources: readonly string[],
+): { findings: FindingDraft[]; declared: boolean } {
+   const incomplete = relation.incomplete?.length
+      ? checkIncomplete(input, relation.incomplete, sources)
+      : [];
+   if (relation.incomplete?.includes("structure")) {
+      return { findings: incomplete, declared: false };
+   }
+   if (input.origin === "declared") {
+      return {
+         findings: [
+            ...incomplete,
+            ...checkDeclaredPrecision(input, relation, sources),
+         ],
+         declared: true,
+      };
+   }
+   if (incomplete.length) return { findings: incomplete, declared: false };
+   return {
+      findings: checkInferred(input, relation, sources, untypedSources),
+      declared: false,
+   };
 }
 
 /**

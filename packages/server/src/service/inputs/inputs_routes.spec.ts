@@ -163,6 +163,18 @@ describe("a version's inputs and its re-check", () => {
       await request(app)
          .post(`${ENV}/packages`)
          .send({ name: "sales", location: "/tmp/sales" });
-      expect(calls.map((c) => c[2])).toEqual([false, undefined]);
+      // The legacy alias mirrors it.
+      await request(app)
+         .post(`${API_PREFIX}/projects/acme/packages?strict=false`)
+         .send({ name: "sales", location: "/tmp/sales" });
+      await request(app)
+         .post(`${API_PREFIX}/projects/acme/packages`)
+         .send({ name: "sales", location: "/tmp/sales" });
+      expect(calls.map((c) => c[2])).toEqual([
+         false,
+         undefined,
+         false,
+         undefined,
+      ]);
    });
 });
