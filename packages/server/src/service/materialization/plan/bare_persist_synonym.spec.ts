@@ -125,16 +125,23 @@ async function plan(text: string) {
          null,
       );
       const wire = packagePlan.plan;
-      // The directory differs per package. A query-shaped `#@ persist`
-      // source's build is the source itself, at its table's address
-      // (pinned below), so its address and SQL are compared there.
+      // The directory differs per package, spelled as a path and, in a
+      // sourceID, as a URL (on Windows the two differ). A query-shaped
+      // `#@ persist` source's build is the source itself, at its table's
+      // address (pinned below), so its address and SQL are compared there.
+      const unDir = (text: string) =>
+         text
+            .split(pathToFileURL(dir).href)
+            .join("<DIR>")
+            .split(dir)
+            .join("<DIR>");
       const local = (o: unknown) =>
          JSON.parse(
-            JSON.stringify(o ?? null, (k, v) =>
-               k === "sourceEntityId" || k === "sql" ? undefined : v,
-            )
-               .split(dir)
-               .join("<DIR>"),
+            unDir(
+               JSON.stringify(o ?? null, (k, v) =>
+                  k === "sourceEntityId" || k === "sql" ? undefined : v,
+               ),
+            ),
          );
       return {
          findings: packagePlan.annotationFindings
@@ -143,9 +150,7 @@ async function plan(text: string) {
          deprecated: packagePlan.annotationFindings
             .filter((f) => f.code === "deprecated-persist-keys")
             .map((f) => f.subject),
-         gate: runLoadGateText(packagePlan, { versionScoped: false })
-            .split(dir)
-            .join("<DIR>"),
+         gate: unDir(runLoadGateText(packagePlan, { versionScoped: false })),
          sources: local(
             Object.values(wire?.sources ?? {}).sort((x, y) =>
                x.name.localeCompare(y.name),
@@ -406,6 +411,23 @@ source: pb is raw2 -> { group_by: id, e }
          expect(sql).toContain("rt2_pb_table");
       });
 
+      it(`builds a rollup over a source joining two ${spelling} sources over the one table it reads`, async () => {
+         const { c } = await packages.plan({
+            "m.malloy": `${TWO(spelling)}source: r is pb extend {
+  join_one: pa on pa.id = id
+  #(rollup) grain=["e"]
+  measure: n is count()
+}
+`,
+         });
+         expect(downstreamOf(c, /^r__rollup__/)).toEqual({
+            planned: true,
+            upstreams: ["pb"],
+            edges: ["pb"],
+            refused: [],
+         });
+      });
+
       it(`builds a rollup over a ${spelling} base declared in another file over its table`, async () => {
          const { c } = await packages.plan({
             "a.malloy": `##! experimental { persistence }
@@ -454,7 +476,7 @@ source: s is a extend {
    }
 
    for (const spelling of ["#@ persist", "#(materialize)"]) {
-      it(`plans a ${spelling} source the file does not export`, async () => {
+      it(`refuses a ${spelling} source the file does not export`, async () => {
          const { c } = await packages.plan({
             "m.malloy": `##! experimental { persistence }
 source: t is duckdb.sql("SELECT 1 AS a, 2 AS b")
@@ -470,28 +492,15 @@ export { r }
             Object.values(plan?.sources ?? {})
                .map((s) => s.name)
                .sort(),
-         ).toEqual(["q", "r"]);
-         expect(Object.values(plan?.refusedSources ?? {})).toEqual([]);
+         ).toEqual(["r"]);
+         expect(
+            Object.values(plan?.refusedSources ?? {}).map((r) => [
+               r.name,
+               r.reason,
+            ]),
+         ).toEqual([["q", "generated_build_failed"]]);
       });
    }
-
-   it("plans a #@ persist source declared under a dot directory, as #(materialize)", async () => {
-      const { c } = await packages.plan({
-         ".lib/b.malloy": `##! experimental { persistence }
-source: t is duckdb.sql("SELECT 1 AS a")
-#@ persist
-source: s is t -> { group_by: a }
-`,
-         "m.malloy": `##! experimental { persistence }
-import { s } from ".lib/b.malloy"
-source: r is s extend { dimension: c is a + 1 }
-`,
-      });
-      const plan = derivePackagePlan(c, null).plan;
-      expect(
-         Object.values(plan?.sources ?? {}).map((s) => [s.name, s.origin]),
-      ).toEqual([["s", "materialize"]]);
-   });
 });
 
 /**
@@ -549,15 +558,14 @@ source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, TIMESTAMP '2026-01-01' AS ts")
 });
 
 /**
- * A refused `#@ persist` source stays in the name fold of the address it
- * shares, as it did when the persist leg planned it (a table refused only
- * after the fold), so its sibling keeps the address its table had. Here `q`
- * inherits `p`'s given-reading `where:` and is refused
- * (`inherited_where_with_given`); `p` and `q` compile to one build, and
- * their two `name=`s fold each into its own address. Main's address,
- * computed on origin/main (the persist leg) under the fixture's digest.
+ * A refused `#@ persist` source is no table, and no member of its build's
+ * name fold. Here `q` inherits `p`'s given-reading `where:` and is refused
+ * (`inherited_where_with_given`); `p` and `q` compile to one build. On main
+ * their two `name=`s folded each into its own address
+ * (`001e1b43…`), so `p` now moves to a lone `p`'s address and rebuilds once;
+ * every other shape keeps its address. Addresses under the fixture's digest.
  */
-describe("a #@ persist source keeps its address when a sibling on its build is refused", () => {
+describe("a #@ persist source whose sibling on its build is refused", () => {
    const packages = planPackages();
    const RAW = `##! experimental { persistence givens }
 source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, TIMESTAMP '2026-01-01' AS ts")
@@ -587,7 +595,7 @@ given: G :: number is 1
       };
    };
 
-   it("keyed, with a keyed extension: main's address", async () => {
+   it("keyed, with a keyed extension: moves to a lone p's address, rebuilt once", async () => {
       expect(
          await outcome(chain('#@ persist name="p1"', '#@ persist name="p2"')),
       ).toEqual({
@@ -595,7 +603,7 @@ given: G :: number is 1
             [
                "p",
                "materialize",
-               "001e1b43246dfef5e5b13cf87196356c3f809dae3d1976cfd0bc46892dce8f47",
+               "d28a06eaadbf978e156db863b9e9eb1e2b1194d998d66711381c86d372b47513",
             ],
          ],
          refused: [["q", "inherited_where_with_given"]],

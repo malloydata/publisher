@@ -43,6 +43,7 @@ import type {
    LedgerEntry,
    MalformedLedgerEntry,
    ManifestEntry,
+   MergeKeyNotUnique,
 } from "../domain/types";
 import {
    collectIncrementalDeclarations,
@@ -176,6 +177,35 @@ export interface IncrementalRunContext {
     * ({@link mergeKeyNotUniqueFields}).
     */
    repeatedMergeKeys?: Set<string>;
+   /**
+    * The sources whose merge key this run checked, whatever it found, by
+    * content address: an entry of any other carries
+    * {@link priorMergeKeysNotUnique} forward.
+    */
+   checkedMergeKeys?: Set<string>;
+   /**
+    * The `mergeKeyNotUnique` the package's bound manifest reports, by
+    * content address, each with the run that advanced the build it is of
+    * (that entry's `ledger.advancedBy`), both read from one bound snapshot.
+    * A refresh that does not check the key again carries it onto its entry,
+    * so the warning, built from the bound manifest on every replica, stays
+    * until a check passes; only for a source in {@link boundIsPriorBuild}.
+    * Defensive: a repeat records no boundary, so no refresh starts from its
+    * build today.
+    */
+   priorMergeKeysNotUnique?: ReadonlyMap<
+      string,
+      { finding: MergeKeyNotUnique; advancedBy?: string }
+   >;
+   /**
+    * The sources whose refresh starts from the build their
+    * {@link priorMergeKeysNotUnique} finding is of (that build's
+    * `advancedBy` is the recorded boundary's), by content address, filled as
+    * each is planned. A caller's ledger, or a newer store entry, can name
+    * another build, whose check may have passed, so a finding is carried
+    * only for these.
+    */
+   boundIsPriorBuild?: Set<string>;
    /**
     * Each incremental source's step in this run, by content address, filled
     * as it is planned: what an extension over it reads to follow it
@@ -659,6 +689,13 @@ function noteStep(
    const boundIsPrior =
       priorAdvancedBy !== undefined &&
       bound?.ledger?.advancedBy === priorAdvancedBy;
+   const finding = context.priorMergeKeysNotUnique?.get(lineage.sourceEntityId);
+   if (
+      priorAdvancedBy !== undefined &&
+      finding?.advancedBy === priorAdvancedBy
+   ) {
+      (context.boundIsPriorBuild ??= new Set()).add(lineage.sourceEntityId);
+   }
    // The caller's echoed entry carries its history; the local store keeps
    // none, so a standalone run reads it off the bound entry.
    const priorChain = recorded
@@ -843,6 +880,7 @@ function judgeMergeKey(
       });
       // Unknown now, as the package warning says: no repeat to report.
       context.repeatedMergeKeys?.delete(lineage.sourceEntityId);
+      noteMergeKeyChecked(context, lineage);
       return false;
    }
    if (found.repeated) {
@@ -859,6 +897,7 @@ function judgeMergeKey(
          outcome: "not_unique",
       });
       (context.repeatedMergeKeys ??= new Set()).add(lineage.sourceEntityId);
+      noteMergeKeyChecked(context, lineage);
       return false;
    }
    if (phase === "rebuild") notePassedMergeKey(context, lineage);
@@ -875,21 +914,42 @@ function notePassedMergeKey(
       outcome: "passed",
    });
    context.repeatedMergeKeys?.delete(lineage.sourceEntityId);
+   noteMergeKeyChecked(context, lineage);
+}
+
+/** Note on the run that it checked a source's merge key, whatever it found. */
+function noteMergeKeyChecked(
+   context: IncrementalRunContext,
+   lineage: IncrementalLineage,
+): void {
+   (context.checkedMergeKeys ??= new Set()).add(lineage.sourceEntityId);
 }
 
 /**
  * The manifest entry's `mergeKeyNotUnique` field: present when this run's
  * newest check of the source's `merge_key=` found a key repeated in its
  * rows (its delta rolled back, or its rebuilt table holding a key twice),
- * the finding the `incremental-merge-key-not-unique` warning names.
+ * the finding the `incremental-merge-key-not-unique` warning names. A run
+ * that did not check the key (a skip) carries the bound entry's forward when
+ * it refreshed from the build that entry describes, so the warning stays
+ * until a check passes; one whose check could not run
+ * reports none, as the warning it raises instead says.
  */
 export function mergeKeyNotUniqueFields(
    context: IncrementalRunContext | undefined,
    lineage: IncrementalLineage | undefined,
-): { mergeKeyNotUnique: { mergeKeys: string[] } } | Record<never, never> {
-   return lineage && context?.repeatedMergeKeys?.has(lineage.sourceEntityId)
-      ? { mergeKeyNotUnique: { mergeKeys: [...lineage.mergeKeys] } }
-      : {};
+): { mergeKeyNotUnique: MergeKeyNotUnique } | Record<never, never> {
+   if (!lineage || !context || lineage.strategy !== "merge") return {};
+   const id = lineage.sourceEntityId;
+   if (context.repeatedMergeKeys?.has(id)) {
+      return { mergeKeyNotUnique: { mergeKeys: [...lineage.mergeKeys] } };
+   }
+   if (context.checkedMergeKeys?.has(id)) return {};
+   // Only over the build the bound finding is of: a refresh from another
+   // (a newer one a caller's ledger names) does not inherit it.
+   if (!context.boundIsPriorBuild?.has(id)) return {};
+   const carried = context.priorMergeKeysNotUnique?.get(id)?.finding;
+   return carried ? { mergeKeyNotUnique: carried } : {};
 }
 
 /**

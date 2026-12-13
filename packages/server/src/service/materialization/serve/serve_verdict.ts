@@ -20,7 +20,7 @@
 import { refusesPastBound } from "../domain/freshness";
 import type { components } from "../../../api";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
-import type { StoredTier } from "../domain/vocabulary";
+import type { Tier } from "../domain/vocabulary";
 import {
    isPersistedQuerySourceID,
    isPersistedResultSourceID,
@@ -179,11 +179,16 @@ export interface ServeVerdict {
     * The mechanism that declared it, in the table kinds' words: `persist`
     * (`#@ persist` on a source), `materialize` (`#(materialize)`), `view`
     * (`#@ persist` on a view), `query` (`#@ persist` on a named query), or
-    * `preaggregate` (a rollup).
+    * `preaggregate` (a rollup); `extract` for an `#(extract)`, which only a
+    * dry run's preview judges.
     */
-   origin: TableOrigin;
-   /** Where its table lives: the source's own connection. */
-   tier: StoredTier;
+   origin: TableOrigin | "extract";
+   /**
+    * Where its table lives: the source's own connection (`database`), or,
+    * for an extract a dry run's preview judges, its managed catalog
+    * (`extract`).
+    */
+   tier: Tier;
    /**
     * `serves`: bound, and queries can be answered from its table.
     * `awaiting_build`: nothing is bound yet; queries will be answered from

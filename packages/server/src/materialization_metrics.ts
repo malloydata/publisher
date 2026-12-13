@@ -123,6 +123,8 @@ export const ANNOTATION_FINDING_CODES = [
    "filter-unparseable",
    "filter-unknown-key",
    "text-retired",
+   "dbt-retired",
+   "ingest-retired",
    "given-control-unknown-key",
    "dashboard-unknown-key",
    "drill-unknown-key",

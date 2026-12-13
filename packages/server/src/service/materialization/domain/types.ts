@@ -36,6 +36,15 @@ export { entryDestination } from "./physical_table";
  * (`INCREMENTAL_LATE_ROWS_CODE`, domain/incremental.ts) while it is bound.
  */
 export type LateRows = NonNullable<ManifestEntry["lateRows"]>;
+
+/**
+ * The manifest entry's `mergeKeyNotUnique`: the newest check of an
+ * incremental source's `merge_key=` found a key repeated in its rows. A
+ * delta or skip that does not check the key again carries it onto its entry;
+ * raised as a package warning (`INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE`,
+ * domain/incremental.ts) while it is bound.
+ */
+export type MergeKeyNotUnique = NonNullable<ManifestEntry["mergeKeyNotUnique"]>;
 export type BuildInstruction = components["schemas"]["BuildInstruction"];
 export type ManifestReference = components["schemas"]["ManifestReference"];
 export type Realization = components["schemas"]["Realization"];
@@ -220,6 +229,12 @@ export interface FreshnessAwareManifestEntry {
     * an incremental delta, raised as a package warning while it is bound.
     */
    lateRows?: LateRows;
+   /**
+    * The wire entry's `mergeKeyNotUnique`: the newest check of an incremental
+    * source's `merge_key=` found a key repeated, raised as a package warning
+    * while it is bound, on every replica that binds it.
+    */
+   mergeKeyNotUnique?: MergeKeyNotUnique;
    /**
     * The wire entry's `ledger` and `builtFrom`, as an incremental extension's
     * standalone refresh reads them: which build of its parent's table it last

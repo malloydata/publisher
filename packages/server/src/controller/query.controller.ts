@@ -38,6 +38,8 @@ export interface QueryRequest {
    includeHiddenFilesAndSources?: boolean;
    /** Aborted when the HTTP client disconnects: cancels the query with it. */
    clientSignal?: AbortSignal;
+   /** The request's own timeout, checked against query.maxTimeoutMs. */
+   timeoutMs?: number;
    /** The caller from the deployment's header and the trace id, for the access record. */
    identity: AccessIdentity;
 }

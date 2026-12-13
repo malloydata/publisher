@@ -28,6 +28,7 @@ import {
    ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
+   SessionLoginTimeoutError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
    QueryResourcesExhaustedError,
@@ -372,6 +373,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "ConnectionFailedError",
       () => new ConnectionFailedError("getaddrinfo ENOTFOUND db.internal"),
+   ],
+   [
+      "SessionLoginTimeoutError",
+      () => new SessionLoginTimeoutError("pg", 10_000),
    ],
    ["UnconfiguredConnectionError", () => new UnconfiguredConnectionError("pg")],
    [

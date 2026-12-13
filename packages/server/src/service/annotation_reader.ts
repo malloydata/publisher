@@ -264,7 +264,15 @@ export function deletedKeyResets(
 ): AnnotationFinding[] {
    const spec = PUBLISHER_ROUTES[route];
    // `#(filter)` is read by its own frozen tokenizer, not merged as MOTLY.
-   if (spec?.payload !== "tag" || route === "filter") return [];
+   // A reserved route is never checked, and a retired one has one finding,
+   // its own.
+   if (
+      spec?.payload !== "tag" ||
+      spec.reserved ||
+      spec.deprecation === "fail" ||
+      route === "filter"
+   )
+      return [];
    const owned = spec.ownedTags
       ? new Set(Object.keys(spec.ownedTags))
       : undefined;
@@ -770,6 +778,13 @@ export interface RouteSpec {
     */
    retired?: true;
    /**
+    * A retired route that is no older spelling of another, but whose notes
+    * now belong on this route under a key: `#(dbt)` for `#(pipeline)`. A
+    * near miss of it points here, and a different case of it (`#(DBT)`)
+    * fails as it does.
+    */
+   retiredFor?: string;
+   /**
     * Whether the registry's own findings on this route fail the load
     * (`"fail"`, the default) or warn (`"warn"`): the placement, parse,
     * key and deprecation checks. A route warns while deployed packages still
@@ -1106,6 +1121,22 @@ const RESERVED: RouteSpec = {
    reserved: true,
 };
 
+/**
+ * A reserved route retired for `#(pipeline)`, whose note now names its tool
+ * by key: `#(dbt) …` becomes `#(pipeline) dbt=…`. Not an alias: the rewrite
+ * is not a rename, and `#(pipeline)` attaches nowhere yet.
+ */
+function retiredForPipeline(tool: string): RouteSpec {
+   return {
+      payload: "tag",
+      attachesTo: [],
+      grammar: `Retired: write \`#(pipeline) ${tool}=…\`.`,
+      replacedBy: `write \`#(pipeline) ${tool}=…\`: dbt and dlt share the reserved \`#(pipeline)\` route, each by its own key, and nothing reads it yet`,
+      deprecation: "fail",
+      retiredFor: "pipeline",
+   };
+}
+
 /** A gate's payload. */
 const GATE_GRAMMAR =
    "An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).";
@@ -1347,9 +1378,14 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       enforcement: "warn",
    },
    test: RESERVED,
-   dbt: RESERVED,
-   ingest: RESERVED,
+   // dbt and dlt share one route, each tool by its own key (`dbt=`, `dlt=`).
+   pipeline: RESERVED,
    contract: RESERVED,
+   // The routes `#(pipeline)` replaced while all three were reserved. Read
+   // by nothing, so every note on one fails the load as `<route>-retired`,
+   // wherever it is written, with the `#(pipeline)` line to write.
+   dbt: retiredForPipeline("dbt"),
+   ingest: retiredForPipeline("dlt"),
    "!": {
       payload: "tag",
       attachesTo: EVERY_PLACEMENT,

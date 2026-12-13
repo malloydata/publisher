@@ -127,6 +127,7 @@ import {
    type RetryPolicy,
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
+import { inMetadataLane } from "../service/sessions/scope";
 import {
    outsidePackageSandboxUse,
    withPackageSandboxUse,
@@ -1081,7 +1082,10 @@ export class PackageLoadPool {
                      upkeep: true,
                      trigger: msg.defaulted ? "unnamed_default" : undefined,
                   },
-                  () => this.handleConnectionMetadata(pw, msg),
+                  () =>
+                     inMetadataLane("load", () =>
+                        this.handleConnectionMetadata(pw, msg),
+                     ),
                ),
             );
             return;
@@ -1090,7 +1094,9 @@ export class PackageLoadPool {
                pw,
                msg,
                withPackageSandboxUse({ upkeep: true }, () =>
-                  this.handleSchemaForTables(pw, msg),
+                  inMetadataLane("load", () =>
+                     this.handleSchemaForTables(pw, msg),
+                  ),
                ),
             );
             return;
@@ -1099,7 +1105,9 @@ export class PackageLoadPool {
                pw,
                msg,
                withPackageSandboxUse({ upkeep: true }, () =>
-                  this.handleSchemaForSql(pw, msg),
+                  inMetadataLane("load", () =>
+                     this.handleSchemaForSql(pw, msg),
+                  ),
                ),
             );
             return;
@@ -1108,7 +1116,9 @@ export class PackageLoadPool {
                pw,
                msg,
                withPackageSandboxUse({ upkeep: true }, () =>
-                  this.handleUpstreamSchemas(pw, msg),
+                  inMetadataLane("upstream", () =>
+                     this.handleUpstreamSchemas(pw, msg),
+                  ),
                ),
             );
             return;
@@ -1117,7 +1127,9 @@ export class PackageLoadPool {
                pw,
                msg,
                withPackageSandboxUse({ upkeep: true }, () =>
-                  this.handleTargetContainers(pw, msg),
+                  inMetadataLane("container", () =>
+                     this.handleTargetContainers(pw, msg),
+                  ),
                ),
             );
             return;

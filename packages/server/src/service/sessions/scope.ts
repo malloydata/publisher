@@ -1,0 +1,158 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * What a statement is for, carried through the async call chain to the
+ * session broker (`broker.ts`) without threading it through every driver
+ * call: its lane, the path that sent it (for `application_name`), the signal
+ * that cancels it, and whether the caller already holds a session.
+ */
+
+import { AsyncLocalStorage } from "node:async_hooks";
+
+/**
+ * The kind of work a statement does (docs/database-sessions.md §5): `query`,
+ * a user's query; `metadata`, a schema, catalog or collation read or a
+ * connection test; `build`, a materialization or extract build.
+ */
+export type Lane = "query" | "metadata" | "build";
+
+/** Every lane, in the order a free session goes to them when they compete. */
+export const LANES: readonly Lane[] = ["query", "metadata", "build"];
+
+/** A reservation a build holds: its size, and its own statements running under it now. */
+export interface ReservationGrant {
+   k: number;
+   active: number;
+}
+
+export interface SessionScope {
+   lane?: Lane;
+   /** What sent the statement, as `application_name` names it: `collation`, `upstream`. */
+   path?: string;
+   /** Aborted: a statement waiting for a session stops waiting, and one running is cancelled on the database. */
+   signal?: AbortSignal;
+   /**
+    * Set while the caller holds a lease: a holder never waits for a second
+    * one. A flag object for a lease held past the call that took it (a row
+    * stream), cleared as the lease comes back.
+    */
+   holding?: boolean | { active: boolean };
+   /**
+    * A build's reservations, by database: the sessions its DuckDB attaches
+    * hold. The build's own statements on such a database are admitted
+    * under that reservation, beside the lane's ceiling, so the build never
+    * waits behind its own attach (docs/database-sessions.md §5).
+    */
+   reservations?: Map<string, ReservationGrant>;
+   /**
+    * The query lane's `statement_timeout` for this scope's statements, in
+    * place of `sessions.queryStatementTimeoutMs`: a request that asked for
+    * its own timeout.
+    */
+   statementTimeoutMs?: number;
+   /** Set by the broker while a statement of this scope waits for a session. */
+   observer?: { waitingForSession: boolean };
+}
+
+const scopes = new AsyncLocalStorage<SessionScope>();
+
+/** The scope the current call runs in, if any. */
+export function currentSessionScope(): SessionScope | undefined {
+   return scopes.getStore();
+}
+
+/** Whether `scope` is one in which a lease is held now. */
+export function isHolding(scope: SessionScope | undefined): boolean {
+   const holding = scope?.holding;
+   return holding === true || (typeof holding === "object" && holding.active);
+}
+
+/**
+ * Lay `patch` over the current scope for the rest of the caller's own
+ * execution, not only a callback: for a lease a caller holds after the call
+ * that lent it returns (a row stream). Call it synchronously, before that
+ * call's first await, so the caller's continuation carries it.
+ */
+export function enterSessionScope(patch: SessionScope): void {
+   scopes.enterWith({ ...scopes.getStore(), ...patch });
+}
+
+/** `fn` with `patch` laid over the current scope. */
+export function withSessionScope<T>(
+   patch: SessionScope,
+   fn: () => Promise<T>,
+): Promise<T> {
+   return scopes.run({ ...scopes.getStore(), ...patch }, fn);
+}
+
+/** `fn` with its statements in `lane`, sent by `path`. */
+export function withSessionLane<T>(
+   lane: Lane,
+   path: string,
+   fn: () => Promise<T>,
+): Promise<T> {
+   return withSessionScope({ lane, path }, fn);
+}
+
+/**
+ * `fn` with its statements in the `metadata` lane, sent by the caller's path
+ * when it already reads in that lane, else by `path`.
+ */
+export function inMetadataLane<T>(
+   path: string,
+   fn: () => Promise<T>,
+): Promise<T> {
+   const scope = scopes.getStore();
+   return withSessionLane(
+      "metadata",
+      scope?.lane === "metadata" && scope.path ? scope.path : path,
+      fn,
+   );
+}
+
+/** `fn`, synchronously, with its statements in `lane`: for a call that returns an iterator. */
+export function withSessionLaneSync<T>(
+   lane: Lane,
+   path: string,
+   fn: () => T,
+): T {
+   return scopes.run({ ...scopes.getStore(), lane, path }, fn);
+}
+
+/**
+ * `op` bounded by `ms`: at the deadline its scope's signal aborts, which makes
+ * the session broker cancel a statement it is running on the database (and
+ * destroy that session) or stop a wait for a session, and the returned
+ * promise rejects with `timeout`, told whether the statement was still
+ * waiting for a session then. A driver the broker does not hold (DuckDB,
+ * BigQuery) only stops being waited on, as before.
+ */
+export async function withStatementDeadline<T>(
+   ms: number,
+   op: () => Promise<T>,
+   timeout: (waitingForSession: boolean) => Error,
+): Promise<T> {
+   const controller = new AbortController();
+   const outer = scopes.getStore()?.signal;
+   const onOuter = () => controller.abort(outer?.reason);
+   if (outer?.aborted) onOuter();
+   else outer?.addEventListener("abort", onOuter, { once: true });
+   const observer = { waitingForSession: false };
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   try {
+      return await Promise.race([
+         withSessionScope({ signal: controller.signal, observer }, op),
+         new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+               const error = timeout(observer.waitingForSession);
+               reject(error);
+               controller.abort(error);
+            }, ms);
+         }),
+      ]);
+   } finally {
+      clearTimeout(timer);
+      outer?.removeEventListener("abort", onOuter);
+   }
+}

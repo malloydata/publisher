@@ -93,7 +93,11 @@ import * as warnings from "./package_warnings";
 import type { PlanLifecycle } from "./plan_lifecycle";
 import type { BoundTables } from "./host";
 import { SourceMap } from "./text/source_map";
-import { entryDestination, type LateRows } from "./domain/types";
+import {
+   entryDestination,
+   type LateRows,
+   type MergeKeyNotUnique,
+} from "./domain/types";
 import type { LedgerParent } from "./run/incremental_apply";
 import {
    boundParentReads,
@@ -2148,6 +2152,15 @@ export class BindingLifecycle implements BoundTables {
       const bound = new Map<string, LateRows>();
       for (const [id, entry] of Object.entries(this.databaseEntries ?? {})) {
          if (entry.lateRows) bound.set(id, entry.lateRows);
+      }
+      return bound;
+   }
+
+   /** See host.ts, `boundMergeKeysNotUnique`. */
+   boundMergeKeysNotUnique(): ReadonlyMap<string, MergeKeyNotUnique> {
+      const bound = new Map<string, MergeKeyNotUnique>();
+      for (const [id, entry] of Object.entries(this.databaseEntries ?? {})) {
+         if (entry.mergeKeyNotUnique) bound.set(id, entry.mergeKeyNotUnique);
       }
       return bound;
    }

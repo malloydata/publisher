@@ -1,5 +1,5 @@
 ---
-id: a-persist-source-declared-in-a-dot-directory-plans
+id: a-persist-source-declared-in-a-dot-directory-is-not-planned
 tags: build-plan
 package: ddp
 ---
@@ -9,11 +9,12 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A `#@ persist` source declared in a dot-directory file plans
+# A `#@ persist` source declared in a dot-directory file is not planned
 
 A package's model list skips dot-directories, so a file under `.shared/` is in
-no model list. A persisted source declared there, which a listed model imports,
-is still planned, from its own file's compile.
+no model list, and a stored source declared there is not planned. A listed
+model that imports it warns `materialize-not-built`, and the source and every
+query over it are answered live.
 
 ## Publisher
 
@@ -53,9 +54,12 @@ source: by_region is orders -> {
 
 Expect:
 
-| source    | writes        |
-| --------- | ------------- |
-| by_region | ddp_by_region |
+| source | writes |
+| ------ | ------ |
+
+## Warns
+
+cites: under a dot-directory
 
 ## Query top
 
