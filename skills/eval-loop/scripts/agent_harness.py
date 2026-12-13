@@ -596,6 +596,16 @@ COMPILE_403_NOTE = (
     "in your reply that you fell back to `file` scope and why.")
 
 
+def held_tools(events: Iterable[dict[str, Any]]) -> list[str]:
+    """The tools a session held, as its stream's init event lists them; empty
+    when the stream has none. What a role was given is the command line; what
+    it held is this."""
+    for e in events:
+        if isinstance(e, dict) and e.get("type") == "system" and e.get("subtype") == "init":
+            return [str(t) for t in e.get("tools") or []]
+    return []
+
+
 def with_tool_notes(prompt: str, tools: Iterable[str]) -> str:
     """The prompt, with the notes its tools need (COMPILE_403_NOTE when the
     agent can call compile_model)."""
@@ -617,7 +627,8 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
                 save_transcript: pathlib.Path | None = None,
                 mcp_server: str = "publisher",
                 files: Iterable[str] | None = None,
-                subagents: bool = False) -> AgentResult:
+                subagents: bool = False,
+                builtins: Iterable[str] | None = None) -> AgentResult:
     """Run one agent to completion, retrying while it returns no usable text.
 
     The retry and its reasoning live in `run_cli`, which the answerer in
@@ -629,6 +640,14 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     becomes the workspace's skills folder. `subagents` lets the agent start a
     sub-agent (`Task`, which ALWAYS_BLOCKED otherwise holds back): only the
     repair agent, whose second derivation is its own sub-agent.
+
+    `tools` (`--allowedTools`) only names the tools that need no permission:
+    it removes none, so a role that passes `tools` alone still holds Bash,
+    Edit and every other built-in, and a command that only reads runs
+    unasked. `blocked` removes tools by name. `builtins` (`--tools`) names
+    the CLI's own tools that exist in the session, and no other does, which
+    does not go stale when the CLI gains a tool; MCP tools are not built-ins
+    and stay with `tools`. None leaves the built-ins as they were.
     """
     # The MCP server's NAME is part of the OAuth cache key and of every tool
     # name (mcp__<server>__<tool>), so a hosted target has to say what it is.
@@ -663,6 +682,8 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     cmd += ["--strict-mcp-config"]
     if mcp_url:
         cmd += ["--mcp-config", str(work / "mcp.json")]
+    if builtins is not None:
+        cmd += ["--tools", *(list(builtins) or [""])]
     if tools:
         cmd += ["--allowedTools", *tools]
     for d in add_dirs:

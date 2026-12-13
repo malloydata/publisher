@@ -130,6 +130,37 @@ class TheFence(unittest.TestCase):
             self.assertIn(tool, denied)
 
 
+class TheBuiltInsARoleHolds(unittest.TestCase):
+    """`--allowedTools` removes nothing. Paid run 6's model reader was given
+    Read, Grep, Glob and two Publisher tools that way, held Bash all the same,
+    and ran `wc -l` with it."""
+
+    def test_allowed_tools_alone_leave_the_shell_and_the_edit_tools_in_the_session(self):
+        cmd = spawn_cmd(mcp_url=None, tools=("Read", "Grep", "Glob"))
+        denied = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--strict-mcp-config")]
+        self.assertNotIn("Bash", denied)
+        self.assertNotIn("--tools", cmd)
+
+    def test_builtins_name_the_only_built_in_tools_of_the_session(self):
+        cmd = spawn_cmd(mcp_url=None, tools=("mcp__publisher__get_context", "Read"), builtins=("Read", "Grep"),
+                        blocked=(*ah.NO_EDITS, *ah.NO_SHELL))
+        i = cmd.index("--tools")
+        self.assertEqual(cmd[i + 1:cmd.index("--allowedTools")], ["Read", "Grep"])
+        denied = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--strict-mcp-config")]
+        for tool in ("Bash", "Edit", "Write", "NotebookEdit"):
+            self.assertIn(tool, denied)
+        # The MCP tool is not a built-in: it stays allowed.
+        self.assertEqual(cmd[cmd.index("--allowedTools") + 1:], ["mcp__publisher__get_context", "Read"])
+
+    def test_no_builtins_at_all_is_said_with_an_empty_name(self):
+        cmd = spawn_cmd(mcp_url=None, builtins=())
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+
+    def test_the_tools_a_session_held_are_read_from_its_init_event(self):
+        self.assertEqual(ah.held_tools([{"type": "assistant"}, init_event(["Read", "Bash"])]), ["Read", "Bash"])
+        self.assertEqual(ah.held_tools([{"type": "result"}]), [])
+
+
 def init_event(tools):
     return {"type": "system", "subtype": "init", "tools": list(tools)}
 
