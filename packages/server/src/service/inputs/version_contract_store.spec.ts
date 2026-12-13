@@ -196,6 +196,48 @@ describe("a version's input contract, standalone", () => {
       expect(await store.getVersionContract(ENV_ID, PKG, "2.0.0")).toBeNull();
    });
 
+   it("forgets a capture when a location is recorded for other content, and keeps it for the same", async () => {
+      await versionRow("9.1.0", "content-a");
+      await store.putCapturedVersionContract(ENV_ID, PKG, "9.1.0", {
+         contract: "{}",
+         contractsMalloy: "m",
+         capturedAt: "2026-01-01T00:00:00.000Z",
+         contentHash: "content-a",
+      });
+      // A location for the same content keeps the capture.
+      await store.setVersionContractLocation(
+         ENV_ID,
+         PKG,
+         "9.1.0",
+         "/hosted/a.json",
+         "content-a",
+      );
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "9.1.0"))?.contract,
+      ).toBe("{}");
+      // The version published again as other content, and a location
+      // recorded for it: the old capture is not relabelled as its.
+      await db.run(
+         "UPDATE versions SET content_hash = 'content-b' WHERE environment_id = ? AND package_name = ? AND version_id = ?",
+         [ENV_ID, PKG, "9.1.0"],
+      );
+      await store.setVersionContractLocation(
+         ENV_ID,
+         PKG,
+         "9.1.0",
+         "/hosted/b.json",
+         "content-b",
+      );
+      const row = await store.getVersionContract(ENV_ID, PKG, "9.1.0");
+      expect(row).toMatchObject({
+         contentHash: "content-b",
+         contractLocation: "/hosted/b.json",
+         contract: null,
+         contractsMalloy: null,
+         capturedAt: null,
+      });
+   });
+
    it("forgets a recorded location when a capture is stored for other content", async () => {
       await versionRow("9.0.0", "content-a");
       await store.setVersionContractLocation(
