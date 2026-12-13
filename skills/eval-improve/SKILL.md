@@ -61,8 +61,9 @@ that is flaky (eval-diagnose, "A question unstable across tries"):
   model's: state the default, say which source answers, or say the term is
   not defined (the malloy-model skill's
   `reference/same-answer-every-time.md`).
-- `UNSTABLE-JUDGE`: the same answer got different verdicts. No model edit: the
-  conductor repairs the golden so its rubric says what counts.
+- `UNSTABLE-JUDGE`: the same answer was not judged alike on every try (a
+  verdict differs, or the judges were not sure). No model edit: the golden is
+  repaired so its rubric says what counts, and a person signs that off.
 - `UNSTABLE-UNSORTED`: diagnose both runs first; then one of the two above.
 `agent-skill` is the shared skill, not in this repo: editing one package's copy
 hides the gap from every other package.

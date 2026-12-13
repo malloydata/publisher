@@ -288,20 +288,28 @@ never noise: a semantic model is meant to give one reliable answer. `R check`
 writes a finding for each working question its two runs disagree on, with one
 of these codes, from the stored answers (`diagnose_rules.unstable_half`). A
 try whose run broke (an error, the turn limit, contamination) has no verdict
-and is not a try.
+and is not a try. A try the judges left for a person is a try, and it is
+neither right nor wrong: beside a right try the question is right on some
+tries, so it is unstable too (`compare_rules.series_reading`, the one reading
+`R show`, `R end` and every count use).
 
 | Code | When | Owner |
 |---|---|---|
 | `UNSTABLE-ANSWER` | the tries gave different answers: other numbers, another measure, another reading of the question. Usually a term the model leaves undefined, or two fields that can both answer | model; package-skill when the rule spans sources |
-| `UNSTABLE-JUDGE` | the tries gave the same answer and the verdicts differ: the rubric does not say what counts | dataset: a golden repair, or a judge rule. For an ambiguous question the rubric expects each reading, labelled, or a stated caveat |
+| `UNSTABLE-JUDGE` | the tries gave the same answer and the judging differs (a verdict, or judges that were not sure): the rubric does not say what counts | dataset: a golden repair, which a person signs off, or a judge rule. No model edit. For an ambiguous question the rubric expects each reading, labelled, or a stated caveat |
 | `UNSTABLE-UNSORTED` | the script could not tell whether the answers differ | model, until you diagnose both runs and say which half |
 
-The script compares each right try with each other try. Two answers are
-different when their result cells, or the key figures their prose quotes (a
-number with a decimal part, or 100 and over), share under half their values.
-They are the same when the cells match and so do the key figures. Anything
-between, it cannot tell, and says so. The flip classifier's
-`answerer_slip` or `model_ambiguous` counts as different answers.
+The script compares each right try with each other try. When both answers
+quote a key figure (a number with a decimal part, or 100 and over; a year is
+not one), the figure each leads with decides. The same leading figure is the
+same answer, though one goes on to quote another figure or ran one more
+query. Two leading figures are different answers, unless each answer quotes
+both, which the script cannot tell. With no leading figure, two answers are
+different when their result cells, or the key figures their prose quotes,
+share under half their values, and the same when the cells match and so do
+the key figures. Anything between, it cannot tell, and says so. The flip
+classifier's `answerer_slip` or `model_ambiguous` counts as different
+answers.
 
 ### performance (a query replay, not an answer)
 

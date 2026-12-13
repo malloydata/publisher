@@ -6923,6 +6923,40 @@ class UnstableQuestionTest(ModelRepoBase):
         self.check(text_b="It is 9,100 for q1.", verdict_b="needs_human")
         self.assertEqual([f["qids"] for f in self.unstable()], ["q1"])
 
+    def test_a_try_the_judges_left_for_a_person_gives_the_question_one_reading(self):
+        """Paid run 8, items 1 and 2: right, then judges that were not sure, on an answer that led with
+        the same figure. R show said "steady right" and "unstable, a failure to fix" of one question, R end
+        counted it right and listed it as a failure, and the finding blamed the answer."""
+        self.check(verdict_b="needs_human")
+        (f,) = self.unstable()
+        # The answers agree and only the judging differs: the golden's rubric, with sign-off. No model edit.
+        self.assertEqual((f["qids"], f["code"], f["owner"]), ("q1", "UNSTABLE-JUDGE", "dataset"))
+        self.assertIn("# check 1, its two tries: 8 of 10 right on every try (8 steady right); 1 right on some "
+                      "tries; 1 steady wrong", self.err)
+        shown = self.R("show")[1]
+        self.assertIn("where the base model stands, check 1 (2 tries): 8 of 10 right on every try (8 steady right); "
+                      "1 right on some tries; 1 steady wrong", shown)
+        self.assertIn(f"  unstable, a failure to fix: q1: right on 1 of 2 tries, 1 left for a person by judges that "
+                      f"were not sure; the judge is flaky: the tries gave the same answer and the judging differs "
+                      f"(finding {f['finding_id']}, UNSTABLE-JUDGE, owner dataset); fix: a golden repair whose rubric "
+                      f"says what counts", shown)
+        self.assertIn("a person signs it off. No model edit", shown)
+        self.assertIn("  q1: right on some tries. try 1: right (route not checked, search not checked); try 2: no "
+                      "verdict, the judges left it for a person (", shown)
+        # No line calls it steady right, and its question line and its count agree.
+        self.assertNotRegex(shown, r"q1[^\n]*: steady right")
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual(rep["standing"]["questions"]["q1"], {"reading": "some_tries", "right": 1, "tries": 2,
+                                                              "unsure": 1})
+        self.assertFalse(rep["standing"]["all_right"])
+        # What comes next names the rubric repair, which a person signs off: the conductor reads it here.
+        self.assertIn("the repair agent for each question whose judging is the flaky half (q1:", shown)
+        self.assertIn("a person signs the repair off", shown)
+        self.R("end")
+        self.assertIn(f"Where the model stands, check 1 (2 tries): 8 of 10 right on every try (8 steady right); 1 "
+                      f"right on some tries; 1 steady wrong. Unstable, each a failure with a finding: q1 (finding "
+                      f"{f['finding_id']}, UNSTABLE-JUDGE, owner dataset).", self.err)
+
     def test_the_check_counts_a_question_right_only_on_every_try(self):
         self.check(text_b="It is 9,100 for q1.")
         self.assertIn("# check 1, its two tries: 8 of 10 right on every try (8 steady right); 1 right on some tries; "
@@ -6937,7 +6971,7 @@ class UnstableQuestionTest(ModelRepoBase):
                       "1 right on some tries; 1 steady wrong", shown)
         fid = self.unstable()[0]["finding_id"]
         self.assertIn(f"  unstable, a failure to fix: q1: right on 1 of 2 tries; the answer is flaky: the tries "
-                      f"gave different answers (finding {fid}, owner model)", shown)
+                      f"gave different answers (finding {fid}, UNSTABLE-ANSWER, owner model)", shown)
         self.assertIn("  steady wrong: q3: right on 0 of 2 tries", shown)
         rep = json.loads(self.R("show", "--json")[1])
         self.assertEqual(rep["standing"]["questions"]["q1"], {"reading": "some_tries", "right": 1, "tries": 2})
@@ -6948,8 +6982,8 @@ class UnstableQuestionTest(ModelRepoBase):
         fid = self.unstable()[0]["finding_id"]
         self.R("end")
         self.assertIn(f"Where the model stands, check 1 (2 tries): 8 of 10 right on every try (8 steady right); 1 right "
-                      f"on some tries; 1 steady wrong. Unstable, each a failure with a finding: q1 (finding {fid}).",
-                      self.err)
+                      f"on some tries; 1 steady wrong. Unstable, each a failure with a finding: q1 (finding {fid}, "
+                      f"UNSTABLE-ANSWER, owner model).", self.err)
 
     def test_r_candidate_takes_an_unstable_question_with_no_reason(self):
         self.check(text_b="It is 9,100 for q1.")

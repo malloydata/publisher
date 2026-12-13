@@ -331,7 +331,7 @@ then right are not the same as three that came out right by another route twice 
 | Steady right | Every try right by an expected route, or as the set's policy asks | No |
 | Steady right by another route | Every try right by the same other route | No |
 | Right every time by changing routes | Every try right, by more than one route. A warning. | No |
-| Right on some tries | Some tries right and some wrong | Yes |
+| Right on some tries | Some tries right and some not: wrong, or left for a person by judges that were not sure | Yes |
 | Steady wrong | No try right | Yes |
 <!-- end table -->
 

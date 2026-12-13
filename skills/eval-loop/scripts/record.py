@@ -2073,8 +2073,8 @@ def cmd_show(a) -> int:
         out += [f"  {x}" for x in rep.get("awaiting_signoff") or []]
         out += [f"  {x}" for x in rep.get("stale_routes") or []]
         for u in rep["unstable"]:
-            out.append(f"  unstable, a failure to fix: {u['qid']}: right on {u['right']} of {u['tries']} tries; "
-                       f"{u['cause']} (finding {u['finding']}, owner {u['owner']}); fix: {u['fix']}")
+            out.append(f"  unstable, a failure to fix: {u['qid']}: {tries_words(u)}; "
+                       f"{u['cause']} (finding {u['finding']}, {u['code']}, owner {u['owner']}); fix: {u['fix']}")
         for q, x in sd["questions"].items():
             if x["reading"] == "steady_wrong":
                 out.append(f"  steady wrong: {q}: right on 0 of {x['tries']} tries")
@@ -3216,8 +3216,8 @@ def standing_now(a, st: State) -> dict | None:
     except Refused:
         return None
     return {"check": n, "reruns": sd["reruns"], "tries": sd["tries"], "line": sd["line"], "all_right": sd["all_right"],
-            "unstable": [{"qid": u["qid"], "finding": u["finding"], "right": u["right"], "tries": u["tries"]}
-                         for u in un]}
+            "unstable": [{"qid": u["qid"], "finding": u["finding"], "right": u["right"], "tries": u["tries"],
+                          "code": u["code"], "owner": u["owner"]} for u in un]}
 
 
 def model_reading(a, st: State) -> dict | None:
@@ -3256,7 +3256,8 @@ def standing_words(a, st: State) -> str:
         return ""
     return (f"Where the model stands, {standing_of(sd)}: {sd['line']}."
             + (" Unstable, each a failure with a finding: "
-               + ", ".join(f"{u['qid']} (finding {u['finding']})" for u in sd["unstable"]) + "."
+               + ", ".join(f"{u['qid']} (finding {u['finding']}, {u['code']}, owner {u['owner']})"
+                           for u in sd["unstable"]) + "."
                if sd["unstable"] else "") + overfit_words(a, st))
 
 
@@ -3960,7 +3961,9 @@ def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
                         and e.get("verdict") is None and str(e.get("reason") or "").startswith("golden_")})
     return {"rows": rows, "verdicts": {r["qid"]: r.get("verdict") for r in rows},
             # A run folder the record does not hold has no route check: a right answer is read as right.
-            "outcomes": {r["qid"]: score_rules.try_outcome(r.get("verdict"), counts=r["counts"])[0] for r in rows},
+            "outcomes": {r["qid"]: compare_rules.series_try(
+                score_rules.try_outcome(r.get("verdict"), counts=r["counts"])[0],
+                score_rules.answer_outcome(r.get("verdict"), r["counts"])) for r in rows},
             "no_golden": no_golden,
             # Scored here means has a verdict (any outcome but `none`): what
             # the check's unscored test counts. The pass rate's denominator is
@@ -4020,8 +4023,9 @@ def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
 def stored_summary(rows: list[dict]) -> dict:
     """quality_summary's numbers from a run's stored answers (stored_answers)."""
     return {"rows": rows, "verdicts": {r["qid"]: r["verdict"] for r in rows},
-            # Each answer's try outcome as Score stored it (score_rules.TRY_OUTCOMES): Compare's series reads it.
-            "outcomes": {r["qid"]: r.get("try_outcome") for r in rows},
+            # Each answer as Compare's series reads it (compare_rules.series_try): its try outcome as Score
+            # stored it (score_rules.TRY_OUTCOMES), or "unsure" for a try the judges left for a person.
+            "outcomes": {r["qid"]: compare_rules.series_try(r.get("try_outcome"), r.get("outcome")) for r in rows},
             "no_golden": sorted(r["qid"] for r in rows if r["no_golden"]),
             "scored": sum(r["verdict"] is not None for r in rows),
             "passed": sum(r["passed"] is True for r in rows),
@@ -5081,10 +5085,22 @@ def repair_request(a, qids: list[str]) -> str:
     return "; ".join(f"{q}, files in {repair_dir(a, q)}" for q in qids)
 
 
+def judging_unsettled(a, st: State) -> list[str]:
+    """The working questions unstable on the current model's newest check whose judging is the flaky
+    half (UNSTABLE-JUDGE: the tries gave the same answer and were not judged alike), that no repair of
+    this run settled yet. Their fix is a rubric repair, never a model edit (diagnose_rules.UNSTABLE_FIX)."""
+    try:
+        rows = [unstable_row(f) for f in unstable_findings(a, st, current_check(st)[1])]
+    except (Refused, SystemExit, KeyError, OSError, ValueError):
+        return []
+    return sorted(u["qid"] for u in rows if u["half"] == "judge" and u["qid"] not in settled_repairs(st))
+
+
 def repair_steps(a, st: State) -> list[str]:
     """The repair agent for each golden the judge doubted in the baseline
-    check, or a decision held for repair, that no repair settled yet. Started,
-    it runs while the conductor carries on with the next step."""
+    check, a decision held for repair, or a question whose judging is the
+    flaky half, that no repair settled yet. Started, it runs while the
+    conductor carries on with the next step."""
     out = []
     work, held_out = doubted_unsettled(a, st)
     if work or held_out:
@@ -5098,6 +5114,14 @@ def repair_steps(a, st: State) -> list[str]:
         qs = [q for q, x in held.items() if x == c]
         out.append(f"the repair agent for each golden {c}'s decision held for repair ({', '.join(qs)}): start it if "
                    f"R decide did not (reference/repair-agent.md), handing it {repair_request(a, qs)}, then carry on")
+    seen = {*work, *held}
+    flaky = [q for q in judging_unsettled(a, st) if q not in seen] if st.get("baseline_check") else []
+    if flaky:
+        out.append(f"the repair agent for each question whose judging is the flaky half ({', '.join(flaky)}: its "
+                   f"tries gave the same answer and were not judged alike): start it (reference/repair-agent.md), "
+                   f"handing it {repair_request(a, flaky)}. It repairs the rubric, never the model, and a person "
+                   f"signs the repair off, so the question is then set aside for the rest of the run. Then carry "
+                   f"on; where no repair is wanted in this run, report the question with its finding")
     return out
 
 
@@ -5364,6 +5388,11 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
     elif ph.get("waiting"):
         out.append(f"{lead}no question is left to fix: the answer check of the edits kept at search alone "
                    f"({', '.join(ph['waiting'])}): R measure{ended}, R measure, R check, R decide")
+    elif not out:
+        # Not right on every try, and no wrong answer to diagnose: a try the judges left for a person. Its
+        # finding and fix are listed with where the model stands; no model edit is due for it.
+        out += end_steps(a, st, f"no wrong answer of check {n_now} is left for a model edit (a question not right "
+                                f"on every try is listed with its finding and its fix)")
     return out
 
 
@@ -7295,9 +7324,15 @@ def standing_report(a, st: State, labels: list[str], n: int) -> dict:
             "line": line, "awaiting_signoff": aside, "all_right": loop_rules.all_right(
                 {q: x for q, x in readings.items() if splits.get(q, "") in WORKING_SPLITS}),
             "questions": {q: {"reading": readings.get(q), "right": sum(x in score_rules.RIGHT_OUTCOMES for x in o),
-                              "tries": len([x for x in o if x is not None])}
+                              "tries": len([x for x in o if x is not None]),
+                              **({"unsure": o.count(compare_rules.UNSURE_TRY)}
+                                 if compare_rules.UNSURE_TRY in o else {})}
                           for q, o in sorted(tries.items()) if splits.get(q, "") in WORKING_SPLITS}}
 
+
+# A try the judges left for a person, in R show's line for a question: a try, neither right nor wrong
+# (compare_rules.UNSURE_TRY), so the question is not right on every try.
+UNSURE_TRY_WORDS = "no verdict, the judges left it for a person"
 
 # How a try's route check reads in R show (score_rules.ROUTE_CHECKS, by name).
 ROUTE_SHORT = {"expected": "expected", "other": "other", "forbidden": "a forbidden field", "unchecked": "not checked",
@@ -7329,7 +7364,8 @@ def question_lines(a, st: State, labels: list[str]) -> list[str]:
     same: dict[str, list[str]] = {}
     plain: list[str] = []
     for q, rows in sorted(tries.items()):
-        reading = compare_rules.series_reading(r.get("try_outcome") for r in rows)
+        reading = compare_rules.series_reading(compare_rules.series_try(r.get("try_outcome"), r.get("outcome"))
+                                               for r in rows)
         if reading == "steady_right" and all(r.get("try_outcome") == "right" and r.get("route_check") == "expected"
                                              and r.get("search") == "complete" for r in rows):
             plain.append(q)
@@ -7338,7 +7374,8 @@ def question_lines(a, st: State, labels: list[str]) -> list[str]:
         def one(r: dict) -> str:
             tag = score_rules.WRONG_TAGS.get(r.get("wrong_tag") or "")
             found = score_rules.ANSWER_SEARCH_WORDS.get(r.get("search") or "", {}).get("label") or "not checked"
-            return (words.get(r.get("try_outcome") or "", "no verdict") + (f": {tag.lower()}" if tag else "")
+            none = UNSURE_TRY_WORDS if r.get("outcome") == compare_rules.UNSURE_TRY else "no verdict"
+            return (words.get(r.get("try_outcome") or "", none) + (f": {tag.lower()}" if tag else "")
                     + f" ({route_words(r)}, search {found})")
         said = compare_rules.SERIES_READINGS[reading]["words"].lower() if reading else compare_rules.NO_READING_WORDS
         each = [one(r) for r in rows]
@@ -7393,13 +7430,22 @@ def stale_route_lines(a, st: State, labels: list[str]) -> list[str]:
     return out + ([f"stale routes on {held} held-out question(s): {diagnose_answer.FIX}"] if held else [])
 
 
+def try_of(tried: str | None) -> dict:
+    """One try as the series reads it (`try`, compare_rules.series_try) and as unstable_half reads it
+    (`outcome`: pass for a right try, fail for a wrong one, neither for one the judges left for a
+    person, None for no try). One reading: R show's line for a question, the count of questions right
+    on every try and the unstable findings all start from `try`."""
+    return {"try": tried, "outcome": None if tried is None else "pass" if tried in score_rules.RIGHT_OUTCOMES
+            else "neither" if tried == compare_rules.UNSURE_TRY else "fail"}
+
+
 def run_tries(a, st: State, label: str) -> list[dict]:
     """One run's answers as unstable_half reads them: each working or held-out
-    question's outcome, result rows, prose and query. From the stored answers;
+    question's try (try_of), result rows, prose and query. From the stored answers;
     for a judged copy the record never holds (R repair), from its run folder."""
     rows = run_answers(a, label, st.get("rows_dir"))
     if rows:
-        return [{"run": label, "qid": r["qid"], "outcome": score_rules.outcome(r["verdict"]) if r["verdict"] else None,
+        return [{"run": label, "qid": r["qid"], **try_of(compare_rules.series_try(r.get("try_outcome"), r.get("outcome"))),
                  "rows": r.get("rows"),
                  "answer_text": r.get("answer_text"), "final_query": r.get("final_query")} for r in rows]
     import ledger
@@ -7411,14 +7457,19 @@ def run_tries(a, st: State, label: str) -> list[dict]:
         if e.get("qid") and e.get("kind") in ("attempt", "score"):
             by.setdefault(e["qid"], {})[e["kind"]] = e
     v = lambda x: (x.get("score") or {}).get("verdict")  # noqa: E731
-    return [{"run": label, "qid": q, "outcome": score_rules.outcome(v(x)) if v(x) else None, "rows": None,
+    counts = lambda x: score_rules.counts(x.get("score") or {})  # noqa: E731
+    return [{"run": label, "qid": q, **try_of(compare_rules.series_try(
+                score_rules.try_outcome(v(x), counts=counts(x))[0], score_rules.answer_outcome(v(x), counts(x)))),
+             "rows": None,
              "answer_text": (x.get("attempt") or {}).get("answer_text"),
              "final_query": (x.get("attempt") or {}).get("final_query")} for q, x in by.items()]
 
 
 def unstable_findings(a, st: State, labels: list[str]) -> list:
     """A Finding (code UNSTABLE-*, diagnose_rules.unstable_half) for each
-    working question right on some tries of these runs and not on others:
+    working question right on some tries of these runs and not on others
+    (compare_rules.unstable_series, the series reading "right on some tries", so
+    this list and the count of questions right on every try cannot disagree):
     which half is flaky, its owner and its fix, from the stored answers and
     the flip classifier's classes stored for a pair of these runs. Each is
     anchored on the newest run's Scorecard; its id is its content, so the
@@ -7443,7 +7494,7 @@ def unstable_findings(a, st: State, labels: list[str]) -> list:
     out = []
     for q, tries in sorted(by_q.items()):
         outcomes = [t["outcome"] for t in tries]
-        if not diagnose_rules.unstable_tries(outcomes):
+        if not compare_rules.unstable_series(t["try"] for t in tries):
             continue
         half, why = diagnose_rules.unstable_half(tries, classes.get(q, []))
         out.append(values.Finding(
@@ -7453,6 +7504,7 @@ def unstable_findings(a, st: State, labels: list[str]) -> list:
                 diagnose_rules.UNSTABLE_CODE[half]),
             items=[{"qid": q, "split": splits.get(q, ""), "half": half, "why": why,
                     "right": outcomes.count("pass"), "tries": len([o for o in outcomes if o is not None]),
+                    "unsure": outcomes.count("neither"),
                     "outcomes": outcomes, "runs": [t["run"] for t in tries],
                     "flip_classes": sorted(set(classes.get(q, []))),
                     "component": diagnose_rules.UNSTABLE_COMPONENT[half], "fix": diagnose_rules.UNSTABLE_FIX[half]}],
@@ -7464,14 +7516,23 @@ def unstable_row(f) -> dict:
     """What R show and the loop read of an unstable Finding."""
     i = f.items[0]
     return {"qid": i["qid"], "finding": f.id, "code": f.code, "owner": f.owner, "cause": f.cause,
-            "half": i["half"], "why": i["why"], "fix": i["fix"], "right": i["right"], "tries": i["tries"]}
+            "half": i["half"], "why": i["why"], "fix": i["fix"], "right": i["right"], "tries": i["tries"],
+            "unsure": int(i.get("unsure") or 0)}
+
+
+def tries_words(u: dict) -> str:
+    """'right on 2 of 3 tries, 1 left for a person by judges that were not sure': an unstable question's
+    tries (unstable_row), with the tries that were neither right nor wrong named, so "2 of 3" is never
+    read as one wrong try."""
+    return (f"right on {u['right']} of {u['tries']} tries"
+            + (f", {u['unsure']} left for a person by judges that were not sure" if u.get("unsure") else ""))
 
 
 def unstable_words(f) -> str:
     """'q1: right on 1 of 2 tries; the answer is flaky: ... (finding fd-..., owner model)'."""
     u = unstable_row(f)
-    return (f"{u['qid']}: right on {u['right']} of {u['tries']} tries; {u['cause']} "
-            f"(finding {u['finding']}, owner {u['owner']})")
+    return (f"{u['qid']}: {tries_words(u)}; {u['cause']} "
+            f"(finding {u['finding']}, {u['code']}, owner {u['owner']})")
 
 
 def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers: dict, cmp_=None) -> None:

@@ -140,9 +140,29 @@ def changed_since_first_pin(first: dict[str, str], now: dict[str, str]) -> dict[
 # ------------------------------------------------------------ a question's series of tries
 # The reading of a question's tries, in order (O5): Compare is the first box
 # that sees several tries of one question. Each try is an outcome of Score's
-# (score_rules.TRY_OUTCOMES, by name); None is a try with no outcome, which is
-# not a try. Steady right by another route is watched, not a failure;
-# right every time by changing routes is a warning.
+# (score_rules.TRY_OUTCOMES, by name), or UNSURE_TRY; None is a try with no
+# outcome, which is not a try. Steady right by another route is watched, not a
+# failure; right every time by changing routes is a warning.
+#
+# A try the judges left for a person (Score's `unsure`) is a try, and it is
+# neither right nor wrong. So a question with one is not right on every try:
+# beside a right try it reads "right on some tries", a failure to fix like any
+# other question the tries disagree on (paid run 8: one line said "steady
+# right" and the next "unstable, a failure to fix"). With no right try and a
+# wrong one it is steady wrong. With no try right or wrong it has no reading.
+# This is the one reading of a question: `unstable_series` asks it, and so does every
+# count of questions right on every try.
+UNSURE_TRY = "unsure"
+
+
+def series_try(try_outcome: str | None, answer_outcome: str | None) -> str | None:
+    """One stored answer as a series reads it: its try outcome (Score's
+    TRY_OUTCOMES name); UNSURE_TRY when it has none because the judges left it
+    for a person (Score's answer outcome `unsure`); None when it is no try (no
+    verdict, or a golden that does not count)."""
+    return try_outcome or (UNSURE_TRY if answer_outcome == UNSURE_TRY else None)
+
+
 SERIES_READINGS = {
     "steady_right": {"words": "Steady right", "failure": False,
                      "when": "Every try right by an expected route, or as the set's policy asks"},
@@ -151,7 +171,8 @@ SERIES_READINGS = {
     "changing_routes": {"words": "Right every time by changing routes", "failure": False,
                         "when": "Every try right, by more than one route. A warning."},
     "some_tries": {"words": "Right on some tries", "failure": True,
-                   "when": "Some tries right and some wrong"},
+                   "when": "Some tries right and some not: wrong, or left for a person by judges that were "
+                           "not sure"},
     "steady_wrong": {"words": "Steady wrong", "failure": True, "when": "No try right"},
 }
 # The overfit note on a kept edit (O6): a report line, never a rule.
@@ -284,11 +305,12 @@ def overfit_reason(note: str, kind: str | None, kept_at: str, touched: Iterable[
 
 
 def series_reading(outcomes: Iterable[str | None]) -> str | None:
-    """SERIES_READINGS for one question's tries (Score's outcome names, in
-    order); None with no try. A route is told apart by the outcome alone, so
-    O1 then O2 is changing routes and O2 on every try is steady."""
+    """SERIES_READINGS for one question's tries (`series_try`, in order);
+    None with no try, or when no try was right or wrong (every one was left
+    for a person). A route is told apart by the outcome alone, so O1 then O2
+    is changing routes and O2 on every try is steady."""
     xs = [o for o in outcomes if o is not None]
-    if not xs:
+    if all(o == UNSURE_TRY for o in xs):
         return None
     right = [o for o in xs if o in RIGHT_OUTCOMES]
     if not right:
@@ -349,6 +371,12 @@ def question_change(role: str | None, base: Tally | None, cand: Tally | None) ->
     if (known(bp, bf) and bf > 0 and bp > 0) or (known(cp, cf) and cf > 0 and cp > 0):
         return "unstable"
     return "same"
+
+
+def unstable_series(outcomes: Iterable[str | None]) -> bool:
+    """Is this question unstable over these tries (`series_try`): right on
+    some and not on others, which is the one reading `some_tries`."""
+    return series_reading(outcomes) == "some_tries"
 
 
 def right_every_try(reading: str | None) -> bool:

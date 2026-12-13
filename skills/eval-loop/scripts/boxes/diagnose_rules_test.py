@@ -212,12 +212,48 @@ class Unstable(unittest.TestCase):
         # A slip is no longer the agent's skills to ignore: the model's documentation is looked at first.
         self.assertEqual(dr.flip_owner("answerer_slip"), "model")
 
-    def test_a_try_with_no_verdict_is_not_a_try(self):
-        self.assertTrue(dr.unstable_tries(["pass", "near"]))
-        self.assertTrue(dr.unstable_tries(["pass", "fail", None]))
-        self.assertFalse(dr.unstable_tries(["pass", None]))   # a run that broke is a one-off, not unstable
-        self.assertFalse(dr.unstable_tries(["fail", "fail"]))
-        self.assertFalse(dr.unstable_tries(["pass", "pass"]))
+    # Paid run 8, item 2: the three tries of summer sales, as stored. Each led with the same figure. The
+    # third also offered the figure without cancelled and returned lines, ran that as its last query, and
+    # the judges were not sure. The finding said UNSTABLE-ANSWER, "different answers".
+    SUMMER = [
+        ("pass", [{"line_count": 3201, "realised_sales": 243317.77, "total_sales": 267422.53}],
+         "Summer 2025 sales were **$267,422.53** (`total_sales`). That covers 3,201 order lines placed between "
+         "25 May and 15 September 2025. Excluding cancelled and returned lines, realised revenue is $243,317.77."),
+        ("pass", [{"order_count": 1392, "realised_sales": 243317.77, "total_sales": 267422.53}],
+         "Run both readings. **Summer 2025 sales were $267,422.53.** That is over 1,392 orders. If you want "
+         "realised revenue, summer 2025 was $243,317.77. That is about $24,100 less."),
+        ("neither", [{"order_count": 1260, "total_sales": 243317.77}],
+         "**Summer 2025 sales were $267,422.53.** That is the model's `total_sales` across 1,392 orders. If you "
+         "want realised revenue, the figure is $243,317.77 across 1,260 orders.")]
+
+    def test_answers_that_lead_with_the_same_figure_are_the_same_answer(self):
+        tries = self.tries(*self.SUMMER)
+        self.assertEqual([dr.lead_figure(t["answer_text"]) for t in tries], ["267422.53"] * 3)
+        self.assertEqual(dr.same_answer(tries[0], tries[2]), "same")
+        half, why = dr.unstable_half(tries)
+        self.assertEqual((half, dr.UNSTABLE_CODE[half], dr.UNSTABLE_OWNER[half]), ("judge", "UNSTABLE-JUDGE", "dataset"))
+        self.assertEqual(why, "every try leads with the same figure (267422.53), and the judging differs")
+        # The fix names the rubric repair and that a person signs it off; it is no model edit.
+        self.assertIn("a golden repair whose rubric says what counts", dr.UNSTABLE_FIX[half])
+        self.assertIn("a person signs it off", dr.UNSTABLE_FIX[half])
+        self.assertIn("No model edit", dr.UNSTABLE_FIX[half])
+
+    def test_a_year_is_not_the_figure_an_answer_leads_with(self):
+        self.assertEqual(dr.lead_figure("Summer 2025 sales were $267,422.53, over 1,392 orders."), "267422.53")
+        self.assertEqual(dr.lead_figure("In 2025 there were 2,025 orders."), "2025.00")   # a count, with its comma
+        self.assertIsNone(dr.lead_figure("Outerwear is the top category in 2025, of 4."))
+
+    def test_another_leading_figure_is_another_answer_unless_each_quotes_both(self):
+        gross = "Sales were $267,422.53."
+        net = "Sales were $243,317.77."
+        half, why = dr.unstable_half(self.tries(("pass", None, gross), ("fail", None, net)))
+        self.assertEqual(half, "answer")
+        self.assertIn("they lead with different figures, 267422.53 and 243317.77", why)
+        # Both quote both figures and differ in which comes first: the script cannot tell.
+        both = self.tries(("pass", None, "Sales were $267,422.53, or $243,317.77 realised."),
+                          ("fail", None, "Realised sales were $243,317.77, of $267,422.53 in all."))
+        self.assertEqual(dr.same_answer(*both), "")
+        self.assertEqual(dr.unstable_half(both)[0], "unknown")
 
     def test_each_code_is_a_quality_code_of_the_skill(self):
         for half in dr.UNSTABLE_HALVES:

@@ -152,8 +152,13 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       - Work unstable questions like any other failure, and first. `R show`
         lists each with its tries and its finding, which names the flaky half
         (eval-diagnose, "A question unstable across tries"). The answer is
-        flaky: an edit (eval-improve says which). The judge is flaky: repair
-        the golden, through the repair agent, so its rubric says what counts.
+        flaky: an edit (eval-improve says which). The judge is flaky (the
+        tries lead with the same figure and were not judged alike): no model
+        edit. Repair the golden, through the repair agent, so its rubric
+        says what counts; a person signs the repair off. `R show` names
+        that step. A try the judges left for a person is a try, neither
+        right nor wrong: beside a right try the question is right on some
+        tries, on every line that counts it.
         An ambiguous question's golden expects each reading, labelled, or a
         caveat that says it is ambiguous; widen a rigid one the same way.
         Never reword the question.

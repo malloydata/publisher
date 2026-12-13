@@ -28,6 +28,46 @@ class SeriesReading(unittest.TestCase):
         self.assertTrue(set(score_rules.RIGHT_OUTCOMES) < names)
 
 
+class ATryTheJudgesLeftForAPerson(unittest.TestCase):
+    """Paid run 8, items 1 and 2: right, right, then judges that were not sure. One line read "steady
+    right", the next "unstable, a failure to fix", and the run's last line counted the question right
+    while it listed it as a failure. The series is the one reading, and every count asks it."""
+
+    def test_it_is_a_try_and_not_a_right_one(self):
+        self.assertEqual(cr.series_try("right", "pass"), "right")
+        self.assertEqual(cr.series_try(None, "unsure"), cr.UNSURE_TRY)
+        # No verdict at all, or a golden that does not count: no try.
+        self.assertIsNone(cr.series_try(None, "none"))
+        self.assertIsNone(cr.series_try(None, "not_counted"))
+        self.assertIsNone(cr.series_try("", None))
+
+    def test_beside_a_right_try_the_question_is_right_on_some_tries(self):
+        tries = ["right", "right", cr.UNSURE_TRY]
+        self.assertEqual(cr.series_reading(tries), "some_tries")
+        self.assertTrue(cr.SERIES_READINGS["some_tries"]["failure"])
+        self.assertTrue(cr.unstable_series(tries))
+        self.assertFalse(cr.right_every_try(cr.series_reading(tries)))
+        self.assertEqual(cr.series_reading(["right_other_route", cr.UNSURE_TRY]), "some_tries")
+
+    def test_unstable_and_the_count_of_right_questions_are_one_reading(self):
+        for tries in (["right", cr.UNSURE_TRY], ["right", "wrong"], ["right", None], ["right", "right"],
+                      ["wrong", cr.UNSURE_TRY], ["wrong", "wrong"], [cr.UNSURE_TRY], ["right", "right_other_route"]):
+            reading = cr.series_reading(tries)
+            self.assertNotEqual(cr.unstable_series(tries), cr.right_every_try(reading) or reading in (
+                "steady_wrong", None), tries)
+        line = cr.series_line({"a": cr.series_reading(["right", "right", cr.UNSURE_TRY]),
+                               "b": cr.series_reading(["right", "right"])})
+        self.assertEqual(line, "1 of 2 right on every try (1 steady right); 1 right on some tries")
+
+    def test_with_no_right_try_it_is_never_called_wrong_by_itself(self):
+        self.assertEqual(cr.series_reading(["wrong", cr.UNSURE_TRY]), "steady_wrong")
+        # Every try left for a person: nothing was right or wrong, so there is no reading.
+        self.assertIsNone(cr.series_reading([cr.UNSURE_TRY, cr.UNSURE_TRY]))
+        self.assertFalse(cr.unstable_series([cr.UNSURE_TRY, None]))
+        # A run that broke is not a try, as before.
+        self.assertEqual(cr.series_reading(["right", None]), "steady_right")
+
+
 class SeriesLine(unittest.TestCase):
     """"All right" means right on every try of the newest check, counted by series reading (CO1)."""
 
