@@ -119,6 +119,12 @@ them in tables_json. A set_meta set.json naming the old per-target history
 package `<target>-opt` names `optimization`, and its truthModel
 `truth/<file>` becomes `truth/<target>/<file>`.
 
+Judge replies. An answer verdict stores the judge's replies it was read
+from (`replies`, first vote first). An older verdict gets them from the run
+folder its Measurement read (the item's artifacts, else `--runs`/<run>), and
+none when the folder is gone; a verdict made here from old answer rows gets
+them the same way.
+
 Run folders. issue and issue_status events leave events.jsonl for
 findings.jsonl (renamed codes as above); run.json's diagnoserModel,
 diagnoserManifest and diagnoseCostUsd become one `diagnoser` event there. The
@@ -226,7 +232,41 @@ def convert_answer(r: dict) -> dict:
     return r
 
 
+def no_replies(r: dict) -> bool:
+    """An answer verdict stored before it kept the judge's replies."""
+    return r.get("instrument") == "answer" and "replies" not in json.loads(r.get("detail_json") or "{}")
+
+
+def old_replies(tables: list[tuple[str, list[dict]]], runs: pathlib.Path | None):
+    """(measurement id, qid) -> the judge's saved replies, read from the run
+    folder the Measurement read: its item's artifacts, else --runs/<run>.
+    None found reads as no reply."""
+    from boxes import score_answer
+    run_of = {r["measurement_id"]: r["run_id"] for t, rows in tables if t == "measurement" for r in rows
+              if r.get("measurement_id")}
+    art = {(r.get("run_id"), r.get("qid")): (json.loads(r.get("event_json") or "null") or {}).get("artifacts")
+           for t, rows in tables if t == "measurement_item" for r in rows}
+
+    def replies(mid: str, qid: str) -> list[str]:
+        run = run_of.get(mid) or ""
+        for d in (art.get((run, qid)), runs / run / "artifacts" if runs and run else None):
+            if d and (pathlib.Path(d) / qid).is_dir():
+                return score_answer.reply_texts(pathlib.Path(d) / qid)
+        return []
+    return replies
+
+
+def with_replies(r: dict, ctx: dict) -> dict:
+    if no_replies(r) and ctx.get("replies"):
+        d = json.loads(r.get("detail_json") or "{}")
+        d["replies"] = ctx["replies"](r.get("measurement_id") or "", r.get("qid") or "")
+        r["detail_json"] = json.dumps(d, sort_keys=True, ensure_ascii=False)
+    return r
+
+
 def convert_row(table: str, r: dict, ctx: dict) -> dict:
+    if table == "verdict":
+        r = with_replies(r, ctx)
     for old, new in RENAMED.get(table, {}).items():
         if old in r:
             r[new] = r.pop(old)
@@ -708,7 +748,8 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         gone[f] = data.pop(f)
         dropped.append(f)
         new_files[f] = ("check", [])
-    stale = {f for f, (t, head, _) in data.items() if head != record.columns(t)} | set(dropped)
+    stale = {f for f, (t, head, _) in data.items() if head != record.columns(t)} | set(dropped) | {
+        f for f, (t, _, rows) in data.items() if t == "verdict" and any(no_replies(r) for r in rows)}
     if not files and not dropped:
         raise SystemExit(f"Refused: no record CSV under {folder}. Fix: name the folder that holds "
                          f"<table>/*.csv or opt_<table>__*.csv.")
@@ -806,6 +847,10 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
                 r, [x for _, x in got.get("check_run", [])], [x for _, x in got.get("check_split", [])]))
         for f, r in got.get("flip", []):
             new_files.setdefault(sibling(f, "finding"), ("finding", []))[1].append(flip_value(r))
+    ctx["replies"] = old_replies([*((t, rows) for t, _, rows in data.values()), *new_files.values()], runs)
+    for f, (t, rows) in new_files.items():
+        if t == "verdict":
+            rows[:] = [with_replies(r, ctx) for r in rows]
     changed: dict[str, int] = {}
     shas: dict[str, str] = {}
     # Cases and goldens first: their new hashes are what the other tables name.

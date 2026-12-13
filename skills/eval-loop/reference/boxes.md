@@ -310,7 +310,7 @@ A Measurement carries its `settings`, and a Scorecard names its Scorer
 settings can be chosen at score time: `--credits` for the search check (a
 route left out reads as not returned, so a need delivered only that way is
 a miss), and `--tally` and `--no-veto` for the answer run, which only re-read
-the saved judge replies. The defaults score as before.
+the judge replies stored with each verdict. The defaults score as before.
 
 ## Items and goldens
 
@@ -411,11 +411,11 @@ speed does to the forecast for candidate `<cd>`:
    `python3 box.py agree --record <dir> --a <B> --b <C> --b-reading stored`.
 
 **A judge prompt.** The answer run's Score reads the judge replies saved
-beside each transcript, so a new prompt needs new replies, and those are
-paid:
+beside each transcript and stores them, with what judging cost, on each
+verdict. A new prompt needs new replies, and those are paid:
 
 1. What is free comes first: `python3 box.py redo --record <dir> --scorecard
-   <sc> --tally first` (or `--no-veto`) re-reads the saved replies and makes
+   <sc> --tally first` (or `--no-veto`) re-reads the stored replies and makes
    the Scorecards, the Comparison and the Decisions again.
 2. For a new prompt, copy the run folder and judge the copy again with
    `run_baseline.py --rebuild --rejudge` under the new prompt. This is a paid

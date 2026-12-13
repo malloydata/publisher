@@ -169,9 +169,10 @@ stored rows: steps, checks, measurements, candidates and their events, and the
 goldens it repaired or held. The folder is R's out folder, a local store's
 rows folder, or one `<table>.jsonl` per table saved from the history model:
 `R begin --resume <W> --print-queries` prints the query for each. A resume that
-finds no row of the run refuses. A check whose run folders are gone is
-compared from its runs' stored Scorecards; one that cannot be finished is dropped
-with `R check --abandon`.
+finds no row of the run refuses. A check is compared from its runs' stored
+Scorecards, so its run folders may be gone; only a judged copy (`R repair`),
+which is never stored, is read from its folder. One that cannot be finished is
+dropped with `R check --abandon`.
 
 ## Who sees a golden
 

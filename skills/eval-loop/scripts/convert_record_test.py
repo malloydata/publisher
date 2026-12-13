@@ -237,6 +237,35 @@ class ConvertConfirm(unittest.TestCase):
                          ("replay", "kept", c["comparison_id"], "2026-12-10T11:05:00+00:00"))
 
 
+class ConvertReplies(unittest.TestCase):
+    def test_an_answer_verdict_gets_the_judges_replies_from_its_run_folder_or_none(self):
+        from boxes import answer_fixtures as F, chain, store
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        set_dir = F.write_set(root)
+        runs = {k: F.finish(F.make_run(root / "w" / "runs" / k, {"fix": "no_match", "keep": "match"}), set_dir, "m")
+                for k in ("kept", "gone")}
+        rec = root / "record"
+        for run in runs.values():
+            chain.answer_run(store.Store(rec, "t"), set_dir, run)
+        # Stored before verdicts kept the replies.
+        def flat(table: str) -> list[dict]:
+            return [r for f in sorted(rec.glob(f"opt_{table}__*.csv")) for r in csv.DictReader(f.read_text().splitlines())]
+        for f in rec.glob("opt_verdict__*.csv"):
+            got = list(csv.DictReader(f.read_text().splitlines()))
+            for r in got:
+                r["detail_json"] = json.dumps({k: v for k, v in json.loads(r["detail_json"]).items() if k != "replies"})
+            record.write_csv(f, list(got[0]), got)
+        shutil.rmtree(runs["gone"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(convert_record.main([str(rec)]), 0)
+        meas = {r["measurement_id"]: r["run_id"] for r in flat("measurement")}
+        got = {(meas[r["measurement_id"]], r["qid"]): json.loads(r["detail_json"])["replies"]
+               for r in flat("verdict")}
+        self.assertEqual(got, {("kept", "fix"): [F.reply("no_match")], ("kept", "keep"): [F.reply("match")],
+                               ("gone", "fix"): [], ("gone", "keep"): []})
+
+
 class ConvertSet(unittest.TestCase):
     def test_only_a_stamp_that_changed_is_written_again(self):
         d = pathlib.Path(tempfile.mkdtemp())
