@@ -160,7 +160,7 @@ lead as something to check.
    `pull_set.py` (or `R begin ... --stale-set "<why>"`, the conductor's call).
    A repaired golden is scored from the next measurement on; a run scored on
    the old revision sets the question aside, so a repair never counts as an
-   edit fixing it. A person approves each repair with the run's pull request.
+   edit fixing it. Who signs it off is below ("Who signs a repair").
 5. **When a person lets an agent decide** a held question, you are started on
    it with that request: reword it when it is wrong (`R repair --qid <qid>
    --question "..." --decide --reason "..."`) or retire it (`R repair --qid
@@ -178,8 +178,31 @@ stores it as `repaired` only when all three return the same rows
 (`golden_rules.REPAIR_DERIVATIONS_AUTOMATIC`; a manual repair needs
 `REPAIR_DERIVATIONS_MANUAL`), and otherwise holds the question. On `nothing`
 it clears a doubt the base's runs raised (`R repair --clear`). It counts
-against the run's limits. A person still approves each repair
-(`R review --accept` or `--reject`).
+against the run's limits. Each repair is still signed off ("Who signs a
+repair").
+
+**Who signs a repair.** `R repair` names what changed and who signs it, by one
+rule (`framework.md`, "Who signs off"; `golden_rules.repair_act`):
+
+- **A rename the model made** (the golden names a field by its new id in
+  `definitions` or `mustNotUse`, and nothing else changed): applied without
+  a person, once the served model shows the old id gone and the new one
+  there. It needs no `--needs` flag, is not counted against the limits, and
+  the question stays in every comparison.
+- **A repair** (a rubric, a wording), and **a new value where the data or the
+  model is the authority**: stored as `repaired`, scored at once, set aside
+  for the rest of the run, and signed by a person with `R review --accept
+  <qid> --reviewer <name>` (or `--reject`). When the set's owner turned the
+  review agent on (`[signoff]` in `eval.toml`), it may sign these with
+  `--signer review_agent`.
+- **A new value where a person or a document is the authority, a change to
+  the authority or to a definition the golden rests on, or to the policy for
+  an unclear question:** refused. Hold the question (`--hold`) with the
+  evidence; the person changes it.
+
+A golden file that leaves out `authority`, `definitions`, `unclearPolicy` or
+`mustNotUse` keeps the old golden's. A rubric may be prose or the parts in
+`framework.md` ("A golden's two parts"); either can be signed.
 
 **What a repair answers again.** A golden or rubric repair answers nothing; it
 judges the stored answers to that question again. A reworded question is

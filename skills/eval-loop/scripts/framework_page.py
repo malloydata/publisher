@@ -32,7 +32,8 @@ BOXES = [
      ["golden_rules.AUTHORITIES", "golden_rules.CONSTRUCTIONS", "golden_rules.UNCLEAR_POLICIES",
       "golden_rules.SIGNERS", "golden_rules.REVIEW_AGENT_MAY", "golden_rules.REVIEW_AGENT_MAY_NOT",
       "golden_rules.FIXED_PART", "golden_rules.DEFINITION_SOURCES", "golden_rules.RUBRIC_PARTS",
-      "golden_rules.VERIFIED_BY_AUTHORITY", "golden_rules.ROUTE_STATES", "golden_rules.CHANGE_ACTIONS"]),
+      "golden_rules.VERIFIED_BY_AUTHORITY", "golden_rules.ROUTE_STATES", "golden_rules.CHANGE_ACTIONS",
+      "golden_rules.REPAIR_ACTS"]),
     ("Pin", "No list of its own. It changes nothing: it asks Golden for the needs of this model version, and adds probe words to the "
             "search check's workload.", []),
     ("Measure", "What was searched for and what came back; each query that was run, with its source, join path, "
@@ -46,8 +47,9 @@ BOXES = [
     ("Diagnose", "Where to look for a failure, and the failure groups over its cause codes. Reading the model "
                  "is Diagnose with a model version as its input and no scores.",
      ["diagnose_rules.EVIDENCE", "diagnose_rules.FAILURE_GROUPS", "diagnose_rules.CODES_OUTSIDE_GROUPS"]),
-    ("Propose", "The kinds of edit, the attested-source rule, the checks a curate edit needs",
-     ["propose_rules.KINDS_OF_EDIT", "propose_rules.NEEDS_ATTESTED_SOURCE"]),
+    ("Propose", "The kinds of edit, the attested-source rule, the checks a curate edit needs, and refusing an "
+                "edit once the sign-off setting changed",
+     ["propose_rules.KINDS_OF_EDIT", "propose_rules.NEEDS_ATTESTED_SOURCE", "propose_rules.EDIT_CHECKS"]),
     ("Decide", "No list of its own. The keep rules read what Compare hands them.", []),
 ]
 
@@ -86,6 +88,11 @@ def tables() -> dict[str, str]:
                           [[g.SIGNERS["person"], "Everything", "Nothing"],
                            [g.SIGNERS["review_agent"], "; ".join(g.REVIEW_AGENT_MAY.values()),
                             "; ".join(g.REVIEW_AGENT_MAY_NOT.values())]]),
+        "repair_acts": table(["What changed in the golden", "Who signs it"],
+                             [[v, "Nobody: it is applied at once" if k in g.SIGNED_BY_NOBODY
+                               else "A person, always" if k in g.WAITS_FOR_A_PERSON
+                               else "A person, or the review agent when a person turned it on"]
+                              for k, v in g.REPAIR_ACTS.items()]),
         "evidence": table(["#", "Where", "How", "What it catches", "Cost"],
                           [[k, v["words"], v["how"], v["catches"], v["cost"]] for k, v in d.EVIDENCE.items()]),
         "groups": table(["#", "Failure", "Evidence that shows it", "Usual owner", "Usual fix", "Example"],
@@ -99,6 +106,11 @@ def tables() -> dict[str, str]:
                          [[f"`{c}`", r] for c, r in d.CODES_OUTSIDE_GROUPS.items()]),
         "kinds": table(["#", "Kind", "What it does", "Needs an attested source?", "Extra checks"],
                        [[k, v["words"], v["does"], v["source"], v["checks"]] for k, v in kinds.items()]),
+        "edit_checks": table(["Kind", "What a script checks once the agent made the edit"],
+                             [[next(v["words"] for v in kinds.values() if v["name"] == k),
+                               "; ".join(propose_rules.EDIT_CHECK_WORDS[c] for c in cs)]
+                              for k, cs in propose_rules.EDIT_CHECKS.items()]
+                             + [["Every kind", propose_rules.EDIT_CHECK_WORDS["signoff_unchanged"]]]),
         "outcomes": table(["#", "Outcome of one try", "When", "Counts as"],
                           [[k, v["words"], v["when"], v["counts_as"]] for k, v in score_rules.TRY_OUTCOMES.items()]),
         "tags": table(["Tag on a wrong answer"], [[v] for v in score_rules.WRONG_TAGS.values()]),

@@ -112,23 +112,9 @@ It uses the search terms the answerer chose, so it attributes a failure within
 a run and does not compare retrieval across runs. For that, replay fixed
 requests (eval-loop `reference/retrieval-replay.md`).
 
-Where a case names golden `searchTargets`, `scripts/score_targets.py` scores
-the attempt one target at a time, in order:
-
-1. **Did the agent ask for the right things?** Each golden target is paired
-   with the agent's targets of the same type that share a content word with it,
-   or that returned its entities. Asked under another type: a type mismatch.
-   Never asked: a decomposition miss. Agent targets matching no golden target
-   are listed as extras.
-2. **Did search return the right entities?** For each golden target asked
-   for, recall and precision over the entities that target returned (from the
-   server's `matched_targets`, kept to the kinds the target's type can
-   return), then per attempt over everything returned. A target never asked
-   for gets only whether its entities arrived some other way.
-3. **Did it get the answer right?** The judge's verdict, split by whether the
-   attempt asked for every golden target.
-
-`run_baseline.py` prints the three lines when any case has `searchTargets`.
+Each answer's verdict also says, for every need of the golden's closest route on this model
+version, whether search returned it, missed it, or was never asked for it (eval-loop
+`reference/framework.md`, "What is scored").
 
 ### Coverage: does the model hold the concept at all
 

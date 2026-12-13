@@ -79,7 +79,7 @@ KINDS_OF_EDIT = {
            "source": "No, unless the rule itself is new", "checks": "The package compiles"},
     "K3": {"name": "define", "words": "Define",
            "does": "Adds business meaning: a definition, or the default among similar terms",
-           "source": "Yes. The loop flags it to a person when there is none.",
+           "source": "Yes. With none the edit is refused, and the question is flagged to a person.",
            "checks": "The source is recorded with the edit"},
     "K4": {"name": "curate", "words": "Curate",
            "does": "Removes a wrong route from reach: a private field, a source the package does not publish",

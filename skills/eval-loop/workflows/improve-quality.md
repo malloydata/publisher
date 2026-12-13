@@ -13,10 +13,25 @@ another conductor holds the lock. The rest of this file is the same workflow
 step by step.
 
 **Read the run through `R show`**: each check's scores per group, each
-working question's verdicts, the failure clusters of the base check (once
+working question's verdicts, where each question stands over its tries (its
+series: `../reference/framework.md`, "What is scored"), the questions set
+aside awaiting sign-off, the failure clusters of the base check (once
 `R exec -- EVAL diagnose` diagnosed its runs; until then it says how), each
 candidate, and what comes next in this file's order, each command whole. It never prints a holdout
 answer or a golden.
+
+**How the loop reads a run.** One page holds the rules, and this file only
+names them: `../reference/framework.md`.
+
+- The model is read before any paid step (step 1).
+- Each try is scored by its outcome and its route: right, right by another
+  route, followed the set's policy for an unclear question, or wrong with a
+  tag for how. There is no "near match": close is wrong.
+- A question whose golden changed during the run is set aside for the rest
+  of it and awaits sign-off (`R show` lists it with who signs). A rename the
+  model made is the exception: `R repair` applies it and nobody waits.
+- Each edit states its kind (step 2.2).
+- `R end` closes with the overfit note for each kept define or structure edit.
 Never open a run's folder, `held-out/`, or the stored golden or answer rows
 (`concepts.md`, "Who reads which golden").
 
@@ -96,7 +111,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         Once in the answer phase (phase 2 above), run the one paid diagnose
         command `R show` prints for the newest valid check of the base
         model, with its estimate. It covers every working question not right
-        on every try of that check (wrong, near or unstable), less those an
+        on every try of that check (wrong or unstable), less those an
         edit kept at search aimed at, and writes a finding `R candidate`
         accepts for each. It stays good until an edit is kept. A narrower
         call (`--only <qid>`) adds the finding for its question.
@@ -138,15 +153,24 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         Tries needed per target: `../reference/keep-rule.md`; a check gives
         2, so expect "more runs needed".
    2. (person-run) **Open the candidate:** `R candidate --targets <qids>
-      --title "..." --what "..."`. It runs Propose's checks
-      (`scripts/boxes/propose_rules.py`); a refusal names its fix
+      --title "..." --what "..." --edit-kind <describe|structure|define|
+      curate|index>`. The kinds, and what each needs, are in
+      `../reference/framework.md`, "The kinds of edit"; `eval-improve`, "State
+      the kind of your edit", says how to follow them. A `define` edit also
+      names who or what says the business means it (`--attested-by "<a
+      convention id of the set, or the person or document>"`): with none it
+      is refused, and the question waits for a person. It runs Propose's
+      checks (`scripts/boxes/propose_rules.py`); a refusal names its fix
       (`--target-ok`, `--why`).
    3. **Edit,** in an editable copy, starting from the base (the published
       model plus every edit kept in this run; undo an edit that was not
       kept). Follow the `eval-improve` skill: the smallest edit that fixes
       the targeted failures, every claim about the data checked by a query
       on the model server, no answer written into the model. Reload the copy
-      and check the served model changed. `R measure` waits for the
+      and check the served model changed. You make the edit; `R measure` and
+      `R decide` then check it by its kind and change nothing (a `curate`
+      edit: the package compiles, and the queries people ran, `<set>/
+      workload.jsonl` or `--workload <file>`, still compile). `R measure` waits for the
       retrieval index to be ready and refuses when it stops making progress
       (`../reference/pinning-a-run.md`).
    4. (person-run) **Measure:** in the search phase, `R measure --search`,
@@ -176,7 +200,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         it read was repaired: `R candidate --reopen <candidate> --why
         "..."`, serve its edit, `R decide`.
       - **held for repair**: start the repair agent if `R decide` did not;
-        carry on. Undecided with `doubted_golden`: repair, then reopen.
+        carry on. Undecided with `doubted_golden`: repair, then reopen. A
+        repaired question is set aside for the rest of the run and awaits
+        sign-off (`../reference/repair-agent.md`, "Who signs a repair").
       - **refused because a held-out golden was read**: the run is void.
         Stop the loop, skip steps 3 and 4, run `R end` (it refuses, as
         expected), report the agent and call it named
@@ -201,7 +227,11 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    pull request is allowed, leave the edits in the copy, skip `R pr`, and
    report where they are.
 
-5. `R end`. Stopping before every candidate is decided: `R end --status
+5. `R end`. It says where the model stands, the questions awaiting
+   sign-off, and the overfit note for each kept define or structure edit:
+   whether a sibling question (one that shares a `patterns` name, in another
+   family) was asked at the final check, or "not checked for overfit". A
+   note, never a rule. Stopping before every candidate is decided: `R end --status
    stopped --reason budget_reached` or `--reason turn_limit`. Then `R push`
    (`R flush` where your host loads once a turn), for the repair agent's
    rows too. If it is refused, report the error; the rows stay in `<out>`.

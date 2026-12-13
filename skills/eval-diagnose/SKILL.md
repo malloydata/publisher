@@ -138,9 +138,7 @@ Write down what each shows before you interpret anything.
    needed, whether it came back, on which source, at which rank. Read it off
    the `rankedSummary` on the attempt's `tool_call` events:
    `hits[].matched_targets` names the search texts that matched each entity,
-   and `search_targets` is what the call sent. Where the case has golden
-   `searchTargets`, `score_targets.py` has already paired them (eval-answer
-   SKILL.md, step 4). The full trace is behind your host's trace lookup, by
+   and `search_targets` is what the call sent. The full trace is behind your host's trace lookup, by
    the `traceId` on the `tool_call` event.
 3. **The answer**, against the golden, last.
 

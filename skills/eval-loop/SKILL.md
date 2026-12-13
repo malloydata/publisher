@@ -40,6 +40,7 @@ Read the file when you reach the moment, not the summary here.
 | where the answerer's tools come from; a hosted platform | `reference/targets.md` |
 | cases from production logs | `reference/log-scrape.md` |
 | scoring a session that ran on another host | `reference/replaying-a-logged-session.md` |
+| what is true, how a try is scored, the failure groups, the kinds of edit, who signs off | `reference/framework.md` |
 | a golden is wrong, doubted, or out of step with the model | `reference/golden-side-door.md`, `reference/auditing-a-golden.md` |
 | you are the repair agent | `reference/repair-agent.md` |
 | deciding whether an edit stays | `reference/acceptance-check.md`, `reference/keep-rule.md` |
@@ -61,9 +62,9 @@ Read the file when you reach the moment, not the summary here.
 | Step | Job | Writes |
 |---|---|---|
 | **a. scrape / run** | Put cases in the ledger; spawn a blind answerer | cases; `attempt`, `tool_call` |
-| **b. eval** | Judge the answer; score which required entities retrieval delivered | `score` |
+| **b. eval** | Judge the answer: its outcome and its route. Score whether search returned what one route of the golden needs | `score` |
 | **c. diagnose** | Why it failed, who owns it | `issue` / `issue_status` in the run's `findings.jsonl`. Do not edit. |
-| **d. improve** | One smallest model edit (`skill:eval-improve`), then the acceptance check | improve writes `candidate`; you write `acceptance_check`. Revert on reject. |
+| **d. improve** | One smallest model edit that states its kind (`skill:eval-improve`), then the acceptance check | improve writes `candidate`; you write `acceptance_check`. Revert on reject. |
 | **e. checkpoint** | Git commit after the acceptance check kept the edit | the commit; a `checkpoint` event only outside `R` ("Checkpoint" below) |
 
 Scrape writes cases; run writes attempts. Do not invent questions and score

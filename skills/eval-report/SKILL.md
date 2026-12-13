@@ -162,19 +162,14 @@ SKILL.md, step 4. What the writer must do:
   back).
 - **Cost is a result**: dollars, turns, calls and entities per answer.
 
-### Search targets
+### What search returned
 
-Three lines, copied from the `search targets` block the run printed (or
-`score_targets.py --events <run>/events.jsonl --cases <set>/cases.jsonl`):
-
-1. **Asked:** N of M golden targets asked for; how many under the wrong type,
-   never asked, and extra.
-2. **Returned:** recall and precision of what each asked target returned.
-3. **Correct:** the pass count, split by whether the agent asked for every
-   golden target.
-
-Then one line per golden target never asked or asked as the wrong type, naming
-what the agent sent instead.
+For each answer, the verdict's search status, in the words the record uses
+(found, missed, nothing to find, routes are stale, not checkable), and for a
+miss the needs of the golden's closest route that search did not return or
+was never asked for. "Nothing to find" and stale routes are not search
+misses: the first is a definition the model lacks, the second a finding
+against the set.
 
 ### Model failures and eval failures
 

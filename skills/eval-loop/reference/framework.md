@@ -148,6 +148,25 @@ person who turned it on (`golden_rules.signoff`; anything else is a person). A r
 | A review agent that a person turned on | A repair of a golden; A value repair whose derivations agree, where the data or the model is the authority | Attest a business definition; Attest a value; Approve a define edit with no attested source; Change the set's policy for an unclear question; Change who signs off |
 <!-- end table -->
 
+What a change is decides who signs it. `R repair` names the change (`golden_rules.repair_act`) and
+`R review --signer` records who signed:
+
+<!-- table: repair_acts -->
+| What changed in the golden | Who signs it |
+|---|---|
+| A rename the model made: the golden names the same fields by their new names | Nobody: it is applied at once |
+| A repair of a golden | A person, or the review agent when a person turned it on |
+| A value repair whose derivations agree, where the data or the model is the authority | A person, or the review agent when a person turned it on |
+| A new value where a person or a document is the authority | A person, always |
+| A change to the authority, or to a definition the golden rests on | A person, always |
+| A change to the policy for an unclear question | A person, always |
+<!-- end table -->
+
+A rename is checked by a script before it is applied: the old field is gone from the served model and the new
+one is there. A question whose golden changed is set aside for the rest of the run whoever signs, except
+after a rename. An edit is refused once this setting differs from what the run pinned
+(`propose_rules.signoff_changed`).
+
 ## Where to look for a failure, cheapest first
 
 A transcript of the agent's reasoning can explain a failure, but the query log is what shows it. Read the
@@ -246,7 +265,7 @@ wrong, put a rule in the source, make values searchable) is in the malloy-model 
 |---|---|---|---|---|
 | K1 | Describe | Says what exists, in more or better words | No | The free search check |
 | K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles |
-| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. The loop flags it to a person when there is none. | The source is recorded with the edit |
+| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none the edit is refused, and the question is flagged to a person. | The source is recorded with the edit |
 | K4 | Curate | Removes a wrong route from reach: a private field, a source the package does not publish | Lightly: "always wrong" is a business claim | The whole package still compiles, and the queries people really ran still work (the latency loop's workload) |
 | K5 | Index | Makes a field's values searchable | No | The free search check |
 <!-- end table -->
@@ -254,6 +273,21 @@ wrong, put a rule in the source, make values searchable) is in the malloy-model 
 A default goes in the field's description in the model, not only in the package's guide. For example, "sales
 means `net_revenue`" goes on `net_revenue` and `total_sales`, and it is a define edit, so it names where the
 business said so (the question list, a person, a document).
+
+Every edit states its kind when its candidate is opened (`R candidate --edit-kind`, or `editKind` in an
+improver's reply), and it is kept with the candidate. An agent makes the edit. A script only checks it
+afterwards, before it is measured and again before it is decided (`propose_rules.edit_refusals`):
+
+<!-- table: edit_checks -->
+| Kind | What a script checks once the agent made the edit |
+|---|---|
+| Define | a definition or a default is stated in the model's files (a field's description), not only in a package guide |
+| Curate | the whole package still compiles; the queries people really ran still compile on the edit |
+| Every kind | the set's sign-off setting is as it was when the run began |
+<!-- end table -->
+
+A define edit with no attested source and a curate edit that does not compile are refused. The other checks
+ask for a written reason.
 
 ## What is scored
 
@@ -313,12 +347,12 @@ skills point at the modelling skills, never the reverse.
 | Box | Owns | Its lists in code (`scripts/boxes/`) |
 |---|---|---|
 | Collect | Reading live query logs into a workload, with the same query reader Measure uses | None |
-| Golden | The fixed part of a golden: the authority, the value, the definitions relied on and where each comes from, the rubric, the policy override, what must not be used. Also the routes and needs, kept per question and model version, outside the fixed part. Who signs off. | `golden_rules.AUTHORITIES`, `golden_rules.CONSTRUCTIONS`, `golden_rules.UNCLEAR_POLICIES`, `golden_rules.SIGNERS`, `golden_rules.REVIEW_AGENT_MAY`, `golden_rules.REVIEW_AGENT_MAY_NOT`, `golden_rules.FIXED_PART`, `golden_rules.DEFINITION_SOURCES`, `golden_rules.RUBRIC_PARTS`, `golden_rules.VERIFIED_BY_AUTHORITY`, `golden_rules.ROUTE_STATES`, `golden_rules.CHANGE_ACTIONS` |
+| Golden | The fixed part of a golden: the authority, the value, the definitions relied on and where each comes from, the rubric, the policy override, what must not be used. Also the routes and needs, kept per question and model version, outside the fixed part. Who signs off. | `golden_rules.AUTHORITIES`, `golden_rules.CONSTRUCTIONS`, `golden_rules.UNCLEAR_POLICIES`, `golden_rules.SIGNERS`, `golden_rules.REVIEW_AGENT_MAY`, `golden_rules.REVIEW_AGENT_MAY_NOT`, `golden_rules.FIXED_PART`, `golden_rules.DEFINITION_SOURCES`, `golden_rules.RUBRIC_PARTS`, `golden_rules.VERIFIED_BY_AUTHORITY`, `golden_rules.ROUTE_STATES`, `golden_rules.CHANGE_ACTIONS`, `golden_rules.REPAIR_ACTS` |
 | Pin | No list of its own. It changes nothing: it asks Golden for the needs of this model version, and adds probe words to the search check's workload. | None |
 | Measure | What was searched for and what came back; each query that was run, with its source, join path, fields and whether it failed | None |
 | Score | The outcome of one try and its tag. The search status, including "nothing to find". The judge reads the golden's fields, not the framework. | `score_rules.TRY_OUTCOMES`, `score_rules.WRONG_TAGS` |
 | Compare | The series over tries. A question whose golden's fixed part changed since the run's first pin is set aside for the rest of the run. The overfit note. | `compare_rules.SERIES_READINGS`, `compare_rules.OVERFIT_WORDS` |
 | Diagnose | Where to look for a failure, and the failure groups over its cause codes. Reading the model is Diagnose with a model version as its input and no scores. | `diagnose_rules.EVIDENCE`, `diagnose_rules.FAILURE_GROUPS`, `diagnose_rules.CODES_OUTSIDE_GROUPS` |
-| Propose | The kinds of edit, the attested-source rule, the checks a curate edit needs | `propose_rules.KINDS_OF_EDIT`, `propose_rules.NEEDS_ATTESTED_SOURCE` |
+| Propose | The kinds of edit, the attested-source rule, the checks a curate edit needs, and refusing an edit once the sign-off setting changed | `propose_rules.KINDS_OF_EDIT`, `propose_rules.NEEDS_ATTESTED_SOURCE`, `propose_rules.EDIT_CHECKS` |
 | Decide | No list of its own. The keep rules read what Compare hands them. | None |
 <!-- end table -->

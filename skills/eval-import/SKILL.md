@@ -95,7 +95,7 @@ searches a real agent sent, per case, and `--write` copies them onto cases that
 have none (the request to hold fixed while retrieval changes: the eval-loop
 skill's `reference/retrieval-replay.md`). They are what one agent asked, not
 what a good agent asks, so they carry no golden: give each one its entities as above before
-`score_targets.py` grades an agent against it.
+the replay scores it.
 
 Then check both halves against the served model:
 

@@ -27,6 +27,16 @@ Before step 1, your host's setup has pulled the set into `<set>`
    It refuses a question the set does not hold, and a golden that is not
    waiting for a review, and says which. Tell the person; do not work
    around it.
+
+   **Who signs.** A person, unless the set's owner turned the review agent on
+   (`[signoff]` in the set's `eval.toml`: `by = "review_agent"` and
+   `turned_on_by = "<their name>"`). The review agent then signs with
+   `--signer review_agent --reviewer <its name>`, and only a repair, or a new
+   value where the data or the model is the authority and the derivations
+   agree. A value or a definition a person vouched for, a define edit with no
+   source, the set's policy and the setting itself always wait for a person
+   (`../reference/framework.md`, "Who signs off"). The review agent sees
+   neither the edit's diff nor the judges' reasons.
 4. `R end`. Load every CSV `R` printed: `R push`.
 5. Pull the set again and read the counts `pull_set.py` prints: they show
    the decisions took effect.
