@@ -43,11 +43,14 @@ Walk these in this order on every first review, so two reviews of the same chang
 same things. Each bullet starts with what in the diff calls for it; skip an item only when the
 change has nothing it applies to.
 
-Publisher runs three ways: a local server (the author's own credentials), a standalone deployment
-behind the operator's gateway (its own scheduler; restarted on `/health/liveness`, traffic on
-`/health/readiness`), and a worker driven by a control plane such as Credible's (environments
-pushed over the API, builds driven by the host, many packages and versions per worker). A
-finding names the mode it affects, and judges cost at the size that mode runs at.
+Publisher runs three ways. A finding names the mode it affects, and judges cost at the size that
+mode runs at.
+
+| Mode | How it runs | What a change must not break |
+| --- | --- | --- |
+| Local server | `npx` or the CLI on an author's machine: the author's own credentials, package folders watched with `--watch-env`, MCP on loopback, no orchestrator to restart it | The first run and the authoring loop (`--watch-env` reloads, the CLI and scaffolder); a failure that would need a restart, since nothing restarts it |
+| Standalone deployment | One Publisher per deployment behind the operator's gateway, which authenticates (Docker, Compose, Kubernetes); its own scheduler drives materialization; strict liveness restarts it | What holds only behind the gateway ([docs/security-posture.md](docs/security-posture.md)); `frozenConfig` on operator writes; the scheduler's builds |
+| Worker under a control plane | A host such as Credible pushes environments over the API and drives builds (`manifestLocation`, two-phase); many environments, packages and versions per worker, and a worker may be shared by several tenants behind a router; the host reads `/status` as its heartbeat; plain liveness, since a restart costs every environment on it | The control-plane contract (item 5); isolation between environments on one worker (item 4); cost at worker size (items 8 and 9) |
 
 1. **Correctness.**
    - Any change → it does what the title, description and comments say, for the edges a user
@@ -94,6 +97,14 @@ finding names the mode it affects, and judges cost at the size that mode runs at
    - A log line or response carries an error or a connection's config → the error's code
      (`errorCodeOf`), not its message or stack, and credentials redacted (`redactSensitive`,
      `SENSITIVE_KEY_NAMES`).
+   - State, a cache, a DuckDB instance, a connection pool, a queue, a log line or a metric that
+     several environments share on one worker → it is keyed by environment, so one environment
+     cannot read, evict, exhaust or fail another's; nothing lists or searches across environments
+     (MCP has no tenant scoping, so a worker reachable by more than one tenant must not expose
+     it); and one environment's broken connection or package does not fail the worker's plain
+     liveness or readiness ([docs/security-posture.md](docs/security-posture.md), "Known gaps";
+     [docs/deployment.md](docs/deployment.md)). Publisher has no tenant model of its own, so a
+     shared worker is safe only while nothing crosses environments.
    - Any text → no customer, tenant or private names in code, tests, docs or comments: this
      repository is public.
 5. **Compatibility.**
