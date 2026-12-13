@@ -314,8 +314,10 @@ It is never a drop and can be decided again.
   before publishing (`improve-latency.md`, step 3.7).
 
 **When the loop stops** is a script's rule (`../scripts/boxes/loop_rules.py`):
-an attended improve run stops at 3 candidates tried (`R candidate` refuses a
-fourth without `--max-tries` and `--why`), when the money spent reaches its
+an attended improve run stops at `MAX_CANDIDATES` candidates that cost an
+answer check (`R candidate` refuses one more without `--max-tries` and
+`--why`); edits decided at the free search check count only against the
+search loop's own limits (`SEARCH`). It also stops when the money spent reaches its
 cap (`eval.py optimize --budget-usd`), or when no open finding owned by
 `model` or `package-skill` is left. The nightly routine tries 1 edit and
 stops after 3 dropped in a row. A kept candidate resets the count of drops in

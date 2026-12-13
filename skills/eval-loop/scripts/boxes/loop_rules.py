@@ -26,9 +26,11 @@ from typing import Any, Iterable
 from boxes import decide_rules
 from boxes.propose_rules import ACTIONABLE_OWNERS
 
-# Candidates one attended improve run (optimize.py, R candidate) tries before
-# it stops; R candidate asks for --why past it. Chosen by judgement: three
-# edits cover the largest clusters a run usually finds.
+# Candidates that cost an answer check one attended improve run
+# (optimize.py, R candidate) tries before it stops; R candidate asks for
+# --why past it. A candidate decided at the free search check is not
+# counted: the search loop has its own limits (SEARCH). Chosen by judgement:
+# three edits cover the largest clusters a run usually finds.
 MAX_CANDIDATES = 3
 # The nightly routine: edits a night tries (each costs two answer runs and
 # the reruns), and the drops in a row after which it stops.

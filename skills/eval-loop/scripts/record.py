@@ -309,7 +309,7 @@ CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target
                    "search_open")
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
-              "max_tries": f"more than {MAX_TRIES} candidates in one workflow run",
+              "max_tries": f"more than {MAX_TRIES} candidates that cost an answer check in one workflow run",
               "doubted_target": "a target whose golden the judge doubted in the baseline check",
               "mixed_target": "a target the judge check gave mixed verdicts",
               "not_actionable": "a target in no open finding owned by the model or a package skill",
@@ -5407,8 +5407,8 @@ def cmd_candidate(a) -> int:
     # the free search check does not (the search loop has its own limits).
     paid = sum(1 for c in st.cands().values() if not c.get("search"))
     if paid >= a.max_tries:
-        raise Refused(f"{paid} candidates were already tried in this workflow run "
-                      f"(at most {a.max_tries}).", "R end, and report what the candidates showed; or, with a "
+        raise Refused(f"{paid} candidates that cost an answer check were already tried in this workflow run "
+                      f"(at most {a.max_tries}; edits decided at the search check are not counted).", "R end, and report what the candidates showed; or, with a "
                       f'strong reason, --max-tries {paid + 1} --why "<the reason>"')
     if paid >= MAX_TRIES:
         past_gate(a, "max_tries", f"{paid} candidates were already tried in this workflow run, "
