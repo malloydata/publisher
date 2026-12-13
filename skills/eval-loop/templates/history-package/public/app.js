@@ -2565,6 +2565,9 @@ function answerPage(s) {
           if (!a) return put(body, state('This answer is not in the history this version of the app reads. It may have been recorded after this version was built.'))
           const scoredOn = revs.find((r) => String(r.revision) === String(a.golden_revision)) || revs[0]
           body.closest('.block').dataset.guide = 'answer-verdict'
+          // The headline quotes the judge's first sentence. Those are the judge's words, so ?check=1 must not read a
+          // "null" in them as a value the page failed to draw (a judge wrote "32,620 for null" of a null group).
+          body.closest('.block').querySelector('.block__title')?.setAttribute('data-code', '')
           put(body, verdictKey(a) === 'human' ? h('p', { class: 'missing', text: NEEDS_HUMAN }) : null,
             h('div', { class: 'pair pair--answer', 'data-guide': 'answer-pair' },
               h('div', {}, h('h4', { text: 'The agent’s answer' }), a.answer_text ? h('div', { class: 'text text--prose text--md' }, markdown(a.answer_text)) : missing(a.turns == null ? 'The answer’s text was not stored: an older run did not record it.' : 'The agent gave no answer: it was cut off or it errored.')),
