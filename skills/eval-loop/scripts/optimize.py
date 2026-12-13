@@ -64,7 +64,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import record  # noqa: E402
-from boxes import loop_rules  # noqa: E402
+from boxes import loop_rules, propose_rules  # noqa: E402
 
 SAFETY = ("read a held-out golden", "another conductor holds", "key audit could not run")
 JUDGEMENT = "asks for your judgement"
@@ -382,11 +382,15 @@ def candidates(run: Run, why_gate: list[str]) -> None:
                 continue
             run.say(f"the conductor stopped: {got.get('why') or 'no edit to try'}")
             break
-        if phase == "search" and got.get("search", True) is False:
+        # A define or structure edit is an answer candidate by its kind (propose_rules.ANSWER_KINDS): in the
+        # search phase it is held like an edit the conductor marked as one search cannot test.
+        by_kind = str(got.get("kind") or "") in propose_rules.ANSWER_KINDS
+        if phase == "search" and (got.get("search", True) is False or by_kind):
+            got.setdefault("why_no_search", f"a {got.get('kind')} edit is decided by its answer check")
             held.append({**{k: got.get(k) for k in ("targets", "title", "what", "why_no_search")},
                          **{k: got[k] for k in ("kind", "attested_by") if got.get(k)}})
             restore_base(run, None, base_tree)
-            run.say(f"held for the answer phase, as search cannot test it: {got.get('title') or 'edit'}")
+            run.say(f"held for the answer phase, as {'its kind makes it an answer candidate' if by_kind else 'search cannot test it'}: {got.get('title') or 'edit'}")
             continue
         # The conductor states the kind of its edit and, for a define edit, who or what says the business
         # means it (propose_rules.KINDS_OF_EDIT): R refuses the candidate without them.
@@ -410,6 +414,17 @@ def candidates(run: Run, why_gate: list[str]) -> None:
         tried += 1
         try:
             check(run)
+        except record.Refused as exc:
+            if propose_rules.UNREACHED_WORDS not in str(exc):
+                raise
+            # R measure stopped before the answer run, for free: the searches already sent do not reach a
+            # field the edit added. Nobody here can give a reason to go past it, so the edit is undone and
+            # the refusal is its note: the conductor's next edit reads which field and which searches.
+            tried -= 1
+            run.say(f"{cid}: stopped before its answer run, for free: {str(exc).splitlines()[0][:300]}")
+            run.R("reject", "--reason", "other", "--note", str(exc)[:500])
+            restore_base(run, cid, base_tree)
+            continue
         except Stop as stop:
             if stop.reason not in ("check_invalid", "check_unverified"):
                 raise
@@ -627,7 +642,9 @@ PROMPTS = {
         'with "search": false and "why_no_search": "...", and it is held for the '
         'answer phase; "stop" there ends the search phase. In the answer phase, the edits that need an answer '
         'run, the request\'s `held` edits among them: in a first round, one edit with the fix for every failing '
-        'question you can name a cause for, a target per question.'),
+        'question you can name a cause for, a target per question. Describe a field you add in the words the '
+        'failing answers searched with: before any answer is paid for, a script sends those searches to your '
+        'edit, and an edit whose new field they do not return is undone, with the field named in its note.'),
     ("conductor", "explain"): (
         "The keep rule asks for your judgement on candidate {candidate} of an eval-loop run. Decide as "
         "{skill}/reference/keep-rule.md, section \"When it asks for your judgement\", says. The keep rule's "

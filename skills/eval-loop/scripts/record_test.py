@@ -2108,6 +2108,8 @@ class SearchFirstTest(Base):
 
         def routes(a, st, store, base, content, publisher, fields, cand):
             seen.append((content, cand["id"], cand["targets"], cand["edit_kind"], len(self.answer_runs())))
+            cand["routes_checked"] = {"model": content, "changed": False, "why": "a fake", "fields": ""}
+            st.save()
         paid = len(self.answer_runs())
         with mock.patch.object(pin, "served_hash", lambda server: "hash-new"), \
                 mock.patch.object(record, "routes_on_edit", routes):
@@ -2121,6 +2123,171 @@ class SearchFirstTest(Base):
                 mock.patch.object(record, "routes_on_edit", routes):
             self.R("measure")
         self.assertEqual([x for x in seen if x[4] == paid + 1], [])
+
+    def golden_agent_writes(self, routes: dict, calls: list):
+        """Stand-ins for golden_routes on a served edit: `rerun` carries every other question's route and
+        asks for the aimed ones, and `rewrite` (the golden agent, never started here) writes `routes`
+        (qid -> its needs) for the model version now served. Returns the patches."""
+        from boxes import pin
+        version = lambda: f"hash-{self.served}"  # noqa: E731
+
+        def line(q, needs):
+            return {"qid": q, "model": version(), "goldenSha": "", "state": "reproduces", "missing": [], "routes": [
+                {"query": "run: x", "reading": 0, "source": needs[0].split(":")[1], "view": "", "joins": [],
+                 "fields": [n.split(":")[2] for n in needs], "needs": needs, "state": "reproduces", "note": ""}]}
+
+        def add(lines):
+            with (self.set / "routes.jsonl").open("a") as f:
+                f.write("".join(json.dumps(x) + "\n" for x in lines))
+
+        def rerun(set_dir, server, aims=None, changed_by="loop", from_model=None):
+            calls.append(("rerun", version(), tuple(aims or ()), tuple(from_model or ())))
+            if golden_routes.routes_for(set_dir, version()):
+                return {"model": version(), "carried": [], "settled": list(QIDS), "ask": [], "actions": {},
+                        "flagged": []}
+            carried = [q for q in QIDS if q not in (aims or [])]
+            add([line(q, [self.REGION if q in self.MISSING else self.CITY if q in self.MISSING_CITY else self.TOTAL])
+                 for q in carried])
+            return {"model": version(), "carried": carried, "settled": [], "ask": list(aims or []), "actions": {},
+                    "flagged": []}
+
+        def rewrite(set_dir, server, qids, work, by=""):
+            calls.append(("rewrite", version(), tuple(qids)))
+            add([line(q, routes[q]) for q in qids])
+            return {"asked": list(qids), "written": {q: "reproduces" for q in qids}, "not_written": [],
+                    "flagged": [], "cost_usd": 0.22, "transcript": "", "error": None}
+        return (mock.patch.object(pin, "served_hash", lambda server: version()),
+                mock.patch.object(golden_routes, "Server", lambda set_dir, publisher=None: object()),
+                mock.patch.object(golden_routes, "rerun", rerun), mock.patch.object(golden_routes, "rewrite", rewrite))
+
+    def test_a_define_edit_is_sent_the_searches_already_sent_before_its_answer_run_is_paid_for(self):
+        """Paid run 7, item 1, the one that cost a second paid round. A define edit added a field, the
+        golden agent wrote a route that reads it, and no search an answerer had sent returned it. Both
+        paid tries failed for that. Now R measure sends those searches to the edit first, free, and stops
+        before paying, naming the field, the question and the searches."""
+        import run_baseline
+        SEASON = "dimension:s:season"
+        self.baseline()
+        self.R("measure", "--search")
+        wf = self.state()["workflow"]
+        # No --skip-search: a define edit is an answer candidate by its kind. Opened while search findings are
+        # open, it ends the search phase with a reason, as before.
+        self.R("candidate", "--targets", "q3", "--title", "define the season", "--edit-kind", "define",
+               "--attested-by", "the finance handbook, s3", "--target-ok", "q3",
+               "--why", "the season is asked for and not defined")
+        self.assertIn("is an answer candidate by its kind (define)", self.err)
+        self.assertIn("the searches answerers already sent return every field of a route written for it (free, "
+                      "before its answer run)", self.err)
+        self.assertEqual(self.phase()["phase"], "answer")
+        returns = {"new": [self.TOTAL], "fixed": [self.TOTAL, SEASON]}
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None: search_response(returns[self.served], args)
+        calls = []
+        self.served = "new"
+        paid = len(self.answer_runs())
+        with contextlib.ExitStack() as stack:
+            for h in self.golden_agent_writes({"q3": [self.TOTAL, SEASON]}, calls):
+                stack.enter_context(h)
+            said = self.refused("measure")
+            # It names the question, the field that did not come back, the searches, and what fixes it.
+            self.assertIn(f"{wf}_c1, before its answer run: the searches answerers already sent do not return a "
+                          f"field the edit's new route needs. q3: dimension:s:season did not come back for the "
+                          f'searches "total q3", "city q3"', said)
+            self.assertIn("add them to its #(doc)", said)
+            self.assertIn('--why "<the reason>"', said)
+            # Nothing was paid for, and no half-measured check is left behind.
+            self.assertEqual(len(self.answer_runs()), paid)
+            st = self.state()
+            self.assertFalse(st.get("pending"))
+            self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "search_first")
+            # The check is a search check like any other: its Measurement and Scorecard are stored under the edit.
+            reach = st["candidates"]["1"]["reach"]
+            self.assertEqual((reach["ran"], reach["run"], [q["status"] for q in reach["questions"]]),
+                             (True, f"s-{wf}-c1", ["miss"]))
+            stored = [r for r in self.rows("opt_measurement__") if r["run_id"] == f"s-{wf}-c1"]
+            self.assertEqual([(r["instrument"], r["candidate_id"]) for r in stored], [("search", f"{wf}_c1")])
+            # R show says so on the candidate's line, and what waits is still its check.
+            shown = self.R("show")[1]
+            self.assertIn("search before its answer run: q3: NOT reached: dimension:s:season did not come back for "
+                          '"total q3", "city q3"', shown)
+            # Asked again on the same edit, it stops again and measures nothing twice.
+            self.refused("measure")
+            self.assertEqual(len([c for c in calls if c[0] == "rewrite"]), 1)
+            self.assertEqual(len([r for r in self.rows("opt_measurement__") if r["instrument"] == "search"]), 2)
+
+            # The fix: words in the field's description, so the searches people send return it. Free again.
+            self.served = "fixed"
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertIn("q3: reached (found)", self.err)
+            self.assertEqual(len(self.answer_runs()), paid + 1)
+            self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "search_first")
+            # Run b of the same check asks nothing again.
+            n = len(calls)
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertEqual([c for c in calls[n:] if c[0] == "rewrite"], [])
+            self.assertIn("the searches answerers already sent return every field of a route written for it (free, "
+                          "before its answer run): pass", self.err)
+
+    def test_a_reason_takes_an_edit_past_a_route_search_does_not_reach_and_is_stored(self):
+        import run_baseline
+        self.baseline()
+        self.R("measure", "--search")
+        wf = self.state()["workflow"]
+        self.R("candidate", "--targets", "q3", "--title", "build the season", "--edit-kind", "structure",
+               "--target-ok", "q3", "--why", "the season is asked for and not built")
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None: search_response([self.TOTAL], args)
+        self.served = "new"
+        paid = len(self.answer_runs())
+        with contextlib.ExitStack() as stack:
+            for h in self.golden_agent_writes({"q3": ["dimension:s:season"]}, []):
+                stack.enter_context(h)
+            self.refused("measure")
+            self.assertEqual(self.R("measure", "--why", "the package's search guide now names the season")[0], 0)
+            self.assertIn("going past a gate (an edit whose new route the searches already sent do not reach)",
+                          self.err)
+            self.assertEqual(len(self.answer_runs()), paid + 1)
+            row = self.rows("opt_candidate__")[0]
+            self.assertEqual(row["gates"], "search_first,search_unreached")
+            self.assertIn("the package's search guide now names the season", row["why"])
+            # Run b does not ask again: the reason holds for the candidate, and the line says the check did not pass.
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertIn("It went past this with a reason, which still holds", self.err)
+            self.assertIn("NOT passed (q3: dimension:s:season), went past with a reason", self.err)
+            self.assertIn("(went past with a reason: the package's search guide now names the season)",
+                          self.R("show")[1])
+
+    def test_an_edit_that_changed_no_field_gets_no_search_check_and_the_script_says_why(self):
+        """Paid run 7's c3: guide text only. Skipping is the script's decision, from the edit's kind and the
+        model's fields; no flag asks for it. The conductor may still ask for the check, which decides nothing."""
+        from boxes import pin
+        self.baseline()
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q4", "--title", "a guide", "--skip-search", "a guide, which search cannot "
+               "see", "--why", "both findings are one wording the docs already hold")
+        self.served = "good"
+        calls = []
+        with contextlib.ExitStack() as stack:
+            for h in self.golden_agent_writes({}, calls):
+                stack.enter_context(h)
+            # Asked for by hand, on an open answer candidate: each aimed question's status, and no decision.
+            sent = len(self.sent)
+            self.assertEqual(self.R("measure", "--search")[0], 0)
+            self.assertGreater(len(self.sent), sent)
+            self.assertIn("q4: reached (found) (its routes were not written again)", self.err)
+            self.assertIn("the search check decides nothing for an answer candidate", self.err)
+            self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
+            self.assertEqual([r for r in self.rows("opt_decision__") if r.get("instrument") == "search"], [])
+        self.R("reject", "--reason", "other", "--note", "the test goes on with another edit")
+        self.R("candidate", "--targets", "q4", "--title", "a guide, again")
+        self.served = "best"
+        paid = len(self.answer_runs())
+        with contextlib.ExitStack() as stack:
+            for h in self.golden_agent_writes({}, calls):
+                stack.enter_context(h)
+            self.assertEqual(self.R("measure")[0], 0)
+        self.assertIn("no search check before", self.err)
+        self.assertIn("a describe edit that changed none of the model's fields", self.err)
+        self.assertEqual([c for c in calls if c[0] == "rewrite"], [])
+        self.assertEqual(len(self.answer_runs()), paid + 1)
 
     def phase(self):
         return json.loads(self.R("show", "--json")[1])["phase"]
@@ -2287,12 +2454,15 @@ class SearchFirstTest(Base):
         self.assertIn("R candidate --targets q3 --title", waits[0])
         self.assertIn(f"or, to end the search phase now, diagnose check 1, once: R exec -- EVAL diagnose --set "
                       f"{self.set} --run", waits[1])
+        # Paid run 7, item 1: the command no longer carries --skip-search. Only an edit that changes nothing
+        # search can see, opened while the search phase is open, says so.
         self.assertEqual(f'then one answer candidate, a target per failing question, stacked on the edits kept at '
-                         f'search ({wf}_c1), whose answer check it is too: R candidate --skip-search "<why search '
-                         f'cannot test these edits>" --why "<why the search phase ends with search findings open>" '
-                         f'--targets q3 --title "<what the edits do>" --edit-kind <describe|structure|define|'
-                         f'curate|index> (a define edit: --attested-by "<who or what says so>"), edit, R measure, '
-                         f'R measure, R check, R decide',
+                         f'search ({wf}_c1), whose answer check it is too: R candidate --why "<why the search phase '
+                         f'ends with search findings open>" --targets q3 --title "<what the edits do>" --edit-kind '
+                         f'<describe|structure|define|curate|index> (a define edit: --attested-by "<who or what '
+                         f'says so>") (an edit that changes only a guide or a convention: --skip-search "<why '
+                         f'search cannot see it>"), edit, R measure (an edit that changed the model\'s fields is '
+                         f'first sent the searches already sent, free), R measure, R check, R decide',
                          waits[2])
         self.assertNotIn("alone", " ".join(waits))
 
@@ -2446,8 +2616,12 @@ class SearchFirstTest(Base):
         self.assertNotIn("confirm check", " ".join(waits))
         # q6 failed one try: the one diagnose first, then one answer candidate aimed at it.
         self.assertIn("diagnose check 3, once: R exec -- EVAL diagnose", waits[0])
-        self.assertIn('then one answer candidate, a target per failing question: R candidate --skip-search "<why '
-                      'search cannot test these edits>" --targets q6 --title', waits[1])
+        # No --skip-search by default (paid run 7, item 1): the script decides whether search can see the edit.
+        self.assertIn('then one answer candidate, a target per failing question: R candidate --targets q6 --title',
+                      waits[1])
+        self.assertNotIn("--skip-search", waits[1])
+        self.assertIn("R measure (an edit that changed the model's fields is first sent the searches already sent, "
+                      "free), R measure, R check, R decide", waits[1])
         # Its runs were not diagnosed: R show says so, and how, instead of printing no cluster line at all.
         shown = self.R("show")[1]
         self.assertIn("failure clusters of check 3, the newest valid check of the base model: none stored", shown)
@@ -2714,10 +2888,9 @@ class SearchFirstTest(Base):
                "--why", "both findings are one wording the docs already hold")
         row = self.rows("opt_candidate__")[0]
         self.assertEqual((row["gates"], row["why"]), ("search_first", "both findings are one wording the docs already hold"))
-        self.assertIn("skips the free search check: the agent never asked", self.err)
+        self.assertIn("is not decided by the search check: the agent never asked", self.err)
         self.assertEqual(self.phase(), {**self.phase(), "phase": "answer",
                                         "why": "both findings are one wording the docs already hold"})
-        self.assertIn("opened with --skip-search", self.refused("measure", "--search"))
         self.assertEqual(self.R("measure")[0], 0)
         # Resumed, the phase is read back from the stored gate.
         (self.out / "state.json").unlink()

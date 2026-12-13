@@ -242,8 +242,42 @@ class EditChecks(unittest.TestCase):
         kind, source, got = pr.stated_edit("define", "the finance handbook", diff=DIFF_GUIDE)
         self.assertEqual((source, self.checks(got)), ("the finance handbook", [("define_outside_model", True)]))
 
+    def test_an_edit_that_changed_the_models_fields_is_sent_the_searches_already_sent(self):
+        """Paid run 7, item 1: a define edit added a field no stored search returned, and both paid tries
+        failed for it. Whether the free search check runs is decided from the fields, and from the kind
+        only when the fields were never stored. Nobody passes a flag."""
+        self.assertEqual(pr.search_reach("describe", True)[0], True)
+        self.assertEqual(pr.search_reach("define", False)[0], False)
+        self.assertEqual([pr.search_reach(k, None)[0] for k in ("describe", "index", "structure", "define", "curate")],
+                         [False, False, True, True, True])
+        self.assertIn("changed none of the model's fields", pr.search_reach("describe", False)[1])
+        self.assertIn("A guide or a convention is tested by the answer run", pr.search_reach("describe", None)[1])
+
+    def test_a_route_the_stored_searches_do_not_reach_stops_the_edit_unless_a_reason_passes_it(self):
+        summer = {"qid": "summer", "status": "miss", "missing": ["dimension:order_items:is_summer_season"],
+                  "searched": ["total sales revenue", "order date"]}
+        others = [{"qid": "customers", "status": "ready", "missing": [], "searched": ["customer count"]},
+                  {"qid": "best", "status": "nothing_to_find", "missing": [], "searched": ["best customers"]},
+                  {"qid": "late", "status": "undecided", "missing": [], "searched": []}]
+        self.assertEqual(pr.unreached([summer, *others]), [{k: summer[k] for k in ("qid", "missing", "searched")}])
+        self.assertIsNone(pr.reach_refusal(others))
+        r = pr.reach_refusal([summer, *others])
+        self.assertEqual((r["check"], r["passable"], r["qid"]), (pr.SEARCH_REACH_GATE, True, "summer"))
+        # It names the question, the field and the searches, and the fix names what moves search.
+        self.assertIn('summer: dimension:order_items:is_summer_season did not come back for the searches '
+                      '"total sales revenue", "order date"', r["said"])
+        self.assertIn("#(doc)", r["fix"])
+        self.assertIn("#(index)", r["fix"])
+        self.assertIn("search guide", r["fix"])
+        # One rule: the kind's checks read the same facts, whatever kind was stated.
+        self.assertEqual(self.checks(pr.edit_refusals("describe", reach=[summer])), [(pr.SEARCH_REACH_GATE, True)])
+        self.assertEqual(pr.edit_refusals("define", reach=others), [])
+        self.assertIn("search_reaches", pr.EDIT_CHECKS["define"])
+        self.assertIn("search_reaches", pr.EDIT_CHECKS["structure"])
+
     def test_every_check_of_a_kind_is_named(self):
         got = pr.edit_refusals("curate", compile_errors=["e"], signoff="s", workload={
             "queries": 1, "failed": [{"qid": "q", "why": "w"}]}) + pr.edit_refusals("define", diff=DIFF_GUIDE)
+        got += pr.edit_refusals("define", reach=[{"qid": "q", "status": "miss", "missing": ["dimension:s:f"]}])
         got += pr.stated_edit("", "")[2] + pr.stated_edit("define", "")[2]
         self.assertEqual({r["check"] for r in got}, set(pr.KIND_CHECKS))

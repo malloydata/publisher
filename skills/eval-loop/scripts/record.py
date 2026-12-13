@@ -38,7 +38,10 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     quality: the free search check. No open candidate: of
                     the base, sending the searches its check's runs sent.
                     An open one: of the served edit, decided by the search
-                    rule; dropped there, it gets no answer run
+                    rule; dropped there, it gets no answer run. An open
+                    answer candidate: the same searches on its edit, each
+                    aimed question's status against its routes; it decides
+                    nothing
   R check [--skip-triage]
                     quality, after run b: classify flips, test validity
   R judge-check [--run LABEL] [--sample N (default about $1 of answers)] [--repeat 2] [--again] [--max-cost-usd X]
@@ -53,10 +56,13 @@ into <out> and prints one JSON line per CSV, to load into storage.
               [--target-ok QIDS] [--max-tries N] [--why "..."] [--skip-search "..."]
                     a gate it would refuse (no judge check, too many mixed
                     verdicts, past 3 candidates, a flagged target) opens with
-                    --why, stored on the candidate row. --skip-search says
-                    why a quality edit cannot be tested by the search check
-                    (a search never asked, an answer built wrong); while the
-                    search phase is open it needs --why too
+                    --why, stored on the candidate row. While the search
+                    phase is open a describe, index or curate edit is a
+                    search candidate; --skip-search says why search cannot
+                    see this one (it changes only a guide or a convention),
+                    and it needs --why too. A define or structure edit is
+                    an answer candidate by its kind: R measure sends it the
+                    searches already sent, free, before its answer run
   R decide [--no-auto]
                     quality: the keep rule, by eval.py accept: kept, dropped
                     or undecided (with a reason; more_runs asks for reruns).
@@ -320,7 +326,9 @@ CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target
                    "right_target",
                    # The checks an edit's kind adds that a reason may pass (propose_rules.edit_refusals),
                    # and a define edit that names no attested source: flagged, with the reason.
-                   "define_outside_model", "curate_workload", propose_rules.UNATTESTED_GATE)
+                   "define_outside_model", "curate_workload", propose_rules.UNATTESTED_GATE,
+                   # An edit whose new route the searches already sent do not reach (propose_rules.unreached).
+                   propose_rules.SEARCH_REACH_GATE)
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
               "max_tries": f"more than {MAX_TRIES} candidates that cost an answer check in one workflow run",
@@ -334,6 +342,7 @@ GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "define_outside_model": "a define edit that changes no model file",
               propose_rules.UNATTESTED_GATE: "a define edit that names no attested source, flagged for a person",
               "curate_workload": "a curate edit not shown to leave the queries people ran working",
+              propose_rules.SEARCH_REACH_GATE: "an edit whose new route the searches already sent do not reach",
               "search_open": "the answer check of the kept edits, while search findings were open",
               "max_repairs": f"more than {golden_rules.MAX_REPAIRS_PER_RUN} repairs in one workflow run",
               "repeat_repair": "a second repair of the same question in one workflow run",
@@ -1909,6 +1918,9 @@ def show_report(a, st: State) -> dict:
             "skipped" if st.cands()[k].get("skip_search") else None)
         # The routes the golden agent wrote again on the edit, and those it did not (routes_on_edit).
         c["routes"] = st.cands()[k].get("routes")
+        # The free search check of the edit before its answer run (reach_check), and a reason it went past.
+        c["reach"] = st.cands()[k].get("reach")
+        c["reach_why"] = st.cands()[k].get("reach_why") or ""
     rep["flagged"] = flagged_edits(st)
     rep["search"] = search_show(a, st, splits)
     ph = loop_phase(a, st)
@@ -2060,6 +2072,9 @@ def cmd_show(a) -> int:
                       if c["net"] is not None else "")
                    + (f"; search check {c['search']}" if c.get("search") else "")
                    + routes_words(a, c.get("routes"))
+                   + (f"; search before its answer run: {reach_words(c['reach'])}"
+                      + (f" (went past with a reason: {c['reach_why']})" if c.get("reach_why") else "")
+                      if c.get("reach") else "")
                    + (f"; failed {', '.join(c['failed_rules'])}" if c["failed_rules"] else "")
                    + "".join(f"; held for repair {q}: {repair_words(st, q)}" for q in c["held_for_repair"])
                    + (f"; can be decided again ({'; '.join(c['reopen'])}): R candidate --reopen {c['id']}"
@@ -4402,8 +4417,9 @@ def cmd_measure(a) -> int:
     if oc and role == "candidate" and not oc[1].get("skip_search") and not oc[1].get("search") \
             and loop_phase(a, st)["phase"] == "search":
         raise Refused(f"{cid} has had no search check, and this run checks search first: free, before any "
-                      f"answer run.", f"R measure --search; or, for an edit search cannot test, R reject it and "
-                                      f"open it again with --skip-search \"<why>\"")
+                      f"answer run.", f"R measure --search; or, for an edit that changes only a guide or a "
+                                      f"convention, which search cannot see, R reject it and open it again "
+                                      f"with --skip-search \"<why>\"")
     p = st.get("pending")
     if kind == "quality" and role == "candidate" and not oc and not p and confirm_due(st):
         confirm_gate(a, st, cid)
@@ -4549,6 +4565,12 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         raise Refused(f"check {p['n']} was started with --select {p.get('requested', 'all')}, and run a and "
                       f"run b of a check answer the same questions.",
                       f"R measure --select {p.get('requested', 'all')} (or no --select)")
+    if not p and role == "candidate" and not a.confirm:
+        # Before the candidate's check opens: the golden's routes on its edit (GO7), then the free search
+        # check of an edit that changed the model's fields (propose_rules.search_reach). A stop here
+        # leaves no half-measured check behind and has paid for no answer.
+        routes_before_answers(a, st, cand)
+        search_before_answers(a, st, cand)
     if not p:
         sel = choose_selection(a, st, role, cand)
         if a.slice and sel["selection"] == "focus":
@@ -4580,8 +4602,10 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     budget_refusal(a, st, size * answer_cost(a), f"run {side} of check {p['n']}")
     if role == "candidate" and not (run / "run.json").is_file():
         # The golden's routes on the edit, written again where it changed the model's fields (GO7),
-        # before its answers are paid for and scored.
+        # before its answers are paid for and scored; and the free search check of an edit served
+        # since the check opened.
         routes_before_answers(a, st, cand)
+        search_before_answers(a, st, cand)
     words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
                          "--no-coverage", "--parallel", "5", "--recover",
                          *(["--slice", a.slice] if a.slice else []),
@@ -5146,11 +5170,16 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
         if diag:
             out.append(f"{lead}diagnose check {diag}, once: {diagnose_words(a, st, diag)}")
             lead = "then "
-        skip = f' --skip-search "<why search cannot test these edits>"{ended}' if searched else ""
+        # No --skip-search by default: the script decides whether search can see the edit, from its kind
+        # and whether the model's fields changed (propose_rules.search_reach). Only a describe, index or
+        # curate edit opened while the search phase is open has to say that search cannot see it.
+        guide = (" (an edit that changes only a guide or a convention: --skip-search \"<why search cannot see "
+                 "it>\")" if phase == "search" else "")
         out.append(f"{lead}one answer candidate, a target per failing question{stacked_words(ph.get('waiting') or [])}"
-                   f": R candidate{skip} --targets {','.join(targets)} --title \"<what the edits do>\" "
-                   f"--edit-kind {KIND_WORDS} (a define edit: --attested-by \"<who or what says so>\"), edit, "
-                   f"R measure, R measure, R check, R decide")
+                   f": R candidate{ended if searched else ''} --targets {','.join(targets)} --title \"<what the "
+                   f"edits do>\" --edit-kind {KIND_WORDS} (a define edit: --attested-by \"<who or what says "
+                   f"so>\"){guide}, edit, R measure (an edit that changed the model's fields is first sent the "
+                   f"searches already sent, free), R measure, R check, R decide")
     elif ph.get("waiting"):
         out.append(f"{lead}no question is left to fix: the answer check of the edits kept at search alone "
                    f"({', '.join(ph['waiting'])}): R measure{ended}, R measure, R check, R decide")
@@ -5230,6 +5259,8 @@ def measure_search(a, st: State) -> int:
                       "then R check")
     oc = st.open_candidate()
     sr = st.get("search") or {}
+    if oc and not oc[1].get("search") and loop_phase(a, st)["phase"] == "answer":
+        return search_of_answer_candidate(a, st, oc)
     if oc and oc[1].get("skip_search"):
         raise Refused(f"{oc[1]['id']} was opened with --skip-search ({oc[1]['skip_search']}).",
                       "R measure for its answer check")
@@ -5353,6 +5384,33 @@ def measure_search(a, st: State) -> int:
     return 0
 
 
+def search_of_answer_candidate(a, st: State, oc: tuple) -> int:
+    """R measure --search on an open answer candidate, once the search phase is over: the searches
+    answerers already sent, on the served edit, free (reach_check). It prints each aimed question's
+    status against its routes and decides nothing: the candidate is decided by its answer check. R
+    measure runs the same check itself, and stops on it, for an edit that changed the model's fields."""
+    from boxes import pin
+    n, c = oc
+    served_guards(a, st, "candidate")
+    wait_for_index(a, st)
+    try:
+        server = pin.server_of(a.set_dir)
+        content = pin.served_hash(server)
+    except (SystemExit, OSError, ValueError) as exc:
+        raise Refused(f"the search check could not read the served model: {str(exc).splitlines()[0]}",
+                      "serve the edit and wait for its index, then R measure --search") from None
+    if (c.get("routes_checked") or {}).get("model") != content:
+        # The routes of this model version first: run, and written again where the edit asks for it.
+        routes_before_answers(a, st, int(n))
+    got = reach_check(a, st, int(n), c, server, content, asked=True)
+    r = propose_rules.reach_refusal([q for q in got.get("questions") or [] if q.get("new_route")]) if got.get(
+        "ran") else None
+    print(f"# {c['id']}: the search check decides nothing for an answer candidate."
+          + (f" R measure will stop on it: {r['fix']}; or R measure --why \"<the reason>\"." if r else
+             " Next: its answer check (R measure, R measure, R check, R decide)."), file=sys.stderr)
+    return 0
+
+
 def search_moves_words(a, c) -> str:
     """'gained 1 (q), lost 0' for one search comparison: a question gained is one search did not find on
     the base and finds with the edit, a question lost the reverse (compare.moved over the search
@@ -5416,7 +5474,11 @@ def routes_before_answers(a, st: State, cand: int | None) -> None:
         if not content:
             raise ValueError("the model server names no content hash")
         lines = golden_routes_routes_for(a.set_dir, content)
-        if lines and not any(x.get("action") == golden_rules.AWAITING_REWRITE for x in lines.values()):
+        # Settled for this edit on this version: nothing to run again. A version that holds routes this
+        # edit never read (it was served before) is read once more, which asks nothing of the golden agent
+        # and says whether the edit changed the model's fields (search_before_answers reads that).
+        if lines and not any(x.get("action") == golden_rules.AWAITING_REWRITE for x in lines.values()) \
+                and (oc.get("routes_checked") or {}).get("model") == content:
             return
         base = pin.subject_of_run(json.loads((run_dir(a, base_check(st)[1][0]) / "run.json").read_text()))
         fields, _ = pin.fields(server)
@@ -5426,6 +5488,143 @@ def routes_before_answers(a, st: State, cand: int | None) -> None:
         return
     store = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
     routes_on_edit(a, st, store, base, content, server.publisher, fields, oc)
+
+
+def search_before_answers(a, st: State, cand: int | None) -> None:
+    """The free search check of an answer candidate's served edit, before any answer of it is paid for
+    (paid run 7, item 1). The rule is Propose's and is one rule (propose_rules.search_reach, unreached):
+    an edit that changed the model's fields had the routes of its aimed questions written again
+    (routes_on_edit), and the searches answerers already sent must return every field of one such
+    route on its source. When they do not, R measure stops here, names the field, the question and the
+    searches, and says what fixes it; `--why` goes past it, stored on the candidate's row. An edit that
+    changed none of the model's fields gets no check, and the line says why: the script decides, no
+    flag does. A candidate the search rule already decided (R measure --search in the search phase) was
+    checked there. Best effort on a server it cannot read: it says so and stops nothing."""
+    from boxes import pin
+    c = st.cands().get(str(cand)) if cand is not None else None
+    # Only the open candidate's own check: a confirm check of kept edits measures edits already decided.
+    if not c or c.get("kind", "quality") != "quality" or c.get("search") or c.get("last") != "open":
+        return
+    try:
+        server = pin.server_of(a.set_dir)
+        content = pin.served_hash(server)
+        if not content:
+            raise ValueError("the model server names no content hash")
+    except (Refused, SystemExit, OSError, ValueError, pin.PinRefused) as exc:
+        print(f"# the search check before {c['id']}'s answer run did not run: {str(exc).splitlines()[0]}",
+              file=sys.stderr)
+        return
+    got = c.get("reach") or {}
+    if got.get("model") != content:
+        got = reach_check(a, st, int(cand), c, server, content)
+    if got.get("ran"):
+        reach_gate(a, st, c, got)
+
+
+def reach_check(a, st: State, n: int, c: dict, server, content: str, asked: bool = False) -> dict:
+    """Send the searches answerers already sent to the served edit of candidate `c` and read each aimed
+    question's search status against its routes there: the search instrument's own Measure, Score and
+    Diagnose (chain.search_check), stored like any search check, under the candidate's id, with no
+    Comparison and no Decision. It decides nothing: reach_gate reads it for the questions whose routes
+    were written again. With `asked` (R measure --search on an open answer candidate) it runs whatever
+    the edit changed. Returns, and keeps on the candidate as `reach`, {"model", "ran", "why", "run",
+    "scorecard", "questions": [{"qid", "status", "missing", "searched", "new_route"}]}."""
+    from boxes import chain, measure_rules, pin, store as box_store
+    import run_baseline as rb
+    checked = c.get("routes_checked") or {}
+    written = set((c.get("routes") or {}).get("written") or {})
+    got: dict = {"model": content, "ran": False, "why": "", "questions": []}
+    if asked:
+        pass
+    elif checked.get("model") != content:
+        got["why"] = "the golden's routes were not checked on this model version, so there is no route to read"
+    elif not checked.get("changed"):
+        got["why"] = checked.get("why") or "the edit changed none of the model's fields"
+    elif not written & set(c.get("targets") or []):
+        got["why"] = ("the edit changed the model's fields, and no aimed question's routes were written again "
+                      "on it, so there is no new route for the searches to reach")
+    if got["why"]:
+        c["reach"] = got
+        st.save()
+        print(f"# no search check before {c['id']}'s answer run: {got['why']}.", file=sys.stderr)
+        return got
+    try:
+        s = pin.with_model(pin.subject(server), pathlib.Path(server.model_repo) if server.model_repo else None,
+                           a.set_dir)
+        runs = (st.get("search") or {}).get("runs") or search_runs(st)
+        w, k, _ = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs])
+        fields, _ = pin.fields(server)
+    except (Refused, SystemExit, OSError, ValueError, KeyError, IndexError, pin.PinRefused) as exc:
+        got["why"] = f"it could not be measured: {str(exc).splitlines()[0]}"
+        c["reach"] = got
+        st.save()
+        print(f"# the search check before {c['id']}'s answer run did not run: {got['why']}", file=sys.stderr)
+        return got
+    store = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
+    k_ = int(c.get("reach_n") or 0) + 1
+    label = f"s-{st.wf}-c{n}" + (f"-{k_}" if k_ > 1 else "")
+    timeout = measure_rules.SEARCH_TIMEOUT_S
+    m, sc, _ = chain.search_check(
+        store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout), label,
+        fields=fields, bookkeeping={**base_row(st), "run_id": label, "seq": st.next_seq(), "candidate_id": c["id"],
+                                    "role": ""},
+        batch=label, timeout=timeout)
+    verdicts = {v["qid"]: v for v in sc.items}
+    sent = {i["qid"]: [t.get("search_text") or "" for t in (i.get("request") or {}).get("search_targets") or []]
+            for i in m.items}
+    got.update(ran=True, run=label, scorecard=sc.id, at=now(), searches_of=runs[:2], questions=[
+        {"qid": q, "status": verdicts[q]["status"], "missing": list(verdicts[q].get("missed_needs") or []),
+         "searched": sent.get(q) or [], "why": verdicts[q].get("why") or "", "new_route": q in written}
+        for q in c.get("targets") or [] if q in verdicts])
+    c["reach"], c["reach_n"] = got, k_
+    st.save()
+    print(f"# search before {c['id']}'s answer run (free, {label}): the searches answerers sent in "
+          f"{', '.join(runs[:2])}, on the edit. {reach_words(got)}", file=sys.stderr)
+    return got
+
+
+def reach_words(got: dict | None) -> str:
+    """One line on what the free search check of an edit read for its aimed questions (reach_check), in
+    the search statuses' own words: reached (found or shaky), not reached with the fields that did not
+    come back, or what else the status says."""
+    if not got:
+        return ""
+    if not got.get("ran"):
+        return f"not run: {got.get('why')}"
+    label = lambda k: (score_rules.SEARCH_STATUS_WORDS.get(k) or {}).get("label") or k  # noqa: E731
+    out = []
+    for q in got.get("questions") or []:
+        if q["status"] in propose_rules.REACHED_STATUSES:
+            said = f"reached ({label(q['status'])})"
+        elif q["status"] == "miss":
+            said = (f"NOT reached: {', '.join(q['missing']) or 'a need of its route'} did not come back"
+                    + (" for " + ", ".join(f'"{t}"' for t in q["searched"]) if q["searched"] else ""))
+        else:
+            said = f"{label(q['status'])}" + (f" ({q['why']})" if q.get("why") else "")
+        out.append(f"{q['qid']}: {said}" + ("" if q.get("new_route") else " (its routes were not written again)"))
+    return "; ".join(out) or "no aimed question was judged"
+
+
+def reach_gate(a, st: State, c: dict, got: dict) -> None:
+    """Stop before an answer run when the searches already sent do not reach a route written again for
+    the edit (propose_rules.reach_refusal over reach_check's facts): refused with the field, the
+    question, the searches and the fix, or past it with `--why`, once for the candidate, stored on its
+    row. Only a question whose routes were written again on this edit is held to it."""
+    r = propose_rules.reach_refusal([q for q in got.get("questions") or [] if q.get("new_route")])
+    if not r:
+        return
+    said = f"{c['id']}, before its answer run: {r['said']}"
+    if r["check"] in (c.get("kind_gates") or []):
+        print(f"# {said} It went past this with a reason, which still holds: "
+              f"{(c.get('reach_why') or 'stored on its row')}", file=sys.stderr)
+        return
+    past_gate(a, r["check"], said, r["fix"])
+    c["kind_gates"] = sorted({*(c.get("kind_gates") or []), r["check"]})
+    c["reach_why"] = why_given(a)
+    st.save()
+    candidate_gate(a, c["id"], r["check"])
+    notes(a, c["id"], f"Went past a check of its kind ({GATE_WORDS[r['check']]}): {r['said']} "
+                      f"Reason: {why_given(a)}")
 
 
 def routes_on_answer_path(a, st: State, store, meta: dict, cand: int | None) -> None:
@@ -5479,11 +5678,6 @@ def keep_routes(a, store, s):
     return r
 
 
-# The kinds of edit that change the model's fields by what they are (propose_rules.KINDS_OF_EDIT): read
-# only when the fields of the model an edit stands on were never stored, so the two cannot be compared.
-FIELD_CHANGING_KINDS = ("structure", "define", "curate")
-
-
 def edit_stands_on(st: State, base, cand: dict | None) -> list[dict]:
     """The model versions an edit stands on, nearest first: each quality edit this run kept whose model
     version was measured (newest first), then the base. Each is {"model": its content hash, "subject":
@@ -5512,17 +5706,30 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
     cand = cand or {}
     on = edit_stands_on(st, base, cand)
     before = store.subject_fields(on[0]["subject"])
-    changed = (key(before) != key(fields) if before is not None and fields is not None
-               else (cand.get("edit_kind") or "") in FIELD_CHANGING_KINDS)
+    # Whether the edit changed the model's fields is read once, here, by Propose's rule
+    # (propose_rules.search_reach): it says whether the routes are written again and whether the free
+    # search check runs before the answer run (search_before_answers).
+    changed, why = propose_rules.search_reach(cand.get("edit_kind") or "", (
+        key(before) != key(fields) if before is not None and fields is not None else None))
+    sig = hashlib.sha256(json.dumps(sorted(map(list, key(fields)))).encode()).hexdigest()[:16] if fields else ""
+    was = cand.get("routes_checked") or {}
+    # An edit served again with the same fields as when its routes were last written (a description
+    # changed, say): those routes are run on it and carried, and the golden agent is not paid twice.
+    again = bool(changed and sig and was.get("fields") == sig and was.get("model") != content_hash
+                 and (cand.get("routes") or {}).get("written"))
     aims = list(cand.get("targets") or [])
     try:
         server = golden_routes.Server(a.set_dir, publisher)
-        res = golden_routes.rerun(a.set_dir, server, aims=aims if changed else None, changed_by="loop",
-                                  from_model=[x["model"] for x in on])
+        res = golden_routes.rerun(a.set_dir, server, aims=aims if changed and not again else None,
+                                  changed_by="loop",
+                                  from_model=[*([was["model"]] if again else []), *(x["model"] for x in on)])
     except (SystemExit, OSError, ValueError) as exc:
         print(f"# the golden routes were not checked on the edit: {str(exc).splitlines()[0]}", file=sys.stderr)
         return None
     res.update(changed=changed, stands_on=on[0]["subject"])
+    if cand:
+        cand["routes_checked"] = {"model": content_hash, "changed": changed, "why": why, "fields": sig}
+        st.save()
     got = None
     if res["ask"]:
         budget_refusal(a, st, golden_rules.ROUTES_REWRITE_USD,
@@ -5540,13 +5747,15 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
         res["rewrite"] = got
         if cand:
             earlier = (cand.get("routes") or {}).get("cost_usd") or 0
-            cand["routes"] = {"asked": got["asked"], "written": got["written"],
+            cand["routes"] = {"asked": got["asked"], "written": got["written"], "model": content_hash,
                               "not_written": got["not_written"], "work": str(work),
                               "cost_usd": round(float(earlier) + float(got.get("cost_usd") or 0), 4)}
         st.save()
     print(f"# golden routes on the edit: {len(res['carried'])} carried over"
           + (f", {len(res['settled'])} already settled on this model version" if res["settled"] else "")
-          + ("; the edit changed the model's fields" if changed else ""), file=sys.stderr)
+          + ("; the edit changed the model's fields" if changed else "")
+          + ("; its fields are the ones its routes were written for, so those routes were run again and none "
+             "was asked of the golden agent" if again else ""), file=sys.stderr)
     if got:
         cost = "" if got.get("cost_usd") is None else f" (${float(got['cost_usd']):.2f})"
         print(f"#   the golden agent wrote the routes of {len(got['written'])} of {len(got['asked'])} aimed "
@@ -7195,17 +7404,21 @@ def cmd_candidate(a) -> int:
     skip = (getattr(a, "skip_search", "") or "").strip()
     if skip and kind != "quality":
         raise Refused("--skip-search is for a quality candidate.", "drop --skip-search")
+    # An answer candidate: its test is the answer check. A define or structure edit is one by its kind
+    # (propose_rules.ANSWER_KINDS: R measure sends it the searches already sent, free, before its answer
+    # run); any other is one when --skip-search says search cannot see it. Only the search phase asks.
+    answers = bool(skip) or edit_kind in propose_rules.ANSWER_KINDS
     if kind == "quality":
         ph = loop_phase(a, st)
-        if skip and phase_gate(a, st, ph):
+        if answers and phase_gate(a, st, ph):
             gates.append("search_first")
-        held = None if skip else search_refusal(ph)
+        held = None if answers else search_refusal(ph)
         if held:
             raise Refused(*held)
         # The judge check guards a paid answer check, so a candidate the free
         # search check screens goes on without it; and it asks once a workflow
         # run: a reason stored on an earlier candidate still holds.
-        jc = None if not skip and ph["phase"] == "search" else judge_check_refusal(a, st)
+        jc = None if not answers and ph["phase"] == "search" else judge_check_refusal(a, st)
         if jc and jc[0] in gates_past(a, st):
             print(f"# {GATE_WORDS[jc[0]]}: an earlier candidate of this workflow run went past it with a reason, "
                   f"which still holds. {jc[1]}", file=sys.stderr)
@@ -7244,10 +7457,10 @@ def cmd_candidate(a) -> int:
                           "name other dev questions in --targets; or keep a flagged one with --target-ok "
                           '<qid> --why "<the reason>"')
         # A search candidate may aim at a question of an open search finding (propose_rules.check_candidate).
-        found = [] if skip or ph["phase"] != "search" else [
+        found = [] if answers or ph["phase"] != "search" else [
             {"cause": f.cause, "qids": [i["qid"] for i in f.items]} for f in ph["open"]]
         targets, checked = candidate_checks(a, st, targets, base_check(st)[1], found,
-                                            searching=not skip and ph["phase"] == "search")
+                                            searching=not answers and ph["phase"] == "search")
         gates += checked
         # The checks of its kind on the edit made so far: `eval.py optimize` edits before it opens the
         # candidate, so a failure stops it here, before anything is measured (edit_checks runs them again).
@@ -7323,7 +7536,7 @@ def cmd_candidate(a) -> int:
         + (f" {propose_rules.UNATTESTED_WORDS}." if propose_rules.unattested(edit_kind, attested) else "")
         if edit_kind else "") + (
         f"\n\nWent past: {'; '.join(GATE_WORDS[g] for g in gates)}. Why: {why_given(a)}" if gates else "")
-          + (f"\n\nNo search check: {skip}" if skip else ""))
+          + (f"\n\nNot decided by the search check: {skip}" if skip else ""))
     st.save()
     print(f"# candidate {cid} open; notes in {a.out / 'notes' / (cid + '.md')}", file=sys.stderr)
     if edit_kind:
@@ -7332,8 +7545,11 @@ def cmd_candidate(a) -> int:
                  if propose_rules.unattested(edit_kind, attested) else "") + ". "
               + edit_kind_next(edit_kind), file=sys.stderr)
     if skip:
-        print(f"# {cid} skips the free search check: {skip}. Next: edit, then its answer check (R measure)",
-              file=sys.stderr)
+        print(f"# {cid} is not decided by the search check: {skip}. Next: edit, reload, then its answer check "
+              f"(R measure)", file=sys.stderr)
+    elif kind == "quality" and answers and ph["phase"] == "search":
+        print(f"# {cid} is an answer candidate by its kind ({edit_kind}). Next: edit, reload, then R measure: it "
+              f"sends the edit the searches already sent, free, before the answer run", file=sys.stderr)
     elif kind == "quality" and ph["phase"] == "search":
         print("# Next: edit, reload, then R measure --search (free); no answer run until search improves",
               file=sys.stderr)
@@ -7455,6 +7671,7 @@ def edit_checks(a, st: State, c: dict, when: str) -> None:
         st.save()
         curate_said(c["id"], found)
     passed = set(c.get("kind_gates") or [])
+    print(f"# {kind_checks_line(c, kind, when, diff, got)}", file=sys.stderr)
     for r in got:
         said = f"{c['id']}, a {kind} edit, {when}: {r['said']}"
         if not r["passable"]:
@@ -7468,6 +7685,42 @@ def edit_checks(a, st: State, c: dict, when: str) -> None:
         candidate_gate(a, c["id"], r["check"])
         notes(a, c["id"], f"Went past a check of its kind ({GATE_WORDS[r['check']]}): {r['said']} "
                           f"Reason: {why_given(a)}")
+
+
+# The refusal each check of a kind raises when it fails (propose_rules.edit_refusals), by the check's name.
+CHECK_REFUSAL = {"in_the_model": "define_outside_model", "package_compiles": "curate_compile",
+                 "workload_runs": "curate_workload", "search_reaches": propose_rules.SEARCH_REACH_GATE}
+
+
+def kind_checks_line(c: dict, kind: str, when: str, diff: str | None, got: list[dict]) -> str:
+    """One line saying each check `R candidate` promised for an edit's kind ran, and how it came out
+    (paid run 7, item 7): pass, not passed, went past with a reason, or why it could not run. The
+    free search check is run by R measure after the routes are written, so before a measurement it is
+    named as coming next, and at a decision it is read from what was kept (reach_check)."""
+    failed = {r["check"] for r in got}
+    passed = set(c.get("kind_gates") or [])
+    out = []
+    for name in propose_rules.EDIT_CHECKS.get(kind, ()):
+        gate = CHECK_REFUSAL[name]
+        if name == "search_reaches":
+            reach = c.get("reach")
+            if reach is None:
+                said = "runs next, once the routes of this edit are written"
+            elif not reach.get("ran"):
+                said = f"not run: {reach.get('why')}"
+            else:
+                bad = propose_rules.unreached([q for q in reach.get("questions") or [] if q.get("new_route")])
+                said = ("pass" if not bad else "NOT passed (" + "; ".join(
+                    f"{m['qid']}: {', '.join(m['missing'])}" for m in bad) + ")"
+                    + (", went past with a reason" if gate in passed else ""))
+        elif not (diff or "").strip() and name == "in_the_model":
+            said = "not checked: there is no edit to read (no model repository, or no change in it yet)"
+        elif gate in failed:
+            said = "NOT passed" + (", went past with a reason" if gate in passed else "")
+        else:
+            said = "pass"
+        out.append(f"{propose_rules.EDIT_CHECK_WORDS[name]}: {said}")
+    return f"{c['id']} ({kind} edit), {when}, the checks of its kind: " + "; ".join(out)
 
 
 def candidate_update(a, cid: str, **cols) -> None:

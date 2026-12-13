@@ -100,11 +100,16 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       (`eval-improve`, "Four ways a doc edit backfires"). A finding stays open, and may be tried again in new words
       with no `--why`, until an edit aimed at it is kept; its questions are
       targets. The phase ends at the search loop's stop rule or when no such
-      finding is open, not at the bar. Until then `R candidate --skip-search`
-      is refused; `--why "<reason>"` ends the phase early, stored.
+      finding is open, not at the bar. Until then an answer candidate is
+      refused; `--why "<reason>"` ends the phase early, stored. A `define`
+      or `structure` edit is an answer candidate by its kind. Any other
+      kind is a search candidate while the phase is open, unless
+      `--skip-search "<why>"` says search cannot see it (it changes only a
+      guide or a convention).
    2. Answer: diagnose once, then the edits that need an answer run (a
       missing definition, a convention, the agent's skills), stacked on the
-      edits kept at search. No paid check of the search edits comes first:
+      edits kept at search. An edit that changed the model's fields still
+      gets a free search check first (step 2.4). No paid check of the search edits comes first:
       the candidate's answer check covers them. They stay kept when it loses
       no question; the candidate is judged by the keep rule against the base
       check. When it loses a question, every edit it measured is dropped,
@@ -205,6 +210,18 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       aside. The routes are lines appended to the set's `routes.jsonl`
       (one per question and model version): commit them with the edit they
       were written for.
+      Then, free and before any answer is paid for, `R measure` sends that
+      edit the searches the base's answerers sent and reads whether they
+      return every field of a route written for it. When one does not come
+      back, `R measure` stops and names the field, the question and the
+      searches: an answerer that searches the same way would never see the
+      new field. Make those words reach it (the field's `#(doc)`, an
+      `#(index)`, or the package's search guide), reload and run `R measure`
+      again; or go past it with `--why`, which is stored. The script decides
+      whether this check runs, from the edit's kind and whether the model's
+      fields changed, and prints why when it does not. No flag skips it. `R
+      measure --search` on an open answer candidate runs the same check by
+      hand and decides nothing.
    5. (person-run) **Decide:** `R decide` (`../reference/keep-rule.md`).
       - When it asks for an explanation: read what diagnose wrote about the
         lost questions and their verdicts in `R show` (never a run's answer

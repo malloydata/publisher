@@ -161,6 +161,13 @@ how you follow it.
   compile: `eval-loop/scripts/edit_checks.py --set <set>` runs the same check
   by hand. "Always wrong" is a business claim, so say who says so in the
   candidate's note.
+- A field you add must be findable by the words people already search with.
+  When a `define` or `structure` edit adds a field, describe it in those
+  words: the searches the failing answers sent are in `R show` and in the
+  diagnosis. `R measure` sends those searches to your edit, free, before any
+  answer is paid for, and stops when a field of the new route does not come
+  back. A new field nobody searches for is never seen, whatever it defines.
+  Check that the added words do not take another question's first hit.
 - You make the edit. The scripts only check it afterwards.
 
 ### Four ways a doc edit backfires, each measured
