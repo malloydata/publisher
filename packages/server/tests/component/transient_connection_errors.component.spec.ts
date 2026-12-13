@@ -13,7 +13,8 @@
  *   with the database's own error while it is full), and reports the failed
  *   reload as stale. A column change made meanwhile leaves the stored tables
  *   serving within their bound once the database answers (docs/inputs.md,
- *   §5; since 0.25.0 a changed upstream no longer sends them live).
+ *   §5; since 0.25.0 a changed upstream no longer sends them live), until a
+ *   reload reads the change, moves the address and answers live.
  * - a version rebound from the store while the database is full keeps
  *   serving, from the tables the store names (not live); a transient error
  *   that stops the rebind outright leaves the version serving its previous
@@ -95,15 +96,30 @@ class Hogs {
    }
 }
 
-/** Poll `check` until it holds, or fail after `ms`. */
+/**
+ * Poll `check` until it holds, or fail after `ms`. A check that throws counts
+ * as not holding, and the last error it threw is in the failure's message.
+ */
 async function eventually(
    what: string,
    check: () => boolean | Promise<boolean>,
    ms = 30_000,
 ): Promise<void> {
    const deadline = Date.now() + ms;
-   while (!(await check())) {
-      if (Date.now() > deadline) throw new Error(`never: ${what}`);
+   let lastError: unknown;
+   for (;;) {
+      try {
+         if (await check()) return;
+      } catch (error) {
+         lastError = error;
+      }
+      if (Date.now() > deadline) {
+         const why =
+            lastError === undefined
+               ? ""
+               : ` (last error: ${lastError instanceof Error ? lastError.message : String(lastError)})`;
+         throw new Error(`never: ${what}${why}`);
+      }
       await new Promise((resolve) => setTimeout(resolve, 100));
    }
 }
@@ -215,10 +231,8 @@ describe.skipIf(!POSTGRES_URL)(
          // refused login ends.
          let live: Awaited<ReturnType<typeof pg.ask>> | undefined;
          await eventually("the database answers a query again", async () => {
-            live = await pg
-               .ask("m.malloy", Q("deals_live"))
-               .catch(() => undefined);
-            return live !== undefined;
+            live = await pg.ask("m.malloy", Q("deals_live"));
+            return true;
          });
          expect(live?.rows).toEqual([{ n: "4", total_text: "100.00" }]);
          // Within its bound the stored table answers, as built (docs/inputs.md,
@@ -229,6 +243,15 @@ describe.skipIf(!POSTGRES_URL)(
          expect(
             packageLoadProblems("e1", pg.env).filter((p) => p.transient),
          ).toEqual([]);
+
+         // A reload once the database answers reads the retyped column: it
+         // compiles, clears the stale report, and moves deals' address, so
+         // deals answers live until a run builds its new table.
+         await pg.reload();
+         expect(pg.env.getStaleCompileErrors().get("pkg")).toBeUndefined();
+         const reloaded = await pg.ask("m.malloy", Q("deals"));
+         expect(reloaded.kind).toBe("live");
+         expect(reloaded.rows).toEqual([{ n: "4", total_text: "100.00" }]);
       });
    },
 );
