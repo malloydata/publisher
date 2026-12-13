@@ -19,6 +19,8 @@ import {
 } from "../../../test_helpers/materialization_test_fixtures";
 import type { BuildInstruction } from "../domain/types";
 import { fakeContractReads } from "../../../test_helpers/contract_fixture";
+import type { StoredSoFar } from "./materialization_instructed_run";
+import { extractKey, storedKey, type MechanismBuilder } from "./run_walk";
 
 // Builds over fake connections, which answer no catalog query.
 fakeContractReads();
@@ -166,5 +168,80 @@ describe("an unquotable host-supplied name in an instructed run", () => {
          retryable: false,
       });
       expect(result.failures?.bgood1).toBeUndefined();
+   });
+
+   it("hides a refused source's seeded table from a reader of another mechanism in the same walk", async () => {
+      const statements: string[] = [];
+      const bad = fakeSource({
+         name: "bad",
+         annotationFields: { name: "ds.bad" },
+         sourceEntityId: "bbad1",
+         connectionName: "bq",
+         dialectName: "standardsql",
+      });
+      const good = fakeSource({
+         name: "good",
+         annotationFields: { name: "ds.good" },
+         sourceEntityId: "bgood1",
+         connectionName: "bq",
+         dialectName: "standardsql",
+      });
+      // What an extract over `bad` would read as `bad`'s table.
+      const seen: (string | undefined)[] = [];
+      const reader = (stored: StoredSoFar): MechanismBuilder[] => [
+         {
+            mechanism: "extract",
+            nodes: () => [
+               { keys: [extractKey("e")], upstreams: [storedKey("bad")] },
+            ],
+            build: async () => {
+               seen.push(stored.entries().bbad1?.physicalTableName);
+            },
+            built: () => 0,
+            entries: () => ({}),
+            failures: () => ({}),
+         },
+      ];
+      const ctx = createMocks();
+      await (
+         ctx.service.collaborators as unknown as {
+            executeInstructedBuild: (o: unknown) => Promise<RunResult>;
+         }
+      ).executeInstructedBuild({
+         compiled: {
+            builds: [
+               { connectionName: "bq", order: ["bad", "good"], dependsOn: {} },
+            ],
+            tables: persistTables({ bad, good }),
+            connectionDigests: { bq: "dig" },
+            connections: new Map([["bq", bigQuery(statements)]]),
+         },
+         environment: {
+            getApiConnection: () => {
+               throw new Error("no connection config in this test");
+            },
+            getEnvironmentName: () => "env",
+            getEnvironmentPath: () => "/tmp/env",
+         },
+         instructions: [
+            instruction("bbad1", "ds.a\nb"),
+            instruction("bgood1", "ds.good_v1"),
+         ],
+         // An earlier build of `bad`, as a host references it.
+         seedEntries: {
+            bbad1: {
+               sourceEntityId: "bbad1",
+               physicalTableName: "ds.bad_v0",
+               connectionName: "bq",
+               builtAt: "2026-12-01T00:00:00.000Z",
+            },
+         },
+         signal: new AbortController().signal,
+         priorRefusals: [],
+         hostInstructed: true,
+         otherBuilders: reader,
+      });
+      // `bad` was refused in this run: its older table is not offered.
+      expect(seen).toEqual([undefined]);
    });
 });

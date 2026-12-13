@@ -510,7 +510,7 @@ export class InstructedBuild {
       }
       const others =
          options.otherBuilders?.({
-            entries: () => run.entries,
+            entries: () => walkVisibleEntries(run),
             readFrom: () => run.readFrom,
          }) ?? [];
       // One walk of every table, whatever its mechanism (run_walk.ts): a
@@ -1411,6 +1411,26 @@ function settleRefusals(run: InstructedRun): {
    }
    run.pendingRefusals = [];
    return { refusalsInFailures, refusedSources };
+}
+
+/**
+ * The entries a builder of another mechanism reads during the walk
+ * (`StoredSoFar`): every carried or built entry, but for an address a
+ * source of this run was refused on and nothing built. Its seeded entry
+ * names a table this run does not stand behind, so a reader refuses, as it
+ * did when refusals settled before any extract was built
+ * ({@link settleRefusals}). An address an eligible source built stays.
+ */
+function walkVisibleEntries(run: InstructedRun): Record<string, ManifestEntry> {
+   const hidden = new Set(
+      run.pendingRefusals
+         .map((p) => p.failedKey)
+         .filter((key) => !run.builtAddresses.has(key)),
+   );
+   if (hidden.size === 0) return run.entries;
+   return Object.fromEntries(
+      Object.entries(run.entries).filter(([key]) => !hidden.has(key)),
+   );
 }
 
 /** `SourceFailure.code` of an instruction no planned source resolves to. */

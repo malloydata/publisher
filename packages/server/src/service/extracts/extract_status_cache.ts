@@ -150,7 +150,14 @@ export class ExtractStatusCache {
       const cache = this.cache;
       const entries = this.source.boundEntries();
       const bound = JSON.stringify(
-         entries.map((e) => [e.physicalTableName, e.dataAsOf, e.extract]),
+         // Every field a generation is read from, its top-level `generation`
+         // included (namedGeneration).
+         entries.map((e) => [
+            e.physicalTableName,
+            e.dataAsOf,
+            e.generation,
+            e.extract,
+         ]),
       );
       if (
          !cache ||
