@@ -96,12 +96,18 @@ exercise. Check again after it, and read what the check says, because a
 description alone does not settle every one:
 
 - `R measure --search` sends each search under the scope the answerer sent,
-  which is the whole package. There the report sources `overview` and
-  `scoped_orders`, built on `order_items`, can return their copy of a field
-  in place of `order_items`' own, and the check reads that as "only under a
-  sibling source". A free replay of the eighth paid run's searches found 1
-  of 15 questions on the shipped model, and dropped both description edits
-  that run had kept when its searches were sent to the model file alone.
+  which is the whole package. This package has no `index.malloy`, so it
+  publishes the report source `overview` and the data app's `scoped_orders`
+  beside `order_items`, which both are built on. Search returns their copy
+  of a field in place of `order_items`' own. A copy that gives the same
+  answer counts: the check reads that question as "found on a copy". The
+  finding is about the package, once: "copies of a published source". `R
+  show` names it first, and its fix is a curate edit (`eval-improve`, "The
+  curate edit"). A free replay of the eighth paid run's searches read the
+  shipped model as 1 found, 2 found on a copy, 9 missed and 3 with nothing
+  to find. The copies also take places in a search's few results: for
+  "total revenue" search returned `margin_rate` on two sources and
+  `total_sales` on none.
 - `transactions-2025` has a second miss no description fixes. Its date is
   `created_at`, a column the model reads and does not declare, so it has no
   `#(doc)` and cannot take one. `R show` names it as a column. Do not

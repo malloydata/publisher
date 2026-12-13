@@ -196,15 +196,23 @@ export { observations, checklists, species, sites }
 What it can break is in Publisher's `docs/discovery-and-access.md`. A
 report's own source built on a published one still works. A plain model
 file's source that is not exported answers 404, so a data app that queries
-one needs it exported, or its queries moved to a published source. After you
+one needs it exported, or its queries moved to a published source. And the
+package then answers a query only through `index.malloy`: sent to any other
+model file, a query answers 404. So a data app's model path, a stored query
+and a link all move to `index.malloy`, which is a cost for the package's
+owner to accept. The routes of the set's goldens are sent there by the
+script. After you
 save and reload, a script checks four things: the whole package compiles, the
 queries people really ran (the latency loop's `workload.jsonl`) still
-compile, every report still loads its tiles, and every model file a data app
-under `public/` names is still queryable. `eval-loop/scripts/edit_checks.py
+compile in a model file the package still serves, every report still loads
+its tiles, and every model file a data app under `public/` names is still
+queryable. `eval-loop/scripts/edit_checks.py
 --set <set>` runs the same checks by hand. A package that does not compile is
 refused; each other failure asks for a reason. When the script cannot tell
 which model files a data app queries, it says so: open the app, and give the
-reason with `--why`.
+reason with `--why`. Check search after it as after any edit: with the copies
+gone, another field can take a place a copy held, and one description
+sentence may be needed in the same edit for the search rule to keep it.
 
 ### Four ways a doc edit backfires, each measured
 
