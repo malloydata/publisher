@@ -864,9 +864,7 @@ describe("the extracts contract", () => {
       expect(flat(docs)).toContain(
          "**Another package's extract, when publisher.json lists that package in `reads`.**",
       );
-      expect(flat(docs)).toContain(
-         "Its code is `extract-read-out-of-scope`",
-      );
+      expect(flat(docs)).toContain("Its code is `extract-read-out-of-scope`");
       expect(flat(docs)).toContain(
          "A listed read still warns `physical-table-read-by-name`",
       );

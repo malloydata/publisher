@@ -50,6 +50,10 @@ export const NEVER_AT_LOAD = [
    "extract-collation-order",
    // A package warning that names another code's refusal; never a finding.
    "extract-refused",
+   // A model-text read past what its package binds or declares (K-5): a
+   // load error line or a statement's 400, never an extract's finding
+   // (managed_catalog_scope.ts).
+   "extract-read-out-of-scope",
 ] as const;
 
 type NeverAtLoad = (typeof NEVER_AT_LOAD)[number];
