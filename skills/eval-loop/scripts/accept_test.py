@@ -619,9 +619,13 @@ class Noise(unittest.TestCase):
         r = self.check(self.cand("a", wobble="no_match"), self.cand("b", wobble="no_match"), targets=["fix"])
         self.assertTrue(r["rules"]["regressions"]["ok"])
 
-    def test_a_regression_on_a_stable_case_still_does(self):
+    def test_a_failure_on_a_case_the_baseline_passed_twice_reruns_the_base_first(self):
+        # `keep` passed both base tries and fails both with the edit. Two base
+        # tries are too few to call it a stable pass, so the base is rerun
+        # before it can count as lost. (assertFalse here once passed on None.)
         r = self.check(self.cand("a", keep="no_match"), self.cand("b", keep="no_match"))
-        self.assertFalse(r["rules"]["regressions"]["ok"])
+        self.assertIsNone(r["rules"]["regressions"]["ok"])
+        self.assertIn("keep", r["rerun"]["baseline"])
 
     def test_with_no_second_run_targets_come_from_the_one(self):
         r = self.check(self.cand("a"), self.cand("b"), aa=None)
