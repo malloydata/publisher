@@ -17,6 +17,7 @@ import {
    recoverInterruptedSetAside,
    storeIdentity,
    StoreUnusableError,
+   heldByAnotherProcess,
    unusableStoreReason,
    unusableStoreRemedy,
    type UnusableStoreReason,
@@ -59,6 +60,35 @@ describe("which refusals mean the store itself cannot be used", () => {
       "something else entirely",
    ])("is not, and refuses as before: %s", (message) => {
       expect(unusableStoreReason(new Error(message))).toBeUndefined();
+   });
+
+   // DuckDB's own words off Windows; on Windows, the sharing violation it passes on.
+   const HELD = [
+      'IO Error: Could not set lock on file "/r/publisher.db": Conflicting lock is held in /usr/bin/bun (PID 42). See also https://duckdb.org/docs/connect/concurrency',
+      'IO Error: Cannot open file "D:\\Temp\\r\\publisher.db": The process cannot access the file because it is being used by another process.\n\nFile is already open in \nD:\\.bun\\bin\\bun.exe (PID 2880)',
+   ];
+
+   it.each(HELD)("another process holds the file: %s", (message) => {
+      expect(heldByAnotherProcess(message)).toBe(true);
+      expect(
+         unusableStoreReason(
+            new Error(`${message}: not a valid DuckDB database file`),
+         ),
+      ).toBeUndefined();
+   });
+
+   it("no other message says the file is held", () => {
+      // The words in a path are not the diagnostic.
+      const named =
+         'IO Error: The file "/tmp/being used by another process/publisher.db" exists, but it is not a valid DuckDB database file!';
+      expect(heldByAnotherProcess(named)).toBe(false);
+      expect(unusableStoreReason(new Error(named))).toBe("unreadable");
+      for (const message of [
+         'IO Error: Cannot open file "/r/publisher.db": Permission denied',
+         'IO Error: The file "/r/publisher.db" exists, but it is not a valid DuckDB database file!',
+      ]) {
+         expect(heldByAnotherProcess(message)).toBe(false);
+      }
    });
 
    it("a lock beside a damaged-file message is still a lock", () => {

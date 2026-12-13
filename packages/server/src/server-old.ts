@@ -16,6 +16,7 @@
  *   the `environments`-keyed payload.
  */
 
+import { requestTimeoutMs } from "./query_request_timeout";
 import { TABLE_INCLUDES } from "./controller/connection.controller";
 import type { Express, Request } from "express";
 import { CompileController } from "./controller/compile.controller";
@@ -482,6 +483,24 @@ export function registerLegacyRoutes(
       querySlots.middleware,
       querySlots.guard(
          apiRoute(async (req) => {
+            // The query's own timeout, read and capped as the environments
+            // route does (a 400 over query.maxTimeoutMs).
+            let timeoutMs: number | undefined;
+            try {
+               timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
+            } catch (error) {
+               // Refused before the query starts: it still writes its access
+               // record (docs/access-record.md), as the environments route does.
+               await queryController.recordRefusal(
+                  req.params.projectName,
+                  req.params.packageName,
+                  wildcardParam(req),
+                  req.body ?? {},
+                  accessIdentityOf(req.headers),
+                  error as Error,
+               );
+               throw error;
+            }
             return queryController.getQuery({
                environmentName: req.params.projectName,
                packageName: req.params.packageName,
@@ -495,6 +514,7 @@ export function registerLegacyRoutes(
                   req.body.bypassFilters === true ? true : undefined,
                versionId: queryVersionRefOf(req),
                identity: accessIdentityOf(req.headers),
+               ...(timeoutMs !== undefined ? { timeoutMs } : {}),
             });
          }),
       ),

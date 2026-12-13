@@ -54,6 +54,7 @@ import { issuePassthroughRead } from "../../../src/service/materialization/run/m
 import { recordConnectionType } from "../../../src/service/connection_type";
 import { describeExtractColumns } from "../../../src/service/extracts/describe_extract";
 import { tempDir } from "../../harness/spawn_server";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 
 setDefaultTimeout(180_000);
 
@@ -242,7 +243,16 @@ describe.skipIf(!url)("extract builds", () => {
          (await lake(["SELECT count(*) AS n FROM credible.snapshots()"]))[0].n,
       );
 
+   let restoreSettings: (() => void) | undefined;
+
    beforeAll(async () => {
+      // The races below hold two builds of one database open at once, each
+      // with its attach's session reserved from the build lane. At the
+      // default cap of 5 that lane's ceiling is 1 and the second would wait
+      // out sessions.waitMs; at 10 it is 3.
+      restoreSettings = installSettings({
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+      }).restore;
       const parsed = new URL(url!);
       pg = {
          host: parsed.hostname,
@@ -313,6 +323,7 @@ describe.skipIf(!url)("extract builds", () => {
       }
       await admin?.close();
       for (const cleanup of cleanups) cleanup();
+      restoreSettings?.();
    });
 
    describe("DuckLake's commits onto one table, on the pinned engine", () => {
