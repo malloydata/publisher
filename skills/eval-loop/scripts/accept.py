@@ -228,9 +228,12 @@ RESULT_KEYS = ("baseline", "baselines", "candidates", "aa", "unstable", "openTar
 
 def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candidates: list[pathlib.Path],
           targets: list[str] | None, replay: pathlib.Path | None,
-          aa: pathlib.Path | None = None, final: bool = False) -> dict[str, Any]:
+          aa: pathlib.Path | None = None, final: bool = False,
+          first_pin: dict[str, str] | None = None) -> dict[str, Any]:
     """Score each run, pool the two sides (Compare), and apply the keep rule
-    (boxes/keep_answer.py) to the Comparison."""
+    (boxes/keep_answer.py) to the Comparison. `first_pin` is the workflow
+    run's first pin of each golden: a question whose golden changed since is
+    set aside, awaiting sign-off."""
     bases = list(baseline) if isinstance(baseline, list) else [baseline]
     bases += [aa] if aa is not None else []
     try:
@@ -248,7 +251,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
         return [chain.run_scorecard(cfg.set_dir, r, w, k, s)[1] for r in runs]
     B, C = cards(bases), cards(candidates)
     try:
-        c = compare.pool(B, C)
+        c = compare.pool(B, C, first_pin)
     except compare.CompareRefused as e:
         raise CannotCheck(str(e)) from e
     # A candidate run that passed a doubted golden, by name.
@@ -341,6 +344,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--final", action="store_true",
                     help="no more reruns: targets short of tries leave it undecided, a case that "
                          "failed once is noise")
+    ap.add_argument("--first-pin", type=pathlib.Path, default=None,
+                    help="a JSON file of qid -> golden_sha as the workflow run first pinned them: a question "
+                         "whose golden changed since is set aside, awaiting sign-off")
     ap.add_argument("--result", type=pathlib.Path, default=None,
                     help="also write the result JSON here")
     ap.add_argument("--issue", action="append", default=None,
@@ -382,7 +388,8 @@ def main(argv: list[str] | None = None) -> int:
                                             "detail": str(e)}, indent=1) + "\n")
         return 3
     targets = a.targets.split(",") if a.targets else None
-    r = check(cfg, bases, candidates, targets, replay, aa, final=a.final)
+    first = json.loads(a.first_pin.read_text()) if a.first_pin and a.first_pin.is_file() else None
+    r = check(cfg, bases, candidates, targets, replay, aa, final=a.final, first_pin=first)
     print(f"acceptance: {', '.join(r['candidates'])} against {', '.join(r['baselines'])}")
     for name, rule in r["rules"].items():
         tag = "ok  " if rule["ok"] else "MORE" if rule["ok"] is None else "FAIL"

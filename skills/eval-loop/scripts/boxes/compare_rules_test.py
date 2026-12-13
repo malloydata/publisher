@@ -42,5 +42,42 @@ class SeriesLine(unittest.TestCase):
                          [True, True, True, False, False, False])
 
 
+class Overfit(unittest.TestCase):
+    """O6: a note on a kept define or structure edit, never a rule."""
+    CASES = [{"qid": "gross", "family": "spend", "patterns": ["top-n", "spend"]},
+             {"qid": "net", "family": "net-spend", "patterns": ["spend"]},
+             {"qid": "same-family", "family": "spend", "patterns": ["spend"]},
+             {"qid": "other", "family": "x", "patterns": ["count"]}]
+
+    def test_a_sibling_shares_a_pattern_in_another_family(self):
+        self.assertEqual(cr.siblings_of(["gross"], self.CASES), ["net"])
+
+    def test_each_note(self):
+        self.assertEqual(cr.overfit_note(["gross"], self.CASES, {"net": "steady_right"}), ("held", ["net"]))
+        self.assertEqual(cr.overfit_note(["gross"], self.CASES, {"net": "some_tries"}), ("overfit", ["net"]))
+        # Not asked at the final check, or no sibling at all: not checked.
+        self.assertEqual(cr.overfit_note(["gross"], self.CASES, {}), ("not_checked", []))
+        self.assertEqual(cr.overfit_note(["other"], self.CASES, {"net": "steady_right"}), ("not_checked", []))
+        self.assertEqual(cr.OVERFIT_WORDS["not_checked"], "not checked for overfit")
+
+
+class ChangedSinceTheFirstPin(unittest.TestCase):
+    def test_either_way_and_only_a_question_pinned_then(self):
+        got = cr.changed_since_first_pin({"a": "s1", "b": "s2", "c": "s3"}, {"a": "s1", "b": "s9", "d": "s4"})
+        self.assertEqual(list(got), ["b"])
+        self.assertTrue(got["b"].startswith(cr.AWAITING_SIGNOFF))
+
+    def test_the_pool_sets_it_aside(self):
+        import dataclasses
+        from boxes import compare, fixtures
+        base = fixtures.scorecard([("q1", "pass", 1.0), ("q2", "fail", 0.0)], instrument="answer",
+                                  statuses=["pass", "unsure", "fail"], items_version="iv")
+        base = dataclasses.replace(base, items=[{**v, "golden_sha": "new"} for v in base.items])
+        cand = dataclasses.replace(base, measurement_id="ms-2", subject_id="sb-2",
+                                   items=[{**v, "status": "pass", "score": 1.0} for v in base.items])
+        c = compare.pool([base], [cand], {"q1": "new", "q2": "old"})
+        self.assertEqual({i["qid"]: i["moved"] for i in c.items}, {"q1": "same", "q2": "set_aside"})
+
+
 if __name__ == "__main__":
     unittest.main()

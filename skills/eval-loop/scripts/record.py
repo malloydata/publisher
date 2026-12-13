@@ -2266,6 +2266,8 @@ def begin(a) -> int:
            "harness_dirty": harness.endswith("-dirty") if harness else None, "caveat": a.caveat or None}
     write(a.out, "workflow", wf, [row])
     st["workflow_row"] = row  # `R caveat` writes it again, with its caveat
+    if a.task == "improve-quality":
+        first_pin(a, st)
     if audit is not None:
         write(a.out, "set_audit", wf, [{**audit, "workflow_run_id": wf, "target": a.target, "at": now()}])
     seq = st.next_seq()
@@ -3027,7 +3029,30 @@ def standing_words(a, st: State) -> str:
     return (f"Where the model stands, {standing_of(sd)}: {sd['line']}."
             + (" Unstable, each a failure with a finding: "
                + ", ".join(f"{u['qid']} (finding {u['finding']})" for u in sd["unstable"]) + "."
-               if sd["unstable"] else ""))
+               if sd["unstable"] else "") + overfit_words(a, st))
+
+
+def overfit_words(a, st: State) -> str:
+    """The overfit note (O6, compare_rules.overfit_note) for each kept quality edit of a define or structure
+    kind, or whose kind is not stated: whether a sibling question was asked at the final check and what it
+    showed, or "not checked for overfit". A note, never a rule: no run is invalid without a sibling."""
+    import set_store
+    kept = [c for c in st.cands().values() if c.get("last") == "kept" and c.get("kind", "quality") == "quality"
+            and (c.get("edit_kind") or "") in (*compare_rules.OVERFIT_KINDS, "")]
+    if not kept:
+        return ""
+    try:
+        n, labels = current_check(st)
+        readings = {q: compare_rules.series_reading(o) for q, o in tries_of(a, st, labels).items()}
+        cases = set_store.read_cases(a.set_dir)
+    except (Refused, OSError, ValueError):
+        return ""
+    out = []
+    for c in kept:
+        key, qs = compare_rules.overfit_note(c.get("targets") or [], cases, readings)
+        out.append(f"{c['id']}" + (f" ({c['edit_kind']} edit)" if c.get("edit_kind") else "") + ": "
+                   + compare_rules.OVERFIT_WORDS[key] + (f" ({', '.join(qs)})" if qs else ""))
+    return " Overfit: " + "; ".join(out) + "."
 
 
 def end_words(st: State, task: str, status: str, reason: str, standing: str = "",
@@ -5071,6 +5096,34 @@ def measure_search(a, st: State) -> int:
     return 0
 
 
+def first_pin(a, st: State) -> pathlib.Path:
+    """The run's first pin of each golden (qid -> golden_sha, boxes/pin.workload), kept in the state when
+    the run begins and written for the keep rule (`eval.py accept --first-pin`). A question whose golden's
+    fixed part changed since is set aside for the rest of the run, awaiting sign-off (CO2)."""
+    from boxes import pin
+    if not st.get("first_pin"):
+        try:
+            st["first_pin"] = {x["qid"]: x["golden_sha"] for x in pin.workload(a.set_dir).shas}
+        except (pin.PinRefused, OSError, ValueError):
+            st["first_pin"] = {}
+    f = a.out / "accept" / f"{st.wf}_first_pin.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(st["first_pin"], sort_keys=True))
+    return f
+
+
+def awaiting_signoff(a, st: State) -> dict[str, str]:
+    """{qid: why} for each question whose golden changed since the run's first pin (compare_rules)."""
+    from boxes import pin
+    if not st.get("first_pin"):
+        return {}
+    try:
+        now = {x["qid"]: x["golden_sha"] for x in pin.workload(a.set_dir).shas}
+    except (pin.PinRefused, OSError, ValueError):
+        return {}
+    return compare_rules.changed_since_first_pin(st["first_pin"], now)
+
+
 def routes_on_answer_path(a, st: State, store, meta: dict, cand: int | None) -> None:
     """A candidate measured with no search check first (R candidate --skip-search) has no routes on its
     model version yet: run the golden routes on it (golden_routes_after_edit) before its answers are scored,
@@ -6360,13 +6413,18 @@ def standing_report(a, st: State, labels: list[str], n: int) -> dict:
     from boxes import loop_rules
     splits = case_splits(a.set_dir)
     tries = tries_of(a, st, labels)
-    readings = {q: compare_rules.series_reading(o) for q, o in tries.items()}
+    # A question whose golden changed during the run is set aside, awaiting sign-off (CO2): it is in no count.
+    aside = awaiting_signoff(a, st)
+    readings = {q: compare_rules.series_reading(o) for q, o in tries.items() if q not in aside}
     own = (st.get("checks") or {}).get(str(n)) or {}
+    line = compare_rules.series_line(readings) + (
+        f"; {len(aside)} set aside, awaiting sign-off (its golden changed during the run): {', '.join(sorted(aside))}"
+        if aside else "")
     return {"check": n, "reruns": max(len(labels) - len((own.get("a") or []) + (own.get("b") or [])), 0),
             "tries": max((len([x for x in o if x is not None]) for o in tries.values()), default=0),
-            "line": compare_rules.series_line(readings), "all_right": loop_rules.all_right(
+            "line": line, "awaiting_signoff": aside, "all_right": loop_rules.all_right(
                 {q: x for q, x in readings.items() if splits.get(q, "") in WORKING_SPLITS}),
-            "questions": {q: {"reading": readings[q], "right": sum(x in score_rules.RIGHT_OUTCOMES for x in o),
+            "questions": {q: {"reading": readings.get(q), "right": sum(x in score_rules.RIGHT_OUTCOMES for x in o),
                               "tries": len([x for x in o if x is not None])}
                           for q, o in sorted(tries.items()) if splits.get(q, "") in WORKING_SPLITS}}
 
@@ -7280,7 +7338,8 @@ def cmd_decide(a) -> int:
     result = a.out / "accept" / f"{c['id']}_{rounds}.json"
     words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in cand_dirs for w in ("--run", d)),
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none", "--targets", targets,
-             "--no-record", "--rules-only", "--result", str(result), *(["--final"] if final else [])]
+             "--no-record", "--rules-only", "--result", str(result), *(["--final"] if final else []),
+             "--first-pin", str(first_pin(a, st))]
     rc, out = call(words, a.env_file, capture=True)
     if rc not in (0, 1, 4, 5):
         sys.stderr.write(out)
@@ -8069,7 +8128,7 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in run_dirs for w in ("--run", d)),
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none",
              *(["--targets", ",".join(targets)] if targets else []), "--no-record", "--rules-only",
-             "--result", str(result), "--final"]
+             "--result", str(result), "--final", "--first-pin", str(first_pin(a, st))]
     # Accept's own lines are not printed: they are the keep rule's (targets
     # short of tries, say), and the confirm check is decided by its own rule,
     # whose lines follow.

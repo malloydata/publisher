@@ -122,6 +122,21 @@ def set_aside(sources: dict[str, str | None], moved_sources: Iterable[str]) -> l
     return sorted(q for q, s in sources.items() if s in moved_)
 
 
+# ------------------------------------------------------------ a golden that changed during the run
+# A question whose golden's fixed part changed since the run's first pin is set
+# aside for the rest of the run, whichever way the change went, and waits for
+# sign-off (CO2). The change may favour an edit (paid run 5 rewrote orders per
+# customer to the edit's reading and reported "lost 0"), so nothing asks which way.
+AWAITING_SIGNOFF = "awaiting sign-off: its golden's fixed part changed since the run began"
+
+
+def changed_since_first_pin(first: dict[str, str], now: dict[str, str]) -> dict[str, str]:
+    """{qid: why} for each question whose golden_sha now differs from the run's
+    first pin. A question with no first pin (added since) is not set aside here."""
+    return {q: f"{AWAITING_SIGNOFF} ({str(first[q])[:12]} then, {str(sha)[:12]} now)"
+            for q, sha in now.items() if q in first and first[q] and sha and sha != first[q]}
+
+
 # ------------------------------------------------------------ a question's series of tries
 # The reading of a question's tries, in order (O5): Compare is the first box
 # that sees several tries of one question. Each try is an outcome of Score's
@@ -143,6 +158,39 @@ SERIES_READINGS = {
 OVERFIT_WORDS = {"overfit": "overfit: a sibling question failed at the final check",
                  "held": "a sibling question was right at the final check",
                  "not_checked": "not checked for overfit"}
+
+
+# The edit kinds the overfit note is for (propose_rules.KINDS_OF_EDIT names):
+# a define or structure edit can fit only the question it was aimed at.
+OVERFIT_KINDS = ("define", "structure")
+
+
+def siblings_of(targets: Iterable[str], cases: Iterable[dict]) -> list[str]:
+    """The sibling questions of an edit's targets: a question that shares a
+    `patterns` name with a target and sits in another `family` (O6)."""
+    by = {c.get("qid"): c for c in cases}
+    out: list[str] = []
+    for t in targets:
+        tc = by.get(t) or {}
+        pats, fam = set(tc.get("patterns") or []), tc.get("family")
+        for q, c in by.items():
+            if q in targets or q in out or not pats & set(c.get("patterns") or []):
+                continue
+            if c.get("family") != fam or not fam:
+                out.append(q)
+    return sorted(out)
+
+
+def overfit_note(targets: Iterable[str], cases: Iterable[dict],
+                 readings: dict[str, str | None]) -> tuple[str, list[str]]:
+    """(an OVERFIT_WORDS key, the siblings asked) for a kept define or
+    structure edit: `readings` are the final check's series readings. A
+    report line, never a rule: a set with no sibling asked is not checked."""
+    asked = [q for q in siblings_of(targets, cases) if readings.get(q) is not None]
+    if not asked:
+        return "not_checked", []
+    bad = [q for q in asked if SERIES_READINGS[readings[q]]["failure"]]
+    return ("overfit", bad) if bad else ("held", asked)
 
 
 def series_reading(outcomes: Iterable[str | None]) -> str | None:

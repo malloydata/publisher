@@ -235,7 +235,11 @@ def side_totals(scs: list[values.Scorecard], best: str, aside: set[str] = frozen
             **({"set_aside": len(aside), "totals_over": "the rest"} if aside else {})}
 
 
-def pool(bases: list[values.Scorecard], cands: list[values.Scorecard]) -> values.Comparison:
+def pool(bases: list[values.Scorecard], cands: list[values.Scorecard],
+         first_pin: dict[str, str] | None = None) -> values.Comparison:
+    """Several Scorecards a side, paired item by item. `first_pin` is the run's
+    first pin of each golden (qid -> golden_sha): an item whose golden changed
+    since is set aside, awaiting sign-off (compare_rules.changed_since_first_pin)."""
     if not bases or not cands:
         raise CompareRefused("Refused: a pooled comparison needs at least one scorecard on each side.")
     ids = [s.id for s in [*bases, *cands]]
@@ -260,15 +264,21 @@ def pool(bases: list[values.Scorecard], cands: list[values.Scorecard]) -> values
         vs = [v for s in scs for v in s.items if v["qid"] == q]
         judged = [v for v in vs if v["status"] in order]
         passes = sum(1 for v in judged if v["status"] == best)
-        # The worst status is a fail; one between best and worst (a near
-        # match, judges not sure) is neither (score_rules.outcome).
+        # The worst status is a fail; one between best and worst (judges not
+        # sure) is neither (score_rules.outcome).
         fails = sum(1 for v in judged if v["status"] == order[-1])
         return {"tries": len(judged), "passes": passes, "fails": fails, "measured": len(vs),
                 "doubted": any(v.get("doubted") for v in vs),
                 "status": "undecided" if not judged else best if passes == len(judged) else order[-1],
                 "score": passes / len(judged) if judged else None, "first": vs[0] if vs else {}}
+    now = {v["qid"]: v.get("golden_sha") or "" for s in [*bases, *cands] for v in s.items}
+    since = compare_rules.changed_since_first_pin(first_pin or {}, now)
+
     def aside_why(q: str) -> str | None:
-        """Set aside when any try's item or key differs from the first base try's."""
+        """Set aside when any try's item or key differs from the first base try's,
+        or the golden changed since the run's first pin."""
+        if q in since:
+            return since[q]
         vs = [v for s in [*bases, *cands] for v in s.items if v["qid"] == q]
         return next((w for v in vs[1:] for w in [changed(vs[0], v)] if w), None) if vs else None
     items = []

@@ -6177,6 +6177,27 @@ class UnstableSetAsideTest(Base):
         self.assertIn(f"q4 set aside as unstable: see finding {fid}", (self.out / "notes" / f"{cid}.md").read_text())
 
 
+class GoldenChangedDuringTheRunTest(Base):
+    """CO2: a question whose golden's fixed part changed since the run began is set aside for the rest of
+    the run, whichever way the change went, and reported as awaiting sign-off."""
+
+    def test_a_repaired_golden_is_set_aside_and_awaits_sign_off(self):
+        self.baseline()
+        self.assertTrue(self.state()["first_pin"])
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines() if x.strip()]
+        cases[1]["golden"] = {**cases[1]["golden"], "rubric": "a repaired rubric"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        rep = json.loads(self.R("show", "--json")[1])
+        q = cases[1]["qid"]
+        self.assertEqual(list(rep["standing"]["awaiting_signoff"]), [q])
+        self.assertIn(f"1 set aside, awaiting sign-off (its golden changed during the run): {q}",
+                      rep["standing"]["line"])
+        self.assertIsNone(rep["standing"]["questions"][q]["reading"])
+        # The keep rule reads the same first pin.
+        pin_file = next((self.out / "accept").glob("*_first_pin.json"))
+        self.assertNotEqual(json.loads(pin_file.read_text())[q], "")
+
+
 class OutcomeTest(Base):
     """One pass rate (score_rules.pass_rate): passes over passes plus fails.
     An answer left for a person is neither, in the check's numbers and in
