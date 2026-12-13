@@ -1113,7 +1113,7 @@ export class ServedCopyServe {
    /**
     * `decline` read again against the pin: a `served_copy_not_served` that
     * the pin caused, because a table on the queried source's chain is past
-    * its freshness window and was left out of the copy, is
+    * its freshness bound and was left out of the copy, is
     * `served_copy_stale`. Anything else is returned as it is.
     */
    async staleDeclineFor(
@@ -1144,7 +1144,8 @@ export class ServedCopyServe {
       }
       return staleOnChain(stale, chain)
          ? new LegDecline("served_copy_stale", undefined, {
-              message: "a table on the queried source's chain is stale",
+              message:
+                 "a table on the queried source's chain is past its freshness bound",
            })
          : decline;
    }

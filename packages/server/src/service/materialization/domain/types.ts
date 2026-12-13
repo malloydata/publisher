@@ -47,7 +47,6 @@ export type LateRows = NonNullable<ManifestEntry["lateRows"]>;
 export type MergeKeyNotUnique = NonNullable<ManifestEntry["mergeKeyNotUnique"]>;
 export type BuildInstruction = components["schemas"]["BuildInstruction"];
 export type ManifestReference = components["schemas"]["ManifestReference"];
-export type Realization = components["schemas"]["Realization"];
 /**
  * One incremental source's `covered_through` boundary as it travels on the
  * wire: reported on `ManifestEntry.ledger`, and returned verbatim in
@@ -113,24 +112,6 @@ export type RefusedSource = components["schemas"]["RefusedSource"];
 export type RefusedReason = RefusedSource["reason"];
 
 /**
- * Whether a run manifest entry records a FAILED source, in the deprecated
- * shape.
- *
- * Run manifests at rest (in `publisher.db` and bound manifest files) may hold a
- * failed source INTO `entries`, and this build still mirrors failures there.
- * Its `physicalTableName` names a table the build never created; with stable
- * auto-run names (`selfAssignTableName`) that is the PREVIOUS generation's real
- * table, which would be served as though fresh.
- *
- * Applied at the READ boundaries a persisted manifest enters through:
- * `splitManifestEntries` and `getMostRecentManifestEntries`. Delete this with
- * `ManifestEntry.error`.
- */
-export function isLegacyFailedEntry(entry: { error?: string | null }): boolean {
-   return Boolean(entry?.error);
-}
-
-/**
  * Malloy-facing build manifest: maps a sourceEntityId to the physical table backing
  * that persist source. This is the shape the Malloy runtime consumes when
  * (re)loading models so persist references resolve to materialized tables.
@@ -157,7 +138,8 @@ export interface BuildManifest {
  *  - `dataAsOf`   the artifact's data-as-of instant (snapshot start); the age
  *                 anchor. `age = now - dataAsOf`. Absent ⇒ never stale.
  *  - `freshnessWindowSeconds`  the version's effective window. Absent ⇒ un-gated.
- *  - `freshnessFallback`       per-version read-time policy when stale.
+ *  - `freshnessFallback`       what the source answers past the bound
+ *                              (`live`, `refuse`; the retired `stale_ok` reads as `refuse`).
  */
 export interface FreshnessAwareManifestEntry {
    tableName: string;
@@ -196,7 +178,13 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok";
+   freshnessFallback?: "live" | "refuse" | "stale_ok";
+   /**
+    * The table's effective `freshness.max`, in seconds: on a host's entry,
+    * its tightening; once a snapshot stamps it
+    * (`domain/freshness.ts` `effectiveFreshnessMax`), the bound it is held to.
+    */
+   freshnessMaxSeconds?: number;
    /**
     * The database table's columns as its build captured them (the wire
     * entry's `schema`), in DuckDB's spelling; absent for a table whose

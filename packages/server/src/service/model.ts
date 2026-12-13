@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { compileFacts } from "./compile_facts";
+import type { InputVerdict } from "./inputs/refusal";
 import { parseSourceID } from "./source_identity";
 import {
    EMPTY_BUILD_MANIFEST,
@@ -448,6 +449,25 @@ export class Model {
            }[];
         } | void>)
       | undefined;
+
+   /** The package copy's input verdicts (docs/inputs.md, §5), read as each query runs. */
+   private inputRefusals:
+      | (() => ReadonlyMap<string, InputVerdict> | undefined)
+      | undefined;
+
+   /** Read the package copy's input verdicts through `reader`. */
+   public setInputRefusals(
+      reader: () => ReadonlyMap<string, InputVerdict> | undefined,
+   ): void {
+      this.inputRefusals = reader;
+   }
+
+   /** What a query the warehouse rejects calls, to check the version's inputs again. */
+   private inputRecheck: (() => void) | undefined;
+
+   public setInputRecheck(recheck: () => void): void {
+      this.inputRecheck = recheck;
+   }
 
    /** Set what {@link recordScopeFactsOver} records through. */
    public setScopeFactsRecorder(
@@ -3221,9 +3241,7 @@ export class Model {
             override.bindings,
             pkg.entries,
             undefined,
-            undefined,
             contracts,
-            undefined,
             undefined,
             pkg.extracts,
          );
@@ -3873,6 +3891,9 @@ export class Model {
       return {
          extractQueryTargets: () =>
             extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
+         inputVerdicts: () => this.inputRefusals?.(),
+         onWarehouseRejection: () => this.inputRecheck?.(),
+         sourceChainOf: (struct, modelDef) => sourceChain(struct, modelDef),
          packageName: this.packageName,
          modelPath: this.modelPath,
          governor: this.governor,

@@ -13,9 +13,9 @@ Every annotation that carries a freshness or a schedule:
 
 | Annotation | Carries today | Where it is documented |
 | --- | --- | --- |
-| `#(materialize)` on a source, a view or a named query, and the v1 `#@ persist` | `freshness.window`, `freshness.fallback` | [materialization](materialization.md#freshness-a-window-and-a-fallback) |
-| `#(rollup)` | `freshness.window`, `freshness.fallback` | [preaggregation](preaggregation.md#freshness) |
-| `#(extract)` | `freshness.window` (a signal that a refresh is due), `freshness.max` (the hard expiry) | [extracts](extracts.md#the-build-plan) |
+| `#(materialize)` on a source, a view or a named query, and the v1 `#@ persist` | `freshness.window`, `freshness.max` (the bound), `freshness.fallback` | [materialization](materialization.md#freshness-a-window-and-a-fallback) |
+| `#(rollup)` | `freshness.window`, `freshness.max`, `freshness.fallback` | [preaggregation](preaggregation.md#freshness) |
+| `#(extract)` | `freshness.window` (a signal that a refresh is due), `freshness.max` (the bound; twice the window when it declares none) | [extracts](extracts.md#the-build-plan) |
 | `#(index)` | `freshness.window`, `freshness.fallback` in its index policy | [API overview](api-overview.md#key-endpoints) (`indexPolicy`) |
 | `publisher.json` `materialization` | `freshness.*` as the package layer; `schedule` (a cron) and `scope` | [materialization](materialization.md#the-persistence-policy-the-publish-gate) |
 | `#(pipeline) dlt=` (proposed) | `freshness.window`, as the ingest design sketches it | [dbt roadmap](dbt-roadmap.md#who-fills-a-shape) |
@@ -36,11 +36,16 @@ until a new build lands and passes the check. A warehouse-backed source (`#(mate
 rollup, `#@ persist`) then answers live if `live` applies and its upstream is healthy; an extract
 or ingest source, whose data lives only in its copy, is refused with `409 SOURCE_REFUSED`. Every
 replica computes the same instant from the same binding record. For extracts this replaces `EXTRACT_EXPIRED` and its
-retry on another replica, in 0.24.0. Stale stays separate: past the window and within the bound,
+retry on another replica, in 0.25.0. Stale stays separate: past the window and within the bound,
 the table serves, marked stale ([inputs §5](inputs.md#5-serving-and-refusal), "Expiry is a contract
 break"; [Appendix A](inputs.md#appendix-a-codes-and-warnings)).
 
-What "the bound" is called, and which key sets it on each annotation, is not decided (Decision 1).
+**The declaration owns the bound** (decided 2026-12-12, built in 0.25.0): `freshness.max` on each
+annotation's own declaration, never inherited, for every kind. A host may tighten it, never loosen
+it. With no `freshness.max`, the bound is twice the declared window (Decision 12), which a host's own window, wider or absent, never loosens. The fallback follows the same
+tighten-only rule: a declared `freshness.fallback="refuse"` can never be loosened by a host's
+manifest entry, which may still tighten a declared `live` to `refuse`; an extract resolves to
+`refuse`, fixed (decided 2026-12-12).
 
 ## 3. Today
 
@@ -48,9 +53,13 @@ Read the cited sections for the rules. In brief:
 
 - **A window and a fallback** ([materialization](materialization.md#freshness-a-window-and-a-fallback)).
   `freshness.window` is a whole number and one unit (`s`, `m`, `h`, `d`, `w`), aged from the start of
-  the run that built the table. `freshness.fallback` is `live` (the default) or `stale_ok`; `fail`
-  is retired. Each key resolves on its own, most specific first; one table served to several sources
-  takes the narrowest window, and `stale_ok` only when every source says so. One grammar is checked
+  the run that built the table. `freshness.max` is the bound, from the declaration only.
+  `freshness.fallback` is `live` (the default) or `refuse`; `stale_ok` is retired in 0.25.0 (read
+  as `refuse`, with the load warning `freshness-stale-ok-retired`) and `fail` before it. Each key
+  resolves on its own, most specific first; one table served to several sources takes the narrowest
+  window and the narrowest bound (a source's own max, or twice its own window when it declares
+  none), and the strictest fallback: `refuse` when any source says so
+(decided 2026-12-12). One grammar is checked
   at load on every mechanism.
 - **Schedule beside freshness** ([the publish gate](materialization.md#the-persistence-policy-the-publish-gate),
   rules 2 to 4). A `schedule` cron is package-level, requires `scope: version`, is UTC, and is
@@ -60,9 +69,10 @@ Read the cited sections for the rules. In brief:
   Standalone, nothing rebuilds a table the moment its window passes: a run does, started on demand
   or by the opt-in cron scheduler. Under a host, the host's manifest decides the freshness fields.
 - **Extracts** ([extracts](extracts.md#the-build-plan)). `freshness.window` is only a signal that a
-  refresh is due. `freshness.max` is the expiry (`EXTRACT_EXPIRED` today, replaced in 0.24.0 by §2's
-  rule), read from the tag only, with no
-  default. There is no fallback, since an extract is never live.
+  refresh is due. `freshness.max` is the bound, read from the tag only (twice the window when it
+  declares none); past it readers answer `409 SOURCE_REFUSED` with `load-table-expired` (§2's rule;
+  `EXTRACT_EXPIRED` before 0.25.0). An extract only has to be fresh enough when the query
+  began: its expiry is evaluated once, at the query's pin, and holds for every statement of it. There is no fallback, since an extract is never live.
 - **dbt** ([dbt roadmap S6 and S7](dbt-roadmap.md#the-open-source-primitives)). A finished dbt run
   is the "new data arrived" event, and its dependents rebuild. S7's run-started call, which holds
   dependents' builds while a run is in progress, is open for an external run and needless for a
@@ -97,7 +107,7 @@ today's keys blur:
 | `refresh.check="<sql>"` | a cheap query whose answer changes when the data does. When the table comes due, the check runs first, and an unchanged answer skips the rebuild and counts the table as verified fresh as of the check |
 | `refresh.paused=true` | no rebuilds; readers still get the freshness rules |
 | `refresh.mode="incremental"` | today's `refresh="incremental"`, with `watermark=`, `merge_key=` and `lookback=` as [today](materialization.md#incremental-refresh); `refresh="incremental"` kept as a synonym for a deprecation window |
-| `freshness.max` on a stored table | past it the table loses its binding, and the source answers as [Decision 6](#5-open-decisions) says: live for a warehouse-backed source under `live` with a healthy upstream; refused under `refuse`, with a broken upstream, or for an extract or ingest source. Optional, no default. Extracts read it [today](extracts.md#the-build-plan); [extracts](extracts.md#the-build-plan) already notes that stored tables may later declare their own |
+| `freshness.max` on a stored table | past it the table loses its binding, and the source answers as [Decision 6](#5-open-decisions) says: live for a warehouse-backed source under `live` with a healthy upstream; refused under `refuse`, with a broken upstream, or for an extract or ingest source. Optional; with none, the bound is twice the window (Decision 12). **Adopted and built in 0.25.0**, on every kind's own declaration ([materialization](materialization.md#freshness-a-window-and-a-fallback)) |
 
 Triggers compose as a union: any of them may start a rebuild, and none changes what readers are
 promised. `freshness.window` still says when data is late, and the bound still says when the stored
@@ -194,8 +204,8 @@ warehouse-backed source opts out with `freshness.fallback="refuse"`, for an auth
 is too costly: when no stored table satisfies its contract it answers `409 SOURCE_REFUSED` instead
 of running live. `refuse` changes only that case; within the bound the table still answers, marked
 stale past the window. `refuse` is a new value, its name signed off; the retired `fail` stays
-retired. `stale_ok` is retired in 0.24.0: it is read as `refuse` past the bound, with a load
-warning (code name pending) telling the author to write `refuse`; within the bound the table serves
+retired. `stale_ok` is retired in 0.25.0: it is read as `refuse` past the bound, with the load
+warning `freshness-stale-ok-retired` telling the author to write `refuse`; within the bound the table serves
 stale anyway, so nothing else it said is lost.
 
 **Decision 7 (open, for the maintainers): a reader fresher than its input** (rule 2). Today
@@ -241,7 +251,7 @@ In the dbt child's generations mode, a relation carried forward by `dbt clone` k
 part, and under which names.
 
 **Decision 12 (decided): a stored table with no bound gets a default bound.** A stored table that
-declares a `freshness.window` and no `freshness.max` gets a default bound of twice its window,
+declares a `freshness.window` and no `freshness.max` gets a default bound of twice its declared window,
 unless the author sets one. Past that default bound it is treated exactly as past an explicit
 bound, by Decision 6's rule: a warehouse-backed source under `live` answers live with a healthy
 upstream, and otherwise it is refused. (Options considered: a default derived from the window,
@@ -269,5 +279,6 @@ Decision 6 reads for a stored table.
 The cadence key on `#(pipeline) dbt=` (Decision 2) is pending with the [dbt](dbt.md#12-the-names) names. Every
 name in §4 is pending: `refresh.cron`, `refresh.on`, `refresh.check`, `refresh.paused`,
 `refresh.mode`, `freshness.max` on stored tables, and the skip reasons `no_new_data`, `paused`,
-`upstream_late`, `inside_window` and `test_failed`. So is the code of the 0.24.0 load warning for a
-retired `stale_ok` (Decision 6). `refuse` itself is signed off.
+`upstream_late`, `inside_window` and `test_failed`. `freshness.max` on stored tables is adopted
+(2026-12-12), and the load warning for a retired `stale_ok` is `freshness-stale-ok-retired`.
+`refuse` itself is signed off.

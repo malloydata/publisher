@@ -205,9 +205,25 @@ source: daily is orders -> {
    });
 
    // A table gone since the bind is the drift handler's failed-read
-   // trigger: answered live in that same query, whatever the fallback.
-   it("answers a missing table, not catalog, live, whatever its fallback", async () => {
-      for (const freshnessFallback of [undefined, "stale_ok" as const]) {
+   // trigger: answered live in that same query, unless its fallback refuses
+   // live (`refuse`, or the retired `stale_ok`), whose table is the only
+   // answer: then the failure is the answer, never the warehouse.
+   it("answers a missing table, not catalog, live, unless its fallback refuses live", async () => {
+      for (const freshnessFallback of ["refuse", "stale_ok"] as const) {
+         fixture.setBindings(
+            fixture.bindings.map((b) => ({
+               ...b,
+               tablePath: "lake.no_such_table",
+               freshnessFallback,
+            })),
+         );
+         await expect(
+            fixture.runAsIs(
+               "run: daily -> { group_by: region; aggregate: t is total.sum() }",
+            ),
+         ).rejects.toThrow(/no_such_table/);
+      }
+      for (const freshnessFallback of [undefined]) {
          fixture.setBindings(
             fixture.bindings.map((b) => {
                const { freshnessFallback: _, ...rest } = b;

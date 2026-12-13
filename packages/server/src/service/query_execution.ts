@@ -28,7 +28,7 @@ import {
    ConnectionError,
    databaseAccessFailure,
    DuckDBQueryCrashedError,
-   ExtractUnavailableError,
+   SourceRefusedError,
    ResultShapeError,
    ServiceUnavailableError,
    storageAccessFailure,
@@ -446,9 +446,11 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // A classified database failure (truncated page, misshapen row, exhausted
    // pool, unreachable database) keeps its own status on every run path.
    if (err instanceof ConnectionError) throw err;
-   // An extract that cannot answer keeps its own 409 and reason: it is the
-   // extract's state, never the query, and never answered live.
-   if (err instanceof ExtractUnavailableError) throw err;
+   // A source no binding satisfies keeps its 409 SOURCE_REFUSED: an extract
+   // with no table here, refused at load or past its freshness bound is
+   // refused as its statement is admitted (docs/inputs.md, §5), and that is
+   // its answer, never a 400.
+   if (err instanceof SourceRefusedError) throw err;
    // A refusal that says "retry" keeps its 503 on every run path.
    if (err instanceof ServiceUnavailableError) throw err;
    for (const passThrough of ctx.passThrough) {

@@ -26,7 +26,7 @@ import {
    newestIncrementalEntries,
    ServingReader,
    runStoreBindingResolverFor,
-   storedServingEntries,
+   newestServingEntries,
    SUPERSEDED_TABLES_KEY,
 } from "../../versions/materialization_scope";
 import type {
@@ -38,7 +38,6 @@ import {
    BuildInstruction,
    BuildManifestResult,
    FreshnessManifest,
-   isLegacyFailedEntry,
    ManifestEntry,
    ManifestReference,
    SourceFailure,
@@ -292,17 +291,9 @@ export class ManifestCommitter {
    ): Promise<void> {
       // Bound with the freshness facts the run stamped from its tables'
       // declarations (freshness_stamp.ts), as a host's manifest binds with
-      // the ones it stamps. A failed source mirrored into `entries` (the
-      // `ManifestEntry.error` deprecation window) names the previous
-      // generation's real table under auto-run's stable names, so binding it
-      // would serve stale rows as fresh; skip it.
-      const builtEntries = Object.fromEntries(
-         Object.entries(entries).filter(
-            ([, entry]) => !isLegacyFailedEntry(entry),
-         ),
-      );
+      // the ones it stamps.
       const manifestEntries: FreshnessManifest = {};
-      for (const [sourceEntityId, entry] of Object.entries(builtEntries)) {
+      for (const [sourceEntityId, entry] of Object.entries(entries)) {
          // Only database entries: a storage entry here would substitute a
          // table on the source's OWN connection, where it does not exist.
          // Storage entries serve via the bindings below.
@@ -343,7 +334,7 @@ export class ManifestCommitter {
          packageName,
          versionId,
          database: manifestEntries,
-         extracts: builtEntries,
+         extracts: entries,
          commit: async (outcome) => {
             if (outcome.loaded) {
                logger.info("Auto-run: loaded manifest into package models", {
@@ -385,7 +376,7 @@ export class ManifestCommitter {
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,
          )) ?? [];
-      return storedServingEntries(list, reader, excludeId);
+      return newestServingEntries(list, reader, excludeId);
    }
 
    /** See materialization_scope.ts, `newestIncrementalEntries`. */
@@ -523,6 +514,11 @@ export class ManifestCommitter {
                ...(e.ledger ? { ledger: e.ledger } : {}),
                // How old its rows are, for an extract built over it.
                ...(e.dataAsOf ? { dataAsOf: e.dataAsOf } : {}),
+               // Its columns, which every stored entry carries.
+               ...(e.schema?.length ? { schema: e.schema } : {}),
+               ...(e.nativeSchema?.length
+                  ? { nativeSchema: e.nativeSchema }
+                  : {}),
                // A repeated merge_key= its build found, so a run that does
                // not build it does not drop the warning every replica shows.
                ...(e.mergeKeyNotUnique
@@ -754,6 +750,13 @@ function withoutForeignBuild(
          ref.connectionName !== base.connectionName);
    if (otherBuiltAt || otherAdvance || otherTable) {
       delete out.mergeKeyNotUnique;
+   }
+   // Another table's columns are not this one's: a reference that names
+   // another table and no schema leaves the entry for the carried-schema
+   // read to fill, never paired with the bound table's columns.
+   if (otherTable) {
+      delete out.schema;
+      delete out.nativeSchema;
    }
    return out;
 }

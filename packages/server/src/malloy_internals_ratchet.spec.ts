@@ -97,7 +97,6 @@ const ALLOWED: Record<string, number> = {
    "server/src/service/materialization/text/persist_build_ids.ts": 3,
    "server/src/service/model_load_checks.ts": 1,
    "server/src/service/model_notebook_cell.ts": 4,
-   "server/src/service/model_serving.ts": 4,
    "server/src/service/model.ts": 3,
    "server/src/service/notebook_lint.ts": 5,
    "server/src/service/notebook.ts": 24,
@@ -105,6 +104,7 @@ const ALLOWED: Record<string, number> = {
    "server/src/service/raw_table_facts.ts": 1,
    "server/src/service/report_manifest.ts": 2,
    "server/src/service/result_records.ts": 1,
+   "server/src/service/sessions/sqlserver_sessions.ts": 1,
 };
 
 function sources(dir: string): string[] {

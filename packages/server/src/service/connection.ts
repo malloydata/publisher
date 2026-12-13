@@ -64,7 +64,6 @@ import { components } from "../api";
 import { ConnectionOrigin } from "../config";
 import {
    BadRequestError,
-   ConnectionNotFoundError,
    DuckDBInstanceReplacingError,
    isLoadRefusal,
    TableNotFoundError,
@@ -135,6 +134,10 @@ import { buildSnowflakeConnection } from "./snowflake_connection";
 import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
 import { guardMySQLSessionSetup } from "./mysql_session_guard";
+import {
+   buildEnvironmentSqlServerConnection,
+   type EnvironmentSQLServerConnection,
+} from "./sqlserver_connection";
 import { gcpImpersonationOverlay } from "./gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "./google_credentials";
 import {
@@ -147,6 +150,7 @@ import {
 } from "./connection_type";
 import { POSTGRES } from "./dialects/postgres";
 import { PUBLISHER, refusedProxyCredentials } from "./dialects/publisher";
+import { SQLSERVER } from "./dialects/sqlserver";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -1157,12 +1161,6 @@ class DuckLakeConnection extends DuckDBConnection {
 }
 
 /**
- * The SQL dialect of every storage destination: DuckLake, the one declarable
- * destination type (DECLARABLE_STORAGE_DESTINATION_TYPES), is DuckDB.
- */
-export const STORAGE_DESTINATION_DIALECT = "duckdb";
-
-/**
  * A DuckLake lookup refusing only because its catalog does not exist yet: an
  * attach never creates one, so before the first build the catalog is absent.
  */
@@ -1176,74 +1174,6 @@ const CATALOG_NOT_CREATED_YET =
 export function isCatalogNotCreatedYet(error: unknown): boolean {
    const message = error instanceof Error ? error.message : String(error);
    return CATALOG_NOT_CREATED_YET.test(message);
-}
-
-/**
- * `base` for a compile that never runs SQL, such as the dry-run preview of a
- * stored source's views. Malloy learns a connection's dialect by looking the
- * connection up, and looking up a DuckLake destination attaches its catalog,
- * which fails before the first build has created it (an attach never creates
- * a catalog) or while it is unreachable. The lookup error would leave the
- * dialect unknown and every view of a stored source would preview as `live`
- * ("Cannot determine dialect"), though serving it needs only the dialect at
- * compile. So a destination whose lookup fails answers with a stand-in that
- * carries the destination dialect and refuses anything that would run SQL.
- */
-export function compileOnlyDestinationConfig(base: MalloyConfig): MalloyConfig {
-   const config = new MalloyConfig({ connections: {} });
-   config.wrapConnections(() => ({
-      lookupConnection: async (name?: string) => {
-         try {
-            return await base.connections.lookupConnection(name);
-         } catch (error) {
-            // A name no destination holds stays unknown: the preview must not
-            // serve a view from a destination that does not exist.
-            const message =
-               error instanceof Error ? error.message : String(error);
-            // Compile and rerooting always name the connection, so `!name`
-            // only guards the stand-in's own name.
-            if (
-               !name ||
-               error instanceof ConnectionNotFoundError ||
-               /No connection named/.test(message)
-            ) {
-               throw error;
-            }
-            // Only a catalog the first build has not created yet compiles
-            // against the dialect alone. Anything else (bad credentials, an
-            // unreachable catalog host, a wrong path) would fail serving too,
-            // so the preview must say so rather than predict `serves`.
-            if (!CATALOG_NOT_CREATED_YET.test(message)) throw error;
-            const refuse = () => {
-               throw new Error(
-                  `Destination ${name} could not be reached, so the preview compiles against its dialect only and cannot run SQL: ${
-                     error instanceof Error ? error.message : String(error)
-                  }`,
-               );
-            };
-            return {
-               name,
-               dialectName: STORAGE_DESTINATION_DIALECT,
-               getDigest: async () => `compile-only:${name}`,
-               runSQL: refuse,
-               runSQLStream: refuse,
-               fetchSchemaForTables: refuse,
-               fetchSchemaForSQLStruct: refuse,
-               estimateQueryCost: refuse,
-               close: async () => {},
-               canPersist: () => false,
-               canStream: () => false,
-               isPool: () => false,
-               get supportsNesting() {
-                  return true;
-               },
-            } as unknown as Awaited<
-               ReturnType<MalloyConfig["connections"]["lookupConnection"]>
-            >;
-         }
-      },
-   }));
-   return config;
 }
 
 export type EnvironmentMalloyConfig = {
@@ -2026,6 +1956,11 @@ export function buildEnvironmentMalloyConfig(
    const postgresConnectionCache = new Map<
       string,
       Promise<EnvironmentPooledPostgresConnection>
+   >();
+   // SQL Server, whose sessions come from the broker (sqlserver_connection.ts).
+   const sqlserverConnectionCache = new Map<
+      string,
+      Promise<EnvironmentSQLServerConnection>
    >();
    const proxyEndpoints = new Map<string, ProxyEndpoint>();
    const attachPromises = new WeakMap<Connection, Promise<void>>();
@@ -2823,6 +2758,14 @@ export function buildEnvironmentMalloyConfig(
          POSTGRES.type
          ? defaultConnectionName
          : undefined;
+   // And a SQL Server default, which would otherwise get the registry's
+   // connection and the driver's own pool, outside the session broker.
+   const defaultSqlServerName =
+      defaultConnectionName !== undefined &&
+      assembled.metadata.get(defaultConnectionName)?.apiConnection.type ===
+         SQLSERVER.type
+         ? defaultConnectionName
+         : undefined;
 
    malloyConfig.wrapConnections(
       (base: LookupConnection<Connection>): LookupConnection<Connection> => {
@@ -2976,6 +2919,42 @@ export function buildEnvironmentMalloyConfig(
                return connection;
             }
 
+            // SQL Server, which would otherwise fall through to the registry's
+            // connection and its own mssql pool, outside the broker.
+            if (metadata?.apiConnection.type === SQLSERVER.type) {
+               let connectionPromise = sqlserverConnectionCache.get(name!);
+               if (!connectionPromise) {
+                  connectionPromise = (async () =>
+                     buildEnvironmentSqlServerConnection(
+                        name!,
+                        assembled.pojo.connections[name!] as Record<
+                           string,
+                           unknown
+                        >,
+                        metadata.apiConnection,
+                        {
+                           probe: metadata.probe === true,
+                           ...(metadata.environmentName !== undefined
+                              ? { environment: metadata.environmentName }
+                              : {}),
+                        },
+                     ))();
+                  sqlserverConnectionCache.set(name!, connectionPromise);
+                  // Evict a rejected build so a later lookup can retry.
+                  connectionPromise.catch(() => {
+                     if (
+                        sqlserverConnectionCache.get(name!) ===
+                        connectionPromise
+                     ) {
+                        sqlserverConnectionCache.delete(name!);
+                     }
+                  });
+               }
+               const connection = await connectionPromise;
+               await attachOnce(connection, metadata);
+               return connection;
+            }
+
             // resolveDuckDB takes every configured DuckDB entry; scoped anyway, so one never opens unscoped.
             const connection = await inIsolationScope(name, () =>
                base.lookupConnection(name),
@@ -3004,7 +2983,10 @@ export function buildEnvironmentMalloyConfig(
                requested?: string,
             ): Promise<Connection> => {
                const name =
-                  requested ?? defaultDuckDBName ?? defaultPostgresName;
+                  requested ??
+                  defaultDuckDBName ??
+                  defaultPostgresName ??
+                  defaultSqlServerName;
                const metadata = getMetadataForLookup(assembled.metadata, name);
                let connection: Connection;
                try {
@@ -3048,12 +3030,31 @@ export function buildEnvironmentMalloyConfig(
       },
    );
 
-   // Every configured Postgres connection is on its database before its
-   // first use: /status lists the database, and its sessionLimit lowers the
-   // cap from the start. No session opens until a statement asks for one.
+   // Every configured Postgres or SQL Server connection is on its database
+   // before its first use: /status lists the database, and its sessionLimit
+   // lowers the cap from the start. No session opens until a statement asks
+   // for one.
    const declarations: (() => Promise<void>)[] = [];
    if (origin === "connection" && !probe) {
       for (const [name, metadata] of assembled.metadata) {
+         if (metadata.apiConnection.type === SQLSERVER.type) {
+            // The connection a lookup will use, built now and joined.
+            try {
+               const connection = buildEnvironmentSqlServerConnection(
+                  name,
+                  assembled.pojo.connections[name] as Record<string, unknown>,
+                  metadata.apiConnection,
+                  environmentName !== undefined
+                     ? { environment: environmentName }
+                     : {},
+               );
+               connection.brokeredPool().declare();
+               sqlserverConnectionCache.set(name, Promise.resolve(connection));
+            } catch {
+               // Its lookup builds it again and reports what is wrong.
+            }
+            continue;
+         }
          const pg = metadata.apiConnection.postgresConnection;
          if (metadata.apiConnection.type !== POSTGRES.type || !pg) continue;
          const limit = metadata.apiConnection.sessionLimit;
@@ -3119,6 +3120,7 @@ export function buildEnvironmentMalloyConfig(
             ...snowflakeConnectionCache.values(),
             ...proxyConnectionCache.values(),
             ...postgresConnectionCache.values(),
+            ...sqlserverConnectionCache.values(),
          ];
          const close = async (promise: Promise<Connection>) => {
             await closeOnce(await promise);
@@ -3151,6 +3153,7 @@ export function buildEnvironmentMalloyConfig(
          snowflakeConnectionCache.clear();
          proxyConnectionCache.clear();
          postgresConnectionCache.clear();
+         sqlserverConnectionCache.clear();
          proxyEndpoints.clear();
 
          const failures = [...closeResults, ...endpointResults].filter(

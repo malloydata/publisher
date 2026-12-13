@@ -113,13 +113,11 @@ source: rollup is daily -> {
 ##! experimental.persistence
 
 import { daily__mat } from 'dcr.malloy.0.materialize-level.malloy'
+import { counts__mat } from 'dcr.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.dcr_orders')
 
                             
-source: counts is orders -> {
-  group_by: order_date
-  aggregate: order_count is count()
-}
+source: counts is counts__mat
 
                            
 source: daily is daily__mat

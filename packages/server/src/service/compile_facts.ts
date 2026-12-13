@@ -76,8 +76,8 @@ export type CollationIdentity = string;
  *   and the origin's error, never a row;
  * - a BigQuery dry run's result collations, by column key, and why it could
  *   not read them (a fixed {@link DryRunGap});
- * - Postgres columns' judged collations ({@link Collation}, a fixed union)
- *   and identities.
+ * - Postgres columns' judged collations ({@link Collation}, a fixed union),
+ *   identities, and whether each was read at all.
  */
 export type MetadataFacts =
    | GeneratedDescription
@@ -88,6 +88,8 @@ export type MetadataFacts =
    | readonly {
         readonly collation: Collation;
         readonly identity?: CollationIdentity;
+        /** The statement failed for a reason not the column's: not read. */
+        readonly unread?: true;
      }[]
    | undefined;
 

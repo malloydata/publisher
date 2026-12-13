@@ -13,7 +13,6 @@ import { errorCodeOf } from "../../../error_code";
 import { components } from "../../../api";
 import { MaterializationEligibilityError } from "../../../errors";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
-import { neverLiveField } from "../domain/never_live";
 import {
    readableSegment,
    tableNameParts,
@@ -670,9 +669,8 @@ function eligibilityOf(
       tier,
       reason: err.reason || fallback,
       message: errMessage(err),
-      // A refused extract's readers fail closed; no declaration refused
-      // here is an extract (they are bound at load, not yet planned).
-      ...neverLiveField(false),
+      // `neverLive` is derived from its resolved fallback where the plan
+      // attaches freshness (build_plan.ts, markNeverLive).
    });
    if (!rollup) {
       const err = refusalOf(() => {

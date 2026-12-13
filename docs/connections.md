@@ -76,14 +76,65 @@ A database holds schemas, `dbo` by default, and a table is addressed `schema.tab
 `warehouse_mssql.table('dbo.orders')`. The schema browser lists the schemas that own a table or a
 view.
 
+Every session Publisher opens on a SQL Server database comes from the same per-database session
+budget as Postgres ([sizing the session budget](#sizing-the-session-budget)): `sessions.perDatabase`
+(default 5) across every connection and environment that names the database, and a connection's
+`sessionLimit` lowers it. This replaces the driver's own pool of up to 4 per connection, so three
+connections to one database that could hold 12 sessions now share 5.
+
+- **The database** is the server, then the instance name when one is set (it is found through SQL
+  Browser and the port is not used) or else the port, then the database name, folded to lower case.
+  A named instance and the port it listens on count as two databases, so name it one way in every
+  connection that reaches it. Likewise a connection that names no `database` (its login's default,
+  which Publisher cannot know before it logs in) and one that names that database count as two:
+  name the database in every connection.
+- **Size it against the instance.** SQL Server's `user connections` limit is the instance's, not a
+  database's: sum the caps of every database on the instance, over every Publisher process that
+  reaches it, and leave headroom for its other clients. Azure SQL's session limits are per database
+  or per elastic pool instead.
+- **Reuse.** A session is reused and reset between callers with `sp_reset_connection`, which rolls
+  back an open transaction and drops temporary tables and session settings, `SESSION_CONTEXT` and
+  `CONTEXT_INFO` included, so nothing a statement sets reaches the next caller and no session is
+  closed for it (a Postgres session that set a custom setting is). A session whose reset fails (one
+  left inside `EXECUTE AS`, say) is closed, and the next caller gets a fresh one.
+- **Lane settings.** A lent session carries a statement timeout (`sessions.queryStatementTimeoutMs`
+  for a query, or its request's own `timeoutMs`; `sessions.metadataStatementTimeoutMs` for a catalog
+  read; `sessions.buildStatementTimeoutMs` for an extract's read). A connection's own
+  `requestTimeoutMs` (or its connection string's `Request Timeout`) wins when it is lower; a
+  connection that sets none is not held to the connector's 10 min default, so a query runs to the
+  `timeoutMs` it asked for, up to `query.maxTimeoutMs`. SQL Server has no server-side statement
+  timeout, so Publisher times the whole statement on the wall clock, while its rows stream and while
+  its reader is paused: at the deadline it fails with `ETIMEOUT`, an attention cancels it on the
+  server, and the session is closed. A query that ends this way answers 504, as a timeout, like
+  Postgres's statement timeout. A catalog read also gets `SET LOCK_TIMEOUT 5000`. The lane and
+  path go in `CONTEXT_INFO` (`malloy-publisher/metadata/schema`, say), set again after the
+  connection's `setupSQL` on every batch, since the program name (`APP_NAME()`, `program_name`) is
+  fixed at login: it is `malloy-publisher` unless the connection sets an `applicationName`.
+- **Cancel.** A cancelled statement's session is closed, not reused.
+- **`pooler`** means nothing for SQL Server: `pooler: "transaction"` is ignored, with a warning, and
+  sessions are reused and lent with their lane's settings as above.
+- **From load.** A configured SQL Server connection is on its database before its first statement,
+  as a Postgres one is: `GET /api/v0/status` lists the database under `databases`, naming the
+  connection and its environment, and a `sessionLimit` is in force from the start. No session opens
+  until a statement asks for one.
+- **No federated builds.** DuckDB does not attach SQL Server, so a SQL Server database holds no
+  attach and needs no cap of 4: an extract reads it in the build lane, one session per read, held to
+  `sessions.statementsPerDatabase`.
+
 A login the server refuses answers as rejected credentials (424, `CONNECTION_AUTH_FAILED`), and a
 server that cannot be reached as unreachable (502, `CONNECTION_FAILED`). Two limits:
 
-- The driver reports every login refusal the same way and drops the server's error number, so a
-  transient refusal also answers 424 once the driver's own retries are spent. On Azure SQL that
-  includes a serverless database that is paused or resuming (errors 40613, 40501, 40197): if
-  credentials that worked before start answering 424, check the database's state before the
-  password.
+- The driver reports every login refusal the same way and drops the server's error number, so most
+  refusals answer 424. Two kinds are read from the number the server sent instead. A refusal for
+  lack of room (17809, or Azure SQL's 10928, 10929 or 10936) opens the database's breaker, and a
+  statement that cannot get a session then answers `503 CONNECTION_POOL_EXHAUSTED` with a
+  `Retry-After`, the one to back off on. An Azure SQL database being moved, throttled or not
+  available (40197, 40501, 40613; a paused or resuming serverless database among them) answers as
+  unreachable (502, `CONNECTION_FAILED`), never as rejected credentials. The driver retries those
+  logins itself first, three times half a second apart. SQL Server 2022 answers 17809 by closing the
+  socket during the login, so the breaker also opens when a connection that has logged in before is
+  hung up on during a later login; a failover does that too, and the breaker's cool-down then holds
+  logins back for 5 s.
 - On the single-table lookup (`…/schemas/{schema}/tables/{table}`) the driver returns its failure as
   text with the code dropped. An unreachable server is still recognized from the text and answers
   502, and a table that does not exist answers 404, but a refused login answers as a plain driver
@@ -742,8 +793,10 @@ fail at once.
 
 ### Sizing the session budget
 
-Publisher keeps one budget of sessions per Postgres **database** (host, port and database name;
-behind an SSH tunnel, the database at the far end), shared by every connection and environment
+Publisher keeps one budget of sessions per Postgres or SQL Server **database** (host, port and
+database name; for SQL Server, the instance name in place of the port when one is set, and the
+database name folded to lower case; behind an
+SSH tunnel, the database at the far end), shared by every connection and environment
 that names it, and by every kind of work: queries, schema and catalog reads, connection tests,
 builds, and the session DuckDB opens itself for a DuckDB connection's attached Postgres database.
 The design is in [#2456](https://github.com/malloydata/publisher/pull/2456).
@@ -779,9 +832,11 @@ catalog's database), and each admin catalog read running at once (one session ea
   across all of them. A connection's `sessionLimit` can only lower the cap for its database, never
   raise it, and when several connections name one database the lowest wins. `postgres.poolMax` is a deprecated alias
   of `sessions.perDatabase`: it now applies per database, not per connection.
-- **Reuse.** A session goes back to the pool after each statement, reset (`ROLLBACK`, `DISCARD ALL`,
-  the connection's setup again), and closes after 10 s idle (`sessions.idleMs`) or 30 min of life
-  (`sessions.maxLifetimeMs`). A session on which a statement set a custom (dotted) setting
+- **Reuse.** A session goes back to the pool after each statement, reset (Postgres: `ROLLBACK`,
+  `DISCARD ALL`, the connection's setup again; SQL Server: `sp_reset_connection`, which rolls back
+  an open transaction and drops temporary tables and session settings), and closes after 10 s idle
+  (`sessions.idleMs`) or 30 min of life (`sessions.maxLifetimeMs`). A Postgres session on which a
+  statement set a custom (dotted) setting
   (`set_config(...)`, `SET app.tenant = ...`) is closed instead of reset: Postgres keeps such a
   setting's name past `DISCARD ALL`, so the next caller would read `''` where a fresh session reads
   null. A setting set inside a function the statement calls is not seen. A connection behind a transaction-mode pooler (PgBouncer in
@@ -828,8 +883,9 @@ catalog's database), and each admin catalog read running at once (one session ea
   its database within 10 s (sessions.waitMs)`, as an unreachable database does (a package load
   stops with `503 DATABASE_BUSY`, and a build's failure is retryable). The login carries on, and
   its session joins the pool if it succeeds.
-- **Refusals.** When the database refuses a login for lack of connections (`53300`, a role's
-  `CONNECTION LIMIT` included, or a pooler's refusal), the breaker opens (`sessions.breaker`): the
+- **Refusals.** When the database refuses a login for lack of connections (Postgres `53300`, a
+  role's `CONNECTION LIMIT` included, or a pooler's refusal; SQL Server 17809 for its `user
+  connections` limit, and Azure SQL's resource limits 10928, 10929 and 10936), the breaker opens (`sessions.breaker`): the
   cap on statement sessions drops to those open less one, at least one, and no other login is
   tried for a cool-down of 5 s. During it, a statement that can take a session of its connection
   that is idle or comes free gets one; one that would need a new login fails at once with `503
@@ -851,6 +907,10 @@ catalog's database), and each admin catalog read running at once (one session ea
   connection test's, is lent none of these: its catalog reads run in a read-only transaction of
   their own with the catalog lane's statement and lock timeouts set for it. A pooler's sessions run
   no setup of the connection's at all; a connection test's runs it.
+  A SQL Server session's settings differ, as [SQL Server](#sql-server-type-sqlserver) says: its
+  login gives up after 15 s, its lane's timeout is a wall-clock deadline Publisher keeps on the whole
+  statement, its catalog reads get `SET LOCK_TIMEOUT 5000`, and its lane and path go in
+  `CONTEXT_INFO`.
 
 `GET /api/v0/status` reports each physical database under `databases` from when its environment
 loads, before any statement (so a `sessionLimit` is in force from the start), one entry per database

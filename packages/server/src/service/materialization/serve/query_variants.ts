@@ -270,9 +270,15 @@ export class PersistedQueryServe {
          if (result.resultExplore.name !== plan.queryName) throw notTheQuery;
       }
       const table = this.views.tableOf(plan, args.pinned, args.buildManifest);
-      if (!table.built) throw new LegDecline("query_not_built");
+      if (!table.built) {
+         throw new LegDecline("query_not_built", undefined, {
+            ...(table.tableId ? { tableIds: [table.tableId] } : {}),
+         });
+      }
       if (table.stale || (!table.virtualMap && !table.databaseTable)) {
-         throw new LegDecline("query_stale");
+         throw new LegDecline("query_stale", undefined, {
+            ...(table.tableId ? { tableIds: [table.tableId] } : {}),
+         });
       }
       const altered = alteredColumnsRefusal(table);
       if (altered) {

@@ -1720,9 +1720,11 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
           description: "An extract the query reads cannot answer. `reason`:
-            `EXTRACT_AWAITING_BUILD`: no table for its target here yet.
-            `EXTRACT_REFUSED`: the extract was refused when the version loaded.
-            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`.
+            `SOURCE_REFUSED`: no table for its target here yet (finding `load-table-unbuilt`), or the extract was
+            refused when the version loaded (its own `extract-*` finding code), with the reason 0.24.x answered on
+            `details.legacyReason` (`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`) for one minor.
+            `SOURCE_REFUSED`: its table is past its freshness bound (finding `load-table-expired`), with
+            `details.legacyReason` `EXTRACT_EXPIRED` for one minor; `EXTRACT_EXPIRED` is no longer sent as `reason`.
             `STORED_DATA_MISSING`: a data file of a stored table or an extract the query read is gone from its database's
             storage; the query is fine, a retry fails the same way, and it answers once the table is rebuilt. The body
             names the source read and no storage path."
@@ -4628,6 +4630,17 @@ components:
           description: An extract's instruction only, the storage destination over the extract's target catalog that its
             generation is written into (see `ExtractInstruction`). On any other instruction it is refused (400
             `INVALID_REQUEST`, naming `destinationName`); a stored table builds only in its source's own connection.
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The generation this build writes, for a table built in
+            generations (today an extract's): the suffix of its table's name
+            for a full generation, the next number of the address's one
+            sequence for an incremental one. Required on an extract's
+            instruction, and refused (400) on any other. It is the only place
+            v1 names the generation: `ExtractInstruction` carries none.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -6031,7 +6044,8 @@ components:
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
-            `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`: `ExtractUnavailableDetails`.
+            `SOURCE_REFUSED` for an extract's reader, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`:
+            `ExtractUnavailableDetails`, with `legacyReason` beside it on `SOURCE_REFUSED` for one minor.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
             object, not a union, so every generator reads it the same way."
       readOnly: true
@@ -6040,9 +6054,12 @@ components:
       type: string
       description: "The machine-readable reasons. Each operation's error responses list the reasons it answers. A new reason is
         an additive change within v1, so a client treats a reason it does not know as the status's generic case.
-        EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED and EXTRACT_EXPIRED (each 409) mean a query read an extract (a `.table()`
-        of a target the package declares with `#(extract) into=`) whose own table cannot answer it: none for the target
-        here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
+        A query that read an extract (a `.table()` of a target the package declares with `#(extract) into=`) whose own
+        table cannot answer it (none for the target here, or refused when the package loaded) answers SOURCE_REFUSED
+        (409) since 0.25.0, with the reason 0.24.x answered on `details.legacyReason` (EXTRACT_AWAITING_BUILD,
+        EXTRACT_REFUSED) for one minor. One past its freshness bound answers
+        SOURCE_REFUSED (409) with the finding `load-table-expired` and `details.legacyReason` EXTRACT_EXPIRED for
+        one minor; EXTRACT_EXPIRED is no longer sent as `reason`. An extract is
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
         once the extract's state changes. The message names the target as the model writes it, never a physical table.
         STORED_DATA_MISSING (409) means a data file of a stored table or an extract the query read is gone from its
@@ -6092,9 +6109,7 @@ components:
         - ACCESS_DENIED
         - INHERITED_FILTER_UNVERIFIED
         - INDEX_SOURCE_UNBUILT
-        - EXTRACT_AWAITING_BUILD
-        - EXTRACT_REFUSED
-        - EXTRACT_EXPIRED
+        - SOURCE_REFUSED
         - EXTRACT_REFINEMENT_REFUSED
         - EXTRACT_TIMEZONE_REFUSED
         - EXTRACT_TARGET_REFUSED
@@ -6372,7 +6387,7 @@ components:
         Each echoed entry is checked. A `400` (v0 `reason`
         `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
         `InvalidRequestDetails` naming the field) answers: `base.entry` whose
-        `extract.generation` is not `base.generation`, whose `extract.address`
+        `generation` is not `base.generation`, whose `extract.address`
         or `extract.target` is not this version's plan's, whose table name
         does not follow the name rule for that generation and its `base`, or
         whose destination is not the one over the target's catalog; and an
@@ -6382,16 +6397,7 @@ components:
         `failures` entry answers what only the catalog can tell: a
         `base.entry` snapshot that does not exist on that table, and a head
         that is not that snapshot.
-      required: [generation]
       properties:
-        generation:
-          type: integer
-          format: int64
-          minimum: 1
-          description: >-
-            The generation this build writes: the suffix of its table's name
-            for a full generation, the next number of the address's one
-            sequence for an incremental one.
         refresh:
           type: string
           enum: [full, incremental]
@@ -6447,16 +6453,20 @@ components:
         which an extract's entry always carries and from which its age is
         measured. A host echoes `dataAsOf` with `extract`, unchanged, on
         every manifest it binds, an external one included: it is required on
-        an extract's entry. The entry carries no fallback and no `neverLive` (Publisher
-        derives it from the compiled model), and no freshness values:
-        Publisher enforces only the declaration's
-        (v0 `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `BuildPlanEntry.freshness.maxSeconds`).
+        an extract's entry. A standalone run stamps it by the one freshness
+        rule every kind's entry follows: its declared window, its fallback,
+        `refuse`, fixed, and its declared max (v0
+        `PersistSourcePlan.freshnessMaxSeconds`, v1
+        `BuildPlanEntry.freshness.maxSeconds`). The declaration owns the
+        bound: a max a host sends only tightens it, and a looser one is
+        clamped to the declaration's. A generation's echo is read without
+        its freshness fields. The entry carries no `neverLive` (Publisher
+        derives it from the resolved fallback).
 
 
         A manifest with no entries (v0 `{"entries": {}}`, v1 an external
         manifest `[]`) is a valid bind: it replaces the previous manifest, and
-        every target reports `awaiting_build` (readers 409 `EXTRACT_AWAITING_BUILD`).
+        every target reports `awaiting_build` (readers 409 `SOURCE_REFUSED` (`details.legacyReason` `EXTRACT_AWAITING_BUILD`)).
         That is how a host unbinds a version's extracts.
 
 
@@ -6513,7 +6523,7 @@ components:
         replica reports it), then drops it through the admin API's catalog
         route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
         which checks nothing.
-      required: [target, address, generation, snapshot]
+      required: [target, address, snapshot]
       properties:
         target:
           type: string
@@ -6522,14 +6532,6 @@ components:
           type: string
           pattern: "^[a-z0-9_]+__x[0-9a-f]{16}$"
           description: The content address this generation was built for, as `ExtractPlan.address`.
-        generation:
-          type: integer
-          format: int64
-          minimum: 1
-          description: >-
-            The generation, as the build instruction chose it. Publisher orders
-            nothing by it: a host may bind an older generation again (a
-            rollback to the last good table) by echoing its entry.
         snapshot:
           type: integer
           format: int64
@@ -6705,7 +6707,7 @@ components:
               find in the destination (its `snapshot` missing from the table,
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
-              `EXTRACT_AWAITING_BUILD`.
+              `SOURCE_REFUSED` (`details.legacyReason` `EXTRACT_AWAITING_BUILD`).
             * `refused`: a finding from the origin's state
               (`extract-origin-unreachable`, `extract-origin-incompatible`,
               `extract-type-unmapped`, `extract-numeric-unconstrained`,
@@ -6713,7 +6715,7 @@ components:
               `extract-collation-unsupported` and
               `extract-watermark-unsupported`) when this version loaded
               (`finding`), with no generation bound, or
-              `extract-upstream-refused`. Readers fail 409 `EXTRACT_REFUSED`;
+              `extract-upstream-refused`. Readers fail 409 `SOURCE_REFUSED` (`details.legacyReason` `EXTRACT_REFUSED`);
               the file's other sources still serve. A finding from the
               author's text or the configuration fails the package's load
               instead (`ExtractFindingCode`). With a generation bound at its
@@ -6733,9 +6735,11 @@ components:
               extract is a
               `refusedSources` entry only when its column prediction refused
               it, since the build plan then never builds it.
-            * `expired`: the bound generation's `dataAsOf` is older than
-              `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
-              a newer generation binds.
+            * `expired`: the bound generation is past its freshness bound
+              (`dataAsOf` plus its `freshness.max`, or twice its freshness
+              window when it declares none). Readers fail 409
+              `SOURCE_REFUSED` with `load-table-expired` until a newer
+              generation binds.
             * `catalog_unreadable`: the destination's catalog could not be read
               here (a metadata read failed), and no generation was
               served here before; `problem` names the error. What the catalog
@@ -6787,8 +6791,9 @@ components:
           type: string
           format: date-time
           description: >-
-            `dataAsOf` plus `freshnessMaxSeconds`: when the bound generation
-            starts failing `EXTRACT_EXPIRED`. Present when both are.
+            `dataAsOf` plus the freshness bound: when the bound generation's
+            readers start failing `SOURCE_REFUSED` with `load-table-expired`.
+            Present when both are known.
         finding:
           $ref: "#/components/schemas/ExtractFinding"
           description: >-
@@ -6850,7 +6855,7 @@ components:
         `extract-collation-unsupported`, `extract-watermark-unsupported`)
         never fails the load: with no generation bound at the extract's
         address the extract alone is refused (`error`), its readers failing
-        `EXTRACT_REFUSED` while the rest of the package serves; with one
+        `SOURCE_REFUSED` (`details.legacyReason` `EXTRACT_REFUSED`) while the rest of the package serves; with one
         bound it keeps serving that generation, warned, while its builds
         fail. `extract-upstream-refused` never
         fails the load either: the build plan refused a stored table the
@@ -6858,7 +6863,7 @@ components:
         rollup's base, a persisted view or query), and an extract is built
         over that table, never from its origin's raw rows, so the extract
         alone is refused, whatever generation is bound, its readers failing
-        `EXTRACT_REFUSED` with a message naming that upstream.
+        `SOURCE_REFUSED` (`details.legacyReason` `EXTRACT_REFUSED`) with a message naming that upstream.
 
         Five codes are a build's failure, never decided at load:
         `extract-precision-lost`, `extract-merge-key-not-unique`,
@@ -7231,30 +7236,30 @@ components:
     ExtractUnavailableDetails:
       type: object
       description: >-
-        What a 409 with
-        `reason` `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`,
+        What a 409 `SOURCE_REFUSED` for an extract's reader (whose
+        `details.legacyReason` is `EXTRACT_AWAITING_BUILD` or
+        `EXTRACT_REFUSED`, the reason 0.24.x answered, kept for one minor),
         or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
-        source), never a physical table. A router
-        retries `EXTRACT_AWAITING_BUILD` and `EXTRACT_EXPIRED` once on another
-        replica, which may hold a newer generation; `EXTRACT_REFUSED` is the
-        version's own and is not retried, nor are `EXTRACT_REFINEMENT_REFUSED`
+        source), never a physical table. A router may retry a refusal whose
+        `details.legacyReason` is `EXTRACT_AWAITING_BUILD` once on another
+        replica, which may hold a newer generation; one whose legacy reason
+        is `EXTRACT_REFUSED` is the version's own and is not retried, nor are
+        `EXTRACT_REFINEMENT_REFUSED`
         and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
         refinement of the target that the stored copy cannot answer, and a
         `timezone:` query over a stored truncation that cannot be carried. The body's `message` reads:
-        `<reason>: the extract into <target> (<what> in <modelPath>) cannot
+        `<legacy reason>: the extract into <target> (<what> in <modelPath>) cannot
         answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
-        table here yet", "it was refused when the package loaded" or "its
-        table is older than its freshness.max=", "a refinement of it cannot
+        table here yet", "it was refused when the package loaded", "a refinement of it cannot
         be answered from its stored copy" or "a timezone: query reads a
         stored truncation its copy holds in the build's zone"; `<what>` is `query <queryName>`,
         `view <sourceName>.<viewName>` or `source <sourceName>`; and
         `<detail>` is, for `EXTRACT_REFUSED`, `<code>: <the finding's
-        message>`, for `EXTRACT_EXPIRED`, `its rows are <n>s old;
-        freshness.max="<max>"`, and for `EXTRACT_REFINEMENT_REFUSED`, what the
+        message>`, and for `EXTRACT_REFINEMENT_REFUSED`, what the
         refinement needs, in the target's model names, and for
         `EXTRACT_TIMEZONE_REFUSED`, the field (`field`).
       required: [target, modelPath]
@@ -7279,24 +7284,12 @@ components:
           description: Version-relative path of the file that declares it.
         findingCode:
           $ref: "#/components/schemas/ExtractFindingCode"
-          description: With `EXTRACT_REFUSED`, the refusing finding's code. Absent otherwise.
-        generation:
-          type: integer
-          format: int64
-          description: With `EXTRACT_EXPIRED`, the expired generation. Absent otherwise.
-        dataAsOf:
-          type: string
-          format: date-time
-          description: With `EXTRACT_EXPIRED`, the expired generation's `dataAsOf`. Absent otherwise.
+          description: With the legacy reason `EXTRACT_REFUSED`, the refusing finding's code. Absent otherwise.
         field:
           type: string
           description: >-
             With `EXTRACT_TIMEZONE_REFUSED`, the stored zone-dependent field
             the query read, in the target's model names. Absent otherwise.
-        freshnessMaxSeconds:
-          type: integer
-          format: int64
-          description: With `EXTRACT_EXPIRED`, the declaration's `freshness.max`, in seconds. Absent otherwise.
 
     QueryPathExtract:
       type: object
@@ -7348,9 +7341,12 @@ components:
           type: string
           enum:
             - live
+            - refuse
             - stale_ok
-          description: "What a query does when the freshness window is missed, in `publisher.json`'s words: `live`, read the
-            source's own warehouse; `stale_ok`, serve the table past its window."
+          description: "What a query does once no stored table satisfies the source's contract (none built, or past its
+            freshness bound), in `publisher.json`'s words: `live`, read the source's own warehouse, provided its upstream
+            input is bound; `refuse`, answer 409 `SOURCE_REFUSED`. Within the bound the table serves, marked stale past its
+            window. `stale_ok` is retired in 0.25.0 and read as `refuse`."
         windowSeconds:
           type: integer
           description: The maximum acceptable staleness of the package's materialized sources, in seconds. An orchestrator
@@ -7359,13 +7355,12 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: "Present only where a declaration sets it; today only
-            an extract's plan entry (`BuildPlanEntry.freshness`). Never on a manifest entry, a package's declaration or a
-            refused source. The declaration's
-            `freshness.max=`, in seconds: the age past which readers fail `EXTRACT_EXPIRED`, measured from the bound
-            generation's manifest entry's `dataAsOf`. Stored tables may later declare their own `freshness.max` here. It comes from the declaration, never from a manifest: Publisher enforces
-            this value and no other, per query. Optional, and never defaulted by Publisher or a platform: absent, the last
-            good generation answers however old it is, while refreshes fail."
+          description: "Present only where a declaration sets it, on the plan entry's own declaration
+            (`BuildPlanEntry.freshness`), for every kind: a stored source, a rollup, a persisted view or query, and an
+            extract. Never inherited from a model file or a package, and never on a refused source. The declaration's
+            `freshness.max=`, in seconds: the table's freshness bound, measured from its manifest entry's `dataAsOf`,
+            past which it loses its binding. The declaration owns it: a host may tighten it, never loosen it. Absent: the
+            bound is twice the freshness window, and with no window the table never expires."
       readOnly: true
 
     GcsConnection:
@@ -7784,6 +7779,17 @@ components:
             - sourceEntityId
             - sourceName
           properties:
+            generation:
+              type: integer
+              format: int64
+              minimum: 1
+              description: >-
+                The generation of a table built in generations (today an
+                extract's), as the build instruction chose it: required on an
+                extract's entry, which `ExtractManifestFields` names no
+                generation in. Publisher orders nothing by it: a host may bind
+                an older generation again (a rollback to the last good table)
+                by echoing its entry.
             extract:
               $ref: "#/components/schemas/ExtractManifestFields"
               description: >-
@@ -7856,7 +7862,8 @@ components:
               $ref: "#/components/schemas/Freshness"
               readOnly: true
               description: "The freshness objective the entry was built under, resolved as on `BuildPlanEntry.freshness`.
-                It never carries `maxSeconds`: enforcement reads the declaration's `freshness.max=`, never a manifest."
+                Its `maxSeconds`, when a host sends one, only tightens the declaration's `freshness.max=`: a larger value
+                is clamped to the declaration's, which owns the bound."
             incremental:
               $ref: "#/components/schemas/IncrementalBoundary"
               readOnly: true
@@ -8301,8 +8308,11 @@ components:
       description: >-
         One planned table's serve verdict on THIS server, the same row for
         every kind: whether readers are answered from its table now and, when
-        not, why. A stored table falls back to live when it cannot serve; an
-        extract never does (its readers fail closed).
+        not, why. A stored table falls back to live when it cannot serve,
+        unless its `freshness.fallback` is `refuse`: then its readers fail 409
+        `SOURCE_REFUSED` (`load-table-unbuilt`, `load-table-withdrawn` or
+        `load-table-expired`); an extract never falls back (its readers fail
+        closed).
       required: [kind, mechanism, target, modelPath, state]
       properties:
         address:
@@ -8337,16 +8347,23 @@ components:
             * `serves`: a table is bound (`physicalTableName`) and readers
               are answered from it.
             * `awaiting_build`: nothing is bound yet. A stored table's
-              readers are answered live until a build binds one; an
-              extract's fail 409 `EXTRACT_AWAITING_BUILD`.
+              readers are answered live until a build binds one (under
+              `freshness.fallback="refuse"`, 409 `SOURCE_REFUSED` with
+              `load-table-unbuilt`); an
+              extract's fail 409 `SOURCE_REFUSED` (`details.legacyReason`
+              `EXTRACT_AWAITING_BUILD`).
             * `live`: a stored table whose readers are answered live, for
               `reason`, until something changes (never an extract).
             * `refused`: the plan or the load refused it (`reason`,
-              `problem`). A stored table's readers are answered live; an
-              extract's fail 409 `EXTRACT_REFUSED`.
+              `problem`). A stored table's readers are answered live
+              (under `freshness.fallback="refuse"`, 409 `SOURCE_REFUSED`); an
+              extract's fail 409 `SOURCE_REFUSED` (`details.legacyReason`
+              `EXTRACT_REFUSED`).
             * `expired`: an extract whose bound generation is past its
-              `freshness.max`; readers fail 409 `EXTRACT_EXPIRED` until a
-              newer generation binds.
+              `freshness.max` (or twice its window); readers fail 409
+              `SOURCE_REFUSED` with the finding `load-table-expired`
+              (`details.legacyReason` `EXTRACT_EXPIRED`) until a newer
+              generation binds.
             * `catalog_unreadable`: an extract whose destination catalog
               could not be read here, with nothing served before; readers
               fail 503, to retry.
@@ -8406,11 +8423,11 @@ components:
           readOnly: true
         neverLive:
           type: boolean
-          description: True when this entry's table is the only answer its readers get, an extract's table (`#(extract)
-            into=`), which is never answered live, so a missing, refused or expired table is an error (`EXTRACT_AWAITING_BUILD`,
-            `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`), never a fallback to the origin. Absent means false. A host must not plan or
-            serve a `neverLive` entry with a live fallback. Not emitted by any release yet, which sets it only once it builds extracts and every
-            serving surface fails an extract's readers closed.
+          description: True when this entry's table is the only answer its readers get, derived from its fallback, not its
+            kind - an entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`), and an extract's table
+            (`#(extract) into=`), which has no live answer. A missing, refused or expired such table is an error
+            (`SOURCE_REFUSED`, with `details.legacyReason` `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`), never a fallback to
+            the origin. Absent means false. A host must not plan or serve a `neverLive` entry with a live fallback.
           readOnly: true
         extract:
           $ref: "#/components/schemas/ExtractPlan"
@@ -9314,16 +9331,17 @@ components:
       properties:
         neverLive:
           type: boolean
-          description: True when the refused declaration is an extract (`#(extract) into=`), whose readers fail closed rather
-            than answering live while it is refused. Absent means false. Not emitted by any release yet, which sets it only once it builds extracts and
-            every serving surface fails an extract's readers closed.
+          description: True when the refused source's resolved `freshness.fallback` refuses a live answer, derived from that
+            policy and never from its kind - a source declared `refuse` (or the retired `stale_ok`), and an extract (`#(extract)
+            into=`), which resolves to `refuse`. Its readers fail closed rather than answering live while it is refused.
+            Absent means false.
           readOnly: true
         extractFinding:
           $ref: "#/components/schemas/ExtractFinding"
           description: >-
             Present exactly when the refused declaration is an extract:
             the load finding that refused it, with its fix. Its readers fail
-            `EXTRACT_REFUSED` (never live), and `neverLive` is true once
+            `SOURCE_REFUSED` (`details.legacyReason` `EXTRACT_REFUSED`) (never live), and `neverLive` is true once
             Publisher emits it.
         modelPath:
           type: string
@@ -10260,7 +10278,7 @@ components:
         the table cannot reproduce as the live query computes it; `COMPARISON_SEMANTICS`, from a rollup, persisted view
         or persisted query, the caller's filters or the string the result orders or groups by compare a string the
         table does not compare as the source does (a collation, or a zoned timestamp), or could not be read to tell;
-        `STALE`, it is past its freshness window; `READ_FAILED`, it was chosen but reading it failed at run time and
+        `STALE`, it is past its freshness bound (its `freshness.max`, else twice its window; a table past only its window is read, the answer marked stale); `READ_FAILED`, it was chosen but reading it failed at run time and
         the query was answered live. Like every `reason` in this API, a code from a closed list; new codes may be
         added, so a client treats an unknown one as a skip it cannot explain."
 
@@ -10377,7 +10395,7 @@ components:
         of the file that declares the source (a source a model imports
         reports its own file's entry), so it always agrees with the plan. It
         does not say a query is answered from a table: one not built yet,
-        one stale past its window whose fallback is `warehouse`, and one the
+        one past its freshness bound whose fallback is `warehouse`, and one the
         served copy cannot answer all answer from the warehouse while the
         plan still stores the source. What answers is the source's serve
         verdict (`serves` on the version status's materialization items) and
@@ -10433,8 +10451,10 @@ components:
               description: The note's `freshness.window=`, such as `1d`.
             fallback:
               type: string
-              enum: [live, stale_ok]
-              description: The note's `freshness.fallback=`.
+              enum: [live, refuse, stale_ok]
+              description: >-
+                The note's `freshness.fallback=`. `stale_ok` is retired and
+                read as `refuse`.
 
     FieldRollup:
       type: object
@@ -11327,7 +11347,8 @@ components:
                   - extract
                 description: "What declared it: v0's `MaterializationItem.kind`. `extract`, an `#(extract)`, whose
                   queries read its copy and are never answered live (until a generation of it is bound they fail
-                  409 `EXTRACT_AWAITING_BUILD`; a refused one, `reason` `EXTRACT_FINDING`, fails `EXTRACT_REFUSED`)."
+                  409 `SOURCE_REFUSED` with `details.legacyReason` `EXTRACT_AWAITING_BUILD`; a refused one, `reason`
+                  `EXTRACT_FINDING`, fails `SOURCE_REFUSED` with `details.legacyReason` `EXTRACT_REFUSED`)."
               sourceID:
                 type: string
               modelPath:

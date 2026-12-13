@@ -402,7 +402,7 @@ describe("a persisted view's stored values", () => {
    const served = new Map<string, Outcome>();
 
    beforeAll(async () => {
-      restore = withSwitch("cutover");
+      restore = withSwitch();
       await freshLoadPool();
       const loader = await loadFixture({
          ...DATA_FILES,

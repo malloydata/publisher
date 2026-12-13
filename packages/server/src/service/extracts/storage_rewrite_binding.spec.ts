@@ -223,7 +223,12 @@ const readerAnswer = async (
          () => "answered",
          (error: Error) => {
             const http = internalErrorToHttpError(error, { log: false });
-            return `${http.status} ${errorReason(error) ?? error.message}`;
+            // An extract's refusal answers SOURCE_REFUSED since 0.25.0, its
+            // 0.24.x reason on detail.legacyReason.
+            const legacy = (http.json as { detail?: { legacyReason?: string } })
+               .detail?.legacyReason;
+            if (legacy) expect(http.json.reason).toBe("SOURCE_REFUSED");
+            return `${http.status} ${legacy ?? errorReason(error) ?? error.message}`;
          },
       );
 };

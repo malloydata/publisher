@@ -82,6 +82,13 @@ stands in front of Publisher and does all of the following:
      including ones the model marks private or internal, with its warehouse type. No row value is
      returned, but the names and types describe your warehouse, so restrict these routes to
      operators.
+   - the binding-record push (`PUT …/packages/{packageName}/versions/{versionId}/inputs`, from
+     0.25.0). It refuses a version's sources, or serves a refused one again, with no reload, so
+     it is a governance write: admit it on the host's path only, never from a client
+     ([who may rebind](inputs.md#who-may-rebind)). Publisher cannot tell a host's call from a
+     client's; it checks only that the record's generation is newer than the one applied. The
+     same record rides a publish and a manifest bind as `bindingRecord`: admit that field on the
+     host's path only, too.
    - the materialized-table drop
      (`DELETE …/packages/{packageName}/connections/{connectionName}/materializedTables/{tableName}`,
      from 0.16.0). It drops a table in the warehouse, so allow it only to the operator that owns

@@ -734,7 +734,6 @@ const CAST_PINS: Record<string, number> = {
    "service/model.ts#Model.stringCapabilityRuntime": 1,
    "service/model_runtime.ts#hydrateNotebookCells": 1,
    "service/model_runtime.ts#makeHydrationRuntime": 1,
-   "service/model_serving.ts#ModelServing.assertExtractReads": 1,
    "service/model_serving.ts#roundStoredAnswerAsLive": 2,
    "service/probe_compiler.ts#compileProbe": 1,
 };

@@ -65,6 +65,9 @@ What a host asks one run to build. Defined today by:
 One build: its states, trigger, cancellation, and the slot it holds. Defined today by:
 
 - v0 `Materialization` and `MaterializationStatus`, v1 `Run` and `RunStatus`;
+- one walk of the run's build graph (`materialization/run/run_walk.ts`): every table, whatever
+  its kind, after every table of the run it reads, each built by its mechanism's builder (stored
+  or extract); a cancel stops the walk before its next table of any kind;
 - [build a materialization](materialization.md#build-a-materialization): states, the auto-load,
   cancellation, one active run per slot;
 - [package versions](package-versions.md#materializations): per-version slots;
@@ -100,7 +103,8 @@ Whether a query is answered from a built table, and why not. Defined today by:
 - [the serve verdict](materialization.md#will-it-serve-the-serve-verdict) (`serves`,
   `awaiting_build`, `live`, and each reason), and
   [the path report](materialization.md#which-table-answered-a-query-the-path-report);
-- [extracts](extracts.md#the-extract_-errors): the `EXTRACT_*` answers;
+- [extracts](extracts.md#the-extract_-errors): an extract's `SOURCE_REFUSED` answers, its 0.24.x
+  `EXTRACT_*` code on `detail.legacyReason`;
 - [inputs §5](inputs.md#5-serving-and-refusal): the proposed rule that a source answers from its
   stored table within its bound, stale past its window, and, with no stored table satisfying its
   contract, live (a warehouse-backed source under `live`, with a healthy upstream) or refused (a
@@ -222,6 +226,40 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   (`PackageMaterialization.serveVerdicts`). v0 keeps the `/status` entry's `extracts[]` as an
   extract's generation detail; v1 has `VersionStatus.serveVerdicts` alone, each extract's row
   carrying its `ExtractStatus`.
+- **Divergence 3. Instruction: the generation is the instruction's and the entry's own** (removed in
+  0.25.0, the generation only). `BuildInstruction.generation` and `ManifestEntry.generation` name
+  it for every kind built in generations; v0 reads `extract.generation` as a deprecated alias for
+  one release, and v1 has no alias (`materialization/domain/extract_instructions.ts`;
+  `namedGeneration` in `materialization/domain/extract_generation.ts`). The fixed table name and the destination stay the extract's, below.
+- **Divergence 4. Run: one walk of the build graph** (removed in 0.25.0). A run walks its tables once
+  (`materialization/run/run_walk.ts`), a builder per mechanism (the stored tables' in
+  `materialization/run/instructed_build.ts`, the extracts' `extractBuilder`), so a table of any
+  kind follows every table of the run it reads, a cancel stops the walk before its next table of
+  any kind, and a pipeline built in place is one more builder, with no pass of its own. Auto mode's
+  choice of an extract's generation (`materialization/run/extract_auto_orders.ts`) stays, a property
+  of the generational builder.
+- **Divergence 2. Plan: `neverLive` was set only on extracts** (removed in 0.25.0). It is now
+  derived from the entry's resolved `freshness.fallback`, never its kind, by one call where the plan
+  attaches freshness (`materialization/domain/never_live.ts` `neverLiveOf`, from
+  `materialization/plan/build_plan.ts` `markNeverLive` and `materialization/plan/extract_plan.ts`):
+  every planned entry or refused source declared `refuse` carries it, and an extract resolves to
+  `refuse`, fixed ([freshness](freshness.md), Decision 6).
+- **Divergence 5. Manifest: freshness was stamped on every entry but an extract's** (removed in
+  0.25.0). A standalone run stamps every kind's entry by one rule
+  (`materialization/run/freshness_stamp.ts`, `declaredFreshnessIndex` with the package's
+  extracts): the declared window, the fallback (an extract's `refuse`, fixed) and the declared max;
+  an extract keeps the `dataAsOf` its build read at. The bound is the declaration's for every kind,
+  and a host's `freshnessMaxSeconds` only tightens it (`domain/freshness.ts`
+  `effectiveFreshnessMax`), an extract's included. The echo check (`readEchoedGeneration`) ignores
+  the freshness fields.
+- **Divergence 11. Serving verdict: a rollup answered live on any store failure, whatever its
+  fallback** (removed in 0.25.0). The behaviour Decision 6 decided stays (a rollup falls to its base
+  source, unless `refuse`), because a rollup only accelerates: its base answers the same question.
+  It is now the freshness rule's, not a kind test: each binding's store-failure fallback is resolved
+  with its freshness (`domain/freshness.ts` `storeFailureFallbackOf`: `refuse` refuses, a rollup
+  falls to its base, `live` retries live), and `serve/leg.ts` reads only that. Under `refuse` a
+  store failure, a stored-schema error (drift) included, is never retried on the warehouse, a rollup
+  over a `refuse` base included ([materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
 ### Kept, with the mechanism as the reason
 
@@ -242,31 +280,13 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   built table (see the principle). The plan lists indexes in `indexes[]`, and re-embedding after a
   run is a step the host follows
   ([re-embedding dimensional indexes](materialization.md#re-embedding-dimensional-indexes-after-a-run)).
+- **Divergence 3 (the rest). Instruction: only an extract carries a fixed table name or a
+  destination.** An extract's instruction names `<address>__g<n>`, where other kinds take the table
+  name the host chooses (`materialization/domain/extract_instructions.ts`), and only an extract's
+  instruction may carry a `destination`, a fact of the managed catalog its generations are written
+  to: on a stored table it is retired, and refused (`materialization/run/run_instructions.ts`).
 
 ### Open
-
-- **Divergence 2. Plan: `neverLive` is set only on extracts** (`materialization/plan/extract_plan.ts`;
-  false in `materialization/plan/build_plan.ts` and
-  `materialization/plan/eligibility_collect.ts`). It follows from an extract never being live;
-  the open question is whether it should be a property of the freshness rule instead of the kind
-  ([freshness](freshness.md), Decision 6).
-- **Divergence 3. Instruction: only an extract carries a generation, a fixed table name, or a destination.**
-  An extract's instruction requires `extract.generation` and the name `<address>__g<n>`; other
-  kinds take the table name the host chooses
-  (`materialization/domain/extract_instructions.ts`). Only an extract's instruction may carry a
-  `destination`: on a stored table it is retired, and refused
-  (`materialization/run/run_instructions.ts`).
-- **Divergence 4. Run: extracts build in a pass of their own** after the stored tables
-  (`materialization/run/materialization_service.ts`, `withExtractBuilds`), and in auto mode only an
-  extract chooses its generation (`materialization/run/extract_auto_orders.ts`).
-- **Divergence 5. Manifest: freshness is stamped on every entry but an extract's**
-  (`materialization/run/freshness_stamp.ts`), so an extract's entry has `dataAsOf` and no window,
-  fallback or max ([extracts](extracts.md#manifest-entries)).
-- **Divergence 11. Serving verdict: a rollup answers live on any store failure, whatever its fallback.** A
-  stored table answers live on a run-time read failure only under `freshness.fallback="live"`,
-  and returns the error otherwise; a rollup always degrades to its base, "since a rollup only
-  accelerates" (`materialization/serve/leg.ts`;
-  [materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
 Number 10, an index over extracts listing no upstreams, was a bug, fixed by #2462 before this
 audit (`materialization/plan/index_upstreams.ts` counts the package's extracts).
