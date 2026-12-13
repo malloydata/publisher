@@ -29,7 +29,8 @@
   "repeated_edit": "an edit that repeats one already dropped",
   "right_target": "a target an earlier kept edit aimed at, which the base now gets right on every try",
   "search_first": "an edit search cannot test, before the search phase ended",
-  "search_open": "the answer check of the kept edits, while search findings were open"
+  "search_open": "the answer check of the kept edits, while search findings were open",
+  "unkept_model": "a base replay of a model other than the one this run keeps"
  },
  "kept_words": {
   "latency": "a stored table answered the queries it was aimed at, every answer held, and no query got slower beyond the band, the floor and its own measured noise"
