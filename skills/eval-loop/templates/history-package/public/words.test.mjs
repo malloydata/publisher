@@ -495,10 +495,12 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
 })
 test('a latency candidate is read with the noise allowance its replay recorded, else the defaults', async () => {
   const { movedBy, latencyRules } = await import('./words.js')
-  assert.equal(movedBy(100, 125), 'slower')                                          // the defaults: 20% and 10 ms
+  assert.equal(movedBy(200, 250), 'slower')                                          // the defaults: 20% and 30 ms
+  assert.equal(movedBy(100, 125), 'same')                                            // 25 ms: under the 30 ms floor
   assert.equal(movedBy(100, 125, { latency_band: 0.3, min_delta_ms: 10 }), 'same')   // inside this replay's 30%
   assert.equal(movedBy(100, 160, { latency_band: '0.3', min_delta_ms: '80' }), 'same') // under its 80 ms floor
-  assert.equal(movedBy(100, 125, { latency_band: null, min_delta_ms: '' }), 'slower') // an old row: the defaults
+  assert.equal(movedBy(200, 250, { latency_band: null, min_delta_ms: '' }), 'slower') // a row with none: the defaults
+  assert.equal(movedBy(0, 5000), 'slower')                                           // from 0 ms the floor decides alone
   assert.match(latencyRules(null, [], { latency_band: 0.3, min_delta_ms: 50 })[2], /slower by more than 30% and 50 ms/)
 })
 test('a search hit matched no target by its stored flag', async () => {
@@ -518,7 +520,7 @@ test('the rules are read from the recorded run, and a value not recorded is left
   assert.deepEqual(rules, [
     'Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over 1 second.',
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
-    'Slower queries: a change is not kept when any one query gets slower by more than 20% and 10 ms. Nothing requires a query to get faster.',
+    'Slower queries: a change is not kept when any one query gets slower by more than 20% and 30 ms. Nothing requires a query to get faster.',
     'Build budget: at most 1 hour of table builds a day.',
     'Freshness: tables refresh once a day, so data is at most 24 hours old.',
     'Each source’s target: its slowest 5% of runs under 1 second.',
@@ -1532,11 +1534,11 @@ test('a kept latency change leads with what got better, then what stayed the sam
   const c = { kind: 'latency', status: 'kept', baseline_p50_ms: 25, confirm_p50_ms: 26, baseline_p95_ms: 2020, confirm_p95_ms: 823 }
   const r = latencyResult([{ query_id: 'a', base_ms: 4940, candidate_ms: 15 }, { query_id: 'b', base_ms: 19, candidate_ms: 19 }], new Set(['a', 'b']), new Set(), new Set(['b']))
   assert.equal(latencyMoves(c, r), 'With it, the slowest 5% went from 2.02 s to 823 ms and a query that ran live now reads a stored table (4.94 s → 15 ms). The typical query stayed about the same (25 ms → 26 ms).')
-  assert.equal(movedBy(25, 30), 'same')   // 5 ms: under the 10 ms floor
-  assert.equal(movedBy(100, 115), 'same') // 15%: inside the band
-  assert.equal(movedBy(100, 125), 'slower')
+  assert.equal(movedBy(25, 30), 'same')   // 5 ms: under the 30 ms floor
+  assert.equal(movedBy(200, 230), 'same') // 15%: inside the band
+  assert.equal(movedBy(200, 250), 'slower')
   assert.equal(movedBy(2020, 823), 'faster')
-  assert.match(LATENCY_KEEP_RULE, /slower by more than 20% and 10 ms/)
+  assert.match(LATENCY_KEEP_RULE, /slower by more than 20% and 30 ms/)
   assert.match(LATENCY_KEEP_RULE, /^A latency change is kept only when a stored table answered the queries it was aimed at/)
   assert.match(LATENCY_KEEP_RULE, /nothing requires a query to get faster\./)
   assert.doesNotMatch(LATENCY_KEEP_RULE, /written reason/)
