@@ -52,7 +52,8 @@ HOMES = {
                      "min_delta_of"],
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
                    "open_owned", "search_gain_reached", "search_gain_sql", "PHASES", "PHASE_WORDS",
-                   "search_phase"],
+                   "search_phase", "QUESTION_STANDINGS", "QUESTION_STANDING_WORDS", "question_standing",
+                   "standings_line", "all_right"],
 }
 
 # A function that keeps a home's name and calls the home, in a shape its own

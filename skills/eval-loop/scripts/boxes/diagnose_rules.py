@@ -368,8 +368,8 @@ def unstable_tries(outcomes: Iterable[str | None]) -> bool:
     """Right on some tries and not on others. A try with no verdict (a run
     that broke: an error, the turn limit, contamination) is not a try, so a
     one-off broken run never makes a question unstable."""
-    xs = [o for o in outcomes if o is not None]
-    return 0 < xs.count("pass") < len(xs)
+    from boxes import compare_rules
+    return compare_rules.unstable_at_base(compare_rules.tally(outcomes))
 
 
 def _value(x: Any) -> str:

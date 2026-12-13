@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from boxes import decide_rules
+from boxes import compare_rules, decide_rules
 from boxes.propose_rules import ACTIONABLE_OWNERS
 
 # Candidates that cost an answer check one attended improve run
@@ -102,7 +102,8 @@ def search_phase(*, open_loop: bool, next_step: str, next_why: str, open_finding
     return ("confirm" if waiting else "answer"), why
 
 
-STOP_WORDS = {"candidates": "the most candidates it may try were tried",
+STOP_WORDS = {"all_right": "every working question was right on every try of the newest check",
+              "candidates": "the most candidates it may try were tried",
               "dropped": "too many candidates were dropped in a row",
               "cost": "the money spent reached its cap",
               "nothing_left": "no open finding the model owns is left",
@@ -145,3 +146,39 @@ def stops(*, tried: int, results: Iterable[str | None] = (), max_candidates: int
     if gain_reached:
         out.append("gain")
     return out
+
+
+# Where a question stands on the newest check of the current model, over every
+# try of it: right on every try, unstable (right on some, not on others: a
+# failure, with a finding), right on no try, or no verdict on any try. A
+# question is "right" only when every try was; an unstable one is never
+# rounded into a half. The loop's "all right" stop and every summary count these.
+QUESTION_STANDINGS = ("right", "unstable", "wrong", "unscored")
+QUESTION_STANDING_WORDS = {"right": "right on every try", "unstable": "unstable", "wrong": "right on no try",
+                           "unscored": "with no verdict"}
+
+
+def question_standing(outcomes: Iterable[str | None]) -> str:
+    """One question's standing from its tries' outcomes (pass, fail, neither;
+    None, a try with no verdict, is not a try)."""
+    t = compare_rules.tally(outcomes)
+    if not t[2]:
+        return "unscored"
+    if compare_rules.passed_every_try(t):
+        return "right"
+    return "unstable" if compare_rules.unstable_at_base(t) else "wrong"
+
+
+def standings_line(standings: dict[str, str]) -> str:
+    """"9 of 15 right on every try; 3 unstable; 3 right on no try": every
+    question counted whole, in QUESTION_STANDINGS order, a standing no
+    question holds left out (right always said)."""
+    n = list(standings.values())
+    parts = [f"{n.count('right')} of {len(n)} {QUESTION_STANDING_WORDS['right']}"]
+    parts += [f"{n.count(s)} {QUESTION_STANDING_WORDS[s]}" for s in QUESTION_STANDINGS[1:] if n.count(s)]
+    return "; ".join(parts)
+
+
+def all_right(standings: dict[str, str]) -> bool:
+    """Every question right on every try (the `all_right` stop); False with none."""
+    return bool(standings) and all(s == "right" for s in standings.values())
