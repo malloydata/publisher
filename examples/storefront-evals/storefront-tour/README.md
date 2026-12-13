@@ -17,7 +17,7 @@ of this repository (`evals/.gitignore`).
 | `cases.jsonl` | one case per question: the sealed question text, its golden, and the entities its answer depends on |
 | `gold/` | both derivations of every value-bearing golden, and their agreement |
 | (`examples/storefront-tour-truth/`) | the raw tables the goldens are derived from, with no modelling. It lives OUTSIDE the storefront package on purpose: Publisher serves every `.malloy` under a package directory, so a truth package kept in here is served as one of storefront's own models and the answerer can query the raw tables |
-| `eval.toml` | where each step finds its servers (the model package and its ports, the truth package and the truth server's ports), and where runs and stored rows go: `~/.malloy-eval/storefront-tour`, outside this repository |
+| `eval.toml` | where each step finds its servers (the model package and its ports, the truth package and the truth server's ports), and where runs and stored rows go: `~/.malloy-eval/storefront-tour`, outside this repository. The truth server serves a copy of the truth package there ("Run it") |
 
 Every golden is `verified`: derived twice in Malloy over the truth package's
 raw tables, by two queries that reach the number by different routes, and
@@ -136,9 +136,15 @@ From the repository root:
 bun install && bun run build          # once: the repo's build: builds Publisher
 EVAL=skills/eval-loop/scripts/eval.py
 SET=examples/storefront-evals/storefront-tour
+# once: the truth server serves this copy ([truth] package_dir), and R's rows
+# and the history app go into it, outside this repository
+mkdir -p ~/.malloy-eval/storefront-tour && cp -R examples/storefront-tour-truth ~/.malloy-eval/storefront-tour/
 
 python3 $EVAL check --set $SET
 ```
+
+`serve` runs this clone's built server. To run another clone's build, set
+`[paths] publisher_dir = "<that clone>/packages/server"` in `eval.toml`.
 
 `check` names every gap before anything starts, including a port another
 process already holds. The two servers use 4811/4812 and 4881/4882, which a
@@ -258,16 +264,10 @@ $14.50:
 A second round, when questions are still wrong, is one more diagnose and one
 more answer check: about $8.
 
-R stores its rows under `~/.malloy-eval/storefront-tour/storefront-tour-truth/rows`
-(`[storage]` in `eval.toml`), never in this repository. That folder is a copy of
-the truth package, which the history app is built into. Make it once:
-
-```bash
-mkdir -p ~/.malloy-eval/storefront-tour && cp -R examples/storefront-tour-truth ~/.malloy-eval/storefront-tour/
-```
-
-`R publish-recording` then builds the app into that copy
-(`skills/eval-loop/workflows/build-history-app.md`).
+R stores its rows under `~/.malloy-eval/storefront-tour/storefront-tour-truth/rows`,
+in the copy of the truth package "Run it" made, never in this repository. `R
+publish-recording` builds the history app into that copy, which the truth
+server serves (`skills/eval-loop/workflows/build-history-app.md`).
 
 ## Running it on your own questions
 

@@ -115,9 +115,11 @@ a loader command, and writes the answer here.
 **A set whose truth package is in a repository** (the bundled examples, such
 as `examples/storefront-evals/storefront-tour`): the default rows folder,
 `<[truth] package_dir>/rows`, would be inside that repository. Copy the truth
-package outside it and point `[storage] dir` at `<copy>/rows`. The copy is
-the history package: `R publish-recording` builds the app into the package
-that holds `[storage] dir`, or the one `--package` names.
+package outside it and point `[truth] package_dir` at the copy, so the truth
+server serves it. The copy is the history package: the rows go to
+`<copy>/rows`, and `R publish-recording` builds the app into the package that
+holds `[storage] dir`, or the one `--package` names. Pointing only
+`[storage] dir` at a copy builds the app where no server serves it.
 
 Leave `[published]` out on a local run. Each measurement then prints "no
 [published] in eval.toml: the served model is not compared with the published

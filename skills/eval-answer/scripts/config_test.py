@@ -222,8 +222,16 @@ class TourSet(unittest.TestCase):
     def test_the_tour_config_points_at_things_that_exist(self):
         cfg = config.load(TOUR)
         self.assertTrue((cfg.get("model", "repo") / "publisher.json").exists())
-        self.assertTrue(cfg.truth_package_dir().is_dir())
         self.assertNotEqual(cfg.model_publisher(), cfg.truth_publisher())
+        # The truth server serves the README's copy of the truth package under the workdir, and R's rows go
+        # inside that served copy, where the history app is built. Paid run 4 followed a README that pointed
+        # only [storage] dir at the copy: the app was built where no server served it.
+        source = config.CLONE / "examples" / "storefront-tour-truth"
+        self.assertTrue(source.is_dir())
+        self.assertEqual(cfg.truth_package_dir(), cfg.get("paths", "workdir") / source.name)
+        self.assertIsNone(cfg.get("storage", "dir"))
+        readme = (TOUR / "README.md").read_text()
+        self.assertIn(f"cp -R examples/{source.name} ~/.malloy-eval/storefront-tour/", readme)
 
 
 
