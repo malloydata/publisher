@@ -2027,9 +2027,16 @@ export class EnvironmentStore
 
       let dbEnvironment: { id: string; name: string; created: boolean };
       if (existingEnvironment) {
-         const updateData = { description: environmentDescription };
-
-         await repository.updateEnvironment(existingEnvironment.id, updateData);
+         // Only a readme that differs: an unchanged load writes nothing, so
+         // the row's revision (v1's ETag) does not move under a client.
+         if (
+            environmentDescription !== undefined &&
+            environmentDescription !== existingEnvironment.description
+         ) {
+            await repository.updateEnvironment(existingEnvironment.id, {
+               description: environmentDescription,
+            });
+         }
          dbEnvironment = {
             id: existingEnvironment.id,
             name: environmentName,
@@ -2052,14 +2059,10 @@ export class EnvironmentStore
          false,
       );
       const repository = this.storageManager.getRepository();
-      const environmentId =
-         environment.catalogId() ??
-         (await repository.getEnvironmentByName(environmentName))?.id;
-      if (!environmentId) {
-         throw new Error(
-            `Environment "${environmentName}" not found in database`,
-         );
-      }
+      const environmentId = await this.catalogIdOf(
+         environment,
+         environmentName,
+      );
       // This package's entry alone: no other package is loaded or written.
       const pkg = await environment.loadListedPackage(packageName);
       if (!pkg) {
@@ -2699,15 +2702,10 @@ export class EnvironmentStore
          ) {
             // A create of a name already loaded is a request: it writes what
             // its body carried, as a PATCH does, before memory changes.
-            const repository = this.storageManager.getRepository();
-            const environmentId =
-               existingEnvironment.catalogId() ??
-               (await repository.getEnvironmentByName(environmentName))?.id;
-            if (!environmentId) {
-               throw new Error(
-                  `Environment "${environmentName}" not found in database`,
-               );
-            }
+            const environmentId = await this.catalogIdOf(
+               existingEnvironment,
+               environmentName,
+            );
             const updatedEnvironment = await existingEnvironment.update(
                environment,
                {
@@ -2848,15 +2846,10 @@ export class EnvironmentStore
             `Environment ${environmentName} not found`,
          );
       }
-      const repository = this.storageManager.getRepository();
-      const environmentId =
-         existingEnvironment.catalogId() ??
-         (await repository.getEnvironmentByName(environmentName))?.id;
-      if (!environmentId) {
-         throw new Error(
-            `Environment "${environmentName}" not found in database`,
-         );
-      }
+      const environmentId = await this.catalogIdOf(
+         existingEnvironment,
+         environmentName,
+      );
       // Writes only what the body carried, before memory changes: a readme
       // alone writes the description, and no connection or package.
       const updatedEnvironment = await existingEnvironment.update(environment, {
@@ -2874,6 +2867,29 @@ export class EnvironmentStore
    }
 
    /**
+    * The id of an environment's catalog row: the loaded environment's own, or,
+    * for one not yet bound, its row read by name.
+    */
+   private async catalogIdOf(
+      environment: Environment,
+      environmentName: string,
+   ): Promise<string> {
+      const id =
+         environment.catalogId() ??
+         (
+            await this.storageManager
+               .getRepository()
+               .getEnvironmentByName(environmentName)
+         )?.id;
+      if (!id) {
+         throw new Error(
+            `Environment "${environmentName}" not found in database`,
+         );
+      }
+      return id;
+   }
+
+   /**
     * One environment request's change, written in one transaction. A failure
     * changes nothing, in the database or (the caller has not applied it yet)
     * in memory, and answers a ConnectionSaveError the caller can retry.
@@ -2883,12 +2899,6 @@ export class EnvironmentStore
       environmentId: string,
       change: EnvironmentUpdate,
    ): Promise<void> {
-      const settingsOf = (list: ApiConnection[] | undefined) =>
-         list?.map((entry) => ({
-            name: entry.name as string,
-            type: entry.type as string,
-            config: entry as Record<string, unknown>,
-         }));
       try {
          await this.storageManager
             .getRepository()
@@ -2897,11 +2907,11 @@ export class EnvironmentStore
                   ? { description: change.readme }
                   : {}),
                ...(change.connections
-                  ? { connections: settingsOf(change.connections) }
+                  ? { connections: namedSettingsOf(change.connections) }
                   : {}),
                ...(change.storageDestinations
                   ? {
-                       storageDestinations: settingsOf(
+                       storageDestinations: namedSettingsOf(
                           change.storageDestinations,
                        ),
                     }

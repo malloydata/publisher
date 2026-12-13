@@ -12,6 +12,11 @@
 import { describe, expect, it } from "bun:test";
 import { EnvironmentStore } from "./environment_store";
 
+/** The store's own lookup of an environment's row id, for a fake store. */
+const realCatalogIdOf = (
+   EnvironmentStore.prototype as unknown as { catalogIdOf: unknown }
+).catalogIdOf;
+
 /** One lock per package name, as Environment.withPackageLock serializes; records who holds it. */
 function packageLocks(held: Set<string>) {
    const tails = new Map<string, Promise<unknown>>();
@@ -53,6 +58,7 @@ describe("addPackageToDatabase", () => {
          },
       );
       const store = {
+         catalogIdOf: realCatalogIdOf,
          getEnvironment: async () => environment,
          storageManager: { getRepository: () => repository },
       };
@@ -67,6 +73,7 @@ describe("addPackageToDatabase", () => {
 
    it("logs a package row that does not save rather than failing the package change that applied", async () => {
       const store = {
+         catalogIdOf: realCatalogIdOf,
          getEnvironment: async () => ({
             catalogId: () => "env-1",
             loadListedPackage: async () => ({ name: "sales" }),
@@ -92,6 +99,7 @@ describe("addPackageToDatabase", () => {
    it("writes nothing for a package the environment does not list", async () => {
       const calls: unknown[] = [];
       const store = {
+         catalogIdOf: realCatalogIdOf,
          getEnvironment: async () => ({
             catalogId: () => "env-1",
             loadListedPackage: async () => undefined,

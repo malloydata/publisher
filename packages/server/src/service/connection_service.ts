@@ -115,33 +115,6 @@ export class ConnectionService {
       return row;
    }
 
-   public async getConnection(environmentName: string, connectionName: string) {
-      await this.environmentStore.finishedInitialization;
-
-      const repository = this.environmentStore.storageManager.getRepository();
-      const dbEnvironment =
-         await repository.getEnvironmentByName(environmentName);
-
-      if (!dbEnvironment) {
-         throw new Error(
-            `Environment "${environmentName}" not found in database`,
-         );
-      }
-
-      const dbConnection = await repository.getConnectionByName(
-         dbEnvironment.id,
-         connectionName,
-      );
-
-      if (!dbConnection) {
-         throw new ConnectionNotFoundError(
-            `Connection "${connectionName}" not found in environment "${environmentName}"`,
-         );
-      }
-
-      return { dbEnvironment, dbConnection, repository };
-   }
-
    public async addConnection(
       environmentName: string,
       connectionName: string,
