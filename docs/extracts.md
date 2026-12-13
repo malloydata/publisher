@@ -1059,8 +1059,8 @@ a generation of it is bound, else `awaiting_build` (`serves` `after_build`: its 
 generation its readers accept now, by the read path's own check of its manifest entry and its
 `freshness.max=`; one past it reads `awaiting_build`, as its readers answer `EXTRACT_EXPIRED`. The
 state is read from the manifest, not the catalog, so
-[`/status`'s `extracts`](#status-extracts-per-version) remains the word on which generation serves. The dry run's
-`serveVerdicts` also judge each extract its load did not refuse (`tier` `extract`, `origin`
+[`/status`'s `extracts`](#status-extracts-per-version) remains the word on which generation serves. A dry run's
+and the served package's `serveVerdicts` also judge each extract its load did not refuse (`tier` `extract`, `origin`
 `extract`).
 
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1
@@ -1290,10 +1290,15 @@ then drops it through the admin API's catalog route (`DELETE
 
 ### `/status`: extracts per version
 
-Each loaded version that declares extracts carries `extracts`, one `ExtractStatus` per target: on
-its `GET /status` entry in v0 (`PackageStatusEntryFields.extracts`), and on `VersionStatus.extracts`
-in v1. It is absent on a version that declares none, on one not loaded, and on one whose load failed
-on a declaration finding (`loadErrors` names it).
+Each loaded version that declares extracts reports one `ExtractStatus` per target. In v0 it is the
+`GET /status` entry's `extracts` (`PackageStatusEntryFields.extracts`), and since 0.25.0 each extract
+its load did not refuse also has a row in the package's `serveVerdicts`, beside its stored tables
+(`tier` `extract`, `serves` or `awaiting_build`). In v1 there is one list, `VersionStatus.serveVerdicts`,
+a row per planned table of every kind, and each extract's row carries its `ExtractStatus` as
+`extract`. The v0 `extracts` list, and the extract rows, are absent on a version that declares no
+extract. `serveVerdicts` is present on a loaded version that plans a table, one with no extracts
+included, and absent on one not loaded or whose load failed on a declaration finding (`loadErrors`
+names it).
 
 **Publisher is one replica and reports only its own state.** The control plane aggregates. Its
 activation gate, which waits for an extract to be built AND bound on every serving replica, holds
