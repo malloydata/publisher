@@ -11,8 +11,10 @@
  * - a refresh (`?reload=true`) that cannot read an upstream keeps the stored
  *   tables built from it, never answering their sources live (a query fails
  *   with the database's own error while it is full), says so
- *   (`upstream_unread`), and reads the upstream again in the background, so
- *   a column change made meanwhile stops them once the database answers.
+ *   (`upstream_unread`), and reads the upstream again in the background.
+ *   A column change made meanwhile is read once the database answers, and
+ *   the stored tables keep serving within their bound (docs/inputs.md, §5;
+ *   since 0.25.0 a changed upstream no longer sends them live).
  * - a version rebound from the store while the database is full keeps
  *   serving, from the tables the store names (not live); a transient error
  *   that stops the rebind outright leaves the version serving its previous
@@ -220,7 +222,7 @@ describe.skipIf(!POSTGRES_URL)(
          ]);
       });
 
-      it("reads the upstream again once the database answers, and stops serving a table whose upstream changed", async () => {
+      it("reads the upstream again once the database answers, and keeps serving a table whose upstream changed", async () => {
          // A column change made while the database was full, which only a
          // read once it answers can see.
          await hogs.run(
@@ -235,9 +237,11 @@ describe.skipIf(!POSTGRES_URL)(
          );
          const live = await pg.ask("m.malloy", Q("deals_live"));
          expect(live.rows).toEqual([{ n: "4", total_text: "100.00" }]);
+         // Within its bound the stored table answers, as built (docs/inputs.md,
+         // §5): the change is read, but no longer sends deals live.
          const after = await pg.ask("m.malloy", Q("deals"));
-         expect(after.kind).toBe("live");
-         expect(after.rows).toEqual(live.rows);
+         expect(after.kind).toBe("materialized");
+         expect(after.rows).toEqual([{ n: "3", total_text: "60" }]);
          expect(
             packageLoadProblems("e1", pg.env).filter((p) => p.transient),
          ).toEqual([]);
