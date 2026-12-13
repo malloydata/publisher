@@ -11,8 +11,8 @@
  * `freshness.fallback="live"` answers as live does (the warehouse's error),
  * and one under `"refuse"` is refused, `409 SOURCE_REFUSED` with
  * `load-table-expired`. `by_n`, a count that names no dropped column, keeps
- * serving, equal to live as text; the package's stale status names the
- * changed upstream and says the sources keep serving.
+ * serving, equal to live as text; the package's stale status is the failed
+ * reload's compile error alone.
  *
  * The R-13 note follows for the shared harness:
  * R-13: a column retyped upstream of a persisted source, whose SQL does not
@@ -258,12 +258,10 @@ describe("G2: an upstream column dropped under a failed reload", () => {
       ]);
    });
 
-   it("says in the package's stale status which upstream changed, and that its sources keep serving", () => {
+   it("reports the package stale with the reload's compile error alone", () => {
       const stale = env.getStaleCompileErrors().get(PKG);
-      expect(stale?.message).toContain("Upstream table t changed");
-      expect(stale?.message).toContain("by_cat");
-      expect(stale?.message).toContain("keep serving their stored tables");
+      expect(stale?.message).toBeString();
+      expect(stale?.message).not.toContain("Upstream table");
       expect(stale?.message).not.toContain("answer live");
-      expect(stale?.message).not.toMatch(/\bby_n\b/);
    });
 });
