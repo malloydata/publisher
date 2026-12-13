@@ -2089,7 +2089,7 @@ class SearchFirstTest(Base):
         # try's outcome, its route check and what search did for it; questions that read alike share a line.
         self.assertIn("each working question on check 1: its reading, then each try (outcome and a wrong "
                       "answer's tag, route check, search):", shown)
-        self.assertIn("q5: steady right. every try (2): right, ", shown)
+        self.assertIn("q5: steady right. every try (2): right (route ", shown)
         # A question whose routes all still give their value is never listed, whatever route its answers took.
         self.assertNotIn("q4: route", shown)
 

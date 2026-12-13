@@ -3228,7 +3228,8 @@ def overfit_notes(a, st: State) -> list[dict]:
         touched = compare_rules.edit_touched(added, c.get("targets") or [], cases)
         note, qs = compare_rules.overfit_note(c.get("edit_kind") or "", c.get("targets") or [], cases, readings,
                                               touched, by_q)
-        words = [*(f"the field {n}" for _, n in sorted(touched["fields"])),
+        # A field added to a source is added to every source built on it: named once.
+        words = [*(f"the field {n}" for n in sorted({n for _, n in touched["fields"]})),
                  *(f"the definition {x}" for x in sorted(touched["conventions"]))]
         out.append({"id": c["id"], "kind": c.get("edit_kind") or "", "note": note, "siblings": qs,
                     "touched": words})
@@ -6845,8 +6846,7 @@ def standing_report(a, st: State, labels: list[str], n: int) -> dict:
 
 
 # How a try's route check reads in R show (score_rules.ROUTE_CHECKS, by name).
-ROUTE_SHORT = {"expected": "the expected route", "other": "another route", "forbidden": "a forbidden field",
-               "unchecked": "route not checked"}
+ROUTE_SHORT = {"expected": "expected", "other": "other", "forbidden": "a forbidden field", "unchecked": "not checked"}
 
 
 def question_lines(a, st: State, labels: list[str]) -> list[str]:
@@ -6866,16 +6866,16 @@ def question_lines(a, st: State, labels: list[str]) -> list[str]:
     plain = 0
     for q, rows in sorted(tries.items()):
         reading = compare_rules.series_reading(r.get("try_outcome") for r in rows)
-        if reading == "steady_right" and all(r.get("route_check") == "expected" and r.get("search") == "complete"
-                                             for r in rows):
+        if reading == "steady_right" and all(r.get("try_outcome") == "right" and r.get("route_check") == "expected"
+                                             and r.get("search") == "complete" for r in rows):
             plain += 1
             continue
 
         def one(r: dict) -> str:
             tag = score_rules.WRONG_TAGS.get(r.get("wrong_tag") or "")
             found = score_rules.ANSWER_SEARCH_WORDS.get(r.get("search") or "", {}).get("label") or "not checked"
-            return (words.get(r.get("try_outcome") or "", "no verdict") + (f" ({tag.lower()})" if tag else "")
-                    + f", {ROUTE_SHORT.get(r.get('route_check') or '', 'route not checked')}, search {found}")
+            return (words.get(r.get("try_outcome") or "", "no verdict") + (f": {tag.lower()}" if tag else "")
+                    + f" (route {ROUTE_SHORT.get(r.get('route_check') or '', 'not checked')}, search {found})")
         said = compare_rules.SERIES_READINGS[reading]["words"].lower() if reading else compare_rules.NO_READING_WORDS
         each = [one(r) for r in rows]
         same.setdefault(f"{said}. " + (f"every try ({len(each)}): {each[0]}" if len(set(each)) == 1 and len(each) > 1
