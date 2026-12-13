@@ -1670,7 +1670,7 @@ function bandHid(m, row) {
   const hid = m.filter((x) => x.move === 'same' && movedBy(x.b, x.a) !== 'same')
   if (!hid.length) return null
   const to = (x) => { const t = timesShown(x.b, x.a); return `${t[0]} to ${t[1]}` }
-  const said = hid.map((x, i) => (i ? `${x.name.replace(/^the /, 'the ')} from ${to(x)}` : `${x.name} went from ${to(x)}`))
+  const said = hid.map((x, i) => (i ? `${x.name} from ${to(x)}` : `${x.name} went from ${to(x)}`))
   const { band } = noiseAllowance(row)
   return `${cap1(andList(said))}: inside this run’s band of ${Math.round(band * 100)}% of the old time, so the keep rule did not count ${hid.length > 1 ? 'either' : 'it'} as a move.`
 }
