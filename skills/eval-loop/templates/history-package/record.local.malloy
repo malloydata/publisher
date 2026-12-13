@@ -109,6 +109,11 @@ source: decision is duckdb.table('rows/decision.parquet') extend {
   primary_key: `key`
 }
 
+#(doc) Every stored decision_item row: one per candidate_id, round and qid.
+source: decision_item is duckdb.table('rows/decision_item.parquet') extend {
+  primary_key: `key`
+}
+
 #(doc) Every stored model_edit row: one per edit_id.
 source: model_edit is duckdb.table('rows/model_edit.parquet') extend {
   primary_key: `key`

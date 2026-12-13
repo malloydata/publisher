@@ -80,6 +80,10 @@ fastest time, what answered it, its rows' hash, its error on one line, ...)
 are filled as columns of the item (measure_replay.item_summary), and its calls
 as replay_call rows (measure_replay.call_rows), both from its event_json.
 
+Decisions' questions as rows. An answer decision's reading of each question
+(its questions_json) becomes a decision_item row (record.decision_items),
+with how the question changed over the tries its Comparison item pooled.
+
 Simulations. An option or domain_result row with no simulated_at takes the
 start of the replay it was simulated against, else its workflow run's start:
 an old row never recorded when the simulation ran, and the replay's start at
@@ -515,6 +519,33 @@ def fill_replay_values(out: dict[pathlib.Path, tuple[str, list[dict]]],
                         for c in measure_replay.call_rows(event)]
                 if made:
                     new_files.setdefault(sibling(f, "replay_call"), ("replay_call", []))[1].extend(made)
+
+
+def fill_decision_items(out: dict[pathlib.Path, tuple[str, list[dict]]],
+                        new_files: dict[pathlib.Path, tuple[str, list[dict]]]) -> None:
+    """Each answer decision's reading of its questions, held only as JSON
+    (questions_json), as the decision_item rows R decide writes now
+    (record.decision_items), with each question's change over the tries its
+    Comparison item pooled. A decision that has its rows keeps them."""
+    placed = [*out.items(), *new_files.items()]
+    have = {(r.get("candidate_id"), str(r.get("round"))) for _, (t, rows) in placed if t == "decision_item" for r in rows}
+    items: dict[str, list[dict]] = {}
+    for _, (t, rows) in placed:
+        if t == "comparison_item":
+            for r in rows:
+                items.setdefault(r.get("comparison_id") or "", []).append(r)
+    for f, (t, rows) in placed:
+        if t != "decision":
+            continue
+        for d in rows:
+            if d.get("instrument") != "answer" or not d.get("questions_json") \
+                    or (d.get("candidate_id"), str(d.get("round"))) in have:
+                continue
+            made = record.decision_items(json.loads(d["questions_json"]), items.get(d.get("comparison_id") or "", []),
+                                         {k: d.get(k) for k in ("candidate_id", "workflow_run_id", "target", "round",
+                                                                "comparison_id")})
+            if made:
+                new_files.setdefault(sibling(f, "decision_item"), ("decision_item", []))[1].extend(made)
 
 
 def first_answer_scorecards(meas: list[dict], cards: list[dict]) -> dict[str, str]:
@@ -1136,6 +1167,7 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
     fill_check_values(out, new_files)
     fill_answer_values(out, new_files)
     fill_replay_values(out, new_files)
+    fill_decision_items(out, new_files)
     tables: dict[str, list[dict]] = {}
     for t, rows in [*out.values(), *new_files.values()]:
         tables.setdefault(t, []).extend(rows)

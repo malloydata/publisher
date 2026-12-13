@@ -5516,7 +5516,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("candidate_event", f"{cid}_{record.EVENT_CODE[e]}") for e in record.EVENTS]
         names += [record.table_name(t, f"{wf}_k99") for t in ("case", "golden", "case_ask", "review")]
         names += [record.table_name(t, f"{wf}_s99_r0a1b") for t in ("set_version", "set_member", "case", "golden")]
-        names += [record.table_name(t, f"{cid}_d9_r0a1b") for t in ("decision", "comparison", "comparison_item")]
+        names += [record.table_name(t, f"{cid}_d9_r0a1b") for t in ("decision", "decision_item", "comparison", "comparison_item")]
         names += [record.table_name("candidate_target", cid), record.table_name("answer_override", f"{wf}_ov99_r0a1b")]
         names += [record.table_name("model_edit", cid), record.table_name("model_edit", "x" * 40)]
         names.append(record.table_name("set_audit", wf))
@@ -6232,16 +6232,10 @@ class DecisionTest(Base):
         # Every try that did not pass, and the fails alone: a near match is in the first only.
         q3 = next(q for q in self.questions() if (q["round"], q["qid"]) == ("1", "q3"))
         self.assertEqual((q3["candidate_failed"], q3["candidate_fails"], q3["base_fails"]), ("2", "1", "0"))
-        if not shutil.which("duckdb"):
-            return
-        parts = history_server.stored(self.out)
-        body = history_model.sources(parts)["candidate_evidence"]
-        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
-                            f"select qid, \"round\", is_target, regression, decision_statistic, change from ({body}) order by qid"],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["q1|1|true|false|0.25|fixed", "q3|1|false|true|0.25|regressed"])
-
+        # Each question's reading, and how it changed, stored with the decision (compare_rules.question_change).
+        items = {(q["round"], q["qid"]): q for q in self.rows("opt_decision_item__")}
+        self.assertEqual([(items[("1", q)]["role"], items[("1", q)]["change"]) for q in ("q1", "q3")],
+                         [("target", "fixed"), ("regression", "regressed")])
 
     def test_a_latency_decision_is_never_read_as_a_quality_one(self):
         # The latency confirm stores its decisions in the same table, marked

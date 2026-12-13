@@ -73,3 +73,19 @@ class Noise(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuestionChangeTest(unittest.TestCase):
+    """How a question changed with a candidate, as the change's page shows it (compare_rules.question_change)."""
+
+    def test_each_change(self):
+        from boxes.compare_rules import REGRESSION_TRIES, question_change
+        self.assertEqual(question_change("regression", (3, 0, 3), (1, 2, 3)), "regressed")
+        self.assertEqual(question_change("target", (0, 2, 2), (2, 0, 2)), "fixed")
+        # an unstable base is fixed only by enough clean tries with the candidate
+        self.assertEqual(question_change("unstable", (1, 1, 2), (REGRESSION_TRIES, 0, REGRESSION_TRIES)), "fixed")
+        self.assertEqual(question_change("unstable", (1, 1, 2), (2, 0, 2)), "unstable")
+        self.assertEqual(question_change("other", (2, 0, 2), (1, 1, 2)), "unstable")
+        # a near match is neither: no fail, so nothing changed
+        self.assertEqual(question_change("other", (0, 0, 2), (2, 0, 2)), "same")
+        self.assertEqual(question_change("target", None, None), "same")

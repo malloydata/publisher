@@ -120,11 +120,9 @@ class Convert(unittest.TestCase):
 
     def test_a_decision_s_questions_become_its_comparison_and_read_back_the_same(self):
         """The old decision_question rows are gone; each decision names a
-        Comparison and holds its reading of each question, and the history
-        model's decision_question view gives the old rows back. An old row
+        Comparison, and its reading of each question is a decision_item row:
+        with the Comparison's items they give the old rows back. An old row
         with no fails reads its failed tries as fails, as the old app did."""
-        import subprocess
-        import history_model
         self.assertFalse((self.rows / "decision_question").exists())
         ds = {r["round"]: r for r in rows(self.rows, "decision")}
         self.assertTrue(all(d["comparison_id"].startswith("cp-") for d in ds.values()))
@@ -133,20 +131,24 @@ class Convert(unittest.TestCase):
         self.assertEqual(sorted((i["qid"], i["moved"]) for i in rows(self.rows, "comparison_item")
                                 if i["comparison_id"] == ds["1"]["comparison_id"]),
                          [("q-mallard", "gained"), ("q-sparrow", "lost")])
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
         with (FIXTURE / "rows" / "decision_question" / "1000000000000001__fixture.csv").open(newline="") as fh:
             old = list(csv.DictReader(fh))
-        src = history_model.sources({t: f"'{record.store_file(self.rows, t)}'" for t in record.SCHEMA})
-        r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({src['decision_question']}) x"],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr[:500])
-        now = {x["key"]: x for x in csv.DictReader(io.StringIO(r.stdout))}
+        items = {(i["comparison_id"], i["qid"]): i for i in rows(self.rows, "comparison_item")}
+        now = {f"{q['candidate_id']}|{q['round']}|{q['qid']}": q for q in rows(self.rows, "decision_item")}
         self.assertEqual(sorted(now), sorted(o["key"] for o in old))
         for o in old:
+            q = now[o["key"]]
+            i = items[(q["comparison_id"], q["qid"])]
+            got = {"split": i["split"], "role": q["role"], "moved": q["moved"], "flip": q["flip"],
+                   "flip_title": q["flip_title"], "base_attempts": i["base_tries"],
+                   "base_failed": str(int(i["base_tries"]) - int(i["base_passes"])),
+                   "candidate_attempts": i["candidate_tries"],
+                   "candidate_failed": str(int(i["candidate_tries"]) - int(i["candidate_passes"])),
+                   "base_fails": i["base_fails"], "candidate_fails": i["candidate_fails"]}
             for side in ("base", "candidate"):
                 o[f"{side}_fails"] = o[f"{side}_fails"] or o[f"{side}_failed"]
-            self.assertEqual(o, now[o["key"]])
+            self.assertEqual({k: o[k] for k in got}, got, o["key"])
+            self.assertIn(q["change"], ("regressed", "fixed", "unstable", "same"))
 
     def test_a_check_and_its_flips_become_values_and_read_back_the_same(self):
         """The old check, check_run, check_split and flip rows become the

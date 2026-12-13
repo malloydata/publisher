@@ -109,6 +109,11 @@ source: decision is eval_data.table('opt.decision') extend {
   primary_key: `key`
 }
 
+#(doc) Every stored decision_item row: one per candidate_id, round and qid.
+source: decision_item is eval_data.table('opt.decision_item') extend {
+  primary_key: `key`
+}
+
 #(doc) Every stored model_edit row: one per edit_id.
 source: model_edit is eval_data.table('opt.model_edit') extend {
   primary_key: `key`

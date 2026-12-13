@@ -710,6 +710,18 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # its answer check (loop_rules.search_gain_reached). Empty otherwise.
         ("loop_base_found", "integer", V), ("loop_base_items", "integer", V), ("loop_lost", "integer", V),
         ("bar_reached", "boolean", V)]),
+    # R decide's reading of each question of a decision's Comparison, a row
+    # each (the decision row's questions_json): its role (DECISION_ROLES), what
+    # it did in the score (DECISION_MOVES), the earlier kept edit it undoes
+    # (`flip`, `flip_title`), the finding of a question set aside as unstable,
+    # and how it changed with the candidate (compare_rules.question_change),
+    # decided with the decision.
+    "decision_item": (("candidate_id", "round", "qid"), [
+        ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("round", "integer", V), ("qid", "varchar", V), ("comparison_id", "varchar", V),
+        ("role", "varchar", DECISION_ROLES), ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V),
+        ("flip_title", "varchar", V), ("finding", "varchar", V),
+        ("change", "varchar", (*compare_rules.CHANGES, ""))]),
     # What a change did to the model's files: a candidate's edit (`edit_id`
     # is its candidate id), or a change the run did not make, such as a flaw
     # planted for a demo (`kind` planted, with the run's caveat). The commit
@@ -7884,6 +7896,13 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path, d:
     flips = flips or {}
     titles = {c.get("candidate_id"): c.get("title") for c in stored_rows(a, "candidate")} if flips else {}
     batch = f"{cid}_d{round_}{resumed_tag(st)}"
+    questions = [{
+        "qid": q["qid"], "role": q.get("role") if q.get("role") in DECISION_ROLES else "other",
+        "moved": q.get("moved") if q.get("moved") in DECISION_MOVES else "",
+        "flip": flip_cid(flips.get(q["qid"])),
+        "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None,
+        "finding": (findings or {}).get(q["qid"]) or None}
+        for q in r.get("questions") or [] if q.get("qid")]
     write(a.out, "decision", batch, [{
         **base_row(st), "candidate_id": cid, "round": round_, "at": now(), "rule": DECISION_RULE,
         "instrument": "answer",
@@ -7896,13 +7915,28 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path, d:
         "regressions": ",".join(x.split(" (")[0] for x in r.get("regressions") or []),
         "explain_triggers": ",".join(k for k in EXPLAIN_TRIGGERS if k in explain),
         "explanation": clip("decision", "explanation", explanation), "comparison_id": comparison_id,
-        "questions_json": json.dumps([{
-            "qid": q["qid"], "role": q.get("role") if q.get("role") in DECISION_ROLES else "other",
-            "moved": q.get("moved") if q.get("moved") in DECISION_MOVES else "",
-            "flip": flip_cid(flips.get(q["qid"])),
-            "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None,
-            "finding": (findings or {}).get(q["qid"]) or None}
-            for q in r.get("questions") or [] if q.get("qid")])}])
+        "questions_json": json.dumps(questions)}])
+    write(a.out, "decision_item", batch, decision_items(questions, compared.get("items") if compared else [],
+                                                        {**base_row(st), "candidate_id": cid, "round": round_,
+                                                         "comparison_id": comparison_id}))
+
+
+def decision_items(questions: list[dict], items: list[dict], names: dict) -> list[dict]:
+    """A decision's reading of each question as its decision_item rows, with
+    how the question changed (compare_rules.question_change) over the tries
+    its Comparison item pooled on each side. `names` holds the rows' own
+    columns (the candidate, the round, the Comparison)."""
+
+    def tally(i: dict, side: str) -> tuple | None:
+        try:
+            t, p, f = (int(float(i[f"{side}_{k}"])) for k in ("tries", "passes", "fails"))
+        except (KeyError, TypeError, ValueError):
+            return None
+        return (p, f, t)
+    by_qid = {i.get("qid"): i for i in items or []}
+    return [{**names, **q, "change": compare_rules.question_change(
+                q.get("role"), tally(by_qid.get(q["qid"]) or {}, "base"), tally(by_qid.get(q["qid"]) or {}, "candidate"))}
+            for q in questions]
 
 
 def quality_decisions(a) -> list[dict]:

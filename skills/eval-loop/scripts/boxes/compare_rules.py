@@ -190,3 +190,30 @@ def standings_line(standings: dict[str, str]) -> str:
     parts = [f"{n.count('right')} of {len(n)} {QUESTION_STANDING_WORDS['right']}"]
     parts += [f"{n.count(s)} {QUESTION_STANDING_WORDS[s]}" for s in QUESTION_STANDINGS[1:] if n.count(s)]
     return "; ".join(parts)
+
+
+# How a question changed with a candidate, as the change's page shows it: over
+# passes and fails pooled on each side (a near match or judges not sure is a
+# try that is neither).
+CHANGES = ("regressed", "fixed", "unstable", "same")
+
+
+def question_change(role: str | None, base: Tally | None, cand: Tally | None) -> str:
+    """`regressed` for the keep rule's regression; `fixed` when it failed and
+    never passed before, and passed and never failed with the candidate, or
+    when the base was unstable on it and the candidate passed at least
+    REGRESSION_TRIES tries and failed none; `unstable` when it passed some
+    tries and failed others on either side; else `same`. A side with no
+    tally (the question is not in the Comparison) says nothing."""
+    bp, bf, _ = base or (None, None, None)
+    cp, cf, _ = cand or (None, None, None)
+    known = lambda *xs: all(x is not None for x in xs)  # noqa: E731
+    if role == "regression":
+        return "regressed"
+    if known(bp, bf, cp, cf) and bf > 0 and bp == 0 and cf == 0 and cp > 0:
+        return "fixed"
+    if role == "unstable" and known(cp, cf) and cf == 0 and cp >= REGRESSION_TRIES:
+        return "fixed"
+    if (known(bp, bf) and bf > 0 and bp > 0) or (known(cp, cf) and cf > 0 and cp > 0):
+        return "unstable"
+    return "same"
