@@ -221,7 +221,6 @@ class OneHome(unittest.TestCase):
         "eval-loop/scripts/retrieval_replay.py": ["def recall_exact("],
         "eval-loop/scripts/search_rows.py": ['("exact", "alias", "in_docs")'],
         "eval-answer/scripts/score_retrieval.py": ["PASSING = ", "def delivery(", "def split_entity("],
-        "eval-answer/scripts/score_targets.py": ["PASSING", '("match", "no_match")'],
     }
 
     def test_no_second_copy(self):

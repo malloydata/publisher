@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Score each search target of one replayed get_context call. Stdlib only.
 
-`score_targets.py` scores an AGENT's searches against golden targets, so it
-first has to decide which golden target each agent search covers. A replay
-sends the golden targets themselves, so nothing is paired: target i of the
-case is target i of the request. This module scores that simpler case, and
-adds the three things a retrieval engine is tuned on that an answer run does
-not need:
+A replay sends the case's search targets themselves, so nothing is paired:
+target i of the case is target i of the request. This module scores each
+target against its own label, and adds the three things a retrieval engine is
+tuned on that an answer run does not need:
 
   recall_exact required answers that came back for their own target under
                their exact id, over required answers: the headline. A target
@@ -41,7 +39,7 @@ WHAT A TARGET'S LABEL CARRIES (`expectedEntities` on the search target)
 
 WHICH ENTITIES A TARGET RETURNED
 
-`score_retrieval.target_hits`, the rule `score_targets.py` reads too: a hit
+`score_retrieval.target_hits`: a hit
 belongs to a target when the hit is of a kind the target type can return and
 its `matched_targets` names the target's search text. A source card is read
 the same way when the host attributes cards, and belongs to every `source`
@@ -102,8 +100,7 @@ def outcome(index: int, target: dict[str, Any], call: dict[str, Any]) -> dict[st
         "best_pick_ok": (bool(set(top) & members) if top else False) if req else None,
         # `ok` is closest plus acceptable here: an absent target names no required id.
         "not_found_ok": (own_set <= ok) if absent else None,
-        # The same two numbers `score_targets.py` reports per target, so a
-        # replay row and an answer-run row read alike.
+        # Exact first (the headline), then credited by Score's one rule.
         "recall_exact": (sum(1 for g in req if own_set & set(g)) / len(req)) if req else None,
         "recall": (credited / len(req)) if req else None,
         "precision": (len(own_set & ok) / len(own)) if (labelled and own) else None,

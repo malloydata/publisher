@@ -139,7 +139,7 @@ def search_target_findings(case: dict[str, Any], where: str,
     this script does not read; `check_findable.py` answers it. This catches
     what would otherwise score silently wrong: a target type the server
     rejects, a golden that is not a `kind:source:name` id, a group written as a
-    bare string, which `score_targets.py` would read one letter at a time, and
+    bare string, which a scorer would read one letter at a time, and
     a golden the target's own type can never return. `target_type` is a hard
     filter on the server, so a `dimension` target keyed to a measure scores a
     miss on every run however the agent words it.

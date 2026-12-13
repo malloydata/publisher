@@ -1108,9 +1108,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                             # the "enumerates instead of searching" argument --
                             # could not be recomputed from a run directory.
                             "target_shapes": target_shapes(c["input"]),
-                            # The targets as sent, one row each, so a golden's
-                            # `searchTargets` can be paired with them
-                            # (score_targets.py). The two fields above each
+                            # The targets as sent, one row each: type, text
+                            # and example values. The two fields above each
                             # keep only half of a target.
                             "search_targets": search_targets(c["input"])}
                     elif (name.endswith("malloy_executeQuery")

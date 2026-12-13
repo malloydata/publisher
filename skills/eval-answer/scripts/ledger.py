@@ -117,9 +117,8 @@ EVENTS: dict[str, dict[str, set[str]]] = {
         # bare-target rate is not recomputable from a run directory, only from
         # transcripts, and transcripts get pruned.
         # `search_targets` is the request's targets as sent -- type, text and
-        # any example_values, one row each -- which is what a golden's
-        # `searchTargets` is scored against target by target
-        # (score_targets.py). `targets` and `target_shapes` each keep half.
+        # any example_values, one row each. `targets` and `target_shapes`
+        # each keep half.
         "optional": {"targets", "target_shapes", "search_targets", "scopes",
                      "rankedSummary",
                      "error", "traceId",
@@ -337,7 +336,11 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "packageSha", "servedRevision", "datasetSha",
                 # A latency replay's workload file, hashed: what it timed.
                 "workloadSha",
-                "staleEntityNames",
+                # The questions with no usable route on the served model
+                # version, from the answer run's routes lint. `staleEntityNames`
+                # is what a run before the routes wrote in its place; no run
+                # writes it now.
+                "questionsWithoutRoutes", "staleEntityNames",
                 "retrievalMode", "retrievalCalls", "retrievalGate", "retrievalSplit",
                 # The models get_context reported making its answers.
                 "retrievalModel", "retrievalJudgeModel",

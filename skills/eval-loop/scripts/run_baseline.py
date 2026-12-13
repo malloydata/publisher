@@ -160,8 +160,6 @@ from score_retrieval import (  # noqa: E402
     split_counts, split_line, summarise)
 import verify_goldens  # noqa: E402
 import verify_definitions  # noqa: E402
-import check_findable  # noqa: E402
-import score_targets  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import agent_harness  # noqa: E402
@@ -1062,7 +1060,6 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   coverage_report: dict | None = None,
                   cascade: dict | None = None,
                   skill_uses: dict | None = None,
-                  targets: dict | None = None,
                   source: str = "spawned",
                   queried: dict[str, int] | None = None,
                   by_tag: dict[str, tuple[int, int]] | None = None,
@@ -1239,9 +1236,6 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
 
     lines += ["", "COVERAGE & RETRIEVAL"]
     lines += cascade_lines(cascade)
-    # Per golden search target, when the set names any (score_targets.py).
-    # Empty otherwise, so a set without `searchTargets` prints what it did.
-    lines += score_targets.summary_lines(targets) if targets else []
     lines += [f"  retrieval     {retrieval_mode} (semantic {tally['semantic']},"
               f" lexical {tally['lexical']},"
               f" indexing {tally.get('indexing', 0)}, error {tally.get('error', 0)},"
@@ -1340,79 +1334,57 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     return lines
 
 
-def expected_entity_lint(cases: list[dict[str, Any]],
-                         declared: dict[str, set[str]] | None,
-                         model_src: str) -> tuple[list[str] | None, list[str]]:
-    """The expectedEntities ids the served model does not have, and what to print.
+def routes_lint(cases: list[dict[str, Any]], set_dir: pathlib.Path,
+                content_sha: str | None) -> tuple[list[str] | None, list[str]]:
+    """The questions with no usable route on the served model version, and what to print.
 
-    Checked against the COMPILED model when it can be read
-    (`check_findable.declared_findings`). A source exposes every column of its
-    table without declaring it, and a joined field is named by its path, so a
-    search of the model text misses both: on the storefront tour it reported
-    `retail_price`, `signup_date` and `customers.customer_id`, which all exist.
-    The text search is kept only for when the compiled model cannot be read,
-    and says it may be wrong. None when there is nothing to lint against.
+    What an answer needs is its routes for this model version (the set's
+    routes files, golden_routes.py), not a list written once on the case. A
+    question with no route that reproduces its golden, and no definition the
+    routes say the model lacks, has its route left unchecked and its search
+    status `no_routes` (score_rules.route_search, the one rule): that is the
+    set's to fix before a dollar is spent, not a search miss to read
+    afterwards. None when the served model's content hash is not known, so
+    nothing could be looked up.
     """
-    if declared:
-        findings = check_findable.declared_findings(cases, declared)
-        stale = sorted({f.split(": ", 1)[0] for f in findings})
-        if not findings:
-            return stale, []
-        return stale, ([f"  ! {len(stale)} expected entit"
-                        f"{'y' if len(stale) == 1 else 'ies'} the served model "
-                        f"does not declare -- a stale set, not a retrieval "
-                        f"miss; fix expectedEntities:"]
-                       + [f"      {f}" for f in findings[:8]]
-                       + (["      ..."] if len(findings) > 8 else []))
-    if not model_src:
+    if not content_sha:
         return None, []
-    names = {e.split(":")[-1] for c in cases
-             for e in ((c.get("expectedEntities") or {}).get("required") or [])
-             + [x for grp in (c.get("expectedEntities") or {}).get("requiredAnyOf") or []
-                for x in grp]}
-    stale = sorted(n for n in names
-                   if n and not re.search(r"(?<![A-Za-z0-9_])" + re.escape(n)
-                                          + r"(?![A-Za-z0-9_])", model_src))
-    if not stale:
-        return stale, []
-    return stale, [f"  ! {len(stale)} expected entity name(s) appear nowhere in "
-                   f"the model text: {', '.join(stale[:8])}"
-                   f"{' ...' if len(stale) > 8 else ''}. The compiled model "
-                   f"could not be read, so a column the model exposes without "
-                   f"declaring it is listed too; check each before editing "
-                   f"expectedEntities"]
+    import golden_routes
+    lines = golden_routes.routes_for(set_dir, content_sha)
+    # A question with no golden yet has no value for a route to reproduce.
+    scored = [c for c in cases if c.get("qid") and (c.get("golden") or ledger.is_held_out(c))]
+    without = sorted(c["qid"] for c in scored if score_rules.route_search(
+        lines.get(c["qid"]), [])["status"] == "no_routes")
+    if not without:
+        return without, []
+    return without, [f"  ! {len(without)} of {len(scored)} question(s) have no route that reproduces "
+                     f"their golden on this model version ({content_sha[:12]}), so their route is not "
+                     f"checked and their search is not scored: {', '.join(without[:8])}"
+                     f"{' ...' if len(without) > 8 else ''}",
+                     f"      {score_rules.NO_ROUTES}"]
 
 
-def golden_check_note(golden_check: str, stale: list[str],
-                      has_model_text: bool) -> str:
-    """`goldenCheck` with the in-arm lint's result and what it could not cover.
+def golden_check_note(golden_check: str, without_routes: list[str] | None) -> str:
+    """`goldenCheck` with the in-arm routes lint's result and what it could not cover.
 
-    `run_baseline` calls `verify()` without `model=`, and BOTH model-text
-    audits short-circuit on empty text: check 5 (set names) opens
-    `if not text: return []`, and check 4 (stale rubric claims) reads an empty
-    definition map and can match nothing. So `goldenCheck` read "49 ok, 0
-    drifted, 0 other finding(s)" -- a clean result asserted for two checks that
-    never happened, while the same run depressed its own recall by exactly the
-    stale names it had not looked for.
+    `run_baseline` calls `verify()` without `model=`, so verify_goldens' two
+    model-text audits (the set's names, and stale rubric claims) return
+    nothing: `goldenCheck` read "49 ok, 0 drifted, 0 other finding(s)", a clean
+    result asserted for checks that never happened. What an answer needs is
+    now the routes' for this model version, so the routes lint above this call
+    stands in for the names audit and its count goes where the claim is.
+    Nothing in-arm covers the rubric-claim audit, so the field says so
+    outright rather than letting a zero stand for it.
 
-    Two different repairs, because only one of the two has a substitute. The
-    lint above this call covers check 5 in-arm, so its count goes where the
-    claim is. Nothing in-arm covers check 4, so the field says so outright
-    rather than letting a zero stand for it.
-
-    Neither blocks the arm: only the step-2a and improve.py callers pass
-    `--model`, and wiring it through `run_baseline` needs a decision about what
-    it should point at. Silent is one thing; a manifest claiming the checks came
-    back clean is another, and this is that half.
-
-    A `goldenCheck` that already says it did not run is left alone: there is no
-    claim in it to correct.
+    `without_routes` is None when the served model version is not known, so
+    no route could be looked up. A `goldenCheck` that already says it did not
+    run is left alone: there is no claim in it to correct.
     """
     if not golden_check or golden_check.startswith(("skipped", "not run")):
         return golden_check
-    if not has_model_text:
-        return golden_check + ", model-text audits not run (no model text)"
-    return (golden_check + f", {len(stale)} stale entity name(s)"
+    if without_routes is None:
+        return golden_check + ", routes not checked (the served model version is not known)"
+    return (golden_check + f", {len(without_routes)} question(s) with no route on this model version"
             + ", rubric-claim audit not run in-arm")
 
 
@@ -2636,22 +2608,14 @@ def main(argv: list[str] | None = None) -> int:
                    "the served model could not be located")
             print(f"  ! not re-executing predictions: {why}")
 
-    # Lint the set's expected entities before a dollar is spent: an id the
-    # model does not declare is a stale set, not a retrieval miss, and both
-    # platform runs of one set carried five of them (the set was written against
-    # a later package) which read as misses until someone checked by hand.
-    declared = None
-    if a.target != "platform" and a.publisher:
-        declared, warning = check_findable.current_entities(
-            a.publisher, a.environment, a.package)
-        if warning:
-            print(f"  ! expected entities: {warning}")
-    stale, lint = expected_entity_lint(cases, declared, model_src)
+    # Lint the set's routes before a dollar is spent: a question with no
+    # route on the served model version has its route left unchecked and its
+    # search not scored, which read as misses until someone checked by hand.
+    without_routes, lint = routes_lint(cases, a.set_dir, served_identity.get("sourceContentSha"))
     for line in lint:
         print(line)
-    if stale is None and a.target == "platform":
-        print("  ! expected entities not linted against the model (platform target "
-              "serves no model text)")
+    if without_routes is None:
+        print("  ! routes not checked: the served model's content hash is not known")
 
     # Before a dollar is spent -- but a case with NO golden is not the same as
     # a case whose golden nobody has derived, and only one of them makes a run
@@ -2685,8 +2649,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"is what this run is for: their answers are what keys get "
                   f"derived from.")
 
-    golden_check = golden_check_note(golden_check, stale or [],
-                                     stale is not None)
+    golden_check = golden_check_note(golden_check, without_routes)
 
     retrieval_gate = run_retrieval_gate(a)
 
@@ -2802,12 +2765,12 @@ def main(argv: list[str] | None = None) -> int:
         # The cases this run did not answer because their golden cannot be
         # scored, with why: qid -> golden_<status>.
         skippedUnscorable=skipped_unscorable,
-        # The names themselves, not only a count: each one depresses recall on
-        # every case that lists it, and a reader of run.json otherwise has no
-        # way to tell a stale set from a model that really is missing them.
-        # `null` when there was no model text to lint against, which is a
-        # different fact from an empty list.
-        staleEntityNames=stale,
+        # The questions with no usable route on the served model version
+        # (routes_lint): their route is unchecked and their search not scored,
+        # which a reader of run.json could otherwise take for misses. `null`
+        # when the model version was not known, which is a different fact
+        # from an empty list.
+        questionsWithoutRoutes=without_routes,
     ), indent=2)
 
     if a.rebuild:
@@ -3051,10 +3014,7 @@ def main(argv: list[str] | None = None) -> int:
             coverage_report=coverage_report, cascade=funnel,
             skill_uses=skill_uses, source=source, queried=queried,
             by_tag=tag_breakdown(cases, verdicts), split=split,
-            answerer_cost=cost, judge_cost=judge_cost,
-            targets=score_targets.summarise(score_targets.score(
-                events, {c["qid"]: c for c in cases})),
-):
+            answerer_cost=cost, judge_cost=judge_cost):
         print(line)
 
     # Recorded, not only printed. The next command is usually diagnose, and a

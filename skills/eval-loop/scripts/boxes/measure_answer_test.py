@@ -511,9 +511,8 @@ class AnErroredGetContextIsUnmeasured(unittest.TestCase):
         self.assertIsNone(call["error"])
 
     def test_the_targets_are_recorded_as_sent(self):
-        # score_targets.py pairs these one by one with a golden's
-        # `searchTargets`; `targets` alone drops the bare target and the type
-        # of each one becomes part of a string.
+        # `targets` alone drops the bare target and the type of each one
+        # becomes part of a string.
         use = self.use("t1")
         use["input"] = {"search_targets": [
             {"target_type": "measure", "search_text": "revenue"},

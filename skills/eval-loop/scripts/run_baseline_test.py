@@ -493,15 +493,6 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
         body = self.summary()
         self.assertIn("unreadable    0", body)
 
-    def test_golden_search_targets_print_their_three_lines(self):
-        import score_targets
-        s = score_targets.summarise([])
-        self.assertNotIn("search targets", self.summary(targets=s))
-        s.update(attempts=1, golden_targets=2, covered=1, never_asked=1)
-        body = self.summary(targets=s)
-        self.assertIn("1. asked?     1 of 2 golden targets asked for", body)
-        self.assertIn("3. correct?", body)
-
     def test_the_score_line_says_what_the_app_says(self):
         # Live storefront run: R printed "passed 8 of 10 decided (80%)" and the
         # app "Answers right: 8 of 12"; both now print one line.
@@ -791,38 +782,33 @@ class GoldenCheckDoesNotClaimZero(unittest.TestCase):
     the stale names it did not look for.
     """
 
-    def test_the_stale_count_reaches_the_claim(self):
+    def test_the_count_without_routes_reaches_the_claim(self):
         self.assertIn(
-            "2 stale entity name(s)",
-            rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)",
-                                 ["shipped_at", "total_sales_2021"], True))
+            "2 question(s) with no route on this model version",
+            rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)", ["q1", "q2"]))
 
     def test_a_clean_lint_says_zero_rather_than_nothing(self):
         # Silence would read the same as the bug: the point is that the field
         # now says which check produced the zero.
         self.assertIn(
-            "0 stale entity name(s)",
-            rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)",
-                                 [], True))
+            "0 question(s) with no route on this model version",
+            rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)", []))
 
     def test_the_rubric_audit_is_named_as_not_run(self):
-        # The missing `--model` silences check 4 as well as check 5, and only
-        # check 5 has an in-arm substitute. A zero must not stand for check 4.
-        got = rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)",
-                                   [], True)
+        # Nothing in-arm stands in for the rubric-claim audit. A zero must not stand for it.
+        got = rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)", [])
         self.assertIn("rubric-claim audit not run", got)
 
-    def test_no_model_text_says_neither_audit_ran(self):
-        got = rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)",
-                                   [], False)
-        self.assertIn("model-text audits not run", got)
-        self.assertNotIn("stale entity name(s)", got)
+    def test_an_unknown_model_version_says_the_routes_were_not_checked(self):
+        got = rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)", None)
+        self.assertIn("routes not checked", got)
+        self.assertNotIn("with no route on this model version", got)
 
     def test_a_check_that_already_says_it_did_not_run_is_left_alone(self):
         for gc in ("skipped", "skipped by --skip-golden-check",
                    "not run (rebuild)"):
             with self.subTest(gc):
-                self.assertEqual(rb.golden_check_note(gc, ["x"], True), gc)
+                self.assertEqual(rb.golden_check_note(gc, ["x"]), gc)
 
 
 class PlatformMcpUrl(unittest.TestCase):
@@ -1819,47 +1805,47 @@ class NothingIsDefinedBelowTheMainGuard(unittest.TestCase):
         self.assertEqual(below, [], f"defined below the main guard: {below}")
 
 
-class ExpectedEntityLint(unittest.TestCase):
-    """The lint reads the compiled model, not the model text.
+class RoutesLint(unittest.TestCase):
+    """Before a dollar is spent, the run says which questions have no route on
+    the served model version. What an answer needs is its routes for that
+    version (golden_routes.py), so a question without one has its route left
+    unchecked and its search not scored; a list of ids written once on the
+    case (`expectedEntities`) is no longer read."""
 
-    On the storefront tour the text search reported `retail_price`,
-    `signup_date` and `customers.customer_id` as a stale set: two columns the
-    sources expose without declaring, and a joined field named by its path.
-    All three exist, and the message told the reader to edit the set.
-    """
+    MODEL = "a" * 64
+    CASES = [{"qid": "q1", "golden": {"value": 1}, "expectedEntities": {"required": ["measure:x:gone"]}},
+             {"qid": "q2", "golden": {"value": 2}}, {"qid": "q3", "golden": {"value": 3}},
+             {"qid": "q4"}]
 
-    CASES = [{"qid": "q1", "expectedEntities": {"required": [
-        "dimension:order_items:customers.customer_id",
-        "dimension:customers:signup_date",
-        "measure:order_items:total_sales"]}}]
-    # A joined field is recorded under its path, as compiled_entities does.
-    DECLARED = {"order_items": {"source:order_items", "join:customers",
-                                "dimension:customers.customer_id",
-                                "measure:total_sales"},
-                "customers": {"source:customers", "dimension:customer_id",
-                              "dimension:signup_date"}}
+    def lint(self, lines, sha=MODEL):
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+            return rb.routes_lint(self.CASES, pathlib.Path(d), sha)
 
-    def test_implicit_columns_and_join_paths_are_not_stale(self):
-        stale, lines = rb.expected_entity_lint(self.CASES, self.DECLARED, "")
-        self.assertEqual((stale, lines), ([], []))
+    def route(self, qid, state="reproduces", missing=(), model=MODEL):
+        return {"qid": qid, "model": model, "missing": list(missing),
+                "routes": [] if missing else [{"needs": ["measure:order_items:total_sales"], "state": state}]}
 
-    def test_an_id_the_model_lacks_is_named_with_why(self):
-        cases = [{"qid": "q2", "expectedEntities": {"required": [
-            "dimension:customers:shipped_at"]}}]
-        stale, lines = rb.expected_entity_lint(cases, self.DECLARED, "")
-        self.assertEqual(stale, ["dimension:customers:shipped_at"])
-        self.assertIn("1 expected entity the served model does not declare",
-                      lines[0])
-        self.assertIn("declares no field 'shipped_at'", lines[1])
+    def test_a_route_that_reproduces_and_a_missing_definition_are_both_fine(self):
+        without, lines = self.lint([self.route("q1"), self.route("q2"),
+                                    self.route("q3", missing=[{"term": "summer", "why": "no field"}])])
+        self.assertEqual((without, lines), ([], []))
 
-    def test_without_the_compiled_model_the_text_search_says_it_may_be_wrong(self):
-        stale, lines = rb.expected_entity_lint(
-            self.CASES, None, "source: order_items is x extend { measure: total_sales is 1 }")
-        self.assertEqual(stale, ["customers.customer_id", "signup_date"])
-        self.assertIn("The compiled model could not be read", lines[0])
+    def test_a_question_with_no_route_on_this_version_is_named_with_the_fix(self):
+        # q2's only route is for another model version; q3's no longer gives the value.
+        without, lines = self.lint([self.route("q1"), self.route("q2", model="b" * 64),
+                                    self.route("q3", state="differs")])
+        self.assertEqual(without, ["q2", "q3"])
+        self.assertIn("2 of 3 question(s) have no route that reproduces their golden", lines[0])
+        self.assertIn("q2, q3", lines[0])
+        self.assertIn(rb.score_rules.NO_ROUTES, lines[1])
 
-    def test_nothing_to_lint_against_is_none_not_empty(self):
-        self.assertEqual(rb.expected_entity_lint(self.CASES, None, ""), (None, []))
+    def test_a_question_with_no_golden_is_not_counted(self):
+        without, _ = self.lint([])
+        self.assertEqual(without, ["q1", "q2", "q3"])
+
+    def test_an_unknown_model_version_is_none_not_empty(self):
+        self.assertEqual(self.lint([self.route("q1")], sha=None), (None, []))
 
 
 class McpCallToolErrors(unittest.TestCase):
