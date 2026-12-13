@@ -244,7 +244,7 @@ source: daily_live is daily extend {
 `;
       const v1 = (await publish(env, source("1.0.0", indexed))).loaded;
       const reads = () =>
-         v1.getServedBuildPlan().indexes?.map((e) => e.readsSourceEntityIds);
+         v1.getBuildPlan().indexes?.map((e) => e.readsSourceEntityIds);
       const before = planned(v1);
       expect(reads()).toEqual([before]);
 
@@ -288,7 +288,7 @@ describe("re-deriving after a connection edit", () => {
       await v1.whenBuildPlanCurrent();
 
       expect(v1.isBuildPlanUnavailable()).toBe(true);
-      expect(v1.getBuildPlan()).toBeNull();
+      expect(v1.getBuildPlan({ mechanism: "stored" })).toBeNull();
       const err = await serviceOver(env)
          .createMaterialization("testEnv", PKG, {
             buildInstructions: [instruction(before[0])],
@@ -490,7 +490,7 @@ describe("a failed re-derivation", () => {
       const env = await newEnvironment();
       const v1 = (await publish(env, source("1.0.0"))).loaded;
       const state = internals(v1);
-      const planBefore = v1.getBuildPlan();
+      const planBefore = v1.getBuildPlan({ mechanism: "stored" });
       const [address] = planned(v1);
       expect(database(v1).eligibleEntityIds.has(address)).toBe(true);
 
@@ -500,7 +500,7 @@ describe("a failed re-derivation", () => {
 
       expect(v1.isBuildPlanUnavailable()).toBe(true);
       // No route or run sees the pre-edit plan...
-      expect(v1.getBuildPlan()).toBeNull();
+      expect(v1.getBuildPlan({ mechanism: "stored" })).toBeNull();
       // ...but binding still matches entries as it did before the edit.
       expect(state.servingPlan()).toBe(planBefore);
       // Except a database table on the connection the edit changed: it was

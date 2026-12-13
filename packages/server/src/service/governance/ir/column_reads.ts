@@ -62,6 +62,13 @@ export interface InputRead {
     * compiled: the declared contract.
     */
    declaredFields?: unknown[];
+   /**
+    * For a table, the sources with at least one plain read of it, not
+    * through a declared type, `conn.table('t')::T` (Malloy keeps every
+    * column and marks those outside `T` `internal`, so the type names its
+    * columns on purpose). A source read only through `::T` is not in it.
+    */
+   plainSources?: Set<string>;
 }
 
 /** What counts as the published surface, and the gates' field usage. */
@@ -246,6 +253,9 @@ export class ColumnReads {
          }
       }
       read.sources.add(sourceName);
+      if (kind === "table" && !isTypedTable(struct)) {
+         (read.plainSources ??= new Set()).add(sourceName);
+      }
       return read;
    }
 
@@ -727,4 +737,17 @@ function queryInput(
       return isObj(named) ? named : undefined;
    }
    return undefined;
+}
+
+/**
+ * Whether a table struct was read through a declared type
+ * (`conn.table('t')::T`): one of its columns is `internal`, which only a
+ * `::T` (or an author's own `internal:` on a column) marks; `accept:` and
+ * `except:` drop a column instead. An `internal:` column reads as typed
+ * too, which only ever withholds the added-column report.
+ */
+function isTypedTable(struct: Obj): boolean {
+   return fieldsOf(struct).some(
+      (f) => f.e === undefined && f.accessModifier === "internal",
+   );
 }

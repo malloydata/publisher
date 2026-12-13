@@ -111,6 +111,11 @@ import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
 import { destinationSessionsReady } from "./destination_sessions";
+import {
+   duckDBMemoryOvercommit,
+   warnIfDuckDBMemoryOvercommitted,
+} from "./duckdb_memory_budget";
+import type { UnloadCandidate } from "./duckdb_memory_release";
 import type {
    ConnectionAdmin,
    EnvironmentAdmin,
@@ -131,6 +136,7 @@ import {
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
+import { sessionBroker } from "./sessions/instance";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -1493,6 +1499,11 @@ export class EnvironmentStore
          // Every environment's destinations are registered now: one check
          // of their sessions against the native pool, not one per load.
          destinationSessionsReady();
+         // Every configured package is loaded now: one sum of the DuckDB
+         // instances' memory caps against the ceiling.
+         warnIfDuckDBMemoryOvercommitted(
+            this.loadedPackageCopiesWithUnopenedSandbox(),
+         );
          this.emitReadinessLine();
       } catch (error) {
          markNotReady();
@@ -2718,6 +2729,11 @@ export class EnvironmentStore
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
       }
+      // Absent, not empty, while no brokered database is held.
+      const databases = sessionBroker().status();
+      if (databases.length > 0) {
+         status.databases = databases;
+      }
       // The binding check's findings (docs/inputs.md, §4): reported only.
       // Absent, not empty, when every checked version matches its contract.
       const inputFindings = [...this.environments].flatMap(
@@ -2736,6 +2752,59 @@ export class EnvironmentStore
       if (this.initError) {
          status.initError = this.initError;
       }
+      const overcommit = duckDBMemoryOvercommit(
+         this.loadedPackageCopiesWithUnopenedSandbox(),
+      );
+      if (overcommit) {
+         status.duckdbMemoryOvercommit = overcommit;
+      }
+   }
+
+   /**
+    * Package copies held in memory across every environment whose sandbox
+    * is built but not yet open (Environment.loadedPackageCopiesWithUnopenedSandbox).
+    * Loads nothing.
+    */
+   public loadedPackageCopiesWithUnopenedSandbox(): number {
+      let copies = 0;
+      for (const environment of this.environments.values()) {
+         copies += environment.loadedPackageCopiesWithUnopenedSandbox();
+      }
+      return copies;
+   }
+
+   /**
+    * Every loaded version memory pressure might unload, across environments,
+    * with what pins it (Environment.versionUnloadCandidates). Loads and reads
+    * nothing.
+    */
+   public versionUnloadCandidates(): UnloadCandidate[] {
+      const candidates: UnloadCandidate[] = [];
+      for (const [environmentName, environment] of this.environments) {
+         for (const version of environment.versionUnloadCandidates()) {
+            candidates.push({
+               environmentName,
+               packageName: version.packageName,
+               versionId: version.versionId,
+               lastUsedAt: version.lastUsedAt,
+               mayBeLatest: version.mayBeLatest,
+               pinned: version.pinned,
+            });
+         }
+      }
+      return candidates;
+   }
+
+   /** Unload one loaded version to free its memory (Environment.unloadVersionForMemory). */
+   public unloadVersionForMemory(
+      candidate: Pick<
+         UnloadCandidate,
+         "environmentName" | "packageName" | "versionId"
+      >,
+   ): void {
+      this.environments
+         .get(candidate.environmentName)
+         ?.unloadVersionForMemory(candidate.packageName, candidate.versionId);
    }
 
    /** Why initialization failed, or null when it did not (or has not yet). */

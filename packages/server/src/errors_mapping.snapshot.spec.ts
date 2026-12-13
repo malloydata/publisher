@@ -27,6 +27,7 @@ import {
    ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
+   SessionLoginTimeoutError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
    QueryResourcesExhaustedError,
@@ -80,6 +81,7 @@ import {
    PayloadTooLargeError,
    PublisherConfigError,
    QueryCompileError,
+   QueryCancelledError,
    QueryTimeoutError,
    RenderTagRefusedError,
    ResponseUnserializableError,
@@ -365,6 +367,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "ConnectionFailedError",
       () => new ConnectionFailedError("getaddrinfo ENOTFOUND db.internal"),
+   ],
+   [
+      "SessionLoginTimeoutError",
+      () => new SessionLoginTimeoutError("pg", 10_000),
    ],
    ["UnconfiguredConnectionError", () => new UnconfiguredConnectionError("pg")],
    [
@@ -885,6 +891,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ResponseUnserializableError("result cannot be serialized"),
    ],
    ["QueryTimeoutError", () => new QueryTimeoutError("query timed out")],
+   [
+      "QueryCancelledError",
+      () => new QueryCancelledError("Query cancelled: client disconnected"),
+   ],
    // Not classes of errors.ts, but inputs the mappers branch on.
    [
       "AuthorizeGrammarError (service/authorize_grammar.ts)",

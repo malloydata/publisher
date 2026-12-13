@@ -190,6 +190,11 @@ const PASSTHROUGH_BUILDS: Readonly<
          ),
       keepsWarehouseTypes: true,
    },
+   // An extract origin only (no `storage=` build reads it): read as written.
+   mysql: {
+      prepareRead: readAsWritten,
+      windowRows: false,
+   },
 });
 
 /** The build part of passthrough source type `type`, or undefined for any other value. */

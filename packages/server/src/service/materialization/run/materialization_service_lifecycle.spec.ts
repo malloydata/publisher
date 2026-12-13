@@ -127,6 +127,45 @@ describe("MaterializationService", () => {
          ]);
       });
 
+      // A plan that holds only omissions still declares tables (it lost
+      // them, it did not plan nothing), so a name it cannot show is refused.
+      it.each([
+         [
+            "an omitted source",
+            {
+               omittedSources: [
+                  { sourceID: "lost@m.malloy", reason: "projection_failed" },
+               ],
+            },
+         ],
+         [
+            "an omitted file",
+            {
+               omittedFiles: [
+                  { file: "m.malloy", reason: "rollup_companion_failed" },
+               ],
+            },
+         ],
+      ])(
+         "refuses an undeclared sourceName (400) when the plan holds only %s",
+         async (_label, omissions) => {
+            setPackage(ctx.environmentStore, {
+               getBuildPlan: () =>
+                  makeBuildPlan({
+                     graphs: [],
+                     sources: {},
+                     ...omissions,
+                  }),
+            });
+            await expect(
+               ctx.service.createMaterialization("my-env", "pkg", {
+                  sourceNames: ["ghost"],
+               }),
+            ).rejects.toThrow(BadRequestError);
+            expect(ctx.repository.createMaterialization.called).toBe(false);
+         },
+      );
+
       it("defaults to auto mode in metadata", async () => {
          ctx.repository.getActiveMaterialization.resolves(null);
          ctx.repository.createMaterialization.resolves(
@@ -1379,6 +1418,7 @@ describe("runBuild (branch behavior)", () => {
    // builds each was reached over.
    async function contextFor(ledger?: unknown[]): Promise<{
       priorLateRows?: unknown;
+      priorMergeKeysNotUnique?: unknown;
       boundEntries?: unknown;
       boundParentReads?: unknown;
    }> {
@@ -1405,21 +1445,37 @@ describe("runBuild (branch behavior)", () => {
       return context;
    }
 
-   it("hands the run the bound tables' late rows, entries and parent reads", async () => {
+   it("hands the run the bound tables' late rows, repeated merge keys, entries and parent reads", async () => {
       const lateRows = new Map([["build-orders", { rows: 1 }]]);
-      const entries = new Map([["build-orders", { builtAt: "2026-11-01" }]]);
+      const notUnique = new Map([["build-orders", { mergeKeys: ["id"] }]]);
+      const entries = new Map([
+         [
+            "build-orders",
+            { builtAt: "2026-11-01", ledger: { advancedBy: "run-1" } },
+         ],
+      ]);
       const parentReads = new Map([
          ["build-orders", [{ sourceEntityId: "build-parent", builtAt: "p1" }]],
       ]);
       setPackage(ctx.environmentStore, {
          boundTables: () => ({
             boundLateRows: () => lateRows,
+            boundMergeKeysNotUnique: () => notUnique,
             boundIncrementalEntries: () => entries,
             boundParentReads: () => parentReads,
          }),
       });
       const standalone = await contextFor();
       expect(standalone.priorLateRows).toBe(lateRows);
+      // Each with the build it is of, from the same bound snapshot.
+      expect(standalone.priorMergeKeysNotUnique).toEqual(
+         new Map([
+            [
+               "build-orders",
+               { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" },
+            ],
+         ]),
+      );
       // The run merges each with what its own store holds (none here), so
       // they arrive as copies.
       expect(standalone.boundEntries).toEqual(entries);

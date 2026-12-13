@@ -14,7 +14,9 @@
  *   generator (`typeDeclaration`).
  *
  * Only contract columns are compared; the check reads the catalog, not the
- * data. Each finding (Appendix A) names the source that reads the input.
+ * data. An inferred contract's table or query that gained a column since capture is
+ * reported too, as `info`: the version keeps the columns it was published
+ * with. Each finding (Appendix A) names the source that reads the input.
  *
  * **Observe mode.** {@link INPUT_CHECK_MODE} is `observe`: findings are
  * reported (on `/status` and on the load's answer) and nothing is refused,
@@ -132,6 +134,11 @@ function wording(
             message: `Source ${source} declares a number over a column wider than a number reads exactly.`,
             why: "A declared `number` reads a bigint, or a decimal beyond 2^53, through Malloy, which rounds values beyond 2^53. Declare an id or an exact amount as `string`.",
          };
+      case "load-input-columns-added":
+         return {
+            message: `The input of source ${source} has columns it did not have when its contract was captured.`,
+            why: "The table or query the version's contract is bound to gained columns since the contract was captured. A version's contract is fixed once captured, so an added column is outside it, and nothing is refused: publish a new version to serve it.",
+         };
       case "load-table-missing":
          return {
             message: `The input of source ${source} does not exist.`,
@@ -219,18 +226,24 @@ function drafts(
    input: InputContract,
    sources: readonly string[],
    code: string,
-   severity: "error" | "warn",
-   extra: { columns?: string[]; why?: string; compilerCode?: string },
+   severity: LoadFinding["severity"],
+   extra: {
+      columns?: string[];
+      columnsAdded?: string[];
+      why?: string;
+      compilerCode?: string;
+   },
 ): FindingDraft[] {
    return sources.map((source) => {
       const words = wording(code, source);
       return {
          scope: "source",
-         cause: code.startsWith("load-type")
-            ? "origin"
-            : code === "load-table-missing"
-              ? "origin"
-              : "connection",
+         cause:
+            code.startsWith("load-type") ||
+            code === "load-table-missing" ||
+            code === "load-input-columns-added"
+               ? "origin"
+               : "connection",
          code,
          severity,
          message: words.message,
@@ -243,6 +256,7 @@ function drafts(
             connection: input.connectionName,
             ...(input.kind === "sql" ? {} : { table: input.handle }),
             ...(extra.columns ? { tableColumns: extra.columns } : {}),
+            ...(extra.columnsAdded ? { columnsAdded: extra.columnsAdded } : {}),
             ...(extra.compilerCode ? { compilerCode: extra.compilerCode } : {}),
          },
       } as FindingDraft;
@@ -251,12 +265,16 @@ function drafts(
 
 /**
  * The findings of an inferred contract's input against what the check read
- * of its bound relation, one per source that reads it and code.
+ * of its bound relation, one per source that reads it and code. A column the
+ * relation gained is reported to `addedSources` only (by default every
+ * source): a source that reads a table through a declared type,
+ * `conn.table('t')::T`, names its columns on purpose and is never told.
  */
 export function checkInferred(
    input: InputContract,
    live: LiveRelation,
    sources: readonly string[],
+   addedSources: readonly string[] = sources,
 ): FindingDraft[] {
    if (live.schema === undefined) {
       const code = unreadCode(live.error ?? "");
@@ -332,6 +350,7 @@ export function checkInferred(
       if (change === "changed") mismatched.push(want.name);
       else if (change === "widened") widened.push(want.name);
    }
+   const added = columnsAdded(input, liveColumns);
    return [
       ...(missing.length
          ? drafts(input, sources, "load-type-field-missing", "error", {
@@ -348,7 +367,58 @@ export function checkInferred(
               columns: widened,
            })
          : []),
+      ...(added.length && addedSources.length
+         ? drafts(input, addedSources, "load-input-columns-added", "info", {
+              columnsAdded: added,
+              why: `${wording("load-input-columns-added", "").why} Added: ${added.join(", ")}.`,
+           })
+         : []),
    ];
+}
+
+/**
+ * The live columns the table had no column for when the contract was
+ * captured: compared with the whole captured schema, not the contract's
+ * columns, which hold only what the version depends on, so a column the
+ * table always had and the version never read is not one. Matched as the
+ * per-column check matches: a live column whose exact name was captured is
+ * that column; otherwise it is a captured column only when that column has
+ * no exact live match and its name, case aside, is the only one of its
+ * kind among them (a case-only rename). So beside a captured `id`, a live
+ * `Id` is added.
+ */
+function columnsAdded(
+   input: InputContract,
+   liveColumns: readonly ContractColumn[],
+): string[] {
+   if (input.schema === undefined) return [];
+   const captured = fieldsOf(input.schema)
+      .map((f) => f.name)
+      .filter((n): n is string => typeof n === "string");
+   const liveNames = new Set(liveColumns.map((c) => c.name));
+   const capturedNames = new Set(captured);
+   const fold = (names: Iterable<string>): Map<string, number> => {
+      const counts = new Map<string, number>();
+      for (const n of names) {
+         const k = n.toLowerCase();
+         counts.set(k, (counts.get(k) ?? 0) + 1);
+      }
+      return counts;
+   };
+   // Captured columns with no exact live match, and live columns with no
+   // exact captured match, by folded name: a pair is a rename only when
+   // each side has exactly one.
+   const unmatchedCaptured = fold(captured.filter((n) => !liveNames.has(n)));
+   const unmatchedLive = fold(
+      liveColumns.map((c) => c.name).filter((n) => !capturedNames.has(n)),
+   );
+   return liveColumns
+      .map((c) => c.name)
+      .filter((n) => {
+         if (capturedNames.has(n)) return false;
+         const k = n.toLowerCase();
+         return !(unmatchedCaptured.get(k) === 1 && unmatchedLive.get(k) === 1);
+      });
 }
 
 /**

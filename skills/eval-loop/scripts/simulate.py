@@ -1527,11 +1527,11 @@ def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Pat
     verdicts = {v.get("sourceName"): v for v in d.get("serveVerdicts") or []}
     tables = []
     if not isinstance(d.get("buildPlan"), dict):
-        # Loaded, with no plan: Publisher's dry run sends one only when the
-        # package declares a persist source (package.controller.ts,
-        # `getBuildPlan() && getServedBuildPlan()`), so a package that
-        # declares only extracts comes back with none. That says nothing
-        # about its extracts, which is not "no table serves".
+        # Loaded, with no plan: Publisher's dry run sends none when the plan
+        # could not be derived or plans no table (package.controller.ts;
+        # releases before 0.25.0 also sent none for a package declaring only
+        # extracts). That says nothing about its extracts, which is not
+        # "no table serves".
         for src in declared_tables(location)["extracts"]:
             tables.append({"name": src, "kind": extracts.KIND, "source": src, "grain": [], "measures": [],
                            "tier": "dry-run", "verdict": "not_checkable", "unreported": True,

@@ -113,7 +113,7 @@ describe("annotationNearMisses", () => {
    });
 
    it("fails a bare tag opening with a reserved route word, saying the route is reserved", () => {
-      for (const word of ["test", "dbt", "ingest", "contract"]) {
+      for (const word of ["test", "pipeline", "contract"]) {
          const [finding, ...rest] = scan(`# ${word} unique`);
          expect(rest).toEqual([]);
          expect(finding).toMatchObject({
@@ -122,6 +122,27 @@ describe("annotationNearMisses", () => {
             message: `\`# ${word} unique\` uses the reserved route word \`${word}\``,
             rewrite: `write \`#(${word})\` (reserved: Publisher does not read it yet) or rename your tag`,
          });
+      }
+   });
+
+   it("fails a bare tag opening with a route retired for #(pipeline), with its retired code", () => {
+      for (const [word, tool] of [
+         ["dbt", "dbt"],
+         ["ingest", "dlt"],
+      ]) {
+         for (const level of ["#", "##"]) {
+            const [finding, ...rest] = scan(`${level} ${word} unique`);
+            expect(rest).toEqual([]);
+            expect(finding).toMatchObject({
+               code: `${word}-retired`,
+               outcome: "malformed",
+               message: `\`${level} ${word} unique\` uses the retired route word \`${word}\``,
+            });
+            expect(finding?.rewrite).toStartWith(
+               `write \`#(pipeline) ${tool}=…\``,
+            );
+            expect(finding?.rewrite).toEndWith("; or rename your tag");
+         }
       }
    });
 

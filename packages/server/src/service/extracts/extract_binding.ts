@@ -195,6 +195,7 @@ import {
 } from "./extract_target_shape";
 import { extractPhysicalName, scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
+import { databricksNameParts } from "./databricks_names";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
@@ -235,7 +236,7 @@ import {
 } from "../annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
 import { runSQLBounded } from "../bounded_sql";
-import { quoteIdentifier, sqlString } from "../quoting";
+import { quoteIdentifier, sqlString, TablePath } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -710,6 +711,12 @@ export async function recordingExtractReads<T>(
    };
 }
 
+/**
+ * The one column a refused extract's readers compile against when its query
+ * cannot be described: they compile, and fail `EXTRACT_REFUSED` when run.
+ */
+export const REFUSED_STAND_IN_COLUMN = "extract_refused";
+
 /** The extract tables whose predictions the current compile is inside. */
 const predictingNow = new AsyncLocalStorage<ReadonlySet<string>>();
 
@@ -746,8 +753,6 @@ function partsRequired(type: string | undefined): {
             part: "catalog and schema",
             prefixes: ["<catalog>", "<schema>"],
          };
-      case "mysql":
-         return { parts: 2, part: "database", prefixes: ["<database>"] };
       default:
          return { parts: 2, part: "schema", prefixes: ["<schema>"] };
    }
@@ -759,40 +764,43 @@ function partsRequired(type: string | undefined): {
  * message), or undefined when it does. A file names itself only by URL or
  * absolute path.
  */
-function unqualifiedRead(
+export function unqualifiedRead(
    queryName: string,
    connection: string,
    path: string | undefined,
    type: string | undefined,
    packageRoot: string,
 ): ExtractRefusal | { file: string } | { url: string } | undefined {
-   // A Snowflake table is never a file or a URL, and its parts are split by
-   // its identifier rules: `"my.db".orders` names two parts, not three, and
-   // a quoted part may hold a `/`.
+   if (type === "mysql") return mysqlUnqualified(queryName, connection, path);
+   // A Snowflake or Databricks table is never a file or a URL, and its parts
+   // are split by its identifier rules: `"my.db".orders` names two parts on
+   // Snowflake, not three, `` `my.cat`.s.t `` three on Databricks, and a
+   // quoted part may hold a `/`.
    const snowflake = type === "snowflake";
+   const tableOnly = snowflake || type === "databricks";
    const outside = (): ExtractRefusal => ({
       code: "extract-file-outside-package",
       message: `${queryName} reads the file ${path} on ${connection}, outside the package: an extract reads a file by a path inside the package or by a URL`,
    });
    // A `file://` URL is an absolute path; any other URL names its file by
    // itself (extract_url_identity.ts).
-   if (!snowflake && path !== undefined && /^file:\/\//i.test(path)) {
+   if (!tableOnly && path !== undefined && /^file:\/\//i.test(path)) {
       return outside();
    }
-   if (!snowflake && path !== undefined && URL_SCHEME.test(path)) {
+   if (!tableOnly && path !== undefined && URL_SCHEME.test(path)) {
       return { url: path };
    }
    // An absolute local path is the server's, never the package's: the same
    // path can hold other data on another server, or tomorrow.
    if (
-      !snowflake &&
+      !tableOnly &&
       path !== undefined &&
       /^(?:\/|~|[A-Za-z]:[\\/])/.test(path)
    ) {
       return outside();
    }
    if (
-      !snowflake &&
+      !tableOnly &&
       path !== undefined &&
       (/[/\\*?]/.test(path) ||
          /\.(?:csv|tsv|parquet|json|jsonl|ndjson|xlsx|txt|gz|zst)$/i.test(path))
@@ -809,15 +817,17 @@ function unqualifiedRead(
    const { parts, part, prefixes } = partsRequired(type);
    // A Snowflake path that is not a well-formed name names no table: it is
    // refused as such (an empty part, a character a bare name cannot hold),
-   // never split on its dots.
+   // never split on its dots. A Databricks one names none of its parts.
    const named =
       path === undefined
          ? []
          : snowflake
            ? snowflakeNameParts(path)
-           : type === "sqlserver"
-             ? (sqlserverTableParts(path) ?? [])
-             : path.split(".");
+           : type === "databricks"
+             ? (databricksNameParts(path) ?? [])
+             : type === "sqlserver"
+               ? (sqlserverTableParts(path) ?? [])
+               : path.split(".");
    if (named === undefined) {
       return {
          code: "extract-table-unqualified",
@@ -841,6 +851,42 @@ function unqualifiedRead(
    return {
       code: "extract-table-unqualified",
       message: `${queryName} reads ${shown} on ${connection} without naming its ${part}: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('${qualified}')`,
+   };
+}
+
+/** A bare MySQL identifier: letters, digits, `_` and `$`, not all digits. */
+const MYSQL_BARE = /^[A-Za-z0-9_$]*[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/**
+ * `path`'s parts when each is a bare MySQL identifier, which may begin with a
+ * digit (`sales.2024orders`), unlike the strict reader's; else undefined.
+ */
+function mysqlBareParts(path: string): string[] | undefined {
+   const parts = path.split(".").map((p) => p.trim());
+   return parts.every((p) => MYSQL_BARE.test(p)) ? parts : undefined;
+}
+
+/**
+ * {@link unqualifiedRead} on MySQL, which reads no file: a path names its
+ * database when it is `<database>.<table>`, each part a bare identifier or
+ * backticked (`` `my.db`.orders `` names two parts). A path that does not
+ * read as such a name names no database.
+ */
+function mysqlUnqualified(
+   queryName: string,
+   connection: string,
+   path: string | undefined,
+): ExtractRefusal | undefined {
+   const named =
+      path === undefined
+         ? undefined
+         : (TablePath.parts(path, "mysql", { strict: true }) ??
+           mysqlBareParts(path));
+   if (named !== undefined && named.length >= 2) return undefined;
+   const shown = path ?? "<table>";
+   return {
+      code: "extract-table-unqualified",
+      message: `${queryName} reads ${shown} on ${connection} without naming its database: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('<database>.${shown}')`,
    };
 }
 
@@ -1188,6 +1234,39 @@ function generationOf(
       snapshot,
       ...(base !== undefined ? { incremental: true as const } : {}),
    };
+}
+
+/**
+ * Whether `entries` bind a generation of `planned` that its readers accept
+ * now ({@link generationOf}, and not past its `freshness.max=`, which they
+ * answer `EXTRACT_EXPIRED`): what a package's materialization summary reads
+ * as bound and serving. Read from the manifest alone; the catalog's
+ * snapshot is checked only when a reader runs.
+ */
+export function plannedExtractGenerationBound(
+   entries: readonly ExtractManifestEntry[],
+   planned: {
+      target: string;
+      address: string;
+      destination?: { name: string };
+      freshnessMaxSeconds?: number;
+   },
+   now: number = Date.now(),
+): boolean {
+   if (!planned.destination) return false;
+   const found = generationOf(
+      entries,
+      { declared: planned.target, address: planned.address },
+      planned.destination.name,
+      now,
+   );
+   if (!("table" in found)) return false;
+   const max = planned.freshnessMaxSeconds;
+   if (max === undefined) return true;
+   const ageSeconds = Math.floor(
+      (now - dateOf(found.dataAsOf)!.getTime()) / 1000,
+   );
+   return ageSeconds <= max;
 }
 
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
@@ -1811,16 +1890,21 @@ export class ExtractBoundConnection implements Connection {
          );
          this.predictions.set(target.address, predicted);
       }
-      const prediction = await predicted;
+      let prediction = await predicted;
       if ("error" in prediction) {
          this.predictions.delete(target.address);
-         // A refused extract whose query cannot even be described says why
-         // it is refused, the cause its compile failure most often shares.
          const refusal = target.unaddressable ?? target.originState;
-         return {
-            error: refusal
-               ? `${target.declared}: ${refusal.code}: ${refusal.message}${refusal.why ? ` (${refusal.why})` : ""}`
-               : prediction.error,
+         if (!refusal) return { error: prediction.error };
+         // A refused extract whose query cannot even be described (its
+         // origin cannot describe the table it reads) has no columns to
+         // predict. Its readers compile against one stand-in column, so its
+         // file compiles and the file's other extracts serve; each reader
+         // fails EXTRACT_REFUSED with the refusal when it runs. A reader
+         // that names one of its columns still fails its own statement's
+         // compile (full isolation is docs/inputs.md I7/I9).
+         prediction = {
+            columns: [{ name: REFUSED_STAND_IN_COLUMN, duckdbType: "VARCHAR" }],
+            refused: refusal,
          };
       }
       if (target.unaddressable) {
@@ -5223,7 +5307,12 @@ export class ExtractBinder {
    async planExtracts(): Promise<PlannedExtract[]> {
       const scan = await this.current();
       const bound = await this.boundConnections(scan);
-      const all: { target: BoundTarget; refusal?: ExtractRefusal }[] = [];
+      const all: {
+         target: BoundTarget;
+         refusal?: ExtractRefusal;
+         /** An origin that could not be described, refusing it while nothing is bound. */
+         undescribed?: ExtractRefusal;
+      }[] = [];
       const destinationOf = new Map<string, ExtractDestination | undefined>();
       const entries = this.manifestEntries();
       for (const connection of bound.values()) {
@@ -5231,24 +5320,34 @@ export class ExtractBinder {
          // refuses the extract alone (`loadOutcome`), and nothing builds it
          // until a load no longer finds it. An origin that could not be
          // described is built once it answers.
+         const verdicts = (await connection.loadVerdicts(entries)).filter(
+            (v) =>
+               v.finding &&
+               loadOutcome(v.finding, v.generationBound) === "refused",
+         );
          const refusedAlone = new Map(
-            (await connection.loadVerdicts(entries))
-               .filter(
-                  (v) =>
-                     v.finding &&
-                     !UNDESCRIBED_CODES.has(v.finding.code) &&
-                     loadOutcome(v.finding, v.generationBound) === "refused",
-               )
+            verdicts
+               .filter((v) => !UNDESCRIBED_CODES.has(v.finding!.code))
+               .map((v) => [v.declaration, v.finding!]),
+         );
+         const undescribedAlone = new Map(
+            verdicts
+               .filter((v) => UNDESCRIBED_CODES.has(v.finding!.code))
                .map((v) => [v.declaration, v.finding!]),
          );
          for (const t of await connection.boundTargets()) {
             const refusal = t.refusal ?? refusedAlone.get(t.target.declaration);
-            all.push({ target: t.target, ...(refusal ? { refusal } : {}) });
+            const undescribed = undescribedAlone.get(t.target.declaration);
+            all.push({
+               target: t.target,
+               ...(refusal ? { refusal } : {}),
+               ...(undescribed ? { undescribed } : {}),
+            });
             destinationOf.set(t.target.address, connection.destination);
          }
       }
       const planned: PlannedExtract[] = [];
-      for (const { target, refusal } of all) {
+      for (const { target, refusal: held, undescribed } of all) {
          const d = target.declaration;
          let compiled: CompiledExtractQuery | undefined;
          try {
@@ -5256,6 +5355,11 @@ export class ExtractBinder {
          } catch {
             compiled = undefined;
          }
+         // One whose origin could not describe it is planned for a build
+         // while its query compiles; when it does not, nothing could build
+         // it, so it is planned refused with that finding (F-58), and its
+         // warning, summary row and verdict name it.
+         const refusal = held ?? (compiled ? undefined : undescribed);
          if (!compiled && !refusal) continue;
          const sql = compiled
             ? await this.buildSqlOf(d, scan).catch(() => undefined)

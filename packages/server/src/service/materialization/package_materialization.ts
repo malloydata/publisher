@@ -47,6 +47,7 @@ import { type TableReadTrigger } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import {
    materializationDigest,
+   extractBoundKey,
    materializationSummary,
    type MaterializationDigest,
    type MaterializationItem,
@@ -109,7 +110,7 @@ type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
 /** A plan that plans nothing, as the build-plan route answers for none. */
 const EMPTY_PLAN: BuildPlan = { graphs: [], sources: {} };
 
-/** The served plan of a package that declares no persist source. */
+/** The one plan's base for a package that declares no stored table. */
 const EMPTY_SERVED_PLAN: BuildPlan = Object.freeze({
    graphs: [],
    sources: {},
@@ -118,7 +119,7 @@ const EMPTY_SERVED_PLAN: BuildPlan = Object.freeze({
    omittedFiles: [],
 });
 
-import type { BoundTables } from "./host";
+import type { BoundTables, StoredEntriesOnly } from "./host";
 import {
    BindingLifecycle,
    type BindUpdate,
@@ -154,6 +155,15 @@ export interface PackageMaterializationOwner {
    publishedSurface():
       | { modelPath: string; names: string[]; queries?: string[] }[]
       | undefined;
+   /**
+    * Whether `entries` bind a generation of `extract` that its readers
+    * accept (the extract binding's own check). Absent: no extract reads as
+    * bound.
+    */
+   extractGenerationBound?(
+      entries: readonly ManifestEntry[],
+      extract: PlannedExtract,
+   ): boolean;
 }
 
 /** How long a `/status` digest is reused while what it reads stands. */
@@ -179,10 +189,13 @@ export class PackageMaterialization {
     */
    private keptTables: readonly KeptTable[] = [];
    /**
-    * What the newest refreshes found of each incremental source's checks,
-    * by content address, while one is unpassed (see noteIncrementalCheck).
-    * In memory: after a restart, the next run that finds it again restores
-    * it.
+    * What this server's newest refreshes found of each incremental source's
+    * checks, by content address, while one is unpassed (see
+    * noteIncrementalCheck). In memory, so only a check that could not run is
+    * warned of from here (after a restart, the next run that finds it again
+    * restores it): a repeated merge key is warned of from the bound
+    * manifest's entries, which every replica binds
+    * ({@link incrementalCheckWarnings}).
     */
    private incrementalChecks = new Map<string, IncrementalCheckState>();
    /** See {@link setUnprovenGenerations}. */
@@ -265,18 +278,24 @@ export class PackageMaterialization {
 
    // ---- The plan (PlanLifecycle) ------------------------------------------
 
-   getBuildPlan(): BuildPlan | null {
-      return this.plan.buildPlan;
-   }
-
    /**
-    * The build plan as a host reads it (`GET …/build-plan`): the persist
-    * plan with the package's extracts joined, and each `#(index)`
-    * dimension's upstreams rendered against both. A package that declares
-    * no persist source answers an empty persist plan, its indexes listed all
-    * the same.
+    * The package's one build plan, as a host reads it (`GET …/build-plan`):
+    * every table it plans, stored entries and extracts alike (an extract's
+    * entry carries `extract`), and each `#(index)` dimension's upstreams
+    * rendered against it. A package that plans nothing answers an empty
+    * plan, its indexes listed all the same. While the extracts are still
+    * being planned, a BuildPlanRefreshingError (extract_plan_state.ts).
+    *
+    * Code that must skip extracts says so: with `{ mechanism: "stored" }`,
+    * the stored entries alone, the plan as the load derived it before its
+    * extracts were planned (the same object while it stands); null when
+    * the package declares no stored table or the plan could not be derived.
+    * That form never waits on the extract planning, so never throws.
     */
-   getServedBuildPlan(): BuildPlan {
+   getBuildPlan(): BuildPlan;
+   getBuildPlan(only: StoredEntriesOnly): BuildPlan | null;
+   getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null {
+      if (only?.mechanism === "stored") return this.plan.buildPlan;
       return this.withIndexUpstreams(
          this.plan.servedBuildPlan(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
       );
@@ -743,7 +762,7 @@ export class PackageMaterialization {
    /** The served plan's `indexes`; undefined while it cannot be read. */
    private servedIndexes(): BuildPlan["indexes"] | undefined {
       try {
-         return this.getServedBuildPlan().indexes;
+         return this.getBuildPlan().indexes;
       } catch {
          return undefined;
       }
@@ -831,9 +850,17 @@ export class PackageMaterialization {
 
    // ---- Verdicts (ServeVerdicts) ------------------------------------------
 
-   /** See {@link ServeVerdicts.verdicts}. */
+   /**
+    * One verdict per table of every kind: each stored table's
+    * ({@link ServeVerdicts.verdicts}) and each `#(extract)`'s its load did
+    * not refuse ({@link withExtractVerdicts}), the same rows a dry run's
+    * preview judges.
+    */
    serveVerdicts(): ServeVerdict[] {
-      return this.withAsOfBuild(this.verdicts.verdicts());
+      return this.withExtractVerdicts(
+         this.withAsOfBuild(this.verdicts.verdicts()),
+         this.plannedExtracts(),
+      );
    }
 
    // ---- The materialization summary ---------------------------------------
@@ -890,6 +917,7 @@ export class PackageMaterialization {
       draft?: MaterializationSummaryInput["plan"],
       verdicts?: ServeVerdict[],
    ): MaterializationSummary | undefined {
+      const extracts = draft === undefined ? this.plannedExtracts() : [];
       const summary = materializationSummary({
          plan: draft ?? {
             plan: this.plan.buildPlan,
@@ -898,7 +926,16 @@ export class PackageMaterialization {
          },
          mode: this.materializationMode(),
          ...(draft === undefined && {
-            verdicts: verdicts ?? this.serveVerdicts(),
+            verdicts: this.withExtractVerdicts(
+               verdicts ?? this.serveVerdicts(),
+               extracts,
+            ),
+         }),
+         ...(extracts.length > 0 && {
+            extracts: {
+               planned: extracts,
+               bound: this.boundExtracts(extracts),
+            },
          }),
          bound: { database: this.binding.boundDatabaseEntries() ?? {} },
          failures: this.buildFailures,
@@ -985,10 +1022,13 @@ export class PackageMaterialization {
       if (surface === undefined) return () => true;
       const exported = this.exportedDeclarations(surface);
       return (item) => {
+         // A view's, a rollup's or a view extract's root is its source.
          const root =
             item.kind === "view" || item.kind === "rollup"
                ? item.source
-               : item.name;
+               : item.kind === "extract"
+                 ? (item.source ?? item.name)
+                 : item.name;
          return (
             root !== undefined &&
             item.modelPath !== undefined &&
@@ -1064,9 +1104,75 @@ export class PackageMaterialization {
       return digest;
    }
 
-   /** See {@link ServeVerdicts.preview}. */
+   /**
+    * See {@link ServeVerdicts.preview}; with a verdict for each `#(extract)`
+    * not refused at load ({@link extractVerdicts}).
+    */
    async previewServeVerdicts(): Promise<ServeVerdict[]> {
-      return this.withAsOfBuild(await this.verdicts.preview());
+      return this.withExtractVerdicts(
+         this.withAsOfBuild(await this.verdicts.preview()),
+         this.plannedExtracts(),
+      );
+   }
+
+   /** The package's planned extracts; none while that plan is being made. */
+   private plannedExtracts(): readonly PlannedExtract[] {
+      try {
+         return this.plan.extractPlan;
+      } catch {
+         return [];
+      }
+   }
+
+   /**
+    * Which of `extracts` have a generation bound now that their readers
+    * accept (the read path's own check, `generationOf`), by
+    * `extractBoundKey`: an entry it rejects, such as one with no snapshot,
+    * is not bound.
+    */
+   private boundExtracts(extracts: readonly PlannedExtract[]): Set<string> {
+      const entries = this.binding.boundExtractEntries();
+      const out = new Set<string>();
+      const accepts = this.owner.extractGenerationBound;
+      if (entries.length === 0 || !accepts) return out;
+      for (const p of extracts) {
+         if (accepts.call(this.owner, entries, p)) {
+            out.add(extractBoundKey(p.target, p.address));
+         }
+      }
+      return out;
+   }
+
+   /**
+    * `verdicts` with one for each of `extracts` it lacks and its load did
+    * not refuse: `serves` while a generation of it is bound, else
+    * `awaiting_build`. An extract is never answered live, so it has no
+    * `live` verdict; a refused one has none (its summary row says why).
+    */
+   private withExtractVerdicts(
+      verdicts: ServeVerdict[],
+      extracts: readonly PlannedExtract[],
+   ): ServeVerdict[] {
+      if (extracts.length === 0) return verdicts;
+      const judged = new Set(verdicts.map((v) => v.sourceID));
+      const bound = this.boundExtracts(extracts);
+      const added: ServeVerdict[] = [];
+      for (const p of extracts) {
+         if (p.refusal || judged.has(p.sourceID)) continue;
+         const serves = bound.has(extractBoundKey(p.target, p.address));
+         added.push({
+            sourceName: p.queryName,
+            sourceID: p.sourceID,
+            modelPath: p.modelPath,
+            origin: "extract",
+            tier: "extract",
+            verdict: serves ? "serves" : "awaiting_build",
+            message: serves
+               ? `A generation of ${p.target} is bound: queries on it read that copy, never its origin.`
+               : `No generation of ${p.target} serves yet: queries on it fail 409 (EXTRACT_AWAITING_BUILD, or EXTRACT_EXPIRED past its freshness.max) until a build binds one, and are never answered live.`,
+         });
+      }
+      return added.length > 0 ? [...verdicts, ...added] : verdicts;
    }
 
    /**
@@ -1113,6 +1219,7 @@ export class PackageMaterialization {
          ...nearMisses,
          ...this.persistRefusalWarnings(),
          ...this.asOfBuildWarnings(),
+         ...this.extractRefusalWarnings(),
          // One verdict pass: unreachable, and the deployment facts.
          ...this.verdictWarnings(),
       ];
@@ -1120,6 +1227,28 @@ export class PackageMaterialization {
 
    annotationFindingWarnings(): ApiPackageWarning[] {
       return warnings.annotationFindingWarnings(this.plan.annotationFindings);
+   }
+
+   /**
+    * One `extract-refused` warning per planned extract refused at load;
+    * none while the extract plan is still being made (it is the plan's to
+    * say, once made).
+    */
+   private extractRefusalWarnings(): ApiPackageWarning[] {
+      let extracts: readonly PlannedExtract[];
+      try {
+         extracts = this.plan.extractPlan;
+      } catch {
+         return [];
+      }
+      // A refusal can quote the warehouse's error, which can name a place
+      // the server keeps files: shown package-relative, as every caller
+      // surface shows it.
+      const packagePath = this.owner.packagePath();
+      return warnings.extractRefusalWarnings(extracts).map((w) => ({
+         ...w,
+         message: callerVisibleText(w.message, packagePath),
+      }));
    }
 
    /** The refusal warnings a planner's finding made (see annotationFindingWarnings). */
@@ -1160,7 +1289,10 @@ export class PackageMaterialization {
    private incrementalCheckWarnings(): ApiPackageWarning[] {
       return warnings.incrementalCheckWarnings(
          this.plan.buildPlan,
-         this.incrementalChecks,
+         warnings.incrementalCheckStates(
+            this.incrementalChecks,
+            this.binding.boundMergeKeysNotUnique(),
+         ),
       );
    }
 

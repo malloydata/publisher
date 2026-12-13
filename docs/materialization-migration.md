@@ -33,6 +33,8 @@ compared to live.
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
 
+<a id="upgrading-to-0250-persist-on-a-source-is-materialize"></a>
+
 ## Upgrading to 0.25.0: `#@ persist` on a source is `#(materialize)`
 
 From 0.25.0, a `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it
@@ -49,10 +51,7 @@ its copy, never live. `#@ persist` on a view or a named query is unchanged.
 always held it, and the dimensions its `extend` block adds are computed when it is read. Its build is
 the source itself, so its table keeps its content address: a bound table keeps serving, and an
 incremental source does not seed again. Moving the line to `#(materialize)` rebuilds the source once,
-since `#(materialize)` also stores the `extend` block's dimensions. One exception: when a model's
-`#@ persist` sources cannot be planned for the name fold, a source that shares a build with a
-refused one may move address and rebuild once. It is never silent: the plan logs and counts
-`fold_siblings_unplanned` ([configuration.md](configuration.md), plan findings).
+since `#(materialize)` also stores the `extend` block's dimensions. One exception: a source that shares its build (the same build SQL, another `name=`) with a source now refused or left unplanned (a keyed extension that inherits a given-reading `where:`, a source its file's export list leaves out, one under a dot-directory) moves to its own address and rebuilds once, with the same answers: a source with no table is no member of its build's name fold.
 
 **Nothing is answered live that was served from its table, with one exception.** A stored source
 whose trailing `extend` writes `rename:` is served from its table, as before. The exception is an
@@ -70,15 +69,22 @@ source and an extension inheriting its given-reading `where:` (`#@ persist sourc
 from its table. It is now refused (`inherited_where_with_given`, a `materialize-not-built` warning)
 and answered live, with the same answers. The source keeps its address.
 
-**A known limit, refused alone and answered live:** a model file with an `export { … }` list that
-leaves out one of its own stored sources still plans that source. To do that, Publisher exports
-it to the build it generates, and to nothing else. A file that imports such a model without a
-name list (`import "a.malloy"`), declares its own source under the unexported stored source's
-name, and also extends a source of that model, can collide with it in its own build. Each of its
-stored sources whose build meets the collision is refused (`generated_build_failed`, "the
-model's export list hides '…', which an importing model redefines") and answered live, with the
-same answers. Rename one of the two sources, or import
-the model with a name list (`import { a } from "a.malloy"`).
+**A stored source must be exported by its file.** A model file with an `export { … }` list that
+leaves out one of its own stored sources does not plan it: the build Publisher generates imports
+the source from its file, as any importer does. The source is refused (`generated_build_failed`,
+"its file's `export { … }` list leaves it out") and answered live, and so is an extension built
+over it; 0.24.x planned a `#@ persist` one. Add the source to the list to store it.
+
+**A stored source under a dot-directory is not planned.** A file under a dot-directory
+(`.shared/base.malloy`) is in no model list, so a stored source declared there, under either
+spelling, is not planned: a model that reaches it warns `materialize-not-built` ("its file is
+under a dot-directory"), and it is answered live. Nothing is built over it: an extension, persisted
+view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live, however
+many files are between; a query-shaped source over it is built from the warehouse. 0.24.x
+planned a `#@ persist` one. Only the planning is dropped: its lines are validated as a model's own
+are, so a deprecated key or an unparseable line is reported, and a malformed one (both annotations on
+one source, an invalid key) fails the load. Move the file out of the dot-directory to store the
+source.
 
 **What now loads or builds that did not:**
 
@@ -93,8 +99,6 @@ the model with a name list (`import { a } from "a.malloy"`).
   query-shaped `#@ persist` extension of another is its own build from the warehouse, as before; a
   table-shaped one (an extension of a stored `t extend { … }` source, with its own `#@ persist`) is
   read as `#(materialize)` and built over its parent's stored table, so a refresh reads that snapshot.
-- **A `#(materialize)` source in a file under a dot-directory** (`.shared/base.malloy`) that a model
-  imports now plans, as a `#@ persist` one always did.
 - **A `#(materialize)` query over a `#@ persist` source** reads that source's table (unless that
   source's `where:` holds a current-time upper bound its build leaves out: then the query is built
   from the warehouse).
@@ -102,7 +106,8 @@ the model with a name list (`import { a } from "a.malloy"`).
   when the two do not write two different `name=`s (both bare, a keyed source with a bare
   extension, or one `name=` on both): both were refused; now the source builds, its `where:`
   applied at read, and only the extension is refused (`inherited_where_with_given`). With a
-  different `name=` on each, the source kept its table and keeps its address.
+  different `name=` on each, the source kept its table, and now moves to its own address and
+  rebuilds once.
 - **A rollup on an extension of a stored source that declares its own gate** is planned over the
   base's table with its gate applied at read, as over a `#(materialize)` base.
 
@@ -119,19 +124,18 @@ none of the stored tables its statement reaches and recomputes them (on 0.24.x i
 the refinement as a source (`source: daily_x is daily extend { … }`, then
 `monthly is daily_x -> { … }`) for the query to read `daily`'s table. A persisted view,
 named query or rollup over stored sources, joined or in another file, reads their tables when the
-downstream's model imports each stored source's declaring file itself. A base reached only through
+downstream's model imports each stored source's declaring file itself. A base reached through
 another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is
-planned as on 0.24.x: over a `#@ persist` `orders` the downstream still reads its table, through the
-files between, when there are at most seven of them (with more, it is refused,
-`upstream_table_unusable`, and answered live, where 0.24.x read its table); over a
-`#(materialize)` `orders` it is refused (`upstream_table_unusable`) and answered live however many
-files are between, never recomputed from the warehouse. A rollup is the exception there, unchanged
-from 0.24.x: over a `#(materialize)` base reached only through another file's import it is built
-from its base's definition. To read a `#(materialize)` base's table, have
-the downstream read the stored source through its own model's import of the source's file: declare
-the refinement it reads in that model (`import { orders } from "a.malloy"`, then
+refused (`upstream_table_unusable`, "only through another file's import") and answered live,
+under either spelling and however many files are between, never recomputed from the warehouse.
+That is stricter than 0.24.x, which read a `#@ persist` `orders`' table through the files between
+and built a rollup over a `#(materialize)` `orders` from its base's definition. To read the base's
+table, have the downstream read the stored source through its own model's import of the source's
+file: declare the refinement it reads in that model (`import { orders } from "a.malloy"`, then
 `source: s is orders extend { … }`). Adding a direct import beside a refinement another file
 defines does not rebind that refinement, so the downstream is still refused.
+A rollup records as its upstreams only the stored sources its build SQL reads, so a joined
+source none of its fields reads is not one (from 0.25.0, #2480).
 An extension that writes its own `#@` line inherits its base's keys, as before.
 
 ## What is deprecated, and when
