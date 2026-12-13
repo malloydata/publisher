@@ -1829,6 +1829,7 @@ def show_report(a, st: State) -> dict:
         n_now, labels_now = current_check(st)
         rep["standing"] = standing_report(a, st, labels_now, n_now)
         rep["awaiting_signoff"] = awaiting_lines(a, st, rep["standing"]["awaiting_signoff"])
+        rep["stale_routes"] = stale_route_lines(a, st, labels_now)
         rep["unstable"] = [unstable_row(f) for f in unstable_findings(a, st, labels_now)]
     issues: dict[str, dict] = {}
     rep["diagnose"] = base_check(st)[0] if base else None
@@ -1954,6 +1955,7 @@ def cmd_show(a) -> int:
         sd = rep["standing"]
         out.append(f"where the base model stands, {standing_of(sd)}: {sd['line']}")
         out += [f"  {x}" for x in rep.get("awaiting_signoff") or []]
+        out += [f"  {x}" for x in rep.get("stale_routes") or []]
         for u in rep["unstable"]:
             out.append(f"  unstable, a failure to fix: {u['qid']}: right on {u['right']} of {u['tries']} tries; "
                        f"{u['cause']} (finding {u['finding']}, owner {u['owner']}); fix: {u['fix']}")
@@ -6667,6 +6669,29 @@ def standing_report(a, st: State, labels: list[str], n: int) -> dict:
             "questions": {q: {"reading": readings.get(q), "right": sum(x in score_rules.RIGHT_OUTCOMES for x in o),
                               "tries": len([x for x in o if x is not None])}
                           for q, o in sorted(tries.items()) if splits.get(q, "") in WORKING_SPLITS}}
+
+
+def stale_route_lines(a, st: State, labels: list[str]) -> list[str]:
+    """A line per working question whose golden's routes are stale on the model these runs measured: a
+    stored route no longer gives the golden's value, or no longer runs (the STALE-ROUTES Findings the
+    answer runs' Diagnose stored, boxes/diagnose_answer.py). A finding against the set, never a search
+    miss. Each question once, from its newest run; a held-out one is counted, never named."""
+    from boxes import diagnose_answer
+    splits = case_splits(a.set_dir)
+    store = record_store(a, st)
+    code = diagnose_answer.CAUSES["stale routes"][0]
+    seen: dict[str, tuple] = {}
+    for label in reversed(labels):
+        sc = store.run_scorecard(label)
+        for f in (store.findings(sc.id) if sc is not None else []):
+            if f.code == code:
+                for i in f.items:
+                    seen.setdefault(i["qid"], (f, i))
+    out = [f"stale routes, a finding against the set ({f.code}, {f.failure_group}, owner {f.owner}, finding {f.id}): "
+           f"{q}: {i.get('why') or 'a stored route is stale'}; fix: {diagnose_answer.FIX}"
+           for q, (f, i) in sorted(seen.items()) if splits.get(q, "") in WORKING_SPLITS]
+    held = sum(1 for q in seen if splits.get(q, "") not in WORKING_SPLITS)
+    return out + ([f"stale routes on {held} held-out question(s): {diagnose_answer.FIX}"] if held else [])
 
 
 def run_tries(a, st: State, label: str) -> list[dict]:

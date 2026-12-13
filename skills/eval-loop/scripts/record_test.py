@@ -2015,6 +2015,26 @@ class SearchFirstTest(Base):
     def answer_runs(self):
         return [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
 
+    def test_r_show_lists_a_stale_route_as_a_finding_against_the_set(self):
+        """SC3, paid run 6 item 4: stale means a stored route no longer gives the golden's value or no longer
+        runs. The finding is stored by the answer run and R show prints it."""
+        lines = [json.loads(x) for x in (self.set / "routes.jsonl").read_text().splitlines()]
+        for x in lines:
+            if x["qid"] == "q5" and x["model"] == "c0ffee":
+                x["routes"][0].update(state="fails", note="'total' is not defined")
+                x["state"] = "fails"
+        (self.set / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        self.baseline()
+        found = [r for r in self.rows("opt_finding__") if r["code"] == "STALE-ROUTES"]
+        self.assertEqual({(r["owner"], r["failure_group"], r["qids"]) for r in found}, {("dataset", "X13", "q5")})
+        shown = self.R("show")[1]
+        self.assertIn("stale routes, a finding against the set (STALE-ROUTES, X13, owner dataset, finding fd-", shown)
+        self.assertIn("q5: route 1 (run: x) no longer runs: it names a field the model no longer has ('total' is "
+                      "not defined); fix: have the golden agent write the routes again", shown)
+        self.assertEqual(len(json.loads(self.R("show", "--json")[1])["stale_routes"]), 1)
+        # A question whose routes all still give their value is never listed, whatever route its answers took.
+        self.assertNotIn("q4: route", shown)
+
     def test_an_edits_routes_are_settled_before_its_answer_run_is_paid_for(self):
         """Rule GO7, paid run 6 item 5: the routes of an edit's model version are run, and written again
         where the edit changed the model's fields, before its answers are paid for and scored."""

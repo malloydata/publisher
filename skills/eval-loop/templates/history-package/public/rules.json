@@ -35,8 +35,8 @@
     "words": "for every way to answer it, search did not return a field it needs on its source"
    },
    "stale_routes": {
-    "label": "found, and the routes are stale",
-    "words": "the answer is right and search returned every field its final query read, so search found what it needed. The routes written for this model version say it missed: they are stale, which is a finding against the set and never a search miss"
+    "label": "the routes are stale",
+    "words": "a route written for this question on this model version no longer gives the golden's value, or no longer runs because it names a field the model no longer has. That is a finding against the set, never a search miss"
    }
   },
   "authorities": {

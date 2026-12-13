@@ -471,9 +471,31 @@ def route_search(routes: dict[str, Any] | None, returned: Iterable[str]) -> dict
     return {"status": "found" if not miss else "miss", "route": i, "needs": needs, "missing": miss, "note": ""}
 
 
+# A stored route is stale when it no longer gives the golden's value on the
+# model version it is kept for (`differs`), or no longer runs there (`fails`:
+# it names a field the model no longer has). Every routes line is made by
+# running its routes on that version, so the stored state says which. A right
+# answer that took another route is "right, by another route": that says
+# nothing against the routes, and is never stale.
+STALE_ROUTE_STATES = ("differs", "fails")
+STALE_ROUTE_WORDS = {"differs": "no longer gives the golden's value",
+                     "fails": "no longer runs: it names a field the model no longer has"}
+
+
+def stale_routes(routes: dict[str, Any] | None) -> list[str]:
+    """SC3: why a question's routes for this model version are stale, one line
+    per stale route; empty when none is. `routes` is the question's item of
+    the Routes value (None when the version has none: nothing to call stale).
+    A finding against the set, never a search miss."""
+    return [f"route {i + 1} ({r.get('query') or 'no query'}) {STALE_ROUTE_WORDS[r['state']]}"
+            + (f" ({r['note']})" if r.get("note") else "")
+            for i, r in enumerate((routes or {}).get("routes") or []) if r.get("state") in STALE_ROUTE_STATES]
+
+
 def found_by_answer(final: dict[str, Any] | None, returned: Iterable[str]) -> bool:
     """SC3: did search return every field a right answer's final query read,
-    on the source it entered? Then search is found whatever the routes say."""
+    on the source it entered? Then search is found whatever the routes say:
+    the answer took another route, which the try's outcome already says."""
     if not final or not final.get("source") or not final.get("fields"):
         return False
     got = list(returned)
@@ -519,9 +541,10 @@ SEARCH_STATUS_WORDS = {
                                                   "question on this model, so search could not be judged"},
 }
 # What search did for one answer, as its page says it (AP1): the verdict's
-# `retrieval` (complete, short, nothing_to_find, not_checkable), or
-# `stale_routes` when SC3 set it. Nothing to find and stale routes are said as
-# such, never as a miss.
+# `retrieval` (complete, short, nothing_to_find, not_checkable). Nothing to
+# find is said as such, never as a miss. `stale_routes` is not a search
+# status: it is said beside the status when the verdict's `stale_routes` is
+# set (`stale_routes` above).
 ANSWER_SEARCH_WORDS = {
     "complete": {"label": "found", "words": "search returned every field of one way to answer it, on that way's "
                                             "source"},
@@ -531,10 +554,10 @@ ANSWER_SEARCH_WORDS = {
     "not_checkable": {"label": "not checked", "words": "nobody has written how to answer the question on this "
                                                        "model version, or its searches were not recorded, so what "
                                                        "search returned was not checked"},
-    "stale_routes": {"label": "found, and the routes are stale",
-                     "words": "the answer is right and search returned every field its final query read, so search "
-                              "found what it needed. The routes written for this model version say it missed: they "
-                              "are stale, which is a finding against the set and never a search miss"},
+    "stale_routes": {"label": "the routes are stale",
+                     "words": "a route written for this question on this model version no longer gives the "
+                              "golden's value, or no longer runs because it names a field the model no longer "
+                              "has. That is a finding against the set, never a search miss"},
 }
 SEARCH_OUTCOME = {"pass": "right", "fail": "wrong", "neither": "neither"}
 

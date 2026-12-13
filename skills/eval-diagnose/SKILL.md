@@ -185,7 +185,7 @@ code: do not stretch a group to fit.
 | `BAD-QUESTION` | the question has no single answer even with every term defined: ties, a rank with no order, a figure the data does not hold | dataset |
 | `UNDERSPECIFIED` | a term in the question has no agreed meaning yet, because the business has not decided it: "adjusted sales" that never says what the adjustment is, or whether revenue includes tax. Not a model gap: once someone decides, a model that lacks the meaning is `UNDEFINED-TERM` | dataset: the asker, or whoever owns the definition, decides. Never scored against the model |
 | `CORRECT-SUPERSET` | every expected row present, plus extra context, and the judge failed it | dataset: the rubric should accept it |
-| `STALE-ROUTES` | the answer was right and search returned every field its final query read, yet the golden's routes for this model version say search missed: the routes are stale, never a search miss. Score finds these and the record writes them itself; the fix is the golden agent writing the routes again (`golden_routes.py ask`) | dataset |
+| `STALE-ROUTES` | a route stored for the question on this model version no longer gives the golden's value, or no longer runs because it names a field the model no longer has. A right answer that took another route is "right, by another route" and makes nothing stale. A finding against the set, never a search miss. Score finds these and the record writes them itself (`R show` lists them); the fix is the golden agent's: `golden_routes.py rewrite --set <set> --qid <qid>` | dataset |
 
 A cheap tell for a bad golden: an impossible magnitude; identical values across
 entities that should differ; `SUM` or `COUNT(*)` over a join that duplicates on

@@ -894,17 +894,41 @@ class RouteAndSearch(unittest.TestCase):
     def att(self, *ids):
         return {"calls": [{"tool": "get_context", "rankedSummary": {"entityIds": list(ids)}}]}
 
-    def test_a_right_answer_whose_fields_came_back_is_found_and_the_routes_are_stale(self):
+    def test_a_right_answer_by_another_route_is_found_and_the_routes_are_not_stale(self):
+        # Paid run 6, item 4: orders per customer was right by another route, its own fields had come back,
+        # and the stored route still gave the value. It was flagged "routes are stale", which was false.
         from boxes import score_answer as sa
         final = {"source": "order_items", "fields": ["delivered_customer_count"]}
         got, rows = sa.retrieval({"qid": "q"}, self.att("measure:order_items:delivered_customer_count"),
                                  self.ROUTES, final, "right_other_route")
-        self.assertEqual((got["retrieval"], got["stale_routes"]), ("complete", True))
+        self.assertEqual((got["retrieval"], got["stale_routes"], got["stale_why"]), ("complete", False, ""))
         self.assertEqual([r["need"] for r in rows], ["field:order_items:delivered_customer_count"])
         # Wrong, the same search is a miss of the routes' needs, never stale.
         got, _ = sa.retrieval({"qid": "q"}, self.att("measure:order_items:delivered_customer_count"),
                               self.ROUTES, final, "wrong")
         self.assertEqual((got["retrieval"], got["stale_routes"]), ("short", False))
+
+    def test_a_stored_route_that_no_longer_gives_the_value_or_no_longer_runs_is_stale(self):
+        from boxes import score_answer as sa
+        from boxes import score_rules as sr
+        route = self.ROUTES["routes"][0]
+        moved = {**self.ROUTES, "routes": [{**route, "query": "run: a", "state": "differs", "note": "n differ"}]}
+        gone = {**self.ROUTES, "routes": [route, {**route, "query": "run: b", "state": "fails",
+                                                  "note": "'status' is not defined"}]}
+        self.assertEqual(sr.stale_routes(self.ROUTES), [])
+        self.assertEqual(sr.stale_routes(None), [])
+        self.assertEqual(sr.stale_routes(moved), ["route 1 (run: a) no longer gives the golden's value (n differ)"])
+        self.assertEqual(sr.stale_routes(gone), ["route 2 (run: b) no longer runs: it names a field the model "
+                                                 "no longer has ('status' is not defined)"])
+        # It is a fact about the question's routes on this model version, whatever the answer did.
+        for outcome in ("right", "wrong", None):
+            got, _ = sa.retrieval({"qid": "q"}, self.att(), moved, None, outcome)
+            self.assertEqual((got["stale_routes"], got["route_search"]), (True, "no_routes"), outcome)
+            self.assertIn("no longer gives the golden's value", got["stale_why"])
+        # One route still gives the value, so search is still read off it; the other is stale all the same.
+        got, _ = sa.retrieval({"qid": "q"}, self.att("dimension:order_items:customers.customer_id",
+                                                      "dimension:order_items:status"), gone, None, "right")
+        self.assertEqual((got["retrieval"], got["stale_routes"]), ("complete", True))
 
     def test_no_routes_is_not_checkable_and_a_missing_definition_has_nothing_to_find(self):
         from boxes import score_answer as sa
@@ -924,13 +948,18 @@ class RouteAndSearch(unittest.TestCase):
         from boxes import diagnose_answer, fixtures
         sc = fixtures.scorecard([("q", "pass", 1.0), ("r", "pass", 1.0)], instrument="answer")
         import dataclasses
-        sc = dataclasses.replace(sc, items=[{**sc.items[0], "try_outcome": "right_other_route",
-                                              "search": {"stale_routes": True, "retrieval": "complete"}},
+        why = "route 1 (run: a) no longer gives the golden's value (n differ)"
+        sc = dataclasses.replace(sc, items=[{**sc.items[0], "try_outcome": "wrong",
+                                              "search": {"stale_routes": True, "stale_why": why,
+                                                         "retrieval": "not_checkable"}},
                                              {**sc.items[1], "search": {"stale_routes": False}}])
         m = type("M", (), {"id": "ms-1"})()
         (f,) = diagnose_answer.diagnose(sc, m)
         self.assertEqual((f.code, f.owner, f.failure_group, [i["qid"] for i in f.items]),
                          ("STALE-ROUTES", "dataset", "X13", ["q"]))
+        said = diagnose_answer.lines(f)
+        self.assertIn("stale routes (1 question(s); STALE-ROUTES, owner dataset, X13)", said[0])
+        self.assertIn(f"  q: {why}; fix: have the golden agent write the routes again", said[1])
 
     def test_the_policy_line_the_judge_reads(self):
         from boxes import score_answer as sa

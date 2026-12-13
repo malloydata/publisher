@@ -99,12 +99,13 @@ def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
 # What a verdict says of search: the needs of the route search found whole, or
 # of the one it came closest to, and the ones delivered (comma-joined);
 # `complete`, `short`, `nothing_to_find` or `not_checkable`; the recall; and
-# how many needs there were and were found. `stale_routes` is SC3: the answer
-# was right, search returned every field its final query read, and the routes
-# said search missed: the routes are stale, and that is no search miss.
+# how many needs there were and were found. `stale_routes` is SC3: a route
+# stored for this model version no longer gives the golden's value, or no
+# longer runs (score_rules.stale_routes), with why in `stale_why`. It does
+# not depend on the answer: a right answer by another route is not stale.
 NOT_CHECKABLE = {"entities_required": None, "entities_delivered": None, "retrieval": "not_checkable",
                  "retrieval_recall": None, "retrieval_recall_exact": None, "retrieval_needed": None,
-                 "retrieval_found": None, "stale_routes": False, "route_search": None}
+                 "retrieval_found": None, "stale_routes": False, "stale_why": "", "route_search": None}
 
 
 def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] | None,
@@ -119,12 +120,12 @@ def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] 
     events = [{**c, "kind": "tool_call", "qid": qid, "sample": None, "phase": None} for c in att.get("calls") or []]
     got, _, _, asked = score_retrieval.retrieved(events, key)
     rs = score_rules.route_search(routes, got)
-    out = {**NOT_CHECKABLE, "route_search": rs["status"]}
-    # SC3: a right answer whose final query's fields all came back is found, routes or none. Routes that
-    # said it missed are stale; with no routes for this model version there is nothing to call stale.
+    stale = score_rules.stale_routes(routes)
+    out = {**NOT_CHECKABLE, "route_search": rs["status"], "stale_routes": bool(stale), "stale_why": "; ".join(stale)}
+    # SC3: a right answer whose final query's fields all came back is found, routes or none. It took
+    # another route, which its outcome says; that alone never makes the routes stale.
     if try_out in score_rules.RIGHT_OUTCOMES and rs["status"] in ("miss", "no_routes") \
             and score_rules.found_by_answer(final, got):
-        out["stale_routes"] = rs["status"] == "miss"
         needs = [f"field:{final['source']}:{f}" for f in final["fields"]]
         rs = {**rs, "status": "found", "needs": needs, "missing": []}
     if rs["status"] == "no_routes" or score_retrieval.unmeasured_calls(events, key) and rs["status"] == "miss":
