@@ -477,7 +477,7 @@ export function planModelPersistedQueries(
       }
       // The run target: a source declared by name in the query's own file, or
       // one written inline. A name declared in another file needs an overlay
-      // of two files to serve, which comes later.
+      // of two files to serve.
       let runTarget: { sourceID: string; sourceName: string } | undefined;
       const ref = query.def.structRef;
       if (typeof ref === "string") {

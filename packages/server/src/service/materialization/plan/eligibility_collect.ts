@@ -59,19 +59,13 @@ type WireRefusedSource = components["schemas"]["RefusedSource"];
 interface EligibilityPlan {
    tables: Record<string, TablePlan>;
    connectionDigests: Record<string, string>;
-   /** The plan's table folds (CompiledBuildPlan.tableFolds). */
    tableFolds?: TableFolds;
-   /** The plan's addresses (CompiledBuildPlan.addresses). */
    addresses: PlanAddresses;
-   /** See `CompiledBuildPlan.managedConnections`. */
    managedConnections?: readonly string[];
-   /** See `CompiledBuildPlan.accessReads`. */
    accessReads?: readonly string[];
-   /** See `CompiledBuildPlan.persistedViews`. */
    persistedViews?: Readonly<
       Record<string, { sourceName: string; viewName: string }>
    >;
-   /** See `CompiledBuildPlan.persistedQueries`. */
    persistedQueries?: Readonly<Record<string, { queryName: string }>>;
    /** See `CompiledBuildPlan.versionScoped` ({@link persistTableTarget}). */
    versionScoped?: boolean;
@@ -270,7 +264,6 @@ function collisionSubjectOf(sourceID: string, name: string): string {
    return `#@ persist source "${name}"`;
 }
 
-/** Each member as `"name" (model)`, sorted, for a collision's message. */
 export function describeMembers(
    members: readonly { name: string; model?: string }[],
 ): string {
@@ -480,7 +473,6 @@ export interface Refusals {
    dropped: ReadonlySet<string>;
 }
 
-/** A pass that refuses nothing. */
 export const NO_REFUSALS: Refusals = { findings: [], dropped: new Set() };
 
 /**
@@ -669,7 +661,6 @@ function eligibilityOf(
          assertPlacementNamed(source);
          assertNoUnboundParameter(source);
          if (ctx.database !== undefined) {
-            // The database gate, as decided for the table once.
             throw ctx.database;
          }
       });
@@ -690,7 +681,7 @@ function eligibilityOf(
    // may coexist with a `sources` entry. Which gate refused is in `reason`.
    //
    // A `#(rollup)` rollup over a gated base whose gates the variant
-   // grafts at read (rows 1 and 21) is not refused for them; a v1 rollup
+   // grafts at read is not refused for them; a v1 rollup
    // always is.
    let keepsGate = false;
    const authorize = refusalOf(() => {

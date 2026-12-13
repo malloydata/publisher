@@ -592,7 +592,6 @@ function walkGateNotes(
    walk(def, 0);
 }
 
-/** A note's gate route, `authorize` when it is a malformed gate, or undefined. */
 function gateRouteOf(text: string): string | undefined {
    try {
       return parseAuthorizeAnnotation(text)?.route;
@@ -601,7 +600,6 @@ function gateRouteOf(text: string): string | undefined {
    }
 }
 
-/** A note entry's text: entries are strings or `{ text }`; anything else has none. */
 function noteText(note: unknown): string | undefined {
    if (typeof note === "string") return note;
    if (note === null || typeof note !== "object") return undefined;
@@ -624,7 +622,7 @@ function noteText(note: unknown): string | undefined {
  *   with no row filter inherited from a source it extends: the bar the
  *   database tier sets.
  *
- * A rollup is asked {@link rollupGateEnforcedAtRead} instead (rows 1 and 21).
+ * A rollup is asked {@link rollupGateEnforcedAtRead} instead.
  *
  * The build, the serve bind and the host-instructed build all ask this one
  * question, so a table is never built that cannot be served, nor served

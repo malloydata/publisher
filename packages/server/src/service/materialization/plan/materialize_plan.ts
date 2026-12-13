@@ -168,16 +168,8 @@ const MATERIALIZE_PAIR_FULL_REFRESH_CODE = "materialize-pair-full-refresh";
  * out of the join's record, so a query reading it answers live.
  */
 const MATERIALIZE_INLINE_COLUMN_LIVE_CODE = "materialize-inline-column-live";
-/**
- * The code on the warning for an incremental extension that rebuilds in full
- * whenever its parent's table changes ({@link extensionFullRefreshFinding}).
- */
 const MATERIALIZE_EXTENSION_FULL_REFRESH_CODE =
    "materialize-extension-full-refresh";
-/**
- * The code on the warning for a range-replace extension of a `merge_key=`
- * parent ({@link extensionKeepsMovedRowsFinding}).
- */
 const MATERIALIZE_EXTENSION_KEEPS_MOVED_ROWS_CODE =
    "materialize-extension-keeps-moved-rows";
 
@@ -191,12 +183,10 @@ export const GENERATOR_KEYS: readonly string[] = [
    ...PLANNED_KEYS,
 ];
 
-/** What a `watermark=[…]` list anywhere but an incremental pair table is told. */
 const WATERMARK_LIST_REASON =
    "#(materialize) `watermark=` takes a list only on an incremental pair " +
    "table (an inlined join_many); name one dimension";
 
-/** The code of a `#(materialize)` line that does not parse. */
 const MATERIALIZE_UNPARSEABLE_CODE = "materialize-unparseable";
 
 /**
@@ -272,9 +262,7 @@ function asPersistSynonym(
 /**
  * The source's own `#(materialize)` declaration, read from the notes its own
  * statement declares (not inherited: an extension of a materialized source is
- * planned only when it declares its own). `contents` is the compiled model's
- * `contents`, `def` among them (see {@link declaredNotes}). Undefined when the
- * source declares none.
+ * planned only when it declares its own).
  */
 function readMaterializeDeclaration(
    def: SourceDefLike,
@@ -490,8 +478,7 @@ function storableNested(field: FieldLike): string | undefined {
  * ({@link storableNested}), less any whose value reads through a join that is
  * not inlined (a reference join is read at query time, so what reads through
  * it is computed at read). A field whose join usage is unknown is stored only
- * when the source has no join. `inline` names the inlined joins; `joins` comes
- * from the source map.
+ * when the source has no join.
  *
  * A private or internal dimension is a candidate too, marked with its
  * `access`: whether the build can select it is settled on the build
@@ -740,8 +727,8 @@ function ownDeclarationWrites(
 }
 
 /**
- * Which of a materialized source's computed dimensions depend on the caller
- *, from the probe compiler's answers (`probed`, by dimension; absent
+ * Which of a materialized source's computed dimensions depend on the caller,
+ * from the probe compiler's answers (`probed`, by dimension; absent
  * when no probe ran) and the IR walks, and which stored ones the probe
  * cleared of the time zone. A caller-dependent dimension is left out when
  * the served copy keeps its definition: one the source's own declaration
@@ -825,7 +812,6 @@ function callerDependentDimensions(
    return { leftOut, zoneFree };
 }
 
-/** {@link givenWhereNotOwnReason}, for a dimension that reads a given or the current time. */
 function dimensionNotOwnReason(
    dimension: string,
    reads: "a given" | "the current time",
@@ -839,7 +825,6 @@ function dimensionNotOwnReason(
    );
 }
 
-/** A dimension's Malloy type on a compiled source, or "" when unknown. */
 function columnType(def: SourceDefLike, dimension: string): string {
    for (const raw of def.fields ?? []) {
       const field = raw as FieldLike;
@@ -1029,7 +1014,6 @@ function inlinedPathOf(
    return { path };
 }
 
-/** A name as a refusal message shows it, in backticks. */
 function quotedName(name: string): string {
    return "`" + name + "`";
 }
@@ -1117,7 +1101,6 @@ function inlineRefusal(
    );
 }
 
-/** A source's table path, when it reads a table (not a query or SQL). */
 function tablePathOf(def: unknown): string | undefined {
    const d = def as { type?: unknown; tablePath?: unknown } | undefined;
    return d?.type === "table" && typeof d.tablePath === "string"
@@ -1316,7 +1299,7 @@ function inlineKeyColumns(join: SourceJoin): string[] {
 /**
  * Why an inlined join_one's condition is not a key its uniqueness check can
  * group, or undefined when it is. A whole-`on:` single equality is the key
- * {@link SourceJoin.keyColumn} names, as it always was. Otherwise the
+ * {@link SourceJoin.keyColumn} names. Otherwise the
  * condition must be equalities joined by `and` ({@link
  * SourceJoin.keyComponents}): each pins one joined column to one value per
  * source row, or to NULL, which matches nothing, so at most one joined row
@@ -1774,7 +1757,6 @@ function pairBlocksOf(
    };
 }
 
-/** A joined source's field's Malloy type, or "" when it has none. */
 function joinedColumnType(join: SourceJoin, dimension: string): string {
    for (const raw of join.fields) {
       const field = raw as FieldLike;
@@ -1820,7 +1802,6 @@ export function planModelMaterialize(
 } {
    const plans: MaterializePlan[] = [];
    const refused: MaterializeRefusal[] = [];
-   // The joins each source has, read through the source map.
    const map = SourceMap.of({ contents });
    const ctx: PlanContext = { contents, map, givens, probed, zoneFreeRows };
    // A plain code-unit order, not localeCompare: the generated text must not
@@ -1922,7 +1903,6 @@ class Declined {
    ) {}
 }
 
-/** One stage of planning a source: its value, or why the source is not planned. */
 type Staged<T> = T | Declined;
 
 /**
@@ -2337,11 +2317,9 @@ interface InlinedJoins {
    ones: string[];
    /** One path of join_manys below each join_many inlined (a pair table). */
    paths: SourceJoin[][];
-   /** A private or internal join's access, by name. */
    joinAccess: Map<string, "private" | "internal">;
 }
 
-/** The joins `inline=` names, or why they cannot be inlined. */
 function inlinedJoinsOf(
    def: PlannedDef,
    declaration: ReadDeclaration,
@@ -2375,8 +2353,7 @@ function inlinedJoinsOf(
             : { refused: "inline_unsupported" },
       );
    }
-   // A private or internal join's access, by name. Its build reads the
-   // join through the build copy's lift, and its joined columns carry
+   // Its build reads the join through the build copy's lift, and its joined columns carry
    // the modifier: the served copy declares an inlined join_one's record,
    // and a pair table's (an inlined join_many's), under it, and renames
    // the stored columns behind it `private` in the record's own block.
@@ -2913,7 +2890,7 @@ function chainExtensionTables(
       };
    }
    // A given-reading term inherited by a source with no materialized parent
-   // is refused, as it always was: nothing re-applies it at read.
+   // is refused: nothing re-applies it at read.
    for (const plan of plans) {
       if (
          plan.buildsOver ||
@@ -2952,7 +2929,7 @@ const MAX_JOIN_DEPTH = 16;
  * (whose re-root puts its join back, which only an extension's leaf check
  * covers), and joined without arguments. A cross-file extension's copy
  * re-roots only its parent, so it records none. Every other join is read
- * from its origin, as before.
+ * from its origin.
  */
 function recordJoinedStored(plans: MaterializePlan[], map: SourceMap): void {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
@@ -3083,24 +3060,12 @@ export function materializedUnbuiltReason(
       : undefined;
 }
 
-/**
- * Why an extension of a stored parent its file's `export { … }` lists leave
- * out is refused: the parent is refused, so it has no table to build over.
- */
 const UNEXPORTED_PARENT =
    "whose table is not built because its file's `export { … }` list leaves it out";
 
-/**
- * Why an extension of a `#(materialize)` parent refused for an unbound
- * parameter is refused: the parent has no table to build over.
- */
 const UNBUILT_PARENT =
    "whose table is not built because it has an unbound parameter";
 
-/**
- * Why an extension of a `#(materialize)` parent refused
- * `bound_invocation_unkeyable` is refused: the parent has no table.
- */
 const UNKEYABLE_PARENT =
    "whose table is not built because it extends a bound invocation that cannot be keyed";
 
@@ -3188,8 +3153,8 @@ export function queryHopOptsOut(map: SourceMap, sourceID: string): boolean {
 }
 
 /**
- * {@link ChainVerdict} for one extension and its stored parent. Linked
- * today: a pair whose build reads the parent's table in its own warehouse,
+ * {@link ChainVerdict} for one extension and its stored parent. Linked:
+ * a pair whose build reads the parent's table in its own warehouse,
  * an incremental side as {@link chainIncremental} coordinates it, and the
  * parent with no given-reading `where:` and no current-time `where:` its
  * build leaves out. A pair-table parent (an inlined join_many, a path, or
@@ -3256,7 +3221,6 @@ function parentTermsLeftOut(
    return { leftOut: parent.leftOutTerms };
 }
 
-/** Whether a materialized plan declares an incremental refresh. */
 function isIncremental(p: MaterializePlan): boolean {
    return (
       p.mergeKeys !== undefined ||
@@ -3286,7 +3250,7 @@ function chainIncremental(
    const theirs = parent.incremental !== undefined;
    if (!own && !theirs) return {};
    // A pair delta replaces whole parents and is open above; a watermark range
-   // through a pair's re-root is unproven (extension chains, cases 3 and 4).
+   // through a pair's re-root is unproven.
    if (parent.pair || plan.pair || plan.pairBlocks) {
       return {
          refuse:
@@ -3448,7 +3412,6 @@ function joinDefinition(
    return { text: JSON.stringify(locationless(f)), reads, joins };
 }
 
-/** `node` with every `at` and `location` left out, its keys in order. */
 function locationless(node: unknown): unknown {
    if (Array.isArray(node)) return node.map(locationless);
    if (node === null || typeof node !== "object") return node;
@@ -3650,7 +3613,6 @@ export function crossFileEntries(
    return out;
 }
 
-/** A compiled model's source registry and imports, beside its contents. */
 export interface ModelContext {
    sourceRegistry?: unknown;
    imports?: unknown;
@@ -3803,7 +3765,7 @@ export function pairFullRefreshFinding(
  * answers live; a source whose own field (a measure, say) reads it cannot
  * compile its copy without it, so that source answers live as a whole
  * (the `unservable` tier: well-formed, not honoured here).
- * Undefined when there is none. `contents` is the author's compiled model's.
+ * `contents` is the author's compiled model's.
  */
 export function inlineColumnLiveFinding(
    plan: Pick<MaterializePlan, "sourceName" | "sourceID" | "columns">,
@@ -3907,7 +3869,6 @@ export function extensionFullRefreshFinding(
       "sourceName" | "persist" | "buildsOver" | "columns"
    >,
    model: string,
-   /** The extension's and its parent's compiled sources, when found. */
    defs: ChainDefs = {},
 ): PackageAnnotationFinding | undefined {
    const parent = plan.buildsOver;

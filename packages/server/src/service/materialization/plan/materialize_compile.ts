@@ -1462,7 +1462,7 @@ function copyRefusal(
          refusal: "reads_given",
       };
    }
-   // An upper-bound current-time term (option A): taken out of the copy
+   // An upper-bound current-time term: taken out of the copy
    // wherever this file writes it, the source's own or a base's.
    const elsewhere = windowsOut.find((t) =>
       t.at.some((use) => localPath(use.url) !== modelFile),

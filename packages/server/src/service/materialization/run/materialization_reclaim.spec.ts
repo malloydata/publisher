@@ -429,6 +429,22 @@ describe("reclaiming an archived version's tables", () => {
       expect(await answerOf("2.0.0")).toBe(2);
    });
 
+   it("keeps an archived version's table a loaded copy is bound to in its database", async () => {
+      await publish("1.0.0", 1, "version");
+      await publish("2.0.0", 2, "version");
+      const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
+      expect(v1.status).toBe("MANIFEST_FILE_READY");
+      // 2.0.0 is bound to 1.0.0's table (a host's manifest names it), which
+      // no run record says: only its bound names keep it.
+      const v2 = env.peekVersion(PKG, "2.0.0")!;
+      Object.defineProperty(v2, "boundTableNames", {
+         value: () => [TABLE_V1],
+         configurable: true,
+      });
+      await archive("1.0.0");
+      expect(await tablesIn(env)).toEqual([TABLE_V1]);
+   });
+
    it("drops nothing of an archived version while a loaded copy's host cannot say which tables it is bound to", async () => {
       await publish("1.0.0", 1, "version", { detail: true });
       await publish("2.0.0", 2, "version", { detail: true });
@@ -656,6 +672,17 @@ describe("reclaiming an archived version's tables", () => {
       await retire(aborted.id);
       expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
       await repo.deleteMaterialization(writing.id);
+
+      // A loaded copy is bound to `only_aborted` (a host's manifest names
+      // it, which no run record says): kept, as every reclaim keeps it.
+      const loaded = env.peekVersion(PKG, "1.0.0")!;
+      Object.defineProperty(loaded, "boundTableNames", {
+         value: () => ["only_aborted"],
+         configurable: true,
+      });
+      await retire(aborted.id);
+      expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+      delete (loaded as { boundTableNames?: unknown }).boundTableNames;
 
       await retire(aborted.id);
       expect(await tablesIn(env)).toEqual(["summary"]);
