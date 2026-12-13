@@ -91,7 +91,7 @@ describe("declaredFreshnessIndex", () => {
       expect(index.factsAt("B")).toBeUndefined();
    });
 
-   it("gives a table two sources share the narrowest window, and refuse only when every one says it", () => {
+   it("gives a table two sources share the narrowest window, and refuse when any one says it", () => {
       const index = declaredFreshnessIndex(
          planOf({
             a: {
@@ -103,7 +103,7 @@ describe("declaredFreshnessIndex", () => {
       );
       expect(index.factsAt("A")).toEqual({
          freshnessWindowSeconds: 1800,
-         freshnessFallback: "live",
+         freshnessFallback: "refuse",
       });
    });
 

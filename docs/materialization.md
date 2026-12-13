@@ -1415,13 +1415,12 @@ its base go stale together unless the rollup says otherwise (see
 **One table, the narrowest window of every source it serves.** Several sources can read one table:
 two that build the same SQL into it (two rollups of bases with the same SQL among them), or an extension (or a parameter application) that only inherits
 its base's `#(materialize)` (or `#@ persist`), which has no table of its own and is served through its base's. The table
-takes the narrowest window and the narrowest `freshness.max` among them, and its fallback is
-`refuse` only when every one of them refuses live (`refuse`, or the retired `stale_ok`, which is
-stamped `refuse`): a source with no fallback anywhere in its effective `#@` chain counts as one
-that answers live past the bound, which is what no fallback means (an extension that writes no
-freshness of its own inherits its base's, so it is not one), and `live` otherwise. So no source is
-served past its own window or bound, and one source's `refuse` never turns a live answer another
-source expects into a refusal. An extension's own `#@ freshness.window="1h"` over a base declaring `24h` makes the base's
+takes the narrowest window and the narrowest `freshness.max` among them, and the strictest
+fallback: `refuse` when any one of them refuses live (`refuse`, or the retired `stale_ok`, which
+is stamped `refuse`), and `live` otherwise (since 0.25.0, decided 2026-12-12; before, `refuse`
+held only when every source said so). So no source is served past its own window or bound, and
+one source's `refuse` refuses for every source the table serves when no stored table of it
+serves. An extension's own `#@ freshness.window="1h"` over a base declaring `24h` makes the base's
 table a 1h table, and its `freshness.fallback` applies to that table too where it is the stricter one. The base's entry in the
 build plan carries that folded declaration, as does every planned source's entry at one address, so a control plane stamping its manifest from the plan,
 a standalone run stamping its own, and the serve path reading what was stamped all agree. An

@@ -5,8 +5,9 @@
  * An extension served through a `#(materialize)` table (it owns no table of
  * its own) honours its own `#@ freshness.*`, as one served through a
  * `#@ persist` table does: its window and fallback fold into the table's,
- * so a `fallback="live"` over a base declaring `refuse` answers live once
- * the window passes, and an invalid value fails the load. An extension that
+ * and the strictest fallback on the table wins (decided 2026-12-12): a
+ * `fallback="live"` over a base declaring `refuse` is refused past the
+ * bound, for both sources, and an invalid value fails the load. An extension that
  * writes no freshness of its own takes its base's and folds nothing.
  */
 
@@ -42,7 +43,7 @@ describe("an extension served through a #(materialize) table", () => {
       await freshLoadPool();
    });
 
-   it('answers live past the window when it declares #@ freshness.fallback="live"', async () => {
+   it('is refused past the bound though it declares #@ freshness.fallback="live": the base\'s refuse, the strictest, wins for both sources', async () => {
       await freshLoadPool();
       const loader = await loadFixture({
          "m.malloy": `${BASE}
@@ -57,12 +58,20 @@ source: ext is daily extend { dimension: z is 1 }
          "materialized",
       );
       await pastTheWindow();
-      expect(servedBy(await fixture.run("m.malloy", query))).toBe("live");
-      // The table's own fallback is the extension's stricter one.
+      for (const q of [
+         query,
+         "run: daily -> { group_by: category; aggregate: t is total.sum() }",
+      ]) {
+         const past = await fixture.run("m.malloy", q);
+         expect("error" in past ? past.error : past.answer.servedBy).toMatch(
+            /past its freshness bound/,
+         );
+      }
+      // The table's own fallback is the strictest of its sources'.
       const daily = Object.values(
          fixture.pkg.getBuildPlan()?.sources ?? {},
       ).find((s) => s.name === "daily");
-      expect(daily?.freshness).toEqual({ window: "1s", fallback: "live" });
+      expect(daily?.freshness).toEqual({ window: "1s", fallback: "refuse" });
    }, 120_000);
 
    it("keeps its base's refuse when it declares no freshness of its own", async () => {

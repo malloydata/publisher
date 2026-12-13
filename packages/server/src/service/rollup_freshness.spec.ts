@@ -94,11 +94,12 @@ source: inherits is ${ROWS} -> { select: * } extend {
       // nothing. But the two bases build the same SQL, so their `category`
       // rollups share one table (one address), and every wire entry of a
       // shared table carries its combined freshness: the narrowest window,
-      // and live, since `inherits` declares no fallback (stale answers live).
+      // and the strictest fallback, refuse (the base's retired stale_ok),
+      // though `inherits` declares none.
       expect(rollupFreshness(pkg)).toEqual({
-         persisted: { window: "15m", fallback: "live" },
+         persisted: { window: "15m", fallback: "refuse" },
          plain: { fallback: "live" },
-         inherits: { window: "15m", fallback: "live" },
+         inherits: { window: "15m", fallback: "refuse" },
       });
    });
 
@@ -455,7 +456,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       ).rejects.toThrow(BOGUS);
    });
 
-   it("leaves a served-through source's own live and stale_ok folding as before", async () => {
+   it("folds a served-through source's own live or stale_ok under the base's refuse: the strictest wins", async () => {
       for (const fallback of ["live", "stale_ok"] as const) {
          const pkg = await load(`${HEAD}
 #@ persist freshness.window="1h" freshness.fallback="stale_ok"
@@ -466,10 +467,9 @@ source: ext is daily extend { dimension: z is 1 }
          const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
             (s) => s.name === "daily",
          );
-         // The retired stale_ok folds as refuse.
-         expect(daily?.freshness?.fallback).toBe(
-            fallback === "stale_ok" ? "refuse" : fallback,
-         );
+         // The base's retired stale_ok reads as refuse, and the strictest
+         // fallback on the table wins, whatever the extension declares.
+         expect(daily?.freshness?.fallback).toBe("refuse");
       }
    });
 });

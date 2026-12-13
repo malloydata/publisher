@@ -223,19 +223,22 @@ describe("declaredFreshnessFacts", () => {
       ).toEqual({ freshnessFallback: "refuse" });
    });
 
-   it("prefers live over refuse across sharers", () => {
+   it("lets the strictest win across sharers: one refuse refuses for every source on the table", () => {
       expect(
          declaredFreshnessFacts([{ fallback: "refuse" }, { fallback: "live" }]),
+      ).toEqual({ freshnessFallback: "refuse" });
+      expect(
+         declaredFreshnessFacts([{ fallback: "live" }, { fallback: "live" }]),
       ).toEqual({ freshnessFallback: "live" });
    });
 
-   it("counts a sharer with no fallback as live, so refuse holds only when every sharer says it", () => {
+   it("refuses beside a sharer with no fallback, or none at all", () => {
       expect(
          declaredFreshnessFacts([{ window: "5s" }, { fallback: "refuse" }]),
-      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "live" });
+      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "refuse" });
       expect(
          declaredFreshnessFacts([null, { window: "5s", fallback: "refuse" }]),
-      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "live" });
+      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "refuse" });
       expect(
          declaredFreshnessFacts([
             { window: "5s", fallback: "refuse" },

@@ -379,10 +379,9 @@ export interface DeclaredFreshnessFacts {
  * The manifest facts the declarations of one table's sources stamp, or
  * undefined when none declares a window or a fallback. Several sources can
  * share one table (one content address): the narrowest window wins, so no
- * source's table is served past its own window, and `refuse` holds only
- * when every source on the table refuses past the bound (`live`
- * otherwise): a source that declares no fallback (a declaration without
- * one, or none at all) votes as no fallback means, live past the bound. The
+ * source's table is served past its own window or bound, and the strictest
+ * fallback wins: `refuse` when any source on the table refuses past the
+ * bound, `live` otherwise when any declares one. The
  * retired `stale_ok` votes as `refuse`, and is stamped as `refuse`. A window
  * that does not read as a duration stamps none.
  */
@@ -418,11 +417,11 @@ export function declaredFreshnessFacts(
       }
    }
    if (!declared) return undefined;
+   // The strictest wins: one source that refuses a
+   // live answer refuses for every source on the table.
    const fallback: FreshnessFallback | undefined = refuse
-      ? live
-         ? "live"
-         : "refuse"
-      : declarations.some((d) => d?.fallback !== undefined)
+      ? "refuse"
+      : live && declarations.some((d) => d?.fallback !== undefined)
         ? "live"
         : undefined;
    return {
