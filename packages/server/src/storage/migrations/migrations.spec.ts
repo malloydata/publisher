@@ -588,8 +588,10 @@ describe("a migration rewritten after it shipped", () => {
    // As a store that applied 0002 from an earlier copy of its file, which this
    // release lists as an accepted earlier checksum.
    const EARLIER = "checksum-of-an-earlier-copy";
+   // Beside the migrations' own lists, so a store that recorded another
+   // rewritten migration's original checksum still opens.
    const earlierOf2 = (m: Migration): readonly string[] =>
-      m.id === 2 ? [EARLIER] : [];
+      m.id === 2 ? [EARLIER] : migrationPreviousChecksums(m);
 
    it("opens a store that recorded an accepted earlier copy, keeps the checksum it recorded, and logs it at debug, since every store holds the original", async () => {
       const db = await store();
