@@ -78,6 +78,11 @@ describe("which refusals mean the store itself cannot be used", () => {
    });
 
    it("no other message says the file is held", () => {
+      // The words in a path are not the diagnostic.
+      const named =
+         'IO Error: The file "/tmp/being used by another process/publisher.db" exists, but it is not a valid DuckDB database file!';
+      expect(heldByAnotherProcess(named)).toBe(false);
+      expect(unusableStoreReason(new Error(named))).toBe("unreadable");
       for (const message of [
          'IO Error: Cannot open file "/r/publisher.db": Permission denied',
          'IO Error: The file "/r/publisher.db" exists, but it is not a valid DuckDB database file!',

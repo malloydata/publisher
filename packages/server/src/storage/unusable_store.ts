@@ -72,9 +72,12 @@ const UNREADABLE =
  */
 const LOCKED = /Could not set lock on file|being used by another process/;
 
-/** Whether DuckDB's `message` says another process holds the file. */
+/**
+ * Whether DuckDB's `message` says another process holds the file. A quoted
+ * path is not read: a directory may be named in the very words.
+ */
 export function heldByAnotherProcess(message: string): boolean {
-   return LOCKED.test(message);
+   return LOCKED.test(message.replace(/"[^"]*"/g, '""'));
 }
 
 /**
