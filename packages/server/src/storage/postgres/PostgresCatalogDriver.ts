@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { Mutex } from "async-mutex";
-import { Pool, type PoolClient, types } from "pg";
+import { Pool, type PoolClient, type QueryConfig, types } from "pg";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { StoreShape } from "../duckdb/schema_shape";
-import { CatalogReachability } from "./catalog_health";
+import { CatalogReachability, isConnectionFailure } from "./catalog_health";
 import { numberedParams } from "./numbered_params";
 import { readPostgresShape } from "./postgres_shape";
 
@@ -28,6 +28,26 @@ function catalogTypeParser(oid: number): (value: string) => unknown {
    }
 }
 
+/**
+ * The URL with its `options` parameter taken out, and that parameter: pg lets
+ * a URL's options replace the pool's, which would drop the settings the
+ * catalog relies on (TimeZone, and the scratch schema's search_path).
+ */
+function splitOptions(url: string): {
+   connectionString: string;
+   urlOptions: string;
+} {
+   let parsed: URL;
+   try {
+      parsed = new URL(url);
+   } catch {
+      return { connectionString: url, urlOptions: "" };
+   }
+   const urlOptions = parsed.searchParams.get("options") ?? "";
+   parsed.searchParams.delete("options");
+   return { connectionString: parsed.toString(), urlOptions };
+}
+
 /** A parameter as the catalog writes it: a Date as its UTC ISO text. */
 function param(value: unknown): unknown {
    return value instanceof Date ? value.toISOString() : value;
@@ -38,6 +58,12 @@ export interface PostgresCatalogOptions {
    maxConnections?: number;
    /** How long a query waits to connect before it fails. */
    connectionTimeoutMillis?: number;
+   /**
+    * How long a statement waits for the server's answer before it fails and
+    * its session is closed: a server that stops answering on an open
+    * connection must not hold the statement queue, or readiness, forever.
+    */
+   queryTimeoutMillis?: number;
    /** The schema unqualified names resolve in; the server's default otherwise. */
    searchPath?: string;
 }
@@ -59,14 +85,24 @@ export class PostgresCatalogDriver implements CatalogDriver {
       private readonly url: string,
       options: PostgresCatalogOptions = {},
    ) {
+      const { connectionString, urlOptions } = splitOptions(url);
       this.pool = new Pool({
-         connectionString: url,
+         connectionString,
          max: options.maxConnections ?? 2,
-         connectionTimeoutMillis: options.connectionTimeoutMillis ?? 10_000,
+         // Short enough that a boot attempt against an unreachable server ends
+         // well inside a shutdown's budget.
+         connectionTimeoutMillis: options.connectionTimeoutMillis ?? 5_000,
+         query_timeout: options.queryTimeoutMillis ?? 30_000,
          application_name: "malloy-publisher-catalog",
-         options:
-            "-c TimeZone=UTC" +
-            (options.searchPath ? ` -c search_path=${options.searchPath}` : ""),
+         // The URL's own options first, so the settings the catalog relies
+         // on, given after them, win.
+         options: [
+            urlOptions,
+            "-c TimeZone=UTC",
+            options.searchPath ? `-c search_path=${options.searchPath}` : "",
+         ]
+            .filter(Boolean)
+            .join(" "),
          types: { getTypeParser: catalogTypeParser } as never,
       });
       // An idle session the server dropped surfaces here, with no caller to
@@ -113,7 +149,15 @@ export class PostgresCatalogDriver implements CatalogDriver {
       const timer = setInterval(() => {
          if (pinging) return;
          pinging = true;
-         this.observed(() => this.pool.query("SELECT 1"))
+         this.observed(() =>
+            // Bounded by the interval, so a ping the server never answers
+            // reports the outage by the next tick.
+            this.pool.query({
+               text: "SELECT 1",
+               // pg reads it per query (client.js); its types do not list it.
+               query_timeout: intervalMs,
+            } as QueryConfig),
+         )
             .catch(() => undefined)
             .finally(() => {
                pinging = false;
@@ -150,16 +194,24 @@ export class PostgresCatalogDriver implements CatalogDriver {
                return rows.length > 0 ? rows[0] : null;
             },
          };
+         let broken: Error | undefined;
          try {
             await client.query("BEGIN");
             const result = await fn(tx);
             await client.query("COMMIT");
+            this.reachability.succeeded();
             return result;
          } catch (error) {
-            await client.query("ROLLBACK").catch(() => undefined);
+            if (isConnectionFailure(error)) {
+               // A session that timed out or dropped is closed, not reused.
+               broken = error as Error;
+               this.reachability.failed(error);
+            } else {
+               await client.query("ROLLBACK").catch(() => undefined);
+            }
             throw error;
          } finally {
-            client.release();
+            client.release(broken);
          }
       });
    }

@@ -135,9 +135,22 @@ export async function deleteUnconfiguredRetrievalRows(
  * the store rather than a list, so a table no release declares any more (a
  * relic such as `build_manifests`) goes too. Children before parents: DuckDB
  * refuses to drop a table another table references.
+ *
+ * A Postgres catalog's schema may hold other applications' tables, and no
+ * release before this one wrote relics to it, so there only the tables this
+ * release declares, and the ledger, are dropped.
  */
 async function dropAllTables(db: CatalogDriver): Promise<void> {
    const keep = new Set<string>(RETRIEVAL_CACHE_TABLES);
+   const ours =
+      db.dialect === "postgres"
+         ? new Set<string>([
+              LEDGER_TABLE,
+              ...(await declaredShape(undefined, db)).columns.map(
+                 (column) => column.table_name,
+              ),
+           ])
+         : null;
    let remaining = (
       await db.all<{ table_name: string }>(
          `SELECT table_name FROM information_schema.tables
@@ -147,7 +160,7 @@ async function dropAllTables(db: CatalogDriver): Promise<void> {
       )
    )
       .map((row) => row.table_name)
-      .filter((table) => !keep.has(table));
+      .filter((table) => !keep.has(table) && (!ours || ours.has(table)));
    logger.debug(`Dropping tables: ${remaining.join(", ")}`);
    // Each pass drops every table nothing left references; a pass that drops
    // nothing means a reference this cannot resolve, which fails the boot.

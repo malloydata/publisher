@@ -56,6 +56,41 @@ describe.skipIf(!PG_URL)("PostgresCatalogDriver", () => {
       await admin((c) => c.query(`DROP DATABASE IF EXISTS ${database}`));
    });
 
+   it("keeps its own session settings when the URL carries options of its own", async () => {
+      const url = new URL(PG_URL!);
+      url.pathname = `/${database}`;
+      url.searchParams.set("options", "-c statement_timeout=5000");
+      const scoped = new PostgresCatalogDriver(url.toString(), {
+         searchPath: "pg_catalog",
+      });
+      try {
+         const row = await scoped.get<Record<string, string>>(
+            "SELECT current_setting('search_path') AS search_path, current_setting('TimeZone') AS tz, current_setting('statement_timeout') AS st",
+         );
+         expect(row).toEqual({
+            search_path: "pg_catalog",
+            tz: "UTC",
+            st: "5s",
+         });
+      } finally {
+         await scoped.close();
+      }
+   });
+
+   it("reads a foreign key as a constraint on its own column, not the column it references", async () => {
+      await driver.run(
+         "CREATE TABLE fk_parent (id INTEGER PRIMARY KEY, label VARCHAR UNIQUE)",
+      );
+      await driver.run(
+         "CREATE TABLE fk_child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES fk_parent(id), n INTEGER CHECK (n > 0))",
+      );
+      const { constrained } = await driver.readShape();
+      expect(constrained.get("fk_child.parent_id")).toEqual(["FOREIGN KEY"]);
+      expect(constrained.get("fk_parent.id")).toEqual(["PRIMARY KEY"]);
+      expect(constrained.get("fk_parent.label")).toEqual(["UNIQUE"]);
+      expect(constrained.get("fk_child.n")).toEqual(["CHECK"]);
+   });
+
    it("reads each value as the embedded store does", async () => {
       const ddl =
          "CREATE TABLE typed (b BIGINT, j JSON, ts TIMESTAMP, f BOOLEAN, i INTEGER)";

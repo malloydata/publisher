@@ -466,6 +466,19 @@ jobs:
           cd packages/server
           bun test --timeout 300000 ./src/storage/postgres
 
+      # The storage suite again with the catalog on this job's Postgres: the
+      # repository specs open their catalog through test_helpers/spec_catalog,
+      # which PUBLISHER_TEST_CATALOG=postgres points at a fresh schema each.
+      # The specs of the embedded file itself (its WAL, damage, and upgrades
+      # from a release's publisher.db) run on DuckDB as in the unit job.
+      - name: Run the storage suite on a Postgres catalog
+        env:
+          PUBLISHER_TEST_CATALOG: postgres
+          PUBLISHER_TEST_POSTGRES_URL: "postgresql://postgres:postgres@localhost:5432/postgres"
+        run: |
+          cd packages/server
+          bun test --timeout 300000 ./src/storage
+
       # Raw SQL on a Postgres connection (POST .../sqlQuery) returns the rows
       # the database returned, on this job's Postgres.
       - name: Run Postgres raw SQL integration tests

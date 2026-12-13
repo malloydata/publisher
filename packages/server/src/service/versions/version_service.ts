@@ -12,6 +12,7 @@ import {
 } from "../../errors";
 import { logger } from "../../logger";
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
+import { isConnectionFailure } from "../../storage/postgres/catalog_health";
 import { assertSafePackageName } from "../../path_safety";
 import {
    PromoteRule,
@@ -807,6 +808,19 @@ export class VersionService<P = unknown> {
          } catch (err) {
             if (loaded !== undefined) {
                host.releaseVersion(packageName, versionId, loaded);
+            }
+            if (isConnectionFailure(err)) {
+               // The catalog stopped answering mid-commit (a Postgres
+               // catalog whose COMMIT went through but whose answer was
+               // lost): the version may be committed, so its files, its
+               // contract and the package's state stay. If it did not
+               // commit, the next startup's sweep removes the folder no row
+               // names, and restores an unversioned tree it holds.
+               logger.error(
+                  "The catalog stopped answering while a version was committed; its files are kept until the outcome is known",
+                  { packageName, versionId, error: err },
+               );
+               throw err;
             }
             // What its load recorded of its contract goes with it.
             await host.discardVersionContract?.(packageName, versionId);

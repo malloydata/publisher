@@ -32,7 +32,10 @@ export function isConnectionFailure(err: unknown): boolean {
    if (typeof code === "string") {
       if (NETWORK_CODES.has(code) || SERVER_CODES.test(code)) return true;
    }
-   return /timeout exceeded when trying to connect|Connection terminated/i.test(
+   // pg's own: a connect that timed out, a session the server closed, and a
+   // statement past its deadline (query_timeout) on a session that stopped
+   // carrying traffic without closing.
+   return /timeout exceeded when trying to connect|Connection terminated|Query read timeout/i.test(
       err.message,
    );
 }

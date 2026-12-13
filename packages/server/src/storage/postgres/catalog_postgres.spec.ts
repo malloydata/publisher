@@ -15,7 +15,9 @@ import * as os from "os";
 import * as path from "path";
 import { Client } from "pg";
 import { RevisionConflictError } from "../revision";
-import { StorageManager } from "../StorageManager";
+import { isRemoteCatalogFailure, StorageManager } from "../StorageManager";
+import { unusableStoreReason } from "../unusable_store";
+import { PostgresCatalogDriver } from "./PostgresCatalogDriver";
 import { readLedger } from "../migrations/runner";
 import { MIGRATIONS } from "../migrations/index";
 
@@ -25,6 +27,7 @@ const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 class OnOffProxy {
    private server: net.Server | null = null;
    private readonly sockets = new Set<net.Socket>();
+   private readonly pairs: [net.Socket, net.Socket][] = [];
    constructor(
       readonly port: number,
       private readonly target: { host: string; port: number },
@@ -39,10 +42,22 @@ class OnOffProxy {
             s.on("error", () => s.destroy());
          }
          client.pipe(upstream).pipe(client);
+         this.pairs.push([client, upstream]);
       });
       await new Promise<void>((resolve) =>
          this.server!.listen(this.port, "127.0.0.1", resolve),
       );
+   }
+
+   /**
+    * Stop carrying traffic on every open connection without closing it, as a
+    * server or network that stops answering. New connections still pass.
+    */
+   stall(): void {
+      for (const [client, upstream] of this.pairs.splice(0)) {
+         client.unpipe(upstream);
+         upstream.unpipe(client);
+      }
    }
 
    /** Stop listening and cut every connection, as a database that went away. */
@@ -231,6 +246,30 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       );
    });
 
+   it("fails a statement on a session that stopped answering, closes it, and serves the next on a new one", async () => {
+      const driver = new PostgresCatalogDriver(catalogUrl, {
+         maxConnections: 1,
+         queryTimeoutMillis: 500,
+      });
+      try {
+         await driver.run("SELECT 1");
+         proxy.stall();
+         const started = Date.now();
+         const err = await driver.all("SELECT 1").catch((e: unknown) => e);
+         expect((err as Error).message).toContain("Query read timeout");
+         expect(Date.now() - started).toBeLessThan(5_000);
+         expect(driver.reachability.reachable).toBe(false);
+         // The stalled session was closed rather than handed back, and the
+         // statement queue is free: the next statement opens a new one.
+         expect(await driver.all<{ one: number }>("SELECT 1 AS one")).toEqual([
+            { one: 1 },
+         ]);
+         expect(driver.reachability.reachable).toBe(true);
+      } finally {
+         await driver.close();
+      }
+   });
+
    it("--initialize-storage resets the Postgres catalog", async () => {
       const m = manager();
       await m.initialize();
@@ -238,12 +277,28 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
          name: "to_reset",
          path: "/tmp/reset",
       });
+      await m
+         .getCatalogDriver()
+         .run(
+            "CREATE TABLE IF NOT EXISTS another_apps_state (id INTEGER PRIMARY KEY)",
+         );
+      await m
+         .getCatalogDriver()
+         .run(
+            "INSERT INTO another_apps_state VALUES (1) ON CONFLICT DO NOTHING",
+         );
       await m.close();
-      const again = manager();
-      await again.initialize(true);
+      const reset = manager();
+      await reset.initialize(true);
       expect(
-         await again.getRepository().getEnvironmentByName("to_reset"),
+         await reset.getRepository().getEnvironmentByName("to_reset"),
       ).toBeNull();
+      // A table in the same schema that Publisher never declared is left.
+      expect(
+         await reset
+            .getCatalogDriver()
+            .all("SELECT id FROM another_apps_state"),
+      ).toEqual([{ id: 1 }]);
    });
 
    it("waits for a catalog that is down at boot, and opens once it answers", async () => {
@@ -253,13 +308,58 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       const opening = m.initialize().then(() => {
          opened = true;
       });
-      await new Promise((r) => setTimeout(r, 1_500));
+      // An attempt that failed, not a guess at how long one takes.
+      await until(() => !m.catalogReachable());
       expect(opened).toBe(false);
       await proxy.open();
       await opening;
       expect(opened).toBe(true);
       expect(m.catalogReachable()).toBe(true);
    }, 30_000);
+
+   it("refuses a catalog a newer release migrated, as the catalog's refusal, never publisher.db's", async () => {
+      const first = manager();
+      await first.initialize();
+      await first
+         .getCatalogDriver()
+         .run(
+            "INSERT INTO schema_migrations (version, name, checksum, compatible_with_prior, applied_at) VALUES (?, ?, ?, ?, ?)",
+            [999, "from_a_newer_release", "x", false, new Date()],
+         );
+      await first.close();
+      const err = await manager()
+         .initialize()
+         .catch((e: unknown) => e);
+      expect(unusableStoreReason(err)).toBe("too_new");
+      // What keeps store.onUnusable=recreate from setting publisher.db and
+      // the package copies aside over a refusal they cannot repair.
+      expect(isRemoteCatalogFailure(err)).toBe(true);
+      const db = new Client({ connectionString: catalogUrl });
+      await db.connect();
+      try {
+         await db.query("DELETE FROM schema_migrations WHERE version = 999");
+      } finally {
+         await db.end();
+      }
+   });
+
+   it("a close while the boot waits for the catalog ends the wait at once", async () => {
+      await proxy.close();
+      try {
+         const m = manager();
+         const opening = m.initialize().catch((e: unknown) => e);
+         await until(() => !m.catalogReachable());
+         // The boot now waits a second before trying again.
+         const started = Date.now();
+         await m.close();
+         expect(Date.now() - started).toBeLessThan(500);
+         expect(String(await opening)).toContain(
+            "Storage closed while waiting for the Postgres catalog",
+         );
+      } finally {
+         await proxy.open();
+      }
+   });
 
    it("is unreachable while the database is gone, and reachable again when it is back", async () => {
       const m = manager();

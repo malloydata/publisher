@@ -2,31 +2,24 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import fs from "fs/promises";
-import os from "os";
-import path from "path";
 import type { ResourceRepository } from "../DatabaseInterface";
 import { RevisionConflictError } from "../revision";
-import { DuckDBConnection } from "./DuckDBConnection";
 import { createDuckDBRepository } from "./DuckDBRepository";
-import { initializeSchema } from "./schema";
+import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 
 describe("revision (v1's ETag and If-Match)", () => {
-   let dir: string;
-   let db: DuckDBConnection;
+   let close: () => Promise<void>;
    let repo: ResourceRepository;
 
    beforeEach(async () => {
-      dir = await fs.mkdtemp(path.join(os.tmpdir(), "revision-"));
-      db = new DuckDBConnection(path.join(dir, "publisher.db"));
-      await db.initialize();
-      await initializeSchema(db);
-      repo = createDuckDBRepository(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      close = catalog.close;
+      repo = createDuckDBRepository(catalog.db);
    });
 
    afterEach(async () => {
-      await db.close().catch(() => undefined);
-      await fs.rm(dir, { recursive: true, force: true });
+      await close().catch(() => undefined);
    });
 
    async function environment() {

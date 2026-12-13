@@ -159,6 +159,18 @@ function recordOpen(previous: PreviousClose): void {
    }
 }
 
+// Failures that came from the Postgres catalog, not from publisher.db: a
+// store set-aside (store.onUnusable=recreate) moves local files, which cannot
+// repair a remote catalog, so it must never act on one of these.
+const remoteCatalogFailures = new WeakSet<object>();
+
+/** Whether `error` came from the Postgres catalog (catalog.url) rather than publisher.db. */
+export function isRemoteCatalogFailure(error: unknown): boolean {
+   return typeof error === "object" && error !== null
+      ? remoteCatalogFailures.has(error)
+      : false;
+}
+
 /**
  * Owns the storage backend (DuckDB) and exposes the resource repository. Only
  * the publisher's own control records live here; build manifests are returned
@@ -169,6 +181,10 @@ export class StorageManager {
    /** Where the catalog's records live: `connection`, or a Postgres catalog. */
    private catalog: CatalogDriver | null = null;
    private stopCatalogPing: (() => void) | null = null;
+   /** The Postgres catalog the boot is still trying to open. */
+   private opening: PostgresCatalogDriver | null = null;
+   /** Ends the boot's wait between catalog attempts, for close(). */
+   private wakeBackoff: (() => void) | null = null;
 
    /**
     * Migrate the Postgres catalog, waiting out an outage: while the server
@@ -181,6 +197,18 @@ export class StorageManager {
       remote: PostgresCatalogDriver,
       reinit: boolean,
    ): Promise<void> {
+      this.opening = remote;
+      try {
+         await this.retryRemoteCatalog(remote, reinit);
+      } finally {
+         this.opening = null;
+      }
+   }
+
+   private async retryRemoteCatalog(
+      remote: PostgresCatalogDriver,
+      reinit: boolean,
+   ): Promise<void> {
       for (let delayMs = 1_000; ; delayMs = Math.min(delayMs * 2, 30_000)) {
          try {
             await initializeSchema(remote, reinit);
@@ -188,7 +216,16 @@ export class StorageManager {
          } catch (error) {
             if (!isConnectionFailure(error) || this.closing) throw error;
          }
-         await new Promise((resolve) => setTimeout(resolve, delayMs));
+         // A close ends the wait at once: the shutdown has seconds, the
+         // wait up to 30.
+         await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, delayMs);
+            this.wakeBackoff = () => {
+               clearTimeout(timer);
+               resolve();
+            };
+         });
+         this.wakeBackoff = null;
          if (this.closing) {
             throw new Error(
                "Storage closed while waiting for the Postgres catalog",
@@ -197,10 +234,20 @@ export class StorageManager {
       }
    }
 
+   /**
+    * Whether the catalog's records share publisher.db with the derived data
+    * (retrieval, caches), so one transaction can hold both. False on a
+    * Postgres catalog.
+    */
+   catalogIsEmbedded(): boolean {
+      return this.catalog === null || this.catalog === this.connection;
+   }
+
    /** Whether the catalog answers: always, for the DuckDB file; for Postgres, its last query or ping. */
    catalogReachable(): boolean {
-      return this.catalog instanceof PostgresCatalogDriver
-         ? this.catalog.reachability.reachable
+      const remote = this.catalog ?? this.opening;
+      return remote instanceof PostgresCatalogDriver
+         ? remote.reachability.reachable
          : true;
    }
    private repository: ResourceRepository | null = null;
@@ -268,6 +315,9 @@ export class StorageManager {
          try {
             await this.initializeRemoteCatalog(remote, reinit);
          } catch (error) {
+            if (typeof error === "object" && error !== null) {
+               remoteCatalogFailures.add(error);
+            }
             await remote.close().catch(() => undefined);
             await connection.close().catch(() => undefined);
             throw error;
@@ -455,6 +505,7 @@ export class StorageManager {
 
    async close(): Promise<void> {
       this.closing = true;
+      this.wakeBackoff?.();
       // A close during startup (SIGTERM while the store opens) waits for the
       // open, so it closes the handle the open made rather than finding none.
       // A failed open already closed its own handle.
