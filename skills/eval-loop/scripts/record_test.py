@@ -2431,6 +2431,62 @@ class SearchFirstTest(Base):
             self.assertIn("the searches answerers already sent return every field of a route written for it (free, "
                           "before its answer run): pass", self.err)
 
+    def test_the_line_that_says_the_search_check_ran_is_printed_after_it_from_its_result(self):
+        """Paid run 8, item 4. The line that says a kind's checks ran was printed before the search check,
+        from the check before it. A failing probe read "pass" two lines above "NOT reached". The paid run
+        after the fix read "NOT passed" above "reached on every stored try", and then paid."""
+        import run_baseline
+        SEASON = "dimension:s:season"
+        CHECK = "the searches answerers already sent return every field of a route written for it (free, " \
+                "before its answer run)"
+        self.baseline()
+        self.R("measure", "--search")
+        wf = self.state()["workflow"]
+        self.R("candidate", "--targets", "q3", "--title", "define the season", "--edit-kind", "define",
+               "--attested-by", "the finance handbook, s3", "--target-ok", "q3",
+               "--why", "the season is asked for and not defined")
+        returns = {"found": [self.TOTAL, SEASON], "unfindable": [self.TOTAL], "restored": [self.TOTAL, SEASON]}
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None: search_response(returns[self.served], args)
+        paid = len(self.answer_runs())
+        after = lambda text, first, then: self.assertLess(text.index(first), text.index(then))  # noqa: E731
+        with contextlib.ExitStack() as stack:
+            for h in self.golden_agent_writes({"q3": [self.TOTAL, SEASON]}, []):
+                stack.enter_context(h)
+            # By hand, on an edit the searches reach: it passes, and the line follows the check.
+            self.served = "found"
+            self.assertEqual(self.R("measure", "--search")[0], 0)
+            self.assertIn(f"{CHECK}: runs next, on the edit as it is served now", self.err)
+            self.assertIn(f"{wf}_c1 (define edit), the search check of its kind, just run (s-{wf}-c1): {CHECK}: pass",
+                          self.err)
+            after(self.err, "q3: reached on every stored try (2)", "the search check of its kind, just run")
+            # The first case: a wording the searches do not reach, probed by hand. No line says "pass".
+            self.served = "unfindable"
+            self.assertEqual(self.R("measure", "--search")[0], 0)
+            self.assertNotIn(f"{CHECK}: pass", self.err)
+            self.assertIn("q3: NOT reached on 2 of 2 stored tries", self.err)
+            self.assertIn(f"the search check of its kind, just run (s-{wf}-c1-2): {CHECK}: NOT passed (q3: "
+                          f"dimension:s:season)", self.err)
+            after(self.err, "NOT reached on 2 of 2 stored tries", "NOT passed (q3: dimension:s:season)")
+            self.assertIn("R measure will stop on it", self.err)
+            # The second case: the edit restored, then the paid R measure. No line says "NOT passed", the
+            # check that just ran says pass, and the run is paid for.
+            self.served = "restored"
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertNotIn("NOT passed", self.err)
+            self.assertIn(f"{CHECK}: runs next, on the edit as it is served now", self.err)
+            self.assertIn(f"the search check of its kind, just run (s-{wf}-c1-3): {CHECK}: pass", self.err)
+            after(self.err, "q3: reached on every stored try (2)", "the search check of its kind, just run")
+            self.assertEqual(len(self.answer_runs()), paid + 1)
+            # Run b reads the same check back, and says which.
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertIn(f"the search check of its kind, read on this model version already (s-{wf}-c1-3): "
+                          f"{CHECK}: pass", self.err)
+            # At decision time the line names the check R measure kept.
+            self.R("check")
+            self.R("decide")
+            self.assertIn(f"at decision time, the checks of its kind:", self.err)
+            self.assertIn(f"{CHECK}: pass, as R measure read it (s-{wf}-c1-3)", self.err)
+
     def test_a_reason_takes_an_edit_past_a_route_search_does_not_reach_and_is_stored(self):
         import run_baseline
         self.baseline()

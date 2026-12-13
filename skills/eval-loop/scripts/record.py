@@ -4471,7 +4471,7 @@ def cmd_measure(a) -> int:
     extra = a.extra[1:] if a.extra[:1] == ["--"] else a.extra
     open_ = st.open_candidate() if kind == "quality" else None
     if open_ and open_[1].get("kind", "quality") == "quality" and not a.rerun and not a.confirm:
-        edit_checks(a, st, open_[1], "before it is measured")
+        edit_checks(a, st, open_[1], BEFORE_MEASURED)
     if getattr(a, "search", False):
         if kind != "quality" or a.select or a.quick or a.rerun or a.confirm or a.slice or a.workload or extra:
             raise Refused("--search is the free search check, alone: it answers nothing, so it takes no "
@@ -5613,6 +5613,8 @@ def search_of_answer_candidate(a, st: State, oc: tuple) -> int:
         # The routes of this model version first: run, and written again where the edit asks for it.
         routes_before_answers(a, st, int(n))
     got = reach_check(a, st, int(n), c, server, content, asked=True)
+    if "search_reaches" in propose_rules.EDIT_CHECKS.get(c.get("edit_kind") or "", ()):
+        print(f"# {reach_line(c, got)}", file=sys.stderr)
     r = propose_rules.reach_refusal([reach_question(q) for q in got.get("questions") or []
                                      if q.get("new_route")]) if got.get("ran") else None
     print(f"# {c['id']}: the search check decides nothing for an answer candidate."
@@ -5731,13 +5733,16 @@ def search_before_answers(a, st: State, cand: int | None) -> None:
               file=sys.stderr)
         return
     got = c.get("reach") or {}
-    if got.get("model") != content:
+    again = got.get("model") == content
+    if not again:
         got = reach_check(a, st, int(cand), c, server, content)
     elif got.get("ran") and not any(q.get("new_route") for q in got.get("questions") or []):
         # Asked for by hand on this edit (R measure --search): it stops nothing, and the line says why.
         print(f"# search before {c['id']}'s answer run was read already ({got.get('run')}) and stops nothing: no "
               f"aimed question's routes were written again on this edit, so there is no new field for the "
               f"searches to reach.", file=sys.stderr)
+    if "search_reaches" in propose_rules.EDIT_CHECKS.get(c.get("edit_kind") or "", ()):
+        print(f"# {reach_line(c, got, again)}", file=sys.stderr)
     if got.get("ran"):
         reach_gate(a, st, c, got)
 
@@ -8033,11 +8038,43 @@ CHECK_REFUSAL = {"in_the_model": "define_outside_model", "package_compiles": "cu
                  "workload_runs": "curate_workload", "search_reaches": propose_rules.SEARCH_REACH_GATE}
 
 
+# When the checks of an edit's kind are said: R measure says them before the edit is measured, R decide at
+# decision time (edit_checks' `when`).
+BEFORE_MEASURED, AT_DECISION = "before it is measured", "at decision time"
+
+
+def reach_said(c: dict, reach: dict) -> str:
+    """How the free search check of an edit came out (reach_check's result), for the line that says a
+    kind's checks ran: pass, NOT passed with each question and field, or why it did not run."""
+    if not reach.get("ran"):
+        return f"not run: {reach.get('why')}"
+    bad = propose_rules.unreached([reach_question(q) for q in reach.get("questions") or [] if q.get("new_route")])
+    if not bad:
+        return "pass"
+    return ("NOT passed (" + "; ".join(f"{m['qid']}: {', '.join(m['missing'])}" for m in bad) + ")"
+            + (", went past with a reason" if propose_rules.SEARCH_REACH_GATE in (c.get("kind_gates") or []) else ""))
+
+
+def reach_line(c: dict, reach: dict, again: bool = False) -> str:
+    """The line that says the free search check of an edit's kind ran, printed after the check, from the
+    result it just gave (paid run 8, item 4: the line was printed before the check, from the check
+    before it, so "pass" stood two lines above "NOT reached", and "NOT passed" above a check that then
+    passed and a run that was paid for). `again` is the check of this very model version read back, not
+    run twice (run b of a check, or one asked for by hand first)."""
+    kind = c.get("edit_kind") or "no kind stated"
+    when = f"read on this model version already ({reach.get('run')})" if again else \
+        f"just run ({reach.get('run')})" if reach.get("ran") else "just read"
+    return (f"{c['id']} ({kind} edit), the search check of its kind, {when}: "
+            f"{propose_rules.EDIT_CHECK_WORDS['search_reaches']}: {reach_said(c, reach)}")
+
+
 def kind_checks_line(c: dict, kind: str, when: str, diff: str | None, got: list[dict]) -> str:
     """One line saying each check `R candidate` promised for an edit's kind ran, and how it came out
-    (paid run 7, item 7): pass, not passed, went past with a reason, or why it could not run. The
-    free search check is run by R measure after the routes are written, so before a measurement it is
-    named as coming next, and at a decision it is read from what was kept (reach_check)."""
+    (paid run 7, item 7): pass, not passed, went past with a reason, or why it could not run. Each
+    result is of a check that ran for this line. The free search check is run by R measure after the
+    routes are written, so before a measurement it is named as coming next, never read from an earlier
+    check of another version of the edit: its own line follows it (reach_line). At a decision it is
+    read from the check R measure kept for the edit, which the line names."""
     failed = {r["check"] for r in got}
     passed = set(c.get("kind_gates") or [])
     out = []
@@ -8047,16 +8084,12 @@ def kind_checks_line(c: dict, kind: str, when: str, diff: str | None, got: list[
             reach = c.get("reach")
             if c.get("search"):
                 said = f"decided by the search rule at its search check ({c['search'].get('result')})"
+            elif when != AT_DECISION:
+                said = "runs next, on the edit as it is served now; its result is the next line about it"
             elif reach is None:
-                said = "runs next, once the routes of this edit are written"
-            elif not reach.get("ran"):
-                said = f"not run: {reach.get('why')}"
+                said = "not run: no R measure of this edit reached it"
             else:
-                bad = propose_rules.unreached([reach_question(q) for q in reach.get("questions") or []
-                                               if q.get("new_route")])
-                said = ("pass" if not bad else "NOT passed (" + "; ".join(
-                    f"{m['qid']}: {', '.join(m['missing'])}" for m in bad) + ")"
-                    + (", went past with a reason" if gate in passed else ""))
+                said = reach_said(c, reach) + (f", as R measure read it ({reach['run']})" if reach.get("run") else "")
         elif not (diff or "").strip() and name == "in_the_model":
             said = "not checked: there is no edit to read (no model repository, or no change in it yet)"
         elif gate in failed:
@@ -8549,7 +8582,7 @@ def decision_checks(a, st: State, c: dict) -> None:
     already went past that gate with a reason for this candidate. The
     targets and their owners were checked when it was opened, and the golden
     audit ran just before this."""
-    edit_checks(a, st, c, "at decision time")
+    edit_checks(a, st, c, AT_DECISION)
     repo = model_repo(a)
     if not repo or not c.get("base_commit"):
         return
