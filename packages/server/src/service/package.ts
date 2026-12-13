@@ -4767,11 +4767,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /**
     * After a reload or publish of this package failed to compile, so this
     * copy keeps serving: read again the tables its plan's sources read, and
-    * stop serving the stored tables of every source a column of whose
-    * tables that its build SQL names changed or is gone (its address would
-    * move), so they answer live as the warehouse now stands. A source whose
-    * tables did not change, or whose tables cannot be known (no `reads`),
-    * keeps serving.
+    * record every source a column of whose tables that its build SQL names
+    * changed or is gone (its address would move) as withdrawn. Since 0.25.0
+    * serving does not read the withdrawal (docs/inputs.md, §5): a stored
+    * table keeps serving within its bound; what this call finds feeds the
+    * package's warnings, `/status` and when a rebind reads again.
     *
     * A table whose read fails is not known to be unchanged. By default the
     * call fails closed: every source that reads it stops serving too, as
@@ -4836,7 +4836,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          logger.warn(
             options.keepUnread
                ? "Could not read the upstream tables of a package a refresh kept serving; its stored tables keep serving and the read is retried"
-               : "Could not read the upstream tables of a model kept from before a failed recompile; its stored tables answer live until a read succeeds",
+               : "Could not read the upstream tables of a model kept from before a failed recompile; its stored tables keep serving within their bound, and the next rebind reads them again",
             { packageName: this.packageName, error: errMessage(error) },
          );
          // Already withdrawn as changed: it stays so.
@@ -5019,8 +5019,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Read again, in the background, the upstream tables of the sources kept
     * serving over an unread upstream ({@link keptUnread}), with the
     * transient-retry backoff: one found unchanged leaves the set, one found
-    * changed stops serving its stored tables (as a refresh that read it
-    * would have), one still unread is read again later. Gives up after
+    * changed is recorded as a refresh that read it would record it (its
+    * stored tables keep serving within their bound, docs/inputs.md, §5),
+    * one still unread is read again later. Gives up after
     * {@link UPSTREAM_REREAD_ATTEMPTS}; the next reload, rebind or manifest
     * bind reads it again.
     */
@@ -5050,7 +5051,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             });
             if (withdrawn.sources.length > 0) {
                logger.warn(
-                  "An upstream table a refresh could not read has changed since the last build; its stored tables answer live",
+                  "An upstream table a refresh could not read has changed since the last build; its stored tables keep serving within their bound",
                   {
                      packageName: this.packageName,
                      sources: withdrawn.sources,
@@ -5536,12 +5537,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // A file that compiled before and does not now (most often a table it
       // reads directly was dropped) keeps its last good model, as a failed
       // package reload keeps the package: one table must not take every
-      // source in the file to a 424. Its sources whose upstream changed stop
-      // serving their stored tables, so they answer live, as the warehouse
-      // now stands; the rest keep serving.
-      // An upstream that could not be read is not known to be unchanged:
-      // its sources stop serving too, until a read finds it unchanged (this
-      // call on a later rebind, the files compiling again included).
+      // source in the file to a 424. Its sources keep serving their stored
+      // tables within their bound, even when their upstream changed
+      // (docs/inputs.md, §5); the change is recorded and warned.
+      // An upstream that could not be read is not known to be unchanged: it
+      // is recorded as unread until a read finds it unchanged (this call on
+      // a later rebind, the files compiling again included).
       // A withdrawal held for a failed reload or publish this package
       // survived (it kept no file itself) is read again in full: it is
       // released only once every file compiles and that read succeeds.
@@ -5780,8 +5781,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * models, as a reload whose every file failed
     * to compile keeps them ({@link keepLastGoodModels}). Each model that
     * compiled is kept, with `error` as its compile error; its sources whose
-    * upstream changed stop serving their stored tables and answer live
-    * ({@link withdrawChangedUpstreams}); and `entries` are bound, so no
+    * upstream changed are recorded ({@link withdrawChangedUpstreams}) and
+    * keep serving their stored tables within their bound; and `entries` are bound, so no
     * stored table the new manifest leaves out (one being rebuilt, say) is
     * read. The package reports itself stale until a reload compiles.
     *
