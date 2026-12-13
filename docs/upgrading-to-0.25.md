@@ -9,15 +9,15 @@ SPDX-License-Identifier: MIT
 materialization values change, a few package shapes build, refuse or fail the load differently,
 `#(dbt)` and `#(ingest)` are retired for `#(pipeline)`, a timed-out query answers `504` where it
 answered a late `200`, the admin listener refuses `Host`s it does not list and cross-origin
-browsers, a memory governor stuck on native memory now restarts the process, and Postgres sessions
-are budgeted per database, with new statuses and settings. This guide lists every change by who has
-to act:
+browsers, a memory governor stuck on native memory now restarts the process, Postgres sessions
+are budgeted per database, with new statuses and settings, and every DuckDB instance has a memory
+limit by default. This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, materialization values and response fields.
-3. [Operators](#3-operators): configuration that fails at load, the admin listener, materialization
-   metrics and rebuilds, the memory governor, input contracts, Postgres sessions, and the DuckDB
-   memory defaults.
+3. [Operators](#3-operators): configuration and startup, new metrics, the query cancellation
+   metric, the admin listener, Postgres sessions, materialization metrics and rebuilds, the memory
+   governor, input contracts, and the DuckDB memory defaults.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
@@ -25,11 +25,12 @@ the full note for each change.
 
 ## What 0.25.0 includes
 
-Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
-merge, so a section with no rows is not yet a statement that nothing changed there: until the
-release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2461, #2482, #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498; and, since 0.24.0, #2472
-(released in 0.24.1).
+Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
+made it: #2285, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2479, #2480, #2482, #2483, #2485,
+#2486, #2492, #2493, #2494, #2495, #2498, #2499, #2505 and #2507. One row, #2472, was already
+released in 0.24.1 and matters only when upgrading from 0.24.0. Until the release, the
+[Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
+change, including those that need no action.
 
 ## 1. Package authors (models)
 
@@ -44,6 +45,12 @@ route, or a bare tag opening with the newly reserved word `pipeline` (`# pipelin
 connection whose attached Postgres database does not fit its database's session cap is refused at
 load ([Postgres sessions](#postgres-sessions-2461)).
 
+On a server with `duckdb.memoryLimit` unset, every DuckDB instance now has a derived memory limit (at
+least `128MiB`), and that includes a connection's `setupSQL` and the schema reads a package load
+makes. A setup that builds a large table, or a load that reads a large file, can fail with a DuckDB
+out-of-memory error where it ran before. Set `duckdb.memoryLimit` higher, or `off`, for such a
+server ([Defaults that changed](#defaults-that-changed), #2483).
+
 ### `#(dbt)` and `#(ingest)` are retired for `#(pipeline)` (#2498)
 
 dbt and dlt share one reserved route, `#(pipeline)`, each tool by its own key. Nothing read either
@@ -57,12 +64,6 @@ retired route, so removing a note on one changes nothing a package does.
 | A near miss of a route: `#(pipline)`, or of a retired one (`#(dbtt)`, `#(ingests)`) | `#(pipline)` loaded with no finding; `#(dbtt)` and `#(ingests)` warned as near misses of `#(dbt)` and `#(ingest)` | Warns `annotation-near-miss`, pointing at `#(pipeline)` | Fix the spelling |
 | A `-key` then `key=` pair on a reserved or retired route (`#(pipeline)`, `#(test)`, `#(contract)`) | Warned `annotation-deleted-key-reset` | No warning: a reserved route's notes are never checked | Nothing |
 | A bare tag opening with `pipeline` (`# pipeline …`, `## pipeline …`) | Loaded: a render tag nothing reads | **Stricter:** fails the load, `pipeline-invalid`, as a bare tag named for any owned route does | Rename the tag |
-
-On a server with `duckdb.memoryLimit` unset, every DuckDB instance now has a derived memory limit (at
-least `128MiB`), and that includes a connection's `setupSQL` and the schema reads a package load
-makes. A setup that builds a large table, or a load that reads a large file, can fail with a DuckDB
-out-of-memory error where it ran before. Set `duckdb.memoryLimit` higher, or `off`, for such a
-server ([Defaults that changed](#defaults-that-changed), #2483).
 
 ### `#@ persist` on a source is `#(materialize)` (#2395)
 
@@ -407,15 +408,16 @@ file); with it unset or `0` nothing here changes.
 13. **Find malformed `#(column)` notes on extract query outputs** with a dry-run publish against
     0.25.0 ([section 1](#extracts-2494)), and find hosts that gate on `materializationSummary.counts`
     or the `/status` digest's `counts`, `notServed` or `hiddenNotServed`: they now count extracts.
-    Clients with a closed enum for `MaterializationItem.kind` or `tier` accept `extract`
-    ([section 2](#response-fields)).
+    Clients with a closed enum for `MaterializationItem.kind` or `tier` accept `extract`, and
+    clients that count a package status's `serveVerdicts`, or read every row as a stored table's,
+    exclude rows whose `tier` is `extract` ([section 2](#response-fields)).
 14. **Find clients that switch over `LoadFinding.severity`** and handle `info`
     (`load-input-columns-added`, [section 2](#response-fields)).
 15. **Find hosts that store and serve manifests**, and pass `mergeKeyNotUnique` and `lateRows`
     through exactly as Publisher wrote them ([section 2](#response-fields)).
 16. **Find clients that retry a raw write after a `504`**: on any dialect, DuckDB included, the
     statement may have completed, so check before resending it ([section 2](#http-statuses-and-request-shapes)).
-13. **Find where `duckdb.memoryLimit` is unset** (`PUBLISHER_DUCKDB_MEMORY_LIMIT`, `--duckdb-memory-limit`
+17. **Find where `duckdb.memoryLimit` is unset** (`PUBLISHER_DUCKDB_MEMORY_LIMIT`, `--duckdb-memory-limit`
     or `duckdb.memoryLimit` in `publisher.config.json`): those servers now derive a limit from the
     memory ceiling ([section 3](#defaults-that-changed)). After the upgrade, read the boot log and
     `/status` for `duckdbMemoryOvercommit`, set or derived.
