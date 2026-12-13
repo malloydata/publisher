@@ -10,6 +10,7 @@ import {
    NewVersion,
    PromoteRule,
    Version,
+   VersionOrigin,
    VersionRestoreStatus,
 } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
@@ -149,8 +150,12 @@ export class VersionRepository {
          let row: Row | null;
          try {
             row = await tx.get<Row>(
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, NULL, ?, ?)
+               // seq: the package's highest plus one (docs/publisher-v1.md,
+               // Publish), in this transaction, under the package's lock.
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, NULL, ?, ?,
+                        (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
+                        'publish', NULL, false)
                 RETURNING *`,
                [
                   versionId,
@@ -165,6 +170,8 @@ export class VersionRepository {
                   version.description,
                   now,
                   now,
+                  environmentId,
+                  packageName,
                ],
             );
          } catch (err) {
@@ -605,6 +612,11 @@ function mapRow(row: Row): Version {
       createdAt: new Date(row.created_at as string),
       updatedAt: new Date(row.updated_at as string),
       revision: revisionOf(row),
+      seq: row.seq === null || row.seq === undefined ? null : Number(row.seq),
+      // A row the release before inserted has none: a publish.
+      origin: (text(row.origin) ?? "publish") as VersionOrigin,
+      parentVersion: text(row.parent_version),
+      pinned: row.pinned === true,
    };
 }
 

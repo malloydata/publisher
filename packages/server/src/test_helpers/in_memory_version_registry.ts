@@ -224,6 +224,21 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
             createdAt: now,
             updatedAt: now,
             revision: 1,
+            // The package's highest plus one, as the repository numbers.
+            seq:
+               Math.max(
+                  0,
+                  ...[...versions.values()]
+                     .filter(
+                        (v) =>
+                           v.environmentId === environmentId &&
+                           v.packageName === packageName,
+                     )
+                     .map((v) => v.seq ?? 0),
+               ) + 1,
+            origin: "publish",
+            parentVersion: null,
+            pinned: false,
          });
          if (promoted) {
             movePointer(environmentId, packageName, current, versionId);

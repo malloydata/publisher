@@ -485,6 +485,9 @@ export interface PackageRecord {
 /** Why a missing version's folder is not fetched again (Version.restoreStatus). */
 export type VersionRestoreStatus = "hash_mismatch";
 
+/** What made a version: docs/publisher-v1.md's `versions.origin`. */
+export type VersionOrigin = "publish" | "republish" | "edit" | "migration";
+
 export interface Version {
    /** The semantic version, exactly as the version's publisher.json declared it. */
    versionId: string;
@@ -527,6 +530,18 @@ export interface Version {
    updatedAt: Date;
    /** Each update adds 1; v1's ETag, and the If-Match a write names. */
    revision: number;
+   /**
+    * The server's order of the package's versions: a publish takes the
+    * package's highest plus one. Null on a row the release before inserted,
+    * until a publish numbers past it.
+    */
+   seq: number | null;
+   /** What made the version (docs/publisher-v1.md, the versions table). */
+   origin: VersionOrigin;
+   /** The version this one was made from; null for a publish. */
+   parentVersion: string | null;
+   /** Kept by retention whatever its age. */
+   pinned: boolean;
 }
 
 /** What a publish records; the rest of a Version is set by the registry. */
