@@ -298,7 +298,6 @@ class Voided(unittest.TestCase):
         write(self.d, "case", [{"qid": q, "revision": 1, "question": q} for q in ("q1", "q2", "q3", "q4")])
         write(self.d, "check_run", [{"workflow_run_id": wf, "check_n": n, "side": sd, "position": 0,
                                      "run_id": f"q-{wf}-{n}{sd}"} for n in (1, 2, 3) for sd in "ab"])
-        self.assertNotIn(f"q-{wf}-2b", run_sql(self.d, "quality_tries", "select string_agg(run_id, ',') from {x}"))
         # 6 tries of 4 questions, less the voided try's 4, less the one near
         # match in each of the 4 tries that count (a near match is neither)
         self.assertEqual(run_sql(self.d, "question_status", "select sum(answers_scored) from {x}"), "16")
@@ -316,74 +315,6 @@ class Voided(unittest.TestCase):
                          "voided,\"voided, not counted\",redone under a new label")
 
 
-class OptionChosen(unittest.TestCase):
-    def test_an_option_two_candidates_chose_is_one_row_named_by_the_kept_one(self):
-        """audit N-9: two candidates on one option doubled the option and every forecast row under it."""
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
-        wf, sim = "t_2612100000", "sim-1"
-        write(d, "option", [{"workflow_run_id": wf, "simulation_id": sim, "option": o} for o in ("baseline", "fastest")])
-        write(d, "option_query", [{"workflow_run_id": wf, "simulation_id": sim, "option": "fastest", "query_id": q}
-                                  for q in ("a", "b")])
-        write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
-                                "option_id": "fastest", "simulation_id": sim, "title": f"edit {n}"} for n in (1, 2)])
-        write(d, "candidate_event", [
-            {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
-            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T03:00:00+00:00", "event": "dropped", "reason": "slower"}])
-        out = run_sql(d, "option_chosen", "select option, chosen, candidate_id, candidates from {x} order by option")
-        self.assertEqual(out.splitlines(), ["baseline,false,NULL,0", f"fastest,true,{wf}_c2,2"])
-        self.assertEqual(run_sql(d, "option_rows", "select count(*) from {x}"), "2")
-
-
-class LatencyBase(unittest.TestCase):
-    def test_a_runs_own_baseline_replay_is_a_same_run_base(self):
-        """audit N-14: the run's baseline replay, minutes before the confirm on the same server, read as a
-        baseline from another server session, because candidate_run links it to the candidates."""
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
-        latency_run(d)
-        out = run_sql(d, "candidate_status", "select candidate_id, baseline_basis, side_baseline_run_id from {x} "
-                                             "order by candidate_id")
-        wf = "t_2612100000"
-        self.assertEqual(out.splitlines(), [f"{wf}_c1,same_run,l-{wf}-1", f"{wf}_c2,same_run,l-{wf}-1"])
-        out = run_sql(d, "query_pairs", "select distinct base_kind from {x}")
-        self.assertEqual(out, "same_run")
-
-    def test_a_candidate_carries_the_noise_allowance_its_confirm_replay_used(self):
-        """plan D1: the app assumed the default band and floor for every replay."""
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
-        latency_run(d)
-        wf = "t_2612100000"
-        write(d, "measurement", [{"run_id": f"l-{wf}-3", "workflow_run_id": wf, "kind": "latency", "role": "confirm",
-                                  "candidate_id": f"{wf}_c2", "selection": "all", "status": "complete",
-                                  "started_at": "2026-12-10T03:00:00+00:00", "latency_band": 0.3, "min_delta_ms": 50}])
-        out = run_sql(d, "candidate_status", "select candidate_id, latency_band, min_delta_ms from {x} order by 1")
-        self.assertEqual(out.splitlines(), [f"{wf}_c1,NULL,NULL", f"{wf}_c2,0.3,50.0"])
-
-    def test_a_latency_change_kept_from_a_replay_with_its_tables_says_so(self):
-        """A kept latency change whose result came from a replay a stored table answered was built and checked,
-        as against one kept on a forecast."""
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
-        latency_run(d)
-        wf = "t_2612100000"
-        # c3 was kept with no replay of its own.
-        write(d, "candidate", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf, "kind": "latency", "n": 3, "title": "edit 3"}])
-        write(d, "candidate_event", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf, "at": "2026-12-10T04:30:00+00:00",
-                                      "event": "kept"}])
-        out = run_sql(d, "candidate_status", "select candidate_id, status, status_label from {x} order by 1")
-        self.assertEqual(out.splitlines(), [
-            f'{wf}_c1,dropped,"tried, not kept: a call the change could touch was slower with its tables by more than the band and the floor and its own measured noise"',
-            f'{wf}_c2,kept,"kept, built and checked"', f"{wf}_c3,kept,kept"])
 
 
 class Timeline(unittest.TestCase):
@@ -411,131 +342,6 @@ class Timeline(unittest.TestCase):
         self.assertEqual(run_sql(d, "candidate_status", f"select status from {{x}} where candidate_id = '{wf}_c1'"),
                          "dropped")
 
-
-class BeforeAndAfter(unittest.TestCase):
-    """The first and latest full measurement of the model people use, for
-    quality and for query time, each saying which model it measured."""
-
-    def setUp(self):
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        self.d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.d)
-
-    def test_quality_first_and_latest_average_the_tries_and_add_up(self):
-        three_checks(self.d)
-        # A rerun of chosen questions is not a full measurement: never first or latest.
-        write(self.d, "measurement", [{"run_id": "rerun", "workflow_run_id": "t_2612100000", "kind": "quality",
-                                       "role": "baseline", "rerun": 1, "selection": "rerun", "status": "complete",
-                                       "started_at": "2026-12-10T09:00:00+00:00"}])
-        write(self.d, "answer", [{"run_id": "rerun", "qid": "q1", "attempt": 0, "split": "dev", "outcome": "pass"}])
-        out = run_sql(self.d, "quality_history",
-                      "select check_n, in_use, is_first, is_latest, right_avg, right_tries, near_avg + wrong_avg"
-                      " + right_avg, working_right_avg, holdout_right_avg, state_label, open_run_id"
-                      " from {x} order by check_n")
-        self.assertEqual(out.splitlines(), [
-            "1,true,true,false,1.5,\"2, 1\",4.0,1.5,0.0,Before any change,q-t_2612100000-1a",
-            "2,true,false,true,3.5,\"4, 3\",4.0,3.0,0.5,With Quality change 1,q-t_2612100000-2a",
-            "3,false,false,false,1.0,\"1, 1\",4.0,1.0,0.0,Not kept: Quality change 2,q-t_2612100000-3a"])
-        # Each try adds up to its answers.
-        out = run_sql(self.d, "quality_tries", "select distinct right_answers + near_answers + unsure_answers"
-                                               " + wrong_answers + no_verdict_answers = answers from {x}")
-        self.assertEqual(out, "true")
-
-    def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
-        """The app's score line names near matches and unsure answers apart
-        (score_rules.score_line), and its rate is right over decided."""
-        three_checks(self.d)
-        mid = ANSWER_RUNS[(self.d, "q-t_2612100000-1a")]["measurement_id"]
-        for f in self.d.glob(f"{record.PREFIX}verdict__*.csv"):
-            rows = list(csv.DictReader(f.open()))
-            if (rows[0]["measurement_id"], rows[0]["qid"]) == (mid, "q4"):
-                # try 1a's wrong answer becomes one the judges were not sure of
-                detail = {**json.loads(rows[0]["detail_json"]), "outcome": "unsure"}
-                record.write_csv(f, list(rows[0]), [{**rows[0], "detail_json": json.dumps(detail), "outcome": "unsure"}])
-        out = run_sql(self.d, "quality_history", "select check_n, right_avg, near_avg, unsure_avg, wrong_avg,"
-                      " decided_avg from {x} order by check_n")
-        self.assertEqual(out.splitlines()[0], "1,1.5,1.0,0.5,1.0,2.5")
-        # Over the tries in whole answers, for the line beside a number averaged over them.
-        out = run_sql(self.d, "quality_history", "select tries, near_total, unsure_total from {x} order by check_n")
-        self.assertEqual(out.splitlines()[0], "2,2,1")
-
-    def test_a_check_with_a_voided_try_is_no_quality_measurement(self):
-        """Try b of the kept change's check voided: try a alone, with the
-        check's VALID verdict, became the latest quality score."""
-        three_checks(self.d)
-        wf = "t_2612100000"
-        write(self.d, "check_run", [{"workflow_run_id": wf, "check_n": n, "side": side, "position": 0,
-                                     "run_id": f"q-{wf}-{n}{side}"} for n in (1, 2, 3) for side in "ab"])
-        write(self.d, "measurement_void", [{"run_id": "q-t_2612100000-2b", "why": "wrong model"}])
-        out = run_sql(self.d, "quality_history", "select check_n, is_latest from {x} order by check_n")
-        self.assertEqual(out.splitlines(), ["1,true", "3,false"])
-
-    def test_a_rejected_replay_is_never_on_the_models_line(self):
-        """audit N-7: the 242 ms replay of a change that was not kept was a point on the line, and could be
-        "the latest"."""
-        latency_run(self.d)
-        out = run_sql(self.d, "latency_history", "select run_id, in_use, is_first, is_latest, p50_ms, state_label"
-                                                  " from {x} order by started_at")
-        wf = "t_2612100000"
-        self.assertEqual(out.splitlines(), [
-            f"l-{wf}-1,true,true,false,709.0,Before any change",
-            f"l-{wf}-2,false,false,false,242.0,Not kept: Latency change 1",
-            f"l-{wf}-3,true,false,true,26.0,With Latency change 2"])
-        out = run_sql(self.d, "kept_changes", "select change_n, candidate_id, measured_run_id from {x}")
-        self.assertEqual(out, f"1,{wf}_c2,l-{wf}-3")
-
-    def test_a_baseline_is_credited_with_the_change_its_model_hash_names(self):
-        """plan C1: a quality baseline started after a latency change on another package was kept, and was
-        credited with it by the clock, though its hash was the quality change's."""
-        wf, wl = "t_2612100000", "t_2612100500"
-        write(self.d, "candidate", [{"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "kind": "quality", "n": 1},
-                                    {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "kind": "latency", "n": 1}])
-        write(self.d, "candidate_event", [
-            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
-            {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "at": "2026-12-10T06:00:00+00:00", "event": "kept"}])
-        base = {"kind": "quality", "selection": "all", "status": "complete", "side": "a"}
-        ms = [("q-1", wf, "baseline", "", 1, "t", "h0", "00"), ("q-2", wf, "candidate", f"{wf}_c1", 2, "t", "h1", "01"),
-              ("q-3", "t_2612100800", "baseline", "", 1, "t", "h1", "08"),
-              ("q-4", "t_2612100900", "baseline", "", 1, "", "", "09")]
-        write(self.d, "measurement", [{**base, "run_id": r, "workflow_run_id": w, "role": role, "candidate_id": c,
-                                       "check_n": n, "package": pkg, "content_hash": h,
-                                       "started_at": f"2026-12-10T{hh}:00:00+00:00"} for r, w, role, c, n, pkg, h, hh in ms]
-              + [{"run_id": "l-1", "workflow_run_id": wl, "kind": "latency", "role": "confirm", "candidate_id": f"{wl}_c1",
-                  "package": "t-dash", "content_hash": "d1", "status": "complete", "started_at": "2026-12-10T05:00:00+00:00"}])
-        write(self.d, "answer", [{"run_id": r, "qid": "q1", "attempt": 0, "split": "dev", "outcome": "pass"} for r, *_ in ms])
-        out = run_sql(self.d, "quality_history", "select try_run_ids, state_label from {x} order by started_at")
-        # q-4 recorded no hash: the clock credits the newest change kept before it.
-        self.assertEqual(out.splitlines(), ["q-1,Before any change", "q-2,With Quality change 1",
-                                            "q-3,With Quality change 1", "q-4,With Latency change 1"])
-
-    def test_a_full_measurement_is_the_stored_column_else_the_old_test(self):
-        """plan C2: the writer's `full` decides; a row written before it existed falls back to the same test."""
-        rows = [("old", "", "all", None), ("old-focus", "", "focus", None), ("not-full", "false", "all", None),
-                ("full", "true", "all", None), ("rerun", "", "all", 1)]
-        write(self.d, "measurement", [{"run_id": r, "workflow_run_id": "w", "kind": "quality", "role": "baseline",
-                                       "full": f, "selection": sel, "rerun": rr, "status": "complete",
-                                       "started_at": "2026-12-10T01:00:00+00:00"} for r, f, sel, rr in rows])
-        write(self.d, "answer", [{"run_id": r, "qid": "q1", "attempt": 0, "outcome": "pass"} for r, *_ in rows])
-        self.assertEqual(run_sql(self.d, "quality_tries", "select run_id from {x} order by run_id").splitlines(),
-                         ["full", "old"])
-
-    def test_the_latency_pages_latest_replay_is_never_a_rejected_one(self):
-        """The Latency page opened on the target's newest replay, whatever it measured: a rejected change's
-        replay at the end of a run made it the workload's "now" (audit N-7, N-10)."""
-        latency_run(self.d)
-        wf = "t_2612100000"
-        write(self.d, "candidate", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf, "kind": "latency", "n": 3}])
-        write(self.d, "candidate_event", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf,
-                                           "at": "2026-12-10T05:30:00+00:00", "event": "dropped", "reason": "slower"}])
-        write(self.d, "measurement", [{"run_id": f"l-{wf}-4", "workflow_run_id": wf, "kind": "latency",
-                                       "role": "confirm", "candidate_id": f"{wf}_c3", "selection": "all",
-                                       "status": "complete", "started_at": "2026-12-10T05:00:00+00:00"}])
-        write(self.d, "timing", [{"run_id": f"l-{wf}-4", "workflow_run_id": wf, "query_id": "q1", "median_ms": 900.0,
-                                  "served_from": "database", "times_run": 1}])
-        out = run_sql(self.d, "timing_detail", "select run_id, in_first_replay, in_latest_replay from {x}"
-                                                " where in_first_replay or in_latest_replay order by run_id")
-        self.assertEqual(out.splitlines(), [f"l-{wf}-1,true,false", f"l-{wf}-3,false,true"])
 
 
 class QuestionsOfTheSet(unittest.TestCase):
@@ -753,3 +559,32 @@ class SearchLoop(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WordsInTheModel(unittest.TestCase):
+    """The words the static Malloy files say for a code are record.py's and decide_rules', word for word: the app
+    reads them as columns, so the model writes them; each list keeps its one home in Python."""
+
+    def test_every_code_reads_as_its_home_says(self):
+        from boxes.decide_rules import REASON_WORDS
+        q = lambda x: "'" + x.replace("\\", "\\\\").replace("'", "\\'") + "'"  # noqa: E731
+        lists = [("changes.malloy", "orr.outcome_reason", REASON_WORDS),
+                 ("changes.malloy", "status", record.STATUS_LABEL),
+                 ("changes.malloy", "w.stop_reason", record.STEP_REASON_LABEL),
+                 ("steps.malloy", "reason", record.STEP_REASON_LABEL),
+                 ("steps.malloy", "kind", record.KIND_LABEL),
+                 ("measured.malloy", "selection", record.SELECTION_LABEL),
+                 ("measured.malloy", "selection_reason", record.FALLBACK_LABEL)]
+        for name, col, words in lists:
+            text = (history_model.PACKAGE_TEMPLATE / name).read_text()
+            for code, said in words.items():
+                self.assertIn(f"pick {q(said)} when {col} = {q(code)}", text, f"{name}: {col} {code}")
+        steps = (history_model.PACKAGE_TEMPLATE / "steps.malloy").read_text()
+        for code in ("done", "stopped", "skipped", "running", "retried", "lost"):
+            self.assertIn(f"pick {q(record.STATUS_LABEL[code])} when status = {q(code)}", steps)
+        for name, prefix in (("measured.malloy", "measure_"), ("changes.malloy", "improve_")):
+            text = (history_model.PACKAGE_TEMPLATE / name).read_text()
+            for kind in ("quality", "latency"):
+                self.assertIn(f"pick {q(record.KIND_LABEL[prefix + kind])} when kind = {q(kind)}", text)
+        from boxes.decide_rules import KEPT_REPLAYED_WORDS
+        self.assertIn(q(KEPT_REPLAYED_WORDS), (history_model.PACKAGE_TEMPLATE / "changes.malloy").read_text())

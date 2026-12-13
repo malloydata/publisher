@@ -309,9 +309,223 @@ def decisions(d: pathlib.Path) -> None:
                                                                                         ("replay", 3)))])
 
 
+# ---- The latency and before-and-after families: fixtures from history_model_test's writers ----
+LWF = "t_2612100000"
+
+
+def latency_run(d: pathlib.Path) -> None:
+    """history_model_test.latency_run, with each confirm's Comparison as the converter stores it."""
+    history_model_test.latency_run(d)
+    history_model_test.write_confirms(d)
+
+
+def latency_band(d: pathlib.Path) -> None:
+    """latency_run, with the kept change's confirm replay recording a band of 0.3 and a floor of 50 ms."""
+    history_model_test.latency_run(d)
+    history_model_test.write(d, "measurement", [{"run_id": f"l-{LWF}-3", "workflow_run_id": LWF, "kind": "latency",
+                                                 "role": "confirm", "candidate_id": f"{LWF}_c2", "selection": "all",
+                                                 "status": "complete", "started_at": "2026-12-10T03:00:00+00:00",
+                                                 "latency_band": 0.3, "min_delta_ms": 50}])
+    history_model_test.write_confirms(d)
+
+
+def latency_kept_unreplayed(d: pathlib.Path) -> None:
+    """latency_run, and c3 kept with no replay of its own."""
+    history_model_test.latency_run(d)
+    history_model_test.write(d, "candidate", [{"candidate_id": f"{LWF}_c3", "workflow_run_id": LWF, "kind": "latency",
+                                               "n": 3, "title": "edit 3"}])
+    history_model_test.write(d, "candidate_event", [{"candidate_id": f"{LWF}_c3", "workflow_run_id": LWF,
+                                                     "at": "2026-12-10T04:30:00+00:00", "event": "kept"}])
+    history_model_test.write_confirms(d)
+
+
+def latency_rejected_last(d: pathlib.Path) -> None:
+    """latency_run, then a dropped change's replay, the run's newest."""
+    history_model_test.latency_run(d)
+    history_model_test.write(d, "candidate", [{"candidate_id": f"{LWF}_c3", "workflow_run_id": LWF, "kind": "latency",
+                                               "n": 3}])
+    history_model_test.write(d, "candidate_event", [{"candidate_id": f"{LWF}_c3", "workflow_run_id": LWF,
+                                                     "at": "2026-12-10T05:30:00+00:00", "event": "dropped",
+                                                     "reason": "slower"}])
+    history_model_test.write(d, "measurement", [{"run_id": f"l-{LWF}-4", "workflow_run_id": LWF, "kind": "latency",
+                                                 "role": "confirm", "candidate_id": f"{LWF}_c3", "selection": "all",
+                                                 "status": "complete", "started_at": "2026-12-10T05:00:00+00:00"}])
+    history_model_test.write(d, "timing", [{"run_id": f"l-{LWF}-4", "workflow_run_id": LWF, "query_id": "q1",
+                                            "median_ms": 900.0, "served_from": "database", "times_run": 1}])
+    history_model_test.write_confirms(d)
+
+
+def quality_rerun(d: pathlib.Path) -> None:
+    """three_checks, and a rerun of chosen questions, which is not a full measurement."""
+    history_model_test.three_checks(d)
+    history_model_test.write(d, "measurement", [{"run_id": "rerun", "workflow_run_id": LWF, "kind": "quality",
+                                                 "role": "baseline", "rerun": 1, "selection": "rerun",
+                                                 "status": "complete", "started_at": "2026-12-10T09:00:00+00:00"}])
+    history_model_test.write(d, "answer", [{"run_id": "rerun", "qid": "q1", "attempt": 0, "split": "dev",
+                                            "outcome": "pass"}])
+
+
+def quality_unsure(d: pathlib.Path) -> None:
+    """three_checks, with try 1a's wrong answer to q4 one the judges were not sure of."""
+    import csv
+    history_model_test.three_checks(d)
+    mid = history_model_test.ANSWER_RUNS[(d, f"q-{LWF}-1a")]["measurement_id"]
+    for f in d.glob(f"{record.PREFIX}verdict__*.csv"):
+        rows = list(csv.DictReader(f.open()))
+        if (rows[0]["measurement_id"], rows[0]["qid"]) == (mid, "q4"):
+            detail = {**json.loads(rows[0]["detail_json"]), "outcome": "unsure"}
+            record.write_csv(f, list(rows[0]), [{**rows[0], "detail_json": json.dumps(detail), "outcome": "unsure"}])
+
+
+def model_hashes(d: pathlib.Path) -> None:
+    """A quality baseline started after a latency change on another package was kept, its hash the quality
+    change's; and one that recorded no hash."""
+    w = history_model_test.write
+    wf, wl = LWF, "t_2612100500"
+    w(d, "candidate", [{"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "kind": "quality", "n": 1},
+                       {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "kind": "latency", "n": 1}])
+    w(d, "candidate_event", [
+        {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
+        {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "at": "2026-12-10T06:00:00+00:00", "event": "kept"}])
+    base = {"kind": "quality", "selection": "all", "status": "complete", "side": "a"}
+    ms = [("q-1", wf, "baseline", "", 1, "t", "h0", "00"), ("q-2", wf, "candidate", f"{wf}_c1", 2, "t", "h1", "01"),
+          ("q-3", "t_2612100800", "baseline", "", 1, "t", "h1", "08"),
+          ("q-4", "t_2612100900", "baseline", "", 1, "", "", "09")]
+    w(d, "measurement", [{**base, "run_id": r, "workflow_run_id": wk, "role": role, "candidate_id": c, "check_n": n,
+                          "package": pkg, "content_hash": h, "started_at": f"2026-12-10T{hh}:00:00+00:00"}
+                         for r, wk, role, c, n, pkg, h, hh in ms]
+      + [{"run_id": "l-1", "workflow_run_id": wl, "kind": "latency", "role": "confirm", "candidate_id": f"{wl}_c1",
+          "package": "t-dash", "content_hash": "d1", "status": "complete", "started_at": "2026-12-10T05:00:00+00:00"}])
+    w(d, "answer", [{"run_id": r, "qid": "q1", "attempt": 0, "split": "dev", "outcome": "pass"} for r, *_ in ms])
+
+
+def full_or_not(d: pathlib.Path) -> None:
+    """Measurements whose `full` is stored, unstored, a focus run and a rerun."""
+    rows = [("old", "", "all", None), ("old-focus", "", "focus", None), ("not-full", "false", "all", None),
+            ("full", "true", "all", None), ("rerun", "", "all", 1)]
+    history_model_test.write(d, "measurement", [{"run_id": r, "workflow_run_id": "w", "kind": "quality",
+                                                 "role": "baseline", "full": f, "selection": sel, "rerun": rr,
+                                                 "status": "complete", "started_at": "2026-12-10T01:00:00+00:00"}
+                                                for r, f, sel, rr in rows])
+    history_model_test.write(d, "answer", [{"run_id": r, "qid": "q1", "attempt": 0, "outcome": "pass"}
+                                           for r, *_ in rows])
+
+
+def two_on_one_option(d: pathlib.Path) -> None:
+    """One simulated option two candidates chose, one kept and one dropped."""
+    w = history_model_test.write
+    sim = "sim-1"
+    w(d, "option", [{"workflow_run_id": LWF, "simulation_id": sim, "option": o} for o in ("baseline", "fastest")])
+    w(d, "option_query", [{"workflow_run_id": LWF, "simulation_id": sim, "option": "fastest", "query_id": q}
+                          for q in ("a", "b")])
+    w(d, "candidate", [{"candidate_id": f"{LWF}_c{n}", "workflow_run_id": LWF, "kind": "latency", "n": n,
+                        "option_id": "fastest", "simulation_id": sim, "title": f"edit {n}"} for n in (1, 2)])
+    w(d, "candidate_event", [
+        {"candidate_id": f"{LWF}_c2", "workflow_run_id": LWF, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
+        {"candidate_id": f"{LWF}_c1", "workflow_run_id": LWF, "at": "2026-12-10T03:00:00+00:00", "event": "dropped",
+         "reason": "slower"}])
+
+
+def _timed(run: str, q: str, ms, lo=None, hi=None, sha: str | None = None, **more) -> dict:
+    return {"target": "t", "workflow_run_id": "w1", "run_id": run, "query_id": q, "median_ms": ms,
+            "min_ms": ms if lo is None else lo, "max_ms": ms if hi is None else hi, "rows_sha": sha, **more}
+
+
+def pairs_failed(d: pathlib.Path) -> None:
+    """A confirm beside its base: q1 timed on both sides with other rows; q2 failed with the change."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.write(d, "candidate_run", "c1", [
+            {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
+            {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2b",
+             "role": "beside_confirm", "paired_with": "l-1-2"}])
+    history_model_test.write_timings(d, "timing", [_timed("l-1-2b", "q1", 900, sha="a"),
+                                                   _timed("l-1-2b", "q2", 500, sha="b")])
+    history_model_test.write_timings(d, "timing", [
+        _timed("l-1-2", "q1", 300, sha="a2"),
+        {"target": "t", "workflow_run_id": "w1", "run_id": "l-1-2", "query_id": "q2",
+         "error": "HTTP 500: Package is not loaded on any workers"}])
+    history_model_test.write_confirms(d)
+
+
+def _noise_rows(d: pathlib.Path) -> None:
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.write(d, "candidate_run", "c1", [
+            {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
+            {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2b",
+             "role": "beside_confirm", "paired_with": "l-1-2"}])
+    history_model_test.write_timings(d, "timing", [_timed("l-1-2b", "q1", 1000, 900, 1300),
+                                                   _timed("l-1-2b", "q2", 100, 100, 101),
+                                                   _timed("l-1-2b", "q3", 1000, 990, 1010)])
+    history_model_test.write_timings(d, "timing", [_timed("l-1-2", "q1", 1400, 1000, 1500),
+                                                   _timed("l-1-2", "q2", 105, 105, 106),
+                                                   _timed("l-1-2", "q3", 1250, 1240, 1260)])
+
+
+def pairs_noise(d: pathlib.Path) -> None:
+    """q1's timed runs overlap but its time moved 40%; q2's do not overlap but it moved 5 ms; q3 moved 25%."""
+    _noise_rows(d)
+    history_model_test.write_confirms(d)
+
+
+def pairs_noise_band(d: pathlib.Path) -> None:
+    """pairs_noise, with the confirm replay recording a band of 0.3 and a floor of 10 ms."""
+    _noise_rows(d)
+    history_model_test.write(d, "measurement", [{"target": "t", "workflow_run_id": "w1", "run_id": "l-1-2",
+                                                 "kind": "latency", "status": "complete", "latency_band": 0.3,
+                                                 "min_delta_ms": 10}])
+    history_model_test.write_confirms(d)
+
+
+def confirms_beside(d: pathlib.Path) -> None:
+    """A latency candidate's confirms: aborted, no table answered, a table answered with a base replayed beside
+    it, and a later one no table answered; and an old baseline."""
+    wf, cid = "t_2612040721", "t_2612040721_c1"
+    runs = [("l-old", "baseline", "complete", "07:18", 900, "none"), ("l-1", "confirm", "aborted", "07:46", None, ""),
+            ("l-2b", "baseline", "complete", "08:29", 800, "none"), ("l-2", "confirm", "complete", "08:30", 790, "none"),
+            ("l-3b", "baseline", "complete", "08:35", 700, "none"), ("l-3", "confirm", "complete", "08:36", 100, "storage"),
+            ("l-4", "confirm", "complete", "08:50", 650, "none")]
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": wf, "target": "t",
+                                            "kind": "latency", "title": "x"}])
+        record.write(d, "candidate_event", f"{cid}_op", [{"candidate_id": cid, "workflow_run_id": wf, "target": "t",
+                                                          "at": "2026-12-04T07:23:00+00:00", "event": "open"}])
+        for rid, role, status, at, ms, served in runs:
+            record.write(d, "measurement", rid, [{"run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1,
+                                                  "kind": "latency", "role": role,
+                                                  "candidate_id": cid if role == "confirm" else "", "status": status,
+                                                  "started_at": f"2026-12-04T{at}:00+00:00"}])
+            history_model_test.write_timings(d, "timing", [{
+                "run_id": rid, "workflow_run_id": wf, "target": "t", "query_id": f"w{i}", "median_ms": ms,
+                "served_from": served, "error": "" if ms else "HTTP 500"} for i in range(3)])
+            if rid == "l-old" or role == "confirm":
+                record.write(d, "candidate_run", f"{rid}_x", [{"candidate_id": cid, "run_id": rid, "workflow_run_id": wf,
+                                                               "target": "t", "role": role}])
+            elif rid.endswith("b"):
+                record.write(d, "candidate_run", f"{rid}_x", [{"candidate_id": cid, "run_id": rid, "workflow_run_id": wf,
+                                                               "target": "t", "role": "beside_confirm",
+                                                               "paired_with": rid[:-1]}])
+    history_model_test.write_confirms(d)
+
+
+def replay_bytes(d: pathlib.Path) -> None:
+    """One replay of three queries: two whose warehouse reported the bytes read, run 4 times each, and one it
+    did not."""
+    history_model_test.write(d, "measurement", [{"run_id": "l-1", "workflow_run_id": "w1", "kind": "latency",
+                                                 "role": "", "status": "complete",
+                                                 "started_at": "2026-12-10T01:00:00+00:00"}])
+    history_model_test.write(d, "timing", [
+        {"run_id": "l-1", "workflow_run_id": "w1", "query_id": q, "median_ms": 10.0, "bytes": b, "times_run": 4}
+        for q, b in (("w0", 5000), ("w1", 10000), ("w2", None))])
+
+
 FIXTURES = {"decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
-            "split": (record_test.retrieval_split,)}
+            "split": (record_test.retrieval_split,), "latency": (latency_run,), "latency_band": (latency_band,),
+            "latency_kept3": (latency_kept_unreplayed,), "latency_last": (latency_rejected_last,),
+            "rerun": (quality_rerun,), "unsure": (quality_unsure,), "hashes": (model_hashes,), "full": (full_or_not,),
+            "option_two": (two_on_one_option,), "pairs_failed": (pairs_failed,), "pairs_noise": (pairs_noise,),
+            "pairs_band": (pairs_noise_band,), "beside": (confirms_beside,), "bytes": (replay_bytes,),
+            "two_targets": (record_test.two_target_rows,)}
 # The fixtures whose rows are another target's than `t`.
 FIXTURE_TARGETS = {"split": TARGET}
 
@@ -393,7 +607,8 @@ class SearchFamily(Served):
         ids = {"workflow_run_id": self.wf, "candidate_id": f"{self.wf}_c2", "qid": "q0", "run_id": f"q-{self.wf}-2a-k",
                "key": answer, "answer_key": answer, "undone_by": f"{self.wf}_c2"}
         for source, view, field in calls:
-            where = f"{field} = '{ids[field]}'" if field else ""
+            # a field with no row in this record (a replayed query, an option) still has to run
+            where = f"{field} = '{ids.get(field, 'none')}'" if field else ""
             got = self.run_view("done", source, view, where)
             if source.startswith("search_"):
                 self.assertTrue(got, f"{source} -> {view} by {field}")
@@ -588,6 +803,166 @@ class ChangeFamily(Served):
         self.assertEqual(c["why"], ENDED_WHY)
 
 
+class LatencyFamily(Served):
+    """The latency pages and a latency candidate's effect, read from the replay's stored columns and the confirm's
+    stored Comparison."""
+
+    def status(self, pkg: str, cols: str) -> list[dict]:
+        return SERVER.rows(pkg, f"run: candidate_status -> {{ where: target = 't'; select: candidate_id, {cols}; "
+                                f"order_by: candidate_id }}")
+
+    def test_a_runs_own_baseline_replay_is_a_same_run_base(self):
+        """audit N-14: the run's baseline replay, minutes before the confirm on the same server, read as a
+        baseline from another server session, because candidate_run links it to the candidates."""
+        got = [(r["candidate_id"], r["baseline_basis"], r["side_baseline_run_id"])
+               for r in self.status("latency", "baseline_basis, side_baseline_run_id")]
+        self.assertEqual(got, [(f"{LWF}_c1", "same_run", f"l-{LWF}-1"), (f"{LWF}_c2", "same_run", f"l-{LWF}-1")])
+        self.assertEqual({r["base_kind"] for r in self.run_view("latency", "query_pairs", "by_query", "", "t")},
+                         {"same_run"})
+
+    def test_a_candidate_carries_the_noise_allowance_its_confirm_replay_used(self):
+        """plan D1: the app assumed the default band and floor for every replay."""
+        got = [(r["candidate_id"], r["latency_band"], r["min_delta_ms"])
+               for r in self.status("latency_band", "latency_band, min_delta_ms")]
+        self.assertEqual(got, [(f"{LWF}_c1", None, None), (f"{LWF}_c2", 0.3, 50.0)])
+
+    def test_a_latency_change_kept_from_a_replay_with_its_tables_says_so(self):
+        """A kept latency change whose result came from a replay a stored table answered was built and checked,
+        as against one kept with no replay."""
+        got = [(r["candidate_id"], r["status"], r["status_label"]) for r in self.status("latency_kept3", "status, status_label")]
+        self.assertEqual(got, [
+            (f"{LWF}_c1", "dropped", "tried, not kept: " + record.decide_rules.REASON_WORDS["slower"]),
+            (f"{LWF}_c2", "kept", "kept, built and checked"), (f"{LWF}_c3", "kept", "kept")])
+
+    def test_a_rejected_replay_is_never_on_the_models_line(self):
+        """audit N-7: the 242 ms replay of a change that was not kept was a point on the line, and could be
+        "the latest"."""
+        line = self.run_view("latency", "latency_history", "over_time", "", "t")
+        self.assertEqual([(r["run_id"], r["is_first"], r["is_latest"], r["p50_ms"], r["state_label"]) for r in line], [
+            (f"l-{LWF}-1", True, False, 709.0, "Before any change"),
+            (f"l-{LWF}-3", False, True, 26.0, "With Latency change 2")])
+        off = self.run_view("latency", "latency_history", "not_kept", "", "t")
+        self.assertEqual([(r["run_id"], r["state_label"]) for r in off], [(f"l-{LWF}-2", "Not kept: Latency change 1")])
+        marks = self.run_view("latency", "kept_changes", "markers", "", "t")
+        self.assertEqual([(r["change_n"], r["candidate_id"], r["measured_run_id"]) for r in marks],
+                         [(1, f"{LWF}_c2", f"l-{LWF}-3")])
+
+    def test_the_latency_pages_latest_replay_is_never_a_rejected_one(self):
+        """The Latency page opened on the target's newest replay, whatever it measured: a rejected change's
+        replay at the end of a run made it the workload's "now" (audit N-7, N-10)."""
+        rows = SERVER.rows("latency_last", "run: timings -> { where: target = 't' and (in_first_replay or "
+                                           "in_latest_replay); select: run_id, in_first_replay, in_latest_replay; "
+                                           "order_by: run_id }")
+        self.assertEqual([(r["run_id"], r["in_first_replay"], r["in_latest_replay"]) for r in rows],
+                         [(f"l-{LWF}-1", True, False), (f"l-{LWF}-3", False, True)])
+
+    def test_an_option_two_candidates_chose_is_one_row_named_by_the_kept_one(self):
+        """audit N-9: two candidates on one option doubled the option and every forecast row under it."""
+        got = sorted((r["option"], r["chosen"], r["candidate_id"], r["candidates"])
+                     for r in self.run_view("option_two", "options", "by_option", "", "t"))
+        self.assertEqual(got, [("baseline", False, None, 0), ("fastest", True, f"{LWF}_c2", 2)])
+        self.assertEqual(len(self.run_view("option_two", "option_rows", "for_option", "", "t")), 2)
+
+    def test_a_query_that_failed_on_either_side_is_not_compared(self):
+        got = sorted((r["query_id"], r["compared"], r["same_rows"])
+                     for r in self.run_view("pairs_failed", "query_pairs", "by_query", "", "t"))
+        # q1 was timed on both sides and returned other rows; q2 failed, so neither.
+        self.assertEqual(got, [("q1", True, False), ("q2", False, None)])
+
+    def test_within_the_noise_is_the_keep_rules_band_not_overlapping_ranges(self):
+        """q1's timed runs overlap but its time moved 40%: slower. q2's ranges do not overlap but it moved 5 ms:
+        within. q3 moved 25%: slower by the built-in band, within by the 0.3 its replay recorded. The move is
+        the one the confirm stored."""
+        for pkg, moves in (("pairs_noise", ["slower", "within", "slower"]), ("pairs_band", ["slower", "within", "within"])):
+            got = sorted((r["query_id"], r["move"]) for r in self.run_view(pkg, "query_pairs", "by_query", "", "t"))
+            self.assertEqual([m for _, m in got], moves, pkg)
+
+    def test_the_latest_valid_confirm_and_its_side_by_side_baseline(self):
+        """A latency candidate's measured effect: its latest valid confirm replay (not aborted, some query
+        answered from storage), against the baseline replayed beside it."""
+        (c,) = self.status("beside", "confirm_run_id, side_baseline_run_id, effect_kind, effect_before, effect_after")
+        self.assertEqual((c["confirm_run_id"], c["side_baseline_run_id"], c["effect_kind"], c["effect_before"],
+                          c["effect_after"]), ("l-3", "l-3b", "measured", 2100.0, 300.0))
+        runs = self.run_view("beside", "candidate_runs", "of_candidate", "", "t")
+        self.assertEqual(sorted((r["run_id"], r["role"], r["paired_with"] or "") for r in runs), [
+            ("l-1", "confirm", ""), ("l-2", "confirm", ""), ("l-2b", "beside_confirm", "l-2"), ("l-3", "confirm", ""),
+            ("l-3b", "beside_confirm", "l-3"), ("l-4", "confirm", ""), ("l-old", "baseline", "")])
+
+    def test_a_replay_reads_the_bytes_each_row_read(self):
+        """One run of each (bytes_once), a day of the workload (each as often as it runs), and how many reported
+        any. A row the warehouse reported none for stays empty: the app says "not recorded", never zero."""
+        (m,) = self.run_view("bytes", "measurements", "one", "", "t")
+        self.assertEqual((m["bytes_once"], m["bytes_weighted"], m["bytes_recorded"], m["queries"]),
+                         (15000.0, 60000.0, 2, 3))
+        rows = sorted(self.run_view("bytes", "timings", "latest_replay", "", "t"), key=lambda r: r["query_id"])
+        self.assertEqual([r["weighted_bytes"] for r in rows], [20000, 40000, None])
+
+    def test_each_targets_latest_replay_is_its_own(self):
+        for target in ("alpha", "beta"):
+            rows = self.run_view("two_targets", "timings", "latest_replay", "", target)
+            self.assertTrue(rows, target)
+            got = SERVER.rows("two_targets", "run: timings -> { where: in_latest_replay; group_by: target }")
+            self.assertEqual({r["target"] for r in got}, {"alpha", "beta"})
+
+    def test_the_replays_numbers_read_its_stored_columns(self):
+        """p50 and p95 count each query as often as it runs; a replay's calls are its replay_call rows."""
+        rows = SERVER.rows("latency", "run: measurements -> { where: target = 't' and kind = 'latency'; "
+                                      "select: run_id, queries, p50_ms, p95_ms, usable_replay; order_by: run_id }")
+        self.assertEqual([(r["run_id"], r["queries"], r["p50_ms"], r["usable_replay"]) for r in rows], [
+            (f"l-{LWF}-1", 1, 709.0, True), (f"l-{LWF}-2", 1, 242.0, True), (f"l-{LWF}-3", 1, 26.0, True)])
+
+
+class BeforeAndAfter(Served):
+    """The first and latest full measurement of the model people use, for quality, each saying which model it
+    measured."""
+
+    def test_quality_first_and_latest_average_the_tries_and_add_up(self):
+        got = SERVER.rows("rerun", "run: quality_history -> { where: target = 't'; select: check_n, in_use, is_first, "
+                                   "is_latest, right_avg, right_tries, total is near_avg + wrong_avg + right_avg, "
+                                   "working_right_avg, holdout_right_avg, state_label, open_run_id; order_by: check_n }")
+        self.assertEqual([tuple(r.values()) for r in got], [
+            (1, True, True, False, 1.5, "2, 1", 4.0, 1.5, 0.0, "Before any change", f"q-{LWF}-1a"),
+            (2, True, False, True, 3.5, "4, 3", 4.0, 3.0, 0.5, "With Quality change 1", f"q-{LWF}-2a"),
+            (3, False, False, False, 1.0, "1, 1", 4.0, 1.0, 0.0, "Not kept: Quality change 2", f"q-{LWF}-3a")])
+        # Each try adds up to its answers.
+        tries = self.run_view("rerun", "quality_tries", "outcomes", "", "t")
+        self.assertTrue(all(r["right_answers"] + r["near_answers"] + r["unsure_answers"] + r["wrong_answers"]
+                            + r["no_verdict_answers"] == r["answers"] for r in tries))
+        self.assertNotIn("rerun", {r["run_id"] for r in tries})
+
+    def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
+        """The app's score line names near matches and unsure answers apart (score_rules.score_line), and its
+        rate is right over decided."""
+        got = SERVER.rows("unsure", "run: quality_history -> { where: target = 't'; select: check_n, right_avg, "
+                                    "near_avg, unsure_avg, wrong_avg, decided_avg, tries, near_total, unsure_total; "
+                                    "order_by: check_n }")
+        self.assertEqual(tuple(got[0].values()), (1, 1.5, 1.0, 0.5, 1.0, 2.5, 2, 2, 1))
+
+    def test_a_check_with_a_voided_try_is_no_quality_measurement(self):
+        """Try b of the kept change's check voided: try a alone, with the check's VALID verdict, became the
+        latest quality score."""
+        got = SERVER.rows("voided", "run: quality_history -> { where: target = 't'; select: check_n, is_latest; "
+                                    "order_by: check_n }")
+        self.assertEqual([(r["check_n"], r["is_latest"]) for r in got], [(1, True), (3, False)])
+        tries = self.run_view("voided", "quality_tries", "outcomes", "", "t")
+        self.assertNotIn(f"q-{LWF}-2b", {r["run_id"] for r in tries})
+
+    def test_a_baseline_is_credited_with_the_change_its_model_hash_names(self):
+        """plan C1: a quality baseline started after a latency change on another package was kept, and was
+        credited with it by the clock, though its hash was the quality change's. q-4 recorded no hash: the clock
+        credits the newest change kept before it."""
+        got = SERVER.rows("hashes", "run: quality_history -> { where: target = 't'; select: started_at, try_run_ids, state_label; "
+                                    "order_by: started_at }")
+        self.assertEqual([(r["try_run_ids"], r["state_label"]) for r in got], [
+            ("q-1", "Before any change"), ("q-2", "With Quality change 1"), ("q-3", "With Quality change 1"),
+            ("q-4", "With Latency change 1")])
+
+    def test_a_full_measurement_is_the_stored_column_else_the_old_test(self):
+        """plan C2: the writer's `full` decides; a row written before it existed falls back to the same test."""
+        got = self.run_view("full", "quality_tries", "outcomes", "", "t")
+        self.assertEqual(sorted(r["run_id"] for r in got), ["full", "old"])
+
+
 class StoredRecord(Served):
     """The local record as the model reads it: typed Parquet in the package's rows/, merged by key."""
 
@@ -671,7 +1046,8 @@ class Compiles(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     """Only this module's own tests: not the record_test methods _Loop inherits."""
     suite = unittest.TestSuite()
-    for case in (SearchFamily, CheckFamily, AnswerFamily, StabilityFamily, ChangeFamily, StoredRecord, Compiles):
+    for case in (SearchFamily, CheckFamily, AnswerFamily, StabilityFamily, ChangeFamily, LatencyFamily, BeforeAndAfter,
+                 StoredRecord, Compiles):
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite
 

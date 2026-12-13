@@ -14,6 +14,7 @@
 // query (one query has no cost of its own), so its rows stay null.
 // reference/latency-data.md defines every column.
 import "history.malloy"
+import "latency.malloy"
 
 #(doc) Each replayed row, priced at its target's prices (`price_basis` says whether a price card or public list prices): by bytes (at least the per-query minimum; a row the result cache answered, 0 bytes, is free), by the seconds it ran, or nothing extra on a fixed-cost database.
 source: timing_costs is timings extend {

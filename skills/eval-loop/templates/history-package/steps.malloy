@@ -1,0 +1,156 @@
+// Each workflow step and command as the history reads it: one row per step from its started, ended and voided
+// rows, with its status defined once. Real Malloy over record.malloy, the same local and hosted.
+import "record.malloy"
+
+#(doc) One row per step (a workflow step `R begin` opened, or a command inside one), from its started, ended and voided rows. `command` is false on rows written before record.py stored it: such a step counts as a workflow step.
+source: step_rows is step -> {
+  group_by: workflow_run_id, seq
+  aggregate:
+    target is max(target)
+    task is max(task)
+    kind is max(kind)
+    commands is count() { where: command }
+    started_at is max(`at`) { where: event = 'started' }
+    ended_at is max(`at`) { where: event = 'ended' }
+    ended_status is max(status) { where: event = 'ended' }
+    last_at is max(`at`)
+    reason is max(reason) { where: event = 'ended' }
+    run_id is max(run_id) { where: run_id != '' }
+    label is max(label) { where: label != '' }
+    voids is count() { where: event = 'voided' }
+    void_why is max(why) { where: event = 'voided' and why != '' }
+} extend {
+  #(doc) A command's step (R exec, R measure, ...), not a workflow step.
+  dimension: command is commands > 0
+  #(doc) `R void --step`: a person said the step must not count.
+  dimension: voided is voids > 0
+}
+
+#(doc) Each workflow run's last step with a task: the task a run's earlier steps are compared with to tell whether the run went on past them.
+source: run_last_task is step_rows -> {
+  where: task is not null
+  group_by: workflow_run_id, task, seq
+  calculate: newest is row_number() { partition_by: workflow_run_id; order_by: seq desc }
+} -> {
+  where: newest = 1
+  select: workflow_run_id, last_task is task
+}
+
+#(doc) Each workflow run's last step whose task is not its last task: a step of the last task before it went on to a different task.
+source: run_other_task is step_rows extend {
+  join_one: lt is run_last_task on lt.workflow_run_id = workflow_run_id
+} -> {
+  where: task is not null and task != lt.last_task
+  group_by: workflow_run_id
+  aggregate: other_seq is max(seq)
+}
+
+#(doc) Each workflow run's last step.
+source: run_last_seq is step_rows -> {
+  group_by: workflow_run_id
+  aggregate: last_seq is max(seq)
+}
+
+#(doc) One row per step with its status before a retry is read: the ended row's status; else `done` when the run went on past it (a later step began a different task, or, for a command, any later step: its end was not recorded, but the run did not stop there); else `lost` when it started more than two hours ago (history_model.LOST_AFTER_HOURS); else `running`.
+source: step_status0 is step_rows extend {
+  join_one: lt is run_last_task on lt.workflow_run_id = workflow_run_id
+  join_one: ot is run_other_task on ot.workflow_run_id = workflow_run_id
+  join_one: ls is run_last_seq on ls.workflow_run_id = workflow_run_id
+  #(doc) A later step of the same run began a different task: this step's task is not the run's last, or a step of another task came after it.
+  dimension: later_task_differs is task is not null and lt.last_task is not null
+    and (task != lt.last_task or (ot.other_seq ?? -1) > seq)
+  dimension: status0 is ended_status ?? (
+    pick 'done' when (command and ls.last_seq > seq) or later_task_differs
+    pick 'lost' when last_at < now - 2 hours
+    else 'running')
+}
+
+#(doc) Each workflow run's last command, of each label, that ended done and was not voided.
+source: done_by_label is step_status0 -> {
+  where: command and status0 = 'done' and not voided and label is not null
+  group_by: workflow_run_id, label
+  aggregate: done_seq is max(seq)
+}
+
+#(doc) Each workflow run's last command, of each measurement, that ended done and was not voided.
+source: done_by_run is step_status0 -> {
+  where: command and status0 = 'done' and not voided and (run_id ?? '') != ''
+  group_by: workflow_run_id, run_id
+  aggregate: done_seq is max(seq)
+}
+
+#(doc) One row per step, with its status, defined once: `voided` when a person voided it; `retried` for a command that stopped when a later command of the same run did the same thing (the same label, or, for a step with no label, the same measurement) and ended done, and was not voided: it is not a stop; else step_status0's.
+source: steps is step_status0 extend {
+  primary_key: step_key
+  join_one: dl is done_by_label on dl.workflow_run_id = workflow_run_id and dl.label = label
+  join_one: dr is done_by_run on dr.workflow_run_id = workflow_run_id and dr.run_id = run_id
+  dimension:
+    #(doc) The step's key: its workflow run and place.
+    step_key is concat(workflow_run_id, '|', seq::string)
+    #(doc) How long it took, from its start to its end.
+    `seconds` is seconds(started_at to ended_at)
+    #(doc) done, stopped, skipped, retried, running, lost or voided.
+    status is
+      pick 'voided' when voided
+      pick 'retried' when command and status0 = 'stopped' and (
+        (label is not null and (dl.done_seq ?? -1) > seq)
+        or (label is null and (run_id ?? '') != '' and (dr.done_seq ?? -1) > seq))
+      else status0
+    #(doc) Its kind in words (record.KIND_LABEL).
+    kind_label is
+      pick 'Measure quality' when kind = 'measure_quality'
+      pick 'Improve quality' when kind = 'improve_quality'
+      pick 'Measure latency' when kind = 'measure_latency'
+      pick 'Improve latency' when kind = 'improve_latency'
+      pick 'Report' when kind = 'report'
+      pick 'Review the set' when kind = 'review_set'
+      else kind
+    #(doc) Its status in words (record.STATUS_LABEL).
+    status_label is
+      pick 'voided, not counted' when status = 'voided'
+      pick 'done' when status = 'done'
+      pick 'stopped' when status = 'stopped'
+      pick 'skipped' when status = 'skipped'
+      pick 'running' when status = 'running'
+      pick 'failed once, then passed when it was run again' when status = 'retried'
+      pick 'no end recorded' when status = 'lost'
+      else status
+    #(doc) Why it stopped, in words (record.STEP_REASON_LABEL), a command's exit, or, voided, why.
+    reason_label is
+      pick void_why ?? 'no reason was given' when status = 'voided'
+      pick null when (reason ?? '') = ''
+      pick concat('its command failed (', reason, ')') when reason ~ 'exit %'
+      pick 'the logs could not be read' when reason = 'logs_unreadable'
+      pick 'there were no questions to work on' when reason = 'no_questions'
+      pick 'the budget was reached' when reason = 'budget_reached'
+      pick 'the turn limit was reached' when reason = 'turn_limit'
+      pick 'a command refused to run' when reason = 'refused'
+      pick 'the check came out invalid' when reason = 'check_invalid'
+      pick 'there was nothing to do' when reason = 'nothing_to_do'
+      pick 'it was blocked and needs a person' when reason = 'blocked'
+      pick 'incomplete: a question needs a person' when reason = 'needs_person'
+      pick 'an agent of the run read a held-out golden' when reason = 'golden_read'
+      pick 'no transcript to audit, so nobody checked the held-out goldens' when reason = 'golden_audit_skipped'
+      else replace(reason, '_', ' ')
+}
+
+#(doc) Each workflow run's last workflow step (not a command): why the run stopped is the code it was ended with (R end --reason). A command's own exit is not that.
+source: run_stop is steps -> {
+  where: not command
+  group_by: workflow_run_id, seq, reason
+  calculate: newest is row_number() { partition_by: workflow_run_id; order_by: seq desc }
+} -> {
+  where: newest = 1
+  select: workflow_run_id, stop_reason is pick null when reason = '' else reason
+}
+
+#(doc) Each workflow run: whether a step of it is still running, and why it stopped (run_stop).
+source: run_running is steps extend {
+  join_one: rs is run_stop on rs.workflow_run_id = workflow_run_id
+} -> {
+  group_by: workflow_run_id, stop_reason is rs.stop_reason
+  aggregate: running_steps is count() { where: status = 'running' }
+} extend {
+  primary_key: workflow_run_id
+  dimension: running is running_steps > 0
+}

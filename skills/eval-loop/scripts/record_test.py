@@ -2815,77 +2815,6 @@ class RouteUnstableTest(unittest.TestCase):
                                    "questions on its patterns")
 
 
-class QueryPairsTest(unittest.TestCase):
-    """A latency candidate against its base, per query, run in DuckDB."""
-
-    def test_a_query_that_failed_on_either_side_is_not_compared(self):
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        out = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, out, True)
-        t = {"target": TARGET, "workflow_run_id": "w1"}
-        timed = lambda run, q, ms, sha: {**t, "run_id": run, "query_id": q, "median_ms": ms, "min_ms": ms,  # noqa: E731
-                                          "max_ms": ms, "rows_sha": sha}
-        with contextlib.redirect_stdout(io.StringIO()):
-            record.write(out, "candidate_run", "c1", [
-                {**t, "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
-                {**t, "candidate_id": "c1", "run_id": "l-1-2b", "role": "beside_confirm", "paired_with": "l-1-2"}])
-            write_timings(out, "timing", [timed("l-1-2b", "q1", 900, "a"), timed("l-1-2b", "q2", 500, "b")])
-            write_timings(out, "timing", [
-                timed("l-1-2", "q1", 300, "a2"),
-                # The package was not loaded: no time, no rows.
-                {**t, "run_id": "l-1-2", "query_id": "q2", "error": "HTTP 500: Package is not loaded on any workers"}])
-        history_model_test.write_confirms(out)
-        parts = history_server.stored(out)
-        body = history_model.sources(parts)["query_pairs"]
-        r = subprocess.run(["duckdb", "-json", "-c", f"select query_id, compared, same_rows from ({body}) x order by 1"],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        got = [(x["query_id"], str(x["compared"]).lower(), None if x["same_rows"] is None else str(x["same_rows"]).lower())
-               for x in json.loads(r.stdout)]
-        # q1 was timed on both sides and returned other rows; q2 failed, so neither.
-        self.assertEqual(got, [("q1", "true", "false"), ("q2", "false", None)])
-
-
-    def test_within_the_noise_is_the_keep_rules_band_not_overlapping_ranges(self):
-        # q1's timed runs overlap (900-1300 against 1000-1500) but its time moved 40%: slower.
-        # q2's ranges do not overlap (100-101 against 105-106) but it moved 5 ms: within.
-        # q3 moved 25%: slower by the built-in band, within by the 0.3 its replay recorded.
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        out = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, out, True)
-        t = {"target": TARGET, "workflow_run_id": "w1"}
-        timed = lambda run, q, ms, lo, hi: {**t, "run_id": run, "query_id": q, "median_ms": ms,  # noqa: E731
-                                             "min_ms": lo, "max_ms": hi, "rows_sha": "a"}
-        with contextlib.redirect_stdout(io.StringIO()):
-            record.write(out, "candidate_run", "c1", [
-                {**t, "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
-                {**t, "candidate_id": "c1", "run_id": "l-1-2b", "role": "beside_confirm", "paired_with": "l-1-2"}])
-            write_timings(out, "timing", [timed("l-1-2b", "q1", 1000, 900, 1300),
-                                                    timed("l-1-2b", "q2", 100, 100, 101),
-                                                    timed("l-1-2b", "q3", 1000, 990, 1010)])
-            write_timings(out, "timing", [timed("l-1-2", "q1", 1400, 1000, 1500),
-                                                   timed("l-1-2", "q2", 105, 105, 106),
-                                                   timed("l-1-2", "q3", 1250, 1240, 1260)])
-
-        def moves() -> list[str]:
-            # The move is the one the confirm stored, by the band and floor it read.
-            history_model_test.write_confirms(out)
-            parts = history_server.stored(out)
-            body = history_model.sources(parts)["query_pairs"]
-            r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select move from ({body}) x order by query_id"],
-                               capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            return r.stdout.split()
-        self.assertEqual(moves(), ["slower", "within", "slower"])
-        with contextlib.redirect_stdout(io.StringIO()):
-            history_model_test.write(out, "measurement", [{**t, "run_id": "l-1-2", "kind": "latency",
-                                                           "status": "complete", "latency_band": 0.3,
-                                                           "min_delta_ms": 10}])
-        self.assertEqual(moves(), ["slower", "within", "within"])
-
-
 class SelectionHistoryTest(SelectionBase):
     """The history model's selection numbers, run in DuckDB on the rows R wrote."""
 
@@ -5811,8 +5740,6 @@ class TwoTargetTest(unittest.TestCase):
             shared["question_status"], "where qid = 'q1'")))
         # q1 passed twice for each (the candidate's two tries); asked 5 times of alpha and once of beta
         self.assertEqual(q, [("alpha", 2, 5), ("beta", 2, 1)])
-        latest = [json.loads(r) for r in self.rows(shared["timing_detail"])]
-        self.assertTrue(all(r["in_latest_replay"] == "true" for r in latest), latest)
         att = [json.loads(r) for r in self.rows(shared["attention"], "where what = 'goldens'")]
         self.assertEqual(sorted((r["target"], int(r["n"])) for r in att), [("alpha", 0), ("beta", 2)])
 
@@ -5936,66 +5863,6 @@ class CandidateOutcomeTest(unittest.TestCase):
         self.assertTrue(self.status([("open", "07:23", ""), ("pr_opened", "07:40", ""),
                                      ("dropped", "09:00", "rows_changed")]).startswith("dropped,"))
 
-
-class LatencyEffectTest(unittest.TestCase):
-    """A latency candidate's measured effect: its latest valid confirm replay
-    (not aborted, some query answered from storage), against the baseline
-    replayed beside it (the same label with `b`), else its own baseline."""
-
-    def test_the_latest_valid_confirm_and_its_side_by_side_baseline(self):
-        import shutil as sh
-        if not sh.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
-        wf, cid = "t_2612040721", "t_2612040721_c1"
-        runs = [  # run_id, role, status, started, ms of each query, served_from
-            ("l-old", "baseline", "complete", "07:18", 900, "none"),
-            ("l-1", "confirm", "aborted", "07:46", None, ""),
-            ("l-2b", "baseline", "complete", "08:29", 800, "none"),
-            ("l-2", "confirm", "complete", "08:30", 790, "none"),
-            ("l-3b", "baseline", "complete", "08:35", 700, "none"),
-            ("l-3", "confirm", "complete", "08:36", 100, "storage"),
-            ("l-4", "confirm", "complete", "08:50", 650, "none")]
-        with contextlib.redirect_stdout(io.StringIO()):
-            record.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": wf, "target": "t",
-                                                "kind": "latency", "title": "x"}])
-            record.write(d, "candidate_event", f"{cid}_op", [{"candidate_id": cid, "workflow_run_id": wf,
-                                                              "target": "t", "at": "2026-12-04T07:23:00+00:00",
-                                                              "event": "open"}])
-            for rid, role, status, at, ms, served in runs:
-                record.write(d, "measurement", rid, [{
-                    "run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1, "kind": "latency",
-                    "role": role, "candidate_id": cid if role == "confirm" else "", "status": status,
-                    "started_at": f"2026-12-04T{at}:00+00:00"}])
-                write_timings(d, "timing", [{
-                    "run_id": rid, "workflow_run_id": wf, "target": "t", "query_id": f"w{i}",
-                    "median_ms": ms, "served_from": served, "error": "" if ms else "HTTP 500"} for i in range(3)])
-                if rid in ("l-old",) or role == "confirm":
-                    record.write(d, "candidate_run", f"{rid}_x", [{"candidate_id": cid, "run_id": rid,
-                                                                   "workflow_run_id": wf, "target": "t",
-                                                                   "role": role}])
-                elif rid.endswith("b"):
-                    record.write(d, "candidate_run", f"{rid}_x", [{"candidate_id": cid, "run_id": rid,
-                                                                   "workflow_run_id": wf, "target": "t",
-                                                                   "role": "beside_confirm",
-                                                                   "paired_with": rid[:-1]}])
-        parts = history_server.stored(d)
-        body = history_model.sources(parts)["candidate_status"]
-        r = subprocess.run(["duckdb", "-csv", "-noheader", "-c",
-                            f"select confirm_run_id, side_baseline_run_id, effect_kind, effect_before, effect_after "
-                            f"from ({body})"], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), "l-3,l-3b,measured,2100.0,300.0")
-        # Each baseline replayed beside a confirm is listed with the candidate, paired with that confirm.
-        body = history_model.sources(parts)["candidate_runs_all"]
-        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
-                            f"select run_id, role, coalesce(paired_with, '') from ({body}) order by run_id"],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["l-1|confirm|", "l-2|confirm|", "l-2b|beside_confirm|l-2",
-                                                 "l-3|confirm|", "l-3b|beside_confirm|l-3", "l-4|confirm|",
-                                                 "l-old|baseline|"])
 
 
 class RunLatencyTest(unittest.TestCase):

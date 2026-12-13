@@ -1,0 +1,90 @@
+// A latency replay's queries and calls, read from the columns Measure stored on each replayed query
+// (boxes/measure_replay.item_summary, call_rows), never from its JSON. Real Malloy over record.malloy.
+import "record.malloy"
+
+#(doc) One row per query a replay the workflow named timed: each item of the replay Measurement R named (its run_id is the run's name, not the Measurement's id), with what Measure stored of it. A query a stored table answered names it in table_id; `stable` is false when its rows changed between repeats.
+source: timing is measurement_item extend {
+  rename: item_error is error
+  rename: item_workflow_run_id is workflow_run_id
+  rename: item_target is target
+  join_one: m is measurement on m.run_id = run_id
+  where: m.instrument = 'replay' and (m.measurement_id ?? '') != run_id
+  dimension:
+    #(doc) The workflow run of the replay.
+    workflow_run_id is m.workflow_run_id
+    #(doc) The target the replay measured.
+    target is m.target
+    #(doc) The query's id in the workload.
+    query_id is qid
+    #(doc) What the warehouse read to answer it once; empty when the warehouse reported none.
+    `bytes` is query_bytes
+    #(doc) Its rows were the same on every repeat.
+    stable is rows_stable
+    #(doc) Its error, on one line.
+    error is error_line
+    #(doc) Where it ran (rules.ran_on).
+    engine is ran_on
+    #(doc) How often the workload runs it: once when no count was stored.
+    weight is times_run ?? 1
+}
+
+#(doc) Each replayed query with its place in its replay's spread of times: `cum` is how many runs of the workload's queries take no longer than it (each query counted as often as it runs), and `total_weight` how many runs the timed queries make in all.
+source: timing_ranked is timing -> {
+  group_by: run_id, `key`, median_ms, weight, `bytes`, error, served_from
+  aggregate: total_weight is all(sum(weight) { where: median_ms is not null }, run_id)
+  calculate: cum is sum_cumulative(sum(weight)) { partition_by: run_id; order_by: median_ms asc }
+}
+
+#(doc) Each replay's numbers, each query counted as often as the workload says it runs: the typical query (`p50_ms`), the time the slowest 5% take or exceed (`p95_ms`), the shares under 1 second and over 5 seconds, how many failed, how many a stored table answered (`from_storage`), and what the warehouse read once each (`bytes_once`) and as the workload runs them (`bytes_weighted`), with how many recorded bytes at all.
+source: replay_totals is timing_ranked -> {
+  group_by: run_id
+  aggregate:
+    queries is count()
+    timed is count() { where: median_ms is not null }
+    ms_sum is sum(median_ms)
+    bytes_sum is sum(`bytes`)
+    bytes_weighted_sum is sum(`bytes` * weight)
+    bytes_recorded is count() { where: `bytes` is not null }
+    failed is count() { where: (error ?? '') != '' }
+    from_storage is count() { where: served_from ~ r'storage|database|extract' }
+    p50_ms is min(median_ms) { where: median_ms is not null and cum >= 0.5 * total_weight }
+    p95_ms is min(median_ms) { where: median_ms is not null and cum >= 0.95 * total_weight }
+    instant_count is count() { where: median_ms < 1000 }
+    instant_weight is sum(weight) { where: median_ms < 1000 }
+    slow_count is count() { where: median_ms > 5000 }
+    slow_weight is sum(weight) { where: median_ms > 5000 }
+    weight_total is max(total_weight)
+} extend {
+  primary_key: run_id
+  dimension:
+    #(doc) The typical times added up: what one run of every query takes. Empty when no query was timed.
+    total_ms is pick ms_sum when timed > 0 else null
+    #(doc) What the warehouse read to answer each query once, added up; empty when it reported none.
+    bytes_once is pick bytes_sum::number when bytes_recorded > 0 else null
+    #(doc) What the warehouse read as the workload runs the queries; empty when it reported none.
+    bytes_weighted is pick bytes_weighted_sum::number when bytes_recorded > 0 else null
+    #(doc) The share of the workload's runs that take under 1 second.
+    share_instant is pick instant_weight / nullif(weight_total, 0) when instant_count > 0 else null
+    #(doc) The share of the workload's runs that take over 5 seconds.
+    share_slow is pick slow_weight / nullif(weight_total, 0) when slow_count > 0 else null
+}
+
+#(doc) Every call a replay sent for one query, in order (`seq` from 0): the warm-up, each timed call, and any sent again. `ms` is the server's time (null: a replay that did not keep it); `round_trip_ms` the whole call. Only the replays the workflow named.
+source: timing_calls is replay_call extend {
+  rename: call_workflow_run_id is workflow_run_id
+  rename: call_target is target
+  join_one: m is measurement on m.run_id = run_id
+  where: m.instrument = 'replay' and (m.measurement_id ?? '') != run_id
+  primary_key: `key`
+  dimension:
+    workflow_run_id is m.workflow_run_id
+    target is m.target
+    query_id is qid
+  #(doc) One query's calls, filtered by query_id (and run_id for one replay).
+  view: of_query is {
+    select: seq, role, started_at, ended_at, ms, round_trip_ms, correlation_id, `bytes`, error, table_id, tier,
+      run_id, query_id
+    order_by: started_at, seq
+    limit: 500
+  }
+}

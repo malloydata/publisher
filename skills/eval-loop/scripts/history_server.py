@@ -56,7 +56,10 @@ class Served:
             "packages": [{"name": n, "location": str(p)} for n, p in packages.items()]}]}))
         self.log = root / "server.log"
         self._out = self.log.open("w")
-        env = {**os.environ, "EMBEDDING_API_KEY": ""}
+        # Every fixture is a package of its own, each compiling the whole history model: past about twenty, the
+        # server outgrows node's default heap.
+        env = {**os.environ, "EMBEDDING_API_KEY": "",
+               "NODE_OPTIONS": os.environ.get("NODE_OPTIONS") or "--max-old-space-size=8192"}
         self.proc = subprocess.Popen(
             ["node", str(SERVER), "--port", str(self.port), "--mcp-port", str(self.mcp), "--host", "127.0.0.1",
              "--root", str(root), "--config", str(root / "publisher.config.json"), "--watch-env", "default",
