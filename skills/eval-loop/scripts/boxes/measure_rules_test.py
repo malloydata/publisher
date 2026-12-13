@@ -134,5 +134,47 @@ class QueryRecord(unittest.TestCase):
         self.assertEqual(mr.final_record([r, {**r, "final": True, "seq": 9}])["seq"], 9)
 
 
+class TheQueryAnAnswerRestsOn(unittest.TestCase):
+    """measure_rules.rests_on: the figure the answer leads with settles a choice of queries."""
+
+    def test_the_leading_figure_skips_a_year_and_a_printed_query(self):
+        self.assertEqual(M.lead_figure("Summer 2025 sales were $267,422.53, over 1,392 orders."), "267422.53")
+        # A query printed before the prose holds a date and a limit: neither is what the answer found.
+        self.assertEqual(M.lead_figure("```malloy\nrun: o -> { where: d > @2025-05-25; limit: 500 }\n```\n"
+                                       "That gives 1,392 orders."), "1392.00")
+        self.assertIsNone(M.lead_figure("Outerwear is the top category in 2025, of 4."))
+
+    def test_a_result_holds_a_figure_to_two_places(self):
+        rows = [{"total_sales": 267422.5299999996, "order_count": 1392}]
+        self.assertTrue(M.holds_figure(rows, "267422.53"))
+        self.assertTrue(M.holds_figure([{"by": [{"n": 1392}]}], "1392.00"))
+        self.assertFalse(M.holds_figure(rows, "243317.77"))
+        self.assertFalse(M.holds_figure(None, "267422.53"))
+        self.assertFalse(M.holds_figure(rows, None))
+
+    def test_two_printed_queries_the_one_whose_result_holds_the_figure(self):
+        # Paid run 8: "Final query (model figure)" printed first, "Realised-revenue version" second.
+        self.assertEqual(M.rests_on(["model", "realised"], ["probe", "realised", "model"], {"model"}),
+                         ("model", "lead_figure"))
+        # Both hold it: the one printed last of them, and the figure still settled it.
+        self.assertEqual(M.rests_on(["a", "b"], ["a", "b"], {"a", "b"}), ("b", "lead_figure"))
+
+    def test_one_printed_query_stands_whatever_it_holds(self):
+        # A probe after the answer: the answer printed its query, and the probe is not a choice.
+        self.assertEqual(M.rests_on(["answer"], ["answer", "probe"], {"answer"}), ("answer", "declared"))
+        # It printed one query and another holds the figure: the answerer said which, and Score tells the judge.
+        self.assertEqual(M.rests_on(["answer"], ["other", "answer"], {"other"}), ("answer", "declared"))
+
+    def test_no_printed_query_the_answered_one_that_holds_the_figure(self):
+        self.assertEqual(M.rests_on([], ["answer", "probe"], {"answer"}), ("answer", "lead_figure"))
+        self.assertEqual(M.rests_on([], ["answer"], {"answer"}), ("answer", "last_ok"))
+
+    def test_a_figure_in_no_result_leaves_the_order_to_decide(self):
+        self.assertEqual(M.rests_on(["a", "b"], ["a", "b"], set()), ("b", "declared"))
+        self.assertEqual(M.rests_on([], ["a", "b"], set()), ("b", "last_ok"))
+        self.assertEqual(M.rests_on([], [], set()), (None, None))
+        self.assertEqual(set(M.FINAL_QUERY_SOURCES), {"lead_figure", "declared", "last_ok", "last"})
+
+
 if __name__ == "__main__":
     unittest.main()

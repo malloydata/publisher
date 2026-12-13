@@ -14,13 +14,19 @@ runner and every reader asks here instead of keeping a copy:
   reads a route's needs with it, and the latency replay a query's shape;
 - each query that was run, as one record (`query_record`): the one reader of
   a query response's path report and of a logged access record alike. The
-  answer run's Measure and Collect's log reader both call it.
+  answer run's Measure and Collect's log reader both call it;
+- the figure an answer leads with (`lead_figure`), and which of the queries
+  it ran the answer rests on (`rests_on`). Measure is the first box that
+  holds both the answer's prose and each query's own result, so the rule
+  lives here: Score reads it to tell the judge which rows are the answer's,
+  and Diagnose to tell whether two tries gave the same answer.
 
 It never reads a golden and never says right or wrong.
 """
 from __future__ import annotations
 
 import math
+import re
 
 from typing import Any, Iterable
 
@@ -415,3 +421,134 @@ def final_record(records: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
     """The answer's final query's record, or None. Score reads its fields; the
     earlier records are evidence for Diagnose."""
     return next((r for r in records if r.get("final")), None)
+
+
+# ---------------------------------------------------------------- the figure an answer leads with
+
+# A key figure of an answer's prose: a number with a decimal part, or one of
+# KEY_FIGURE_MIN or more. A small whole number ("4 rows", "top 10") says how
+# the answer is laid out, not what it found. Chosen by judgement.
+KEY_FIGURE_MIN = 100
+FIGURE = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
+# A whole number in this range, written with no comma and no decimal part, is
+# read as a year: it says when, not what the answer found.
+YEARS = (1900, 2100)
+# A fenced block is a query the answer prints, not its prose: a date or a
+# limit inside one is no figure the answer leads with.
+FENCED = re.compile(r"```.*?```", re.S)
+
+
+def figure_text(x: Any) -> str:
+    """One value as the text two values are compared by: a number to two
+    places, a string lowercased with its spaces squeezed."""
+    if isinstance(x, bool) or x is None:
+        return str(x).lower()
+    if isinstance(x, (int, float)):
+        return f"{float(x):.2f}"
+    return " ".join(str(x).lower().split())
+
+
+def answer_values(rows: Any) -> set[str] | None:
+    """Every cell of a stored result, nested rows included, as text
+    (figure_text). None when no result was stored."""
+    if not isinstance(rows, list):
+        return None
+    out: set[str] = set()
+
+    def walk(v: Any) -> None:
+        if isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+        else:
+            out.add(figure_text(v))
+    walk(rows)
+    return out
+
+
+def answer_figures(text: str | None) -> set[str]:
+    """The key figures an answer's prose quotes, as numbers to two places."""
+    out = set()
+    for m in FIGURE.findall(text or ""):
+        try:
+            x = float(m.replace(",", ""))
+        except ValueError:
+            continue
+        if "." in m or abs(x) >= KEY_FIGURE_MIN:
+            out.add(figure_text(x))
+    return out
+
+
+def lead_figure(text: str | None) -> str | None:
+    """The figure an answer leads with: the first key figure its prose quotes
+    (answer_figures' test), a year left out, and a query it prints in a fenced
+    block not read. None when it quotes none."""
+    for m in FIGURE.findall(FENCED.sub(" ", text or "")):
+        m = m.rstrip(",")   # "in 2025, of 4": the comma ends the clause, not the number
+        try:
+            x = float(m.replace(",", ""))
+        except ValueError:
+            continue
+        year = "." not in m and "," not in m and YEARS[0] <= x <= YEARS[1]
+        if not year and ("." in m or abs(x) >= KEY_FIGURE_MIN):
+            return figure_text(x)
+    return None
+
+
+def holds_figure(rows: Any, figure: str | None) -> bool:
+    """Does a query's result hold a figure (lead_figure's form): is it one of
+    the result's cells, to two places? False for no figure or no result."""
+    return bool(figure) and figure in (answer_values(rows) or ())
+
+
+# ---------------------------------------------------------------- the query an answer rests on
+
+# How an answer's final query was chosen (`final_query_source`), most telling
+# first. An answerer that prints two queries ("the model's figure" and "a
+# variant"), or runs a probe after its answer, leaves a choice. The figure the
+# answer leads with settles it: the query whose own result holds that figure
+# is the one the answer rests on. Only when the figure settles nothing does
+# the order of the answer decide.
+#   lead_figure  the answer left a choice (it printed several queries it ran,
+#                or printed none and ran several), and this is the one whose
+#                own result holds the figure the answer leads with
+#   declared     the query it printed last, of the ones it ran
+#   last_ok      it printed none: the last one the server answered
+#   last         nothing narrows it: the last one it ran. A warning: a probe
+#                may be standing in for the answer's query
+FINAL_QUERY_SOURCES = ("lead_figure", "declared", "last_ok", "last")
+# Rows of another query's result kept on the attempt when that result holds
+# the leading figure (`lead_queries`), so Score can show them to the judge.
+# The judge is shown this many rows of any result. Chosen by judgement.
+LEAD_ROWS_KEPT = 60
+LEAD_QUERIES_KEPT = 3
+
+
+def rests_on(printed: list[str], answered: list[str], holders: Iterable[str]) -> tuple[str | None, str | None]:
+    """(query, FINAL_QUERY_SOURCES word) for the query an answer rests on, or
+    (None, None) when the server answered none of its queries.
+
+    `printed` are the queries the answer printed in fenced blocks that it also
+    ran, in the order printed; `answered` the queries the server answered
+    without an error, in the order run; `holders` those whose own result, as
+    the transcript stored it, holds the figure the answer leads with. Each is
+    the query's text as the caller compares queries.
+
+    A choice among several is settled by the leading figure: the last of them
+    that holds it. With one printed query the answerer said which, and that
+    stands whatever it holds (Score tells the judge when the rows it re-runs
+    do not hold the figure and another query's did). With no figure, or none
+    of the choices holding it, the order decides as before."""
+    held = set(holders)
+    choices = list(dict.fromkeys(printed)) or list(dict.fromkeys(answered))
+    if len(choices) > 1:
+        settled = [q for q in choices if q in held]
+        if settled:
+            return settled[-1], "lead_figure"
+    if printed:
+        return printed[-1], "declared"
+    if answered:
+        return answered[-1], "last_ok"
+    return None, None

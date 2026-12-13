@@ -265,6 +265,94 @@ class DeriveAttemptFromATranscript(unittest.TestCase):
                          without["host_tool_uses"])
 
 
+class TheQueryAnAnswerRestsOn(unittest.TestCase):
+    """Which query is re-run for the judge, from a transcript: each query's own
+    stored result says which one holds the figure the answer leads with."""
+
+    MODEL = "run: order_items -> {\n  where: is_summer_season and year(created_at) = 2025\n  aggregate: total_sales, order_count\n}"
+    REALISED = ("run: order_items -> {\n  where: is_summer_season and year(created_at) = 2025 and status != 'Cancelled' "
+                "and status != 'Returned'\n  aggregate: total_sales, order_count\n}")
+    # Paid run 8, the rerun of the summer sales question: the answer as it was stored.
+    ANSWER = ("**Summer 2025 sales were $267,422.53.** That is the model's `total_sales` across 1,392 orders.\n\n"
+              "If you want realised revenue, the figure is **$243,317.77** across 1,260 orders.\n\n"
+              "**Final query (model figure, all statuses):**\n```malloy\nrun: order_items -> {\n"
+              "  where: is_summer_season and year(created_at) = 2025\n  aggregate: total_sales, order_count\n}\n```\n\n"
+              "**Realised-revenue version:**\n```malloy\nrun: order_items -> {\n"
+              "  where: is_summer_season and year(created_at) = 2025\n    and status != 'Cancelled' and status != 'Returned'\n"
+              "  aggregate: total_sales, order_count\n}\n```")
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.a = argparse.Namespace(target="local", hosted_tools=(), set_dir=self.tmp / "set", answerer_skills=[])
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def ran(n, query, rows=None, error=None):
+        body = error or ("[Resource from publisher at malloy://environment/e/package/p/models/m.malloy#result] "
+                         + json.dumps({"rows": rows}))
+        return [{"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": f"t{n}", "name": "mcp__publisher__execute_query",
+                     "input": {"query": query, "modelPath": "m.malloy"}}]}},
+                {"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": f"t{n}", **({"is_error": True} if error else {}),
+                     "content": [{"type": "text", "text": body}]}]}}]
+
+    def derive(self, runs, text):
+        events = [e for r in runs for e in r] + [{"type": "assistant", "message": {"content": [
+            {"type": "text", "text": text}]}}]
+        return ma.derive_attempt(events, {"qid": "q"}, self.a, self.tmp, 1.0)
+
+    def test_two_printed_queries_and_the_first_holds_the_leading_figure(self):
+        # The harness took the block printed last, re-ran it, and handed the judges 243,317.77 as the
+        # result of an answer that leads with 267,422.53.
+        att = self.derive([self.ran(1, self.MODEL + " broken", error="line 3:64 something is missing"),
+                           self.ran(2, self.REALISED, [{"total_sales": 243317.7699999998, "order_count": 1260}]),
+                           self.ran(3, self.MODEL, [{"total_sales": 267422.5299999996, "order_count": 1392}])],
+                          self.ANSWER)
+        self.assertEqual((att["final_query"], att["final_query_source"]), (self.MODEL, "lead_figure"))
+        self.assertEqual(att["final_model_path"], "m.malloy")
+        # The other query's result does not hold the leading figure, so nothing is kept of it.
+        self.assertEqual(att["lead_queries"], [])
+
+    def test_a_probe_after_the_answer_s_query_is_still_passed_over(self):
+        text = "The total is 4,744,743.45.\n\n```malloy\nrun: a -> answer\n```"
+        att = self.derive([self.ran(1, "run: a -> answer", [{"total": 4744743.45}]),
+                           self.ran(2, "run: a -> probe", [{"first": "2023-01-01"}])], text)
+        self.assertEqual((att["final_query"], att["final_query_source"]), ("run: a -> answer", "declared"))
+        # With no query printed, the one that holds the figure, not the probe that ran last.
+        att = self.derive([self.ran(1, "run: a -> answer", [{"total": 4744743.45}]),
+                           self.ran(2, "run: a -> probe", [{"first": "2023-01-01"}])], "The total is 4,744,743.45.")
+        self.assertEqual((att["final_query"], att["final_query_source"]), ("run: a -> answer", "lead_figure"))
+
+    def test_a_leading_figure_in_no_result_falls_back_to_the_order(self):
+        # The answer leads with a figure it worked out itself (a share): no result holds it.
+        text = ("Summer was 12.7% of the year.\n\n```malloy\nrun: a -> summer\n```\n\n"
+                "```malloy\nrun: a -> year\n```")
+        runs = [self.ran(1, "run: a -> summer", [{"total": 267422.53}]),
+                self.ran(2, "run: a -> year", [{"total": 2098177.97}])]
+        att = self.derive(runs, text)
+        self.assertEqual((att["final_query"], att["final_query_source"]), ("run: a -> year", "declared"))
+        self.assertEqual(att["lead_queries"], [])
+        att = self.derive(runs, "Summer was 12.7% of the year.")
+        self.assertEqual((att["final_query"], att["final_query_source"]), ("run: a -> year", "last_ok"))
+
+    def test_one_printed_query_that_does_not_hold_the_figure_keeps_the_one_that_does(self):
+        # The answerer said which query is its own, so that is re-run; the query whose result holds
+        # the leading figure is kept with its rows, for Score to show the judge beside the re-run.
+        text = "Sales were $267,422.53.\n\n```malloy\nrun: a -> realised\n```"
+        att = self.derive([self.ran(1, "run: a -> model", [{"total_sales": 267422.53}]),
+                           self.ran(2, "run: a -> realised", [{"total_sales": 243317.77}])], text)
+        self.assertEqual((att["final_query"], att["final_query_source"]), ("run: a -> realised", "declared"))
+        self.assertEqual(att["lead_queries"], [{"query": "run: a -> model", "rows": [{"total_sales": 267422.53}]}])
+
+    def test_a_result_shaped_as_rest_sends_it_is_read_too(self):
+        self.assertEqual(ma.result_rows({"result": json.dumps([{"n": 1}])}), [{"n": 1}])
+        self.assertIsNone(ma.result_rows({"result": "not json"}))
+        self.assertIsNone(ma.result_rows(None))
+
+
 class UsageFields(unittest.TestCase):
     """The ledger must be able to reprice a run from its own token columns."""
 

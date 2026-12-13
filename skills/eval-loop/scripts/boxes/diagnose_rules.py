@@ -19,6 +19,11 @@ import pathlib
 import re
 from typing import Any, Iterable
 
+# Measure's: the figure an answer leads with, and what a result holds. Measure is the first box
+# that reads an answer, so the rule lives there and is read here.
+from boxes.measure_rules import (KEY_FIGURE_MIN, answer_figures, answer_values, holds_figure,  # noqa: F401
+                                 lead_figure)
+
 SKILL_MD = pathlib.Path(__file__).resolve().parents[3] / "eval-diagnose" / "SKILL.md"
 
 # ------------------------------------------------------------------ owners
@@ -671,70 +676,6 @@ UNSTABLE_FROM_FLIP = ("answerer_slip", "model_ambiguous")
 # answers; all of them, the same; anything between, the script cannot tell.
 # Chosen by judgement.
 SAME_ANSWER_SHARE = 0.5
-KEY_FIGURE_MIN = 100
-FIGURE = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
-# A whole number in this range, written with no comma and no decimal part, is
-# read as a year: it says when, not what the answer found.
-YEARS = (1900, 2100)
-
-
-def _value(x: Any) -> str:
-    if isinstance(x, bool) or x is None:
-        return str(x).lower()
-    if isinstance(x, (int, float)):
-        return f"{float(x):.2f}"
-    return " ".join(str(x).lower().split())
-
-
-def answer_values(rows: Any) -> set[str] | None:
-    """Every cell of a stored result, nested rows included, as text: a number
-    to two places, a string lowercased. None when no result was stored."""
-    if not isinstance(rows, list):
-        return None
-    out: set[str] = set()
-
-    def walk(v: Any) -> None:
-        if isinstance(v, dict):
-            for x in v.values():
-                walk(x)
-        elif isinstance(v, list):
-            for x in v:
-                walk(x)
-        else:
-            out.add(_value(v))
-    walk(rows)
-    return out
-
-
-def answer_figures(text: str | None) -> set[str]:
-    """The key figures an answer's prose quotes, as numbers to two places: a
-    number with a decimal part, or one of KEY_FIGURE_MIN or more. A small
-    whole number ("4 rows", "top 10") says how the answer is laid out, not
-    what it found."""
-    out = set()
-    for m in FIGURE.findall(text or ""):
-        try:
-            x = float(m.replace(",", ""))
-        except ValueError:
-            continue
-        if "." in m or abs(x) >= KEY_FIGURE_MIN:
-            out.add(_value(x))
-    return out
-
-
-def lead_figure(text: str | None) -> str | None:
-    """The figure an answer leads with: the first key figure its prose quotes
-    (answer_figures' test), a year left out. None when it quotes none."""
-    for m in FIGURE.findall(text or ""):
-        m = m.rstrip(",")   # "in 2025, of 4": the comma ends the clause, not the number
-        try:
-            x = float(m.replace(",", ""))
-        except ValueError:
-            continue
-        year = "." not in m and "," not in m and YEARS[0] <= x <= YEARS[1]
-        if not year and ("." in m or abs(x) >= KEY_FIGURE_MIN):
-            return _value(x)
-    return None
 
 
 def _compare(a: set[str] | None, b: set[str] | None) -> str:

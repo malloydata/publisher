@@ -741,18 +741,52 @@ def _givens_of(query: str, runs: list[dict[str, Any]]) -> dict[str, Any] | None:
     return next((c.get("givens") for c in reversed(ok or hits)), None)
 
 
+def result_rows(payload: Any) -> list[Any] | None:
+    """The rows of one execute_query result as the transcript stored it, or
+    None when it holds none this reader knows: Publisher's MCP result carries
+    `rows`; a REST-shaped one carries them as a JSON string in `result`."""
+    if not isinstance(payload, dict):
+        return None
+    rows = payload.get("rows")
+    if isinstance(rows, list):
+        return rows
+    res = payload.get("result")
+    if isinstance(res, str):
+        try:
+            res = json.loads(res)
+        except ValueError:
+            return None
+    return res if isinstance(res, list) else None
+
+
+def _holders(results: list[tuple[str, Any]] | None, answer_text: str) -> dict[str, list[Any]]:
+    """{normalised query: its rows} for each query whose own stored result
+    holds the figure the answer leads with (measure_rules.lead_figure). A
+    query run more than once is read by the last result the server gave it."""
+    lead = measure_rules.lead_figure(answer_text)
+    last = {_norm(q): rows for q, rows in results or [] if isinstance(rows, list)}
+    return {q: rows for q, rows in last.items() if measure_rules.holds_figure(rows, lead)}
+
+
 def pick_final_query(queries: list[str], calls: list[dict[str, Any]],
-                     answer_text: str
+                     answer_text: str, results: list[tuple[str, Any]] | None = None
                      ) -> tuple[str | None, str | None, str | None]:
     """The query the answer rests on, how that was decided, and its model file.
 
     The last query run is the obvious choice and the wrong one: an answerer
     that computes its result and then runs a small probe to sanity-check a date
     range ends on the probe, and re-executing THAT produces rows the answer
-    never claimed. The judge is shown every query, so it recovers; the
-    re-executed prediction and `final_query` do not.
+    never claimed. The last query PRINTED is wrong too, when the answer prints
+    two: paid run 8's answer led with the model's figure, printed the query
+    behind it, then printed a "realised revenue" variant, and the judges were
+    handed the variant's rows as the answer's result.
 
-    In order of how much the answerer told us:
+    The rule is Measure's (measure_rules.rests_on, FINAL_QUERY_SOURCES).
+    `results` are (query, rows) for each call the server answered, as the
+    transcript stored them: when the answer leaves a choice, the query whose
+    own result holds the figure the answer leads with is the one it rests on
+    (`lead_figure`). Nothing is run to decide. Otherwise, in order of how much
+    the answerer told us:
 
     `declared`  the query it printed at the end of its answer, when that is one
                 it actually ran (the prompt asks for exactly this)
@@ -772,14 +806,32 @@ def pick_final_query(queries: list[str], calls: list[dict[str, Any]],
     runs = [c for c in calls
             if c.get("tool") == "execute_query" and c.get("query")]
     ran = {_norm(q): q for q in queries}
-    for block in reversed(_FENCE.findall(answer_text or "")):
-        hit = ran.get(_norm(block))
-        if hit is not None:
-            return hit, "declared", _model_path_of(hit, runs)
-    for c in reversed(runs):
-        if not c.get("error"):
-            return c["query"], "last_ok", c.get("modelPath")
-    return queries[-1], "last", _model_path_of(queries[-1], runs)
+    printed = [_norm(b) for b in _FENCE.findall(answer_text or "") if _norm(b) in ran]
+    answered = [_norm(c["query"]) for c in runs if not c.get("error")]
+    pick, how = measure_rules.rests_on(printed, answered, _holders(results, answer_text))
+    if pick is None:
+        return queries[-1], "last", _model_path_of(queries[-1], runs)
+    if how == "last_ok":
+        # The call itself, so its own model file comes with it, named or not.
+        c = next(c for c in reversed(runs) if not c.get("error"))
+        return c["query"], how, c.get("modelPath")
+    # The text as it ran, not as the answer printed it: the last call of that text.
+    hit = next((c["query"] for c in reversed(runs) if _norm(c["query"]) == pick), ran[pick])
+    return hit, how, _model_path_of(hit, runs)
+
+
+def lead_queries(final_query: str | None, results: list[tuple[str, Any]] | None,
+                 answer_text: str) -> list[dict[str, Any]]:
+    """The other queries the answer ran whose own stored result holds the
+    figure the answer leads with: each its text and its first rows
+    (measure_rules.LEAD_ROWS_KEPT), newest first. Score shows the judge one
+    when the rows it re-runs do not hold that figure."""
+    held = _holders(results, answer_text)
+    text = {_norm(q): q for q, _ in results or []}
+    mine = _norm(final_query or "")
+    out = [{"query": text[q], "rows": rows[:measure_rules.LEAD_ROWS_KEPT]}
+           for q, rows in held.items() if q != mine]
+    return out[::-1][:measure_rules.LEAD_QUERIES_KEPT]
 
 
 def _strip_v(version: str | None, label: str) -> tuple[str | None, list[str]]:
@@ -1059,6 +1111,9 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
     prior_cut = prior_cut_off(turns)
 
     calls, answer, queries = [], [], []
+    # Each query the server answered, with the rows the transcript stored for
+    # it: what says which query an answer rests on (pick_final_query).
+    results: list[tuple[str, Any]] = []
     query_givens: list[dict[str, Any] | None] = []
     n_get, n_exec, n_err, host_tools = 0, 0, 0, 0
     foreign_skills: list[str] = []
@@ -1195,6 +1250,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                 if info["tool"] == "execute_query":
                     if failed or payload is None:
                         n_err += 1
+                    elif info.get("query"):
+                        results.append((info["query"], result_rows(payload)))
                     calls.append({**info, "error": text[:300] if failed else None,
                                   "rankedSummary": None})
                 else:
@@ -1260,7 +1317,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
     (d / "answer.md").write_text(text)
 
     final_query, final_source, final_path = pick_final_query(
-        queries, calls, text)
+        queries, calls, text, results)
     final_givens = _givens_of(final_query, [
         c for c in calls if c.get("tool") == "execute_query" and c.get("query")
     ]) if final_query else None
@@ -1280,6 +1337,9 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
         "final_query_source": final_source,
         "final_model_path": final_path,
         "final_givens": final_givens,
+        # The other queries it ran whose own result holds the figure the
+        # answer leads with. Score reads them; the ledger does not keep them.
+        "lead_queries": lead_queries(final_query, results, text),
         "queried_packages": queried,
         "answer_text": text,
         "n_get_context": n_get,
