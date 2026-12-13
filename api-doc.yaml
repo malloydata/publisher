@@ -6466,15 +6466,19 @@ components:
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
             `load-type-field-widened`, `load-type-field-precision`,
             `load-table-missing`, `load-table-unreadable`,
-            `load-connection-unavailable` or `load-contract-large`. An open set.
+            `load-connection-unavailable`, `load-contract-large` or
+            `load-input-columns-added`. An open set.
         severity:
           type: string
-          enum: [error, warn]
+          enum: [error, warn, info]
           description: >-
             `error` for a finding that would refuse what it breaks once
             refusal ships; `warn` refuses nothing (`load-type-field-widened`,
-            `load-type-field-precision`, `load-contract-large`). In this
-            release no finding refuses anything.
+            `load-type-field-precision`, `load-contract-large`); `info`
+            refuses nothing and reports no fault
+            (`load-input-columns-added`: the table or query gained columns
+            since the version's contract was captured). In this release no finding
+            refuses anything.
         message:
           type: string
           description: What is wrong, for a person, in model names only.
@@ -6506,7 +6510,10 @@ components:
             `contractOrigin` (`declared` or `inferred`), `connection`,
             `table` and `tableColumns` (the contract columns concerned);
             `compilerCode`, Malloy's code, for a declared contract. On
-            `load-contract-large`, `columns` and `tables`.
+            `load-input-columns-added`, `columnsAdded`: the table's or query's columns
+            its schema did not have when the contract was captured, in the names and order the
+            connection reports. On `load-contract-large`, `columns` and
+            `tables`.
     InferredContract:
       type: object
       description: >-
