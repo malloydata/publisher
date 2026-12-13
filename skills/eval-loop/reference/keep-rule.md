@@ -142,7 +142,10 @@ it decides on what is there: what is still short of tries leaves the
 candidate undecided, not dropped.
 
 `R decide` runs the reruns itself when it can serve each model: with `$R_SERVE`
-set (a command; `{side}` is `candidate` or `baseline`), `[optimize] serve` in
+set (a command; `{side}` is `candidate`, the edit of candidate `{candidate}`
+with every kept edit beneath it, or `baseline`, the model before any edit of
+the run; a base that holds kept edits is served as `candidate` with the newest
+kept edit's id), `[optimize] serve` in
 eval.toml, or `[model] repo`, where it records the model's files when the
 candidate opens and writes back the side it needs. It checks the run's budget
 first. Otherwise it prints how many reruns to run, and you serve each model
@@ -161,6 +164,12 @@ has, when the keep rule's version (`KEEP_RULE_VERSION` in
 decision read was repaired since:
 
     R candidate --reopen <candidate> --why "<what changed, and where>"
+
+An edit that a confirm check of several edits dropped is reopened the same
+way, with no rule or golden changed: it is kept again, not confirmed, and
+waits for its own confirm check. Reopen one edit, or a half, to find which one
+lost the question. Each such confirm check is an answer check counted under
+`--max-tries`. An edit confirmed again on its own and dropped is not reopened.
 
 Otherwise `R` refuses. A candidate closed with `R reject` was never decided by
 the rule, so it is not reopened. After a decision that held a doubted golden,

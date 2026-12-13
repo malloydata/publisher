@@ -166,7 +166,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    check"). While a search finding is still open, the first `R measure`
    here is refused unless `--why "<why the search phase ends now>"`; the
    reason is stored with the kept edit. A drop drops every kept candidate
-   and there is no pull request. An INVALID
+   and there is no pull request. When it dropped several, `R decide` says how
+   to confirm them again in parts, each part its own confirm check. An INVALID
    confirm check decides nothing: measure again or stop and report.
 
 4. **Pull request.** If an edit was kept (and confirmed) and your host's
