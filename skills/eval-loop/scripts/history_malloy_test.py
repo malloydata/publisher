@@ -915,7 +915,8 @@ class SearchFamily(Served):
 
     def test_the_run_counts_the_answer_checks_it_did_not_pay_for(self):
         self.assertEqual(self.run_view("wait", "search_checks", "by_run"), [
-            {"workflow_run_id": self.wf, "changes_checked": 2, "dropped_free": 1, "waiting": 1, "checks": 3}])
+            {"workflow_run_id": self.wf, "changes_checked": 2, "decided": 2, "dropped_free": 1, "waiting": 1, "checks": 3,
+         "bar_reached": 1}])
 
     def test_each_question_at_the_newest_check_with_its_searches_and_causes(self):
         wf = self.wf

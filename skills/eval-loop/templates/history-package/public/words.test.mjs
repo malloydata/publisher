@@ -1489,7 +1489,7 @@ test('the picker prefers a search miss or nothing to find, then the smallest cha
 test('with nothing to find, the bubble says the model did not define the term, and names it', () => {
   const pick = { qid: 'summer', firstKey: 'k1', latestKey: 'k2', candidateId: 'c3', change: 'Quality change 2', firstVerdict: 'wrong', nothing: true, missed: null, lacks: ['summer'], addition: { name: 'is_summer_season', doc: true, kind: 'dimension' }, first: FIRST, latest: LATEST }
   const steps = qualitySteps(pick)
-  assert.equal(steps[3].say, 'The model did not define `summer`, so search had nothing to find, and the agent worked from other fields.')
+  assert.equal(steps[3].say, 'The model did not define `summer`, so there was no field for search to return, and the agent worked from other fields.')
   assert.deepEqual(steps[3].find, { guide: 'answer-needs' })
   assert.doesNotMatch(steps[3].say, /did not return/)
   // Two terms, and none stored.

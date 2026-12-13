@@ -205,7 +205,7 @@ export function qualitySteps(p) {
     // nothing to find), search missed a field that exists, or search returned everything.
     p.nothing
       ? { at: ['answer', p.firstKey], find: { guide: 'answer-needs' },
-        say: `The model did not define ${arr(p.lacks).length ? arr(p.lacks).map((t) => `\`${t}\``).join(' or ') : 'a term the question rests on'}, so search had nothing to find, and the agent worked from other fields.` }
+        say: `The model did not define ${arr(p.lacks).length ? arr(p.lacks).map((t) => `\`${t}\``).join(' or ') : 'a term the question rests on'}, so there was no field for search to return, and the agent worked from other fields.` }
       : p.missed
         ? { at: ['answer', p.firstKey], find: { guide: 'answer-needs', need: p.missed.need },
           say: `The answer needed \`${p.missed.name}\`, a ${p.missed.kind || 'field'} on ${p.missed.source}. Search did not return it, so the agent worked from other fields.` }
