@@ -4,12 +4,33 @@
 import { lazyCounter, lazyInstrument, publisherMeter } from "./telemetry";
 
 import { getQueryTimeoutMs } from "./config";
+import { causeChain } from "./driver_errors";
 import { QueryCancelledError, QueryTimeoutError } from "./errors";
 import { logger } from "./logger";
 import {
    type CancelRecord,
    withCancelRecord,
 } from "./service/statement_cancel";
+import { withSessionScope } from "./service/sessions/scope";
+
+/**
+ * `fn` with `signal` as its session scope's, so a statement it runs on a
+ * brokered session (Postgres) is cancelled on the database when the query
+ * times out or its client goes away, not only stopped being waited on.
+ */
+function inQueryScope<T>(
+   signal: AbortSignal,
+   fn: (signal: AbortSignal) => Promise<T>,
+   statementTimeoutMs: number | undefined,
+): Promise<T> {
+   return withSessionScope(
+      {
+         signal,
+         ...(statementTimeoutMs !== undefined ? { statementTimeoutMs } : {}),
+      },
+      () => fn(signal),
+   );
+}
 
 const queryTimeoutCounter = lazyCounter(
    "publisher_query_timeout_total",
@@ -92,6 +113,8 @@ const queryTimeoutGauge = lazyInstrument(() => {
  *   (499), which nobody reads.
  * - Either one ticks publisher_query_cancelled_total when `labels` is given;
  *   a 504 also ticks publisher_query_timeout_total.
+ * - Postgres cancelling a statement for its own statement timeout
+ *   (SQLSTATE 57014) is a {@link QueryTimeoutError} (504) too.
  * - Any other error is re-thrown unmodified.
  */
 export async function runWithQueryTimeout<T>(
@@ -104,6 +127,8 @@ export async function runWithQueryTimeout<T>(
     */
    clientSignal?: AbortSignal,
    labels?: CancelLabels,
+   /** The statements' own timeout, for a request that asked for its own. */
+   statementTimeoutMs?: number,
 ): Promise<T> {
    // On every call so the timeout gauge exists before the first 504.
    queryTimeoutGauge();
@@ -135,7 +160,9 @@ export async function runWithQueryTimeout<T>(
             // Tick before throwing: the MCP tool turns errors into content
             // payloads. The `timeout_ms` label separates "the env var was
             // lowered" from "queries got slower".
-            queryTimeoutCounter().add(1, { timeout_ms: timeoutMs });
+            queryTimeoutCounter().add(1, {
+               timeout_ms: timeoutLabel(timeoutMs),
+            });
             return new QueryTimeoutError(
                `Query exceeded PUBLISHER_QUERY_TIMEOUT_MS (${timeoutMs}ms) and was aborted. Refine the query (add a more selective WHERE, lower LIMIT, or simplify joins) or raise the timeout.`,
             );
@@ -148,9 +175,22 @@ export async function runWithQueryTimeout<T>(
       };
       let result: T;
       try {
-         result = await fn(ac.signal);
+         result = await inQueryScope(ac.signal, fn, statementTimeoutMs);
       } catch (error) {
-         throw cancelled(error) ?? error;
+         const answer = cancelled(error);
+         if (answer) throw answer;
+         // The database's own statement timeout (sessions.queryStatementTimeoutMs,
+         // set under this one so the database cancels first) is a timeout too:
+         // 504, as every other timeout, not the 400 a query's error answers.
+         if (isDatabaseStatementTimeout(error)) {
+            queryTimeoutCounter().add(1, {
+               timeout_ms: timeoutLabel(timeoutMs),
+            });
+            throw new QueryTimeoutError(
+               `Query exceeded the database's statement timeout and was cancelled there. Refine the query (add a more selective WHERE, lower LIMIT, or simplify joins), or ask for a longer timeoutMs.`,
+            );
+         }
+         throw error;
       } finally {
          clearTimeout(timer);
          clientSignal?.removeEventListener("abort", onClientGone);
@@ -159,6 +199,40 @@ export async function runWithQueryTimeout<T>(
       if (late) throw late;
       return result;
    });
+}
+
+/**
+ * Whether `error`, or one it wraps, is Postgres cancelling a statement for
+ * its statement timeout: SQLSTATE 57014 with that reason (a cancel request
+ * shares the code and says "user request").
+ */
+export function isDatabaseStatementTimeout(error: unknown): boolean {
+   for (const e of causeChain(error)) {
+      const code = (e as { code?: unknown }).code;
+      const message = e instanceof Error ? e.message : String(e);
+      // The database's own error, by its code: a message that only quotes
+      // the phrase (a column named for it) is not one.
+      if (
+         code === "57014" &&
+         /^canceling statement due to statement timeout/i.test(message)
+      ) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/**
+ * The `timeout_ms` label: the server's configured timeout, or `request` for
+ * one a request asked for, so a caller's chosen milliseconds never become
+ * a series of their own.
+ */
+function timeoutLabel(timeoutMs: number): number | string {
+   try {
+      return timeoutMs === getQueryTimeoutMs() ? timeoutMs : "request";
+   } catch {
+      return "request";
+   }
 }
 
 function reasonText(reason: unknown): string {

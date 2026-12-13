@@ -49,6 +49,7 @@ import type { LoadedEnvironmentsReader } from "./environment_ports";
 import {
    connectionStringWithApplicationName,
    connectPgClient,
+   capPostgresAttachPool,
    createPgAttachSecret,
    pgClientConfig,
 } from "./postgres_conninfo";
@@ -2183,6 +2184,8 @@ export class CatalogAdmin {
          await session.runSQL(
             `ATTACH '${escapeSQL(path)}' AS admin_pg (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""})`,
          );
+         // One session of the catalog database (docs/database-sessions.md §3).
+         await capPostgresAttachPool(session, "admin_pg", 1);
          return await fn((sql) =>
             rows(
                session,

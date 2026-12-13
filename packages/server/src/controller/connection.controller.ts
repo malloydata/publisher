@@ -46,7 +46,10 @@ import { recordQueryCapExceeded } from "../query_cap_metrics";
 import { logger } from "../logger";
 import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
 import { redactSecrets } from "../redaction";
-import { runWithQueryTimeout } from "../query_timeout";
+import {
+   isDatabaseStatementTimeout,
+   runWithQueryTimeout,
+} from "../query_timeout";
 import { raceStatementAbort } from "../service/statement_cancel";
 import {
    type AccessIdentity,
@@ -341,6 +344,9 @@ function sqlRunFailure(
    home: SnowflakeHome | undefined,
 ): Error {
    if (isRaisedRefusal(error)) return error;
+   // Postgres's own statement timeout, as it is, so runWithQueryTimeout
+   // answers it as a timeout (504) rather than a connection error.
+   if (isDatabaseStatementTimeout(error)) return error as Error;
    return (
       databaseAccessFailure(error) ??
       // The storage behind a table refused the read: 403, as on the query
