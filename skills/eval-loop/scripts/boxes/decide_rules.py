@@ -507,6 +507,23 @@ def _search_rules() -> dict[str, Any]:
             "found": list(search_loop.FOUND), "statuses": dict(score_rules.SEARCH_STATUS_WORDS)}
 
 
+def _framework_words() -> dict[str, Any]:
+    """The framework's lists in the words a reader sees (reference/framework.md), each from its box's home."""
+    from boxes import compare_rules, diagnose_rules, golden_rules, propose_rules, score_rules
+    named = lambda d: {v["name"]: v["words"] for v in d.values()}  # noqa: E731
+    return {"authorities": named(golden_rules.AUTHORITIES),
+            "unclear_policies": dict(golden_rules.UNCLEAR_POLICIES),
+            "default_unclear_policy": golden_rules.DEFAULT_UNCLEAR_POLICY,
+            "signers": dict(golden_rules.SIGNERS),
+            "try_outcomes": named(score_rules.TRY_OUTCOMES), "right_outcomes": list(score_rules.RIGHT_OUTCOMES),
+            "wrong_tags": dict(score_rules.WRONG_TAGS),
+            "series": {k: v["words"] for k, v in compare_rules.SERIES_READINGS.items()},
+            "series_failures": [k for k, v in compare_rules.SERIES_READINGS.items() if v["failure"]],
+            "overfit": dict(compare_rules.OVERFIT_WORDS),
+            "failure_groups": {k: diagnose_rules.FAILURE_GROUPS[k]["words"] for k in diagnose_rules.GROUP_ORDER},
+            "kinds_of_edit": named(propose_rules.KINDS_OF_EDIT)}
+
+
 def _score_line() -> dict[str, Any]:
     from boxes import score_rules
     return {"parts": list(score_rules.SCORE_LINE), "none_decided": score_rules.NONE_DECIDED,
@@ -537,6 +554,7 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
         "flip_classes": _record_words("FLIP_LABEL"),
         "score_line": _score_line(),
         "search": _search_rules(),
+        "framework": _framework_words(),
         "numbers": {"latency_band": band_of(cfg), "min_delta_ms": min_delta_of(cfg),
                     "min_tries": MIN_TRIES, "min_tries_one_target": MIN_TRIES_ONE_TARGET,
                     "stable_base_tries": compare_rules.STABLE_BASE_TRIES,

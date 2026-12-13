@@ -4,6 +4,7 @@ Both loops (quality and latency) are one chain of seven steps, called boxes.
 Each box takes stored values in and gives one stored value out. The code is
 in `scripts/boxes/`, one small module per box, and `scripts/box.py` runs them
 one at a time. This page is for whoever adds the next instrument.
+What each box decides about a golden, a try and a failure is in `reference/framework.md`.
 
 ## The four instruments
 

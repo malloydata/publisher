@@ -16,6 +16,82 @@
   "question_or_rubric": "the question or rubric is open",
   "run_failed": "a run failed"
  },
+ "framework": {
+  "authorities": {
+   "attested_value": "An attested value",
+   "business_definition": "A business definition that is not in the model",
+   "data": "The data",
+   "model_definition": "The model's definition",
+   "nobody": "Nobody"
+  },
+  "default_unclear_policy": "answer_and_state",
+  "failure_groups": {
+   "X1": "Search did not return a field that exists",
+   "X10": "Two definitions or two descriptions conflict",
+   "X11": "A description teaches something that fails",
+   "X12": "A fix that fits only the question asked",
+   "X13": "The golden is wrong, stale or unstructured",
+   "X14": "The judge is inconsistent",
+   "X15": "The right field from the wrong source",
+   "X2": "A value is not searchable",
+   "X3": "Picked the wrong one of several defined terms",
+   "X4": "Went around a definition",
+   "X5": "Composed defined pieces wrongly",
+   "X6": "A rule every query needs is not in the model",
+   "X7": "A business definition is missing from the model",
+   "X8": "An unclear question handled against the set's policy",
+   "X9": "A wrong route is reachable"
+  },
+  "kinds_of_edit": {
+   "curate": "Curate",
+   "define": "Define",
+   "describe": "Describe",
+   "index": "Index",
+   "structure": "Structure"
+  },
+  "overfit": {
+   "held": "a sibling question was right at the final check",
+   "not_checked": "not checked for overfit",
+   "overfit": "overfit: a sibling question failed at the final check"
+  },
+  "right_outcomes": [
+   "right",
+   "right_other_route",
+   "followed_policy"
+  ],
+  "series": {
+   "changing_routes": "Right every time by changing routes",
+   "some_tries": "Right on some tries",
+   "steady_other_route": "Steady right by another route",
+   "steady_right": "Steady right",
+   "steady_wrong": "Steady wrong"
+  },
+  "series_failures": [
+   "some_tries",
+   "steady_wrong"
+  ],
+  "signers": {
+   "person": "A person",
+   "review_agent": "A review agent that a person turned on"
+  },
+  "try_outcomes": {
+   "followed_policy": "Handled an unclear question as the set asks",
+   "right": "Right",
+   "right_other_route": "Right, by another route",
+   "wrong": "Wrong"
+  },
+  "unclear_policies": {
+   "answer_and_state": "Answer, and state the assumption",
+   "ask": "Do not answer, and ask",
+   "every_reading": "Give every reading"
+  },
+  "wrong_tags": {
+   "another_definition": "Another definition",
+   "another_population": "Another population",
+   "outside_tolerance": "Just outside the tolerance",
+   "statement_left_out": "A required statement left out"
+  }
+ },
  "gates": {
   "doubted_target": "a target whose golden the judge doubted in the baseline check",
   "judge_mixed": "more than 10% of answers got mixed verdicts in the judge check",

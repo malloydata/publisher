@@ -1,0 +1,254 @@
+# What is true, and why an answer failed
+
+This page is the eval loop's map: how a golden says what is true, where to look when an answer is wrong,
+which group the failure is in, and what kind of edit fixes it. Each role reads the sections
+`reference/roles.md` names for it.
+
+The tables are generated from the lists in the boxes' rules files (`scripts/framework_page.py`). Change a
+list in its rules file, then run `python3 scripts/framework_page.py --write`. `framework_page_test.py` fails
+while a table and its list differ. The text between the tables is written by hand. The history app reads
+the same words through its `rules.json` (`boxes/decide_rules.app_rules`).
+
+The examples use one simple store model: `orders`, `order_items` and `customers` sources, a `total_sales`
+measure, a `net_revenue` measure with returns taken out, and `is_returned` and `is_cancelled` dimensions.
+
+## The two questions
+
+Every golden answers two questions before anything is scored.
+
+### Who has the authority to say what is true?
+
+<!-- table: authorities -->
+| # | Authority | Example | Can raw data settle it? |
+|---|---|---|---|
+| T1 | The data | How many orders were placed in 2025? | Yes. Two independent derivations that agree are real verification. |
+| T2 | The model's definition | Revenue, where the model defines it | No. The definition is the truth. Raw data can only check the model for bugs. |
+| T3 | A business definition that is not in the model | "Summer is 4 June to 12 September". "A customer is someone we delivered to". | No. Someone has to attest it. It cannot be discovered from data. |
+| T4 | An attested value | "Sales were 100k in January" | No. The number is true and the logic behind it is unknown. An agent can guess the logic, but the guess is not verified until a person attests it or it is in the model. |
+| T5 | Nobody | "Who are our best customers?" | No. There is no single truth. |
+<!-- end table -->
+
+So a golden for "how many orders in 2025?" can be verified by two queries of the raw data that agree. A
+golden for "summer sales" cannot: the summer dates come from a person or a document, and the golden says
+which.
+
+### How is the answer meant to be built from this model?
+
+<!-- table: constructions -->
+| # | The model offers | Right behaviour | The failure |
+|---|---|---|---|
+| C1 | A defined field that answers it | Use it. | Re-deriving it from lower pieces. |
+| C2 | Defined pieces to combine (a revenue measure, `is_returned`, `is_cancelled`) | Compose them on the fly. | Redefining a piece, or leaving one out. |
+| C3 | A lower-level route to the same thing (the month of a timestamp, beside a `month` dimension) | Fine when the defined field adds no business logic. Not fine when it does (a fiscal quarter, a timezone-adjusted timestamp): then C1 and C2 apply. | Going around a field that carries business logic. The same failure as in C1 and C2 (X4). |
+| C4 | Several similar defined terms, with a default ("sales" means `net_revenue`) | Use the default. Use another only when the question asks for it by name. | Using the non-default silently, or the default when the other was asked for. |
+| C5 | Several similar defined terms, with no default stated | What the set's policy for an unclear question says. | A confident answer with no mention of the choice. The missing default is the model's gap. |
+| C6 | The same field reachable from more than one source: directly on its table, through a join, or in a source extended with its own filter | Query the source whose rows are the population the question means. A join is a left join, so a count through a join counts only the rows that joined. A source with a `where:` gives the same field a different value. | The right field from the wrong source. The value differs and nothing in the field's name says why. |
+| C7 | A rule every query must follow (`is_valid = 1`) | The rule is in the model, so a query cannot forget it. | The agent forgetting it is the model's gap, not the agent's. |
+| C8 | A field or source that is always wrong to query directly (`timestamp_raw`, a base source under filtered ones) | It is not reachable. | The agent using it is the model's gap. |
+| C9 | A value the user names, and no field ("how is Facebook going?") | Search finds the field that holds the value. | The value is not searchable. |
+| C10 | Nothing: the term is not defined | What the set's policy for an unclear question says. | A confident number. Different numbers across tries are expected here; what should be stable is the behaviour. |
+<!-- end table -->
+
+### An unclear question
+
+A question is unclear when nobody defines its term (T5) or the model states no default among similar terms
+(C5). The set states what a right answer does then, and one question's rubric may override it:
+
+<!-- table: policies -->
+| Policy | In words |
+|---|---|
+| `answer_and_state` (the default) | Answer, and state the assumption |
+| `every_reading` | Give every reading |
+| `ask` | Do not answer, and ask |
+<!-- end table -->
+
+A set that states no policy gets the default, and the loop prints a note saying so. For example, under the
+default, a right answer to "who are our best customers?" picks a reading ("by total spend") and says it
+picked one. A confident list with no word on what "best" meant is wrong.
+
+### Who signs off
+
+A change to a golden's fixed part (its authority, value, definitions, rubric, policy override, or what must
+not be used) waits for sign-off. Who signs is a setting on the set, and only a person changes it:
+
+<!-- table: sign_off -->
+| Who signs | May sign | May not sign |
+|---|---|---|
+| A person | Everything | Nothing |
+| A review agent that a person turned on | A repair of a golden; A value repair whose derivations agree, where the data or the model is the authority | Attest a business definition; Attest a value; Approve a define edit with no attested source; Change the set's policy for an unclear question; Change who signs off |
+<!-- end table -->
+
+## Where to look for a failure, cheapest first
+
+A transcript of the agent's reasoning can explain a failure, but the query log is what shows it. Read the
+log first.
+
+<!-- table: evidence -->
+| # | Where | How | What it catches | Cost |
+|---|---|---|---|---|
+| V1 | An agent reads the model | It reads all of it, with the compiler and search at hand. A script only checks what the agent claims (that two fields share an expression, that an example fails to compile). | Conflicting descriptions, two definitions of one thing, a default that is not stated, a wrong route left reachable, an example that does not compile | One agent call. Before any paid step. |
+| V2 | Search, probed | Send the words people use (from the questions, from the logs, from the model's own names) and read what comes back. | A field not returned, a field ranked under a near-duplicate, two results that cannot be told apart, a value that is not searchable | Free, seconds. |
+| V3 | The queries that were run | The query log: each `execute_query` with its source, its fields, and whether it failed. It exists for live traffic as well as for an eval run, and needs no transcript. | Going around a definition, the right field from the wrong source, tries that split between two fields, the same error again and again, a rule left out | Free to read. Live logs cost nothing to collect. |
+| V4 | The answer against the truth | The judge compares the answer with the golden. | A wrong value, an unclear question answered against the set's policy | The paid part. |
+<!-- end table -->
+
+For example: the answer to "how many customers?" is 974 and the golden is 1,000. The query log shows
+`customer_count` queried through `order_items`, not on `customers`. That settles it before any transcript
+is read: the right field from the wrong source (X15).
+
+## The failure groups
+
+Each group is a set of the cause codes the diagnosing agent already uses (the eval-diagnose skill). Being
+right on some tries and wrong on others is not a group: it is a symptom, and its cause is one of these.
+
+<!-- table: groups -->
+| # | Failure | Evidence that shows it | Usual owner | Usual fix | Example |
+|---|---|---|---|---|---|
+| X1 | Search did not return a field that exists | V2: asked for, not returned or ranked low | The model's descriptions | Describe (K1) | Asked for "order total", search returned `order_count` and not `total_sales`. |
+| X2 | A value is not searchable | V2: a value search came back empty | The model | Index (K5) | "How is Facebook going?" finds nothing: `traffic_source` holds the value and is not indexed. |
+| X3 | Picked the wrong one of several defined terms | V3: the fields its queries used. A sibling question that asks for the other term. | The model (state the default) | Define (K3) | "Sales last month" used `gross_revenue`; the business means `net_revenue`, and the model does not say so. |
+| X15 | The right field from the wrong source | V3: the source and join path its queries used | The model (say which source answers which population; hide the one that never should) | Describe or curate (K1, K4) | `customer_count` on `customers` gives 1,000; through `order_items` it gives 974, the customers with an order. |
+| X4 | Went around a definition | V3: the fields used are not the golden's | The model | Curate, else describe (K4, K1) | Revenue as `sum(sale_price)`, where the model defines `net_revenue` with returns taken out. |
+| X5 | Composed defined pieces wrongly | V3, V4: the queries, and the answer against the truth | The model's descriptions, or a rule to move into the model | Describe or structure (K1, K2) | Sales net of returns combined `total_sales` with `is_cancelled` instead of `is_returned`. |
+| X6 | A rule every query needs is not in the model | V3: right when the rule is applied by hand, wrong when not | The model | Structure (K2) | Every query must leave out test orders (`is_test = false`); the agent forgot it. |
+| X7 | A business definition is missing from the model | The golden says the authority is an attested definition and the model has no field for it | The model | Define, from the attested source (K3) | "Summer sales": the question list says summer is 4 June to 12 September, and the model has no season field. |
+| X8 | An unclear question handled against the set's policy | V4: the answer against the set's policy | The model (say the term is undefined), or the agent's guide | Describe (K1) | "Who are our best customers?" got one confident list, with no word on what "best" meant. |
+| X9 | A wrong route is reachable | V1, V3: the model read, or a query that used it | The model | Curate (K4) | The agent grouped by `created_at_raw`, a timestamp in the wrong time zone that the model left public. |
+| X10 | Two definitions or two descriptions conflict | V1, V2, V3: the agent's read; two search results that cannot be told apart; tries split between two fields | The model | Structure or curate (K2, K4) | `total_sales` says it includes tax and `net_revenue` says sales never include tax. |
+| X11 | A description teaches something that fails | V1, V3: its examples do not compile; the same error across questions | The model's descriptions | Describe (K1) | A description's example filter `status = 'Complete'` matches nothing: the stored value is `complete`. |
+| X12 | A fix that fits only the question asked | A sibling question fails at the final check | The edit | Replace a canned view with reusable pieces (K2) | A `summer_sales_2025` view answers its question; "summer sales in 2024" still fails. |
+| X13 | The golden is wrong, stale or unstructured | A route no longer gives the value; the needs name what the model no longer offers | The set | Repair, signed off by a person when it favours an edit | The golden for orders per customer counts every customer; the question list says a customer is someone we delivered to. |
+| X14 | The judge is inconsistent | Same answer, different verdicts | The set (the rubric) or the judge | Repair the rubric | The same list of top products was called right on one try and wrong on the next. |
+<!-- end table -->
+
+The cause codes in each group:
+
+<!-- table: codes -->
+| # | Cause codes in it |
+|---|---|
+| X1 | `NOT-RETURNED`, `LOW-RANK`, `QUESTION-VOCAB`, `GUIDANCE-NOT-RETRIEVED`, `RETRIEVAL` |
+| X2 | `FILTER-LITERAL` |
+| X3 | `AMBIGUOUS`, `WRONG-PICK`, `GUIDANCE-DECLINED` |
+| X15 | `SCOPE` |
+| X4 | `WENT-AROUND` |
+| X5 | `GRAIN` |
+| X6 | `RULE_UNWRITTEN` |
+| X7 | `MISSING` |
+| X8 | `UNDEFINED-TERM`, `ASSUMED` |
+| X9 | `REACHABLE-WRONG-ROUTE` |
+| X10 | `CONFLICTING-DEFINITIONS` |
+| X11 | `MISLED` |
+| X12 | `OVERFIT` |
+| X13 | `BAD-GOLDEN`, `AMBIGUOUS-GOLDEN`, `BAD-QUESTION`, `UNDERSPECIFIED` |
+| X14 | `UNSTABLE-JUDGE`, `CORRECT-SUPERSET` |
+<!-- end table -->
+
+The codes in no group, and why:
+
+<!-- table: outside -->
+| Cause code | Why it is in no group |
+|---|---|
+| `NEVER-ASKED` | the agent's own call or query: the shared answering skills, which the loop does not edit |
+| `VAGUE` | the agent's own call or query: the shared answering skills, which the loop does not edit |
+| `WRONG-TYPE-OR-SCOPE` | the agent's own call or query: the shared answering skills, which the loop does not edit |
+| `SYNTAX` | the agent's own call or query: the shared answering skills, which the loop does not edit |
+| `STUMBLED` | the agent's own call or query: the shared answering skills, which the loop does not edit |
+| `WRONG-DEFINITION` | a bug in the model's definition: Golden settles it when the model and the raw data disagree, before the question is scored |
+| `UNSTABLE-ANSWER` | a symptom (a question right on some tries): its cause is one of the groups, found by diagnosing the tries |
+| `UNSTABLE-UNSORTED` | a symptom (a question right on some tries): its cause is one of the groups, found by diagnosing the tries |
+| `TABLE-REFUSED` | a speed finding from a query replay, not a quality failure |
+| `TABLE-NOT-BUILT` | a speed finding from a query replay, not a quality failure |
+| `SLOW-QUERY` | a speed finding from a query replay, not a quality failure |
+| `LIVE-FALLBACK` | a speed finding from a query replay, not a quality failure |
+| `GATE-BLOCKED` | a speed finding from a query replay, not a quality failure |
+| `HOT-SOURCE` | a speed finding from a query replay, not a quality failure |
+<!-- end table -->
+
+## The kinds of edit
+
+When an agent goes around a definition, prefer hiding the wrong route, then saying when it is right. Never
+rely on the agent remembering. What makes a model good in general (state the default, hide what is always
+wrong, put a rule in the source, make values searchable) is in the malloy-modeling skill, section "A model
+that gives the same answer every time"; this table only says what each kind of edit must pass.
+
+<!-- table: kinds -->
+| # | Kind | What it does | Needs an attested source? | Extra checks |
+|---|---|---|---|---|
+| K1 | Describe | Says what exists, in more or better words | No | The free search check |
+| K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles |
+| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. The loop flags it to a person when there is none. | The source is recorded with the edit |
+| K4 | Curate | Removes a wrong route from reach: a private field, a source the package does not publish | Lightly: "always wrong" is a business claim | The whole package still compiles, and the queries people really ran still work (the latency loop's workload) |
+| K5 | Index | Makes a field's values searchable | No | The free search check |
+<!-- end table -->
+
+A default goes in the field's description in the model, not only in the package's guide. For example, "sales
+means `net_revenue`" goes on `net_revenue` and `total_sales`, and it is a define edit, so it names where the
+business said so (the question list, a person, a document).
+
+## What is scored
+
+Right and repeatable are measured separately. A steady wrong answer and a flaky right one are different
+failures.
+
+### One try
+
+<!-- table: outcomes -->
+| # | Outcome of one try | When | Counts as |
+|---|---|---|---|
+| O1 | Right | The value matches and the query used an expected route | Right |
+| O2 | Right, by another route | The value matches, and the query did not use the model's definition or its expected source | Right, with a label. A field the golden says must not be used is wrong (O4), whatever the number. |
+| O3 | Handled an unclear question as the set asks | The set states a policy: answer and state the assumption; give every reading; or do not answer and ask. A question's rubric can override it. It applies when nobody defines the term (T5) or the model states no default (C5). | Right when it follows the policy. For a business definition missing from the model (T3) the value decides, unless the policy in force is to ask. |
+| O4 | Wrong | The value does not match, a forbidden field was used, or an unclear question is handled against the policy | Wrong, with a tag for how. |
+<!-- end table -->
+
+A wrong answer carries one tag for how it was wrong:
+
+<!-- table: tags -->
+| Tag on a wrong answer |
+|---|
+| Another definition |
+| Another population |
+| A required statement left out |
+| Just outside the tolerance |
+<!-- end table -->
+
+### A question's series of tries
+
+Compare keeps the outcome of each try, in order. Three tries that came out right, right by another route,
+then right are not the same as three that came out right by another route twice and then wrong.
+
+<!-- table: series -->
+| Reading of a question's tries | When | A failure? |
+|---|---|---|
+| Steady right | Every try right by an expected route, or as the set's policy asks | No |
+| Steady right by another route | Every try right by the same other route | No |
+| Right every time by changing routes | Every try right, by more than one route. A warning. | No |
+| Right on some tries | Some tries right and some wrong | Yes |
+| Steady wrong | No try right | Yes |
+<!-- end table -->
+
+### Whether a fix holds beyond its question
+
+A sibling question shares a pattern with the fixed one and sits in another family ("gross spend" and "net
+spend"). It is asked at the run's final check for the terms a define or structure edit touched. A failed
+sibling is reported as "overfit" with the change. A set with no sibling says "not checked for overfit". This is
+a note in the run's report, never a rule: no run is invalid for lacking a sibling.
+
+## Which box owns what
+
+Each list above has one home, in the rules file of the box that owns it. References go one way: the eval
+skills point at the modelling skills, never the reverse.
+
+<!-- table: boxes -->
+| Box | Owns | Its lists in code (`scripts/boxes/`) |
+|---|---|---|
+| Collect | Reading live query logs into a workload, with the same query reader Measure uses | None |
+| Golden | The fixed part of a golden: the authority, the value, the definitions relied on and where each comes from, the rubric, the policy override, what must not be used. Also the routes and needs, kept per question and model version, outside the fixed part. Who signs off. | `golden_rules.AUTHORITIES`, `golden_rules.CONSTRUCTIONS`, `golden_rules.UNCLEAR_POLICIES`, `golden_rules.SIGNERS`, `golden_rules.REVIEW_AGENT_MAY`, `golden_rules.REVIEW_AGENT_MAY_NOT` |
+| Pin | No list of its own. It changes nothing: it asks Golden for the needs of this model version, and adds probe words to the search check's workload. | None |
+| Measure | What was searched for and what came back; each query that was run, with its source, join path, fields and whether it failed | None |
+| Score | The outcome of one try and its tag. The search status, including "nothing to find". The judge reads the golden's fields, not the framework. | `score_rules.TRY_OUTCOMES`, `score_rules.WRONG_TAGS` |
+| Compare | The series over tries. A question whose golden's fixed part changed since the run's first pin is set aside for the rest of the run. The overfit note. | `compare_rules.SERIES_READINGS`, `compare_rules.OVERFIT_WORDS` |
+| Diagnose | Where to look for a failure, and the failure groups over its cause codes. Reading the model is Diagnose with a model version as its input and no scores. | `diagnose_rules.EVIDENCE`, `diagnose_rules.FAILURE_GROUPS`, `diagnose_rules.CODES_OUTSIDE_GROUPS` |
+| Propose | The kinds of edit, the attested-source rule, the checks a curate edit needs | `propose_rules.KINDS_OF_EDIT`, `propose_rules.NEEDS_ATTESTED_SOURCE` |
+| Decide | No list of its own. The keep rules read what Compare hands them. | None |
+<!-- end table -->

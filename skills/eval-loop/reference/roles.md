@@ -52,6 +52,30 @@ this file must agree; the prompt should only point here.
 - Transcript reviewer: eval-transcript-review `rubric.md`, pasted into its prompt.
 - Report writer: eval-report `SKILL.md`.
 
+## The framework page, by role
+
+`reference/framework.md` states what is true, where to look for a failure, the failure groups and the kinds
+of edit. Each role reads only the sections named here. The page names three roles:
+
+- **Golden agent**: derives a golden and writes its routes (the queries that answer it on this model). It is
+  the golden deriver above; no script asks it for routes yet.
+- **Review agent**: signs off a change to a golden's fixed part, when a person has turned it on for the set.
+  No script starts it yet.
+- **Model reader**: reads the whole model before an answer run, with the compiler and search at hand, using
+  the malloy-review skill. No script starts it yet.
+
+| Role | Sections of `reference/framework.md` |
+| --- | --- |
+| Conductor | all of it |
+| Golden agent, golden deriver | "The two questions" |
+| Review agent | "Who signs off", "The two questions" |
+| Repair agent | "The two questions", "Who signs off" |
+| Judge | none: it reads the golden's fields, never the page |
+| Model reader | "Where to look for a failure", "The failure groups" |
+| Diagnoser, cluster agent | "Where to look for a failure", "The failure groups" |
+| Improver, conductor's unattended edit | "The kinds of edit" |
+| Report writer | "What is scored" |
+
 ## Where each rule is stated
 
 Each rule is stated in one file. Every other file points there.
