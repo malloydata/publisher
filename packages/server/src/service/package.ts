@@ -49,10 +49,12 @@ import type {
 import {
    ExtractBinder,
    extractBinderOf,
-   plannedExtractGenerationBound,
    type ExtractEnvironment,
-   type ExtractManifestEntry,
 } from "./extracts/extract_binding";
+import {
+   plannedExtractGenerationBound,
+   type ExtractManifestEntry,
+} from "./materialization/domain/extract_resolution";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
 import type { BoundTableContract } from "./materialization/domain/plan_input";

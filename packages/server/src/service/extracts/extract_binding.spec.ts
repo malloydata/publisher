@@ -79,10 +79,12 @@ import {
    ExtractDeclarationError,
    extractBinderOf,
    type ExtractEnvironment,
-   type ExtractManifestEntry,
-   DATA_AS_OF_SKEW_MS,
    REFUSED_STAND_IN_COLUMN,
 } from "./extract_binding";
+import {
+   DATA_AS_OF_SKEW_MS,
+   type ExtractManifestEntry,
+} from "../materialization/domain/extract_resolution";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 

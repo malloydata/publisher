@@ -134,17 +134,26 @@ import { destinationTablePath } from "../materialization/domain/destination_tabl
 import {
    entryGeneration,
    generationPrefix,
-   generationTable,
-   namedGeneration,
-   tableGeneration,
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
 import {
-   effectiveFreshnessMax,
    freshnessBoundSeconds,
    freshnessOf,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
+import {
+   dateOf,
+   extractFreshnessFactsOf,
+   generationOf,
+   hostMaxOfEntry,
+   resolveExtracts,
+   ServedGenerations,
+   type ExtractFreshnessFacts,
+   type ExtractManifestEntry,
+   type ExtractResolution,
+   type ExtractTableFacts,
+   type ServedGeneration,
+} from "../materialization/domain/extract_resolution";
 import {
    extractUnavailableFinding,
    tableExpiredFinding,
@@ -268,12 +277,7 @@ export function extractFreshnessFacts(
    dataAsOf: string | undefined,
    /** The host's `freshnessMaxSeconds` on the bound entry: tightens only. */
    hostMaxSeconds?: number,
-): {
-   dataAsOf?: string;
-   freshnessWindowSeconds?: number;
-   freshnessMaxSeconds?: number;
-   freshnessFallback: "refuse";
-} {
+): ExtractFreshnessFacts {
    return extractFreshnessFactsOf(
       declaration.freshnessWindow !== undefined
          ? freshnessWindowSeconds(declaration.freshnessWindow)
@@ -284,23 +288,6 @@ export function extractFreshnessFacts(
       dataAsOf,
       hostMaxSeconds,
    );
-}
-
-/** {@link extractFreshnessFacts}, from the declaration's window and max in seconds. */
-function extractFreshnessFactsOf(
-   window: number | undefined,
-   declared: number | undefined,
-   dataAsOf: string | undefined,
-   hostMaxSeconds: number | undefined,
-): ReturnType<typeof extractFreshnessFacts> {
-   const max = effectiveFreshnessMax(declared, hostMaxSeconds, window);
-   return {
-      ...(dataAsOf !== undefined ? { dataAsOf } : {}),
-      ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
-      ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
-      // An extract resolves to `refuse`: an unknown age reads as expired.
-      freshnessFallback: "refuse",
-   };
 }
 
 /** What a package's binding reads of its environment, each call live. */
@@ -679,45 +666,8 @@ interface BoundTarget {
    packageFiles?: string[];
 }
 
-/** The generation a statement reads in place of a target's address. */
-interface ServedGeneration {
-   generation: number;
-   /**
-    * The table it is read from, lower case, in the destination's schema:
-    * `<address>__g<generation>` for a full generation; for an incremental
-    * one, the table of the full generation its chain of bases began at.
-    */
-   table: string;
-   /** Its manifest entry's `dataAsOf`, which its age is measured from. */
-   dataAsOf: string;
-   /**
-    * The DuckLake snapshot the generation is read at, its entry's
-    * `extract.snapshot`, which the catalog must tag as this generation
-    * (extract_snapshots.ts). A table holds every later incremental
-    * generation's rows too, so a generation is read `AT (VERSION =>
-    * <snapshot>)`.
-    */
-   snapshot: number;
-   /** An incremental generation (its entry names a base). */
-   incremental?: true;
-   /**
-    * The `freshnessMaxSeconds` the host sent on its manifest entry when it
-    * was last named: kept with a generation that serves as the fallback
-    * after the manifest moves on, so the host's tightening still holds it.
-    */
-   hostMaxSeconds?: number;
-}
-
-/**
- * What a statement may read of one target now: a generation, or why
- * not. `problem` says why a manifest entry was not accepted, for the log.
- */
-type TargetState =
-   | { state: "bound"; served: ServedGeneration; problem?: string }
-   | { state: "refused"; refusal: ExtractRefusal }
-   | { state: "awaiting_build"; problem?: string }
-   /** The destination's catalog could not be read, and nothing was bound here before. */
-   | { state: "catalog_unreadable"; problem: string };
+/** What a statement may read of one target now (`ExtractResolution`). */
+type TargetState = ExtractResolution<ExtractRefusal>;
 
 /** How many generation tables a bound connection remembers the changing snapshots of. */
 const KNOWN_CHANGING_TABLES = 256;
@@ -1172,256 +1122,10 @@ function destinationUnconfigured(declared: string, connection: string): string {
    return `${declared}: no storage destination builds extracts for ${connection}: configure one over its catalog whose destinationSchema is not main or a schema ${connection} reads`;
 }
 
-/** What the catalog says of an extract table now. */
-interface ExtractTableFacts {
-   exists: boolean;
-   baseTable: boolean;
-}
-
-/**
- * A bound manifest entry that names an extract's generation, as the host
- * echoes it (`ManifestEntry` with `extract`, docs/extracts.md "Manifest
- * entries"): the fields a binding reads.
- */
-export interface ExtractManifestEntry {
-   physicalTableName?: string;
-   destination?: string;
-   dataAsOf?: string;
-   /**
-    * A host's tightening of the extract's freshness bound, in seconds: it
-    * may only tighten the declaration's `freshness.max`, never loosen it
-    * (domain/freshness.ts, `effectiveFreshnessMax`).
-    */
-   freshnessMaxSeconds?: number;
-   extract?: {
-      target?: string;
-      address?: string;
-      generation?: number;
-      /** The DuckLake snapshot the generation is read at. */
-      snapshot?: number;
-      /** The high-water mark an incremental extract reached. */
-      watermark?: string;
-      /** Each upstream it read: another extract's generation, or a stored table. */
-      upstreams?: {
-         kind?: string;
-         target?: string;
-         generation?: number;
-         sourceEntityId?: string;
-         physicalTableName?: string;
-         builtAt?: string;
-      }[];
-      /** For an incremental generation, the generation it extends. */
-      base?: { generation?: number };
-   };
-}
-
-/**
- * The generation `entries` bind for `target` (address `address`, built in
- * destination `destination`), or why none is: no entry names it, or the
- * one that does is not accepted (docs/extracts.md: an address that is not
- * this version's, a name that is not `<address>__g<generation>`, a
- * destination not over the target's catalog, two entries for one target,
- * an entry with no `dataAsOf`). An entry is never read past what it says:
- * no table comment, catalog snapshot or other source stands in for a
- * missing `dataAsOf`.
- */
-function generationOf(
-   entries: readonly ExtractManifestEntry[],
-   target: { declared: string; address: string },
-   destination: string,
-   now: number = Date.now(),
-): ServedGeneration | { problem?: string } {
-   const named = entries.filter(
-      (e) =>
-         typeof e.extract?.target === "string" &&
-         e.extract.target.toLowerCase() === target.declared.toLowerCase(),
-   );
-   if (named.length === 0) return {};
-   if (named.length > 1) {
-      return {
-         problem: `the manifest names ${named.length} entries for ${target.declared}; it names at most one generation per target`,
-      };
-   }
-   const entry = named[0];
-   const read = namedGeneration(entry);
-   if ("problem" in read) return { problem: read.problem };
-   const generation = read.generation;
-   if (entry.extract?.address !== target.address) {
-      return {
-         problem: `its entry's address ${String(entry.extract?.address)} is not this version's, ${target.address}`,
-      };
-   }
-   if (
-      typeof generation !== "number" ||
-      !Number.isSafeInteger(generation) ||
-      generation < 1
-   ) {
-      return {
-         problem: `its entry's generation ${String(generation)} is not an integer of 1 or more, at most ${Number.MAX_SAFE_INTEGER}`,
-      };
-   }
-   // Every generation names the snapshot it is read at (required): a full
-   // one the snapshot that created its table, an incremental one the
-   // snapshot that holds its delta, beside the generation it extends.
-   const snapshot = entry.extract?.snapshot;
-   const base = entry.extract?.base?.generation;
-   if (snapshot === undefined) {
-      return { problem: "its entry has no snapshot" };
-   }
-   if (
-      typeof snapshot !== "number" ||
-      !Number.isSafeInteger(snapshot) ||
-      snapshot < 0
-   ) {
-      return {
-         problem: `its entry's snapshot ${String(snapshot)} is not a DuckLake snapshot id, an integer of 0 or more`,
-      };
-   }
-   let table = generationTable(target.address, generation);
-   if (entry.extract?.base === undefined) {
-      if (entry.physicalTableName !== table) {
-         return {
-            problem: `its entry names the table ${String(entry.physicalTableName)}, not ${table}`,
-         };
-      }
-   } else {
-      // Its base is the generation it extends; its table is that of the
-      // full generation its chain of bases began at, no later than the base.
-      if (
-         typeof base !== "number" ||
-         !Number.isSafeInteger(base) ||
-         base < 1 ||
-         base >= generation
-      ) {
-         return {
-            problem: `its entry's base generation ${String(base)} is not an earlier generation than ${generation}`,
-         };
-      }
-      const k = tableGeneration(entry.physicalTableName, target.address);
-      if (k === undefined || k > base) {
-         return {
-            problem: `its entry names the table ${String(entry.physicalTableName)}, not ${target.address}__g<n> for a generation no later than its base ${base}, as an incremental generation's snapshot needs`,
-         };
-      }
-      table = entry.physicalTableName!;
-   }
-   // `destination` only: the retired `storageDestinationName` is not read.
-   if ((entry.destination ?? "").toLowerCase() !== destination.toLowerCase()) {
-      return {
-         problem: `its entry's destination ${String(entry.destination)} is not ${destination}, the storage destination over the target's catalog`,
-      };
-   }
-   if (!entry.dataAsOf) return { problem: "its entry has no dataAsOf" };
-   const asOf = ISO_TIMESTAMP.test(entry.dataAsOf)
-      ? dateOf(entry.dataAsOf)
-      : undefined;
-   if (asOf === undefined) {
-      return {
-         problem: `its entry's dataAsOf ${JSON.stringify(entry.dataAsOf)} is not an ISO 8601 timestamp`,
-      };
-   }
-   // A dataAsOf ahead of now would hold freshness.max off for as long.
-   if (asOf.getTime() - now > DATA_AS_OF_SKEW_MS) {
-      return {
-         problem: `its entry's dataAsOf ${entry.dataAsOf} is more than ${DATA_AS_OF_SKEW_MS / 1000}s ahead of this server's clock`,
-      };
-   }
-   return {
-      generation,
-      table,
-      dataAsOf: entry.dataAsOf,
-      snapshot,
-      ...(base !== undefined ? { incremental: true as const } : {}),
-   };
-}
-
-/**
- * Whether `entries` bind a generation of `planned` that its readers accept
- * now ({@link generationOf}, and not past its bound by the rule its readers
- * apply, {@link extractFreshnessFacts}: its declared max tightened by the
- * host's on the generation's entry, else twice its window; past it they
- * answer `SOURCE_REFUSED` with `load-table-expired`): what a package's
- * materialization summary and serve verdicts read as bound and serving.
- * Read from the manifest alone; the catalog's snapshot is checked only when
- * a reader runs.
- */
-export function plannedExtractGenerationBound(
-   entries: readonly ExtractManifestEntry[],
-   planned: {
-      target: string;
-      address: string;
-      destination?: { name: string };
-      freshnessWindow?: string;
-      freshnessWindowSeconds?: number;
-      freshnessMaxSeconds?: number;
-   },
-   now: number = Date.now(),
-): boolean {
-   if (!planned.destination) return false;
-   const found = generationOf(
-      entries,
-      { declared: planned.target, address: planned.address },
-      planned.destination.name,
-      now,
-   );
-   if (!("table" in found)) return false;
-   const window =
-      planned.freshnessWindowSeconds ??
-      (planned.freshnessWindow !== undefined
-         ? freshnessWindowSeconds(planned.freshnessWindow)
-         : undefined);
-   const facts = extractFreshnessFactsOf(
-      window,
-      planned.freshnessMaxSeconds,
-      found.dataAsOf,
-      hostMaxOfEntry(entries, planned.target, found.generation),
-   );
-   return freshnessOf(facts, new Date(now)) !== "expired";
-}
-
-/**
- * The host's `freshnessMaxSeconds` on the entry of `target`'s generation
- * `generation`, when it is a positive whole number of seconds.
- */
-function hostMaxOfEntry(
-   entries: readonly ExtractManifestEntry[],
-   target: string,
-   generation: number,
-): number | undefined {
-   const max = entries.find(
-      (e) =>
-         typeof e.extract?.target === "string" &&
-         e.extract.target.toLowerCase() === target.toLowerCase() &&
-         e.extract.generation === generation,
-   )?.freshnessMaxSeconds;
-   return typeof max === "number" && Number.isSafeInteger(max) && max > 0
-      ? max
-      : undefined;
-}
-
-/** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
-const ISO_TIMESTAMP =
-   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
-
-/**
- * How far ahead of this server's clock an entry's `dataAsOf` may be: the
- * clock skew between the host that wrote it and this replica. Five minutes,
- * as for a signed request's timestamp; past that the entry is refused, not
- * read as young.
- */
-export const DATA_AS_OF_SKEW_MS = 5 * 60 * 1000;
-
 /** What a statement was admitted on: the snapshot it was checked at, and what it reads. */
 interface Admission {
    snapshot: string;
    reads: BoundReads;
-}
-
-/** `text` as a date, or undefined. */
-function dateOf(text: string | undefined): Date | undefined {
-   if (!text) return undefined;
-   const at = new Date(text);
-   return Number.isNaN(at.getTime()) ? undefined : at;
 }
 
 /**
@@ -1433,10 +1137,11 @@ export class ExtractBoundConnection implements Connection {
    /** Extracts refused at load, by address: the refusing finding. */
    private readonly refusals = new Map<string, ExtractRefusal>();
    /**
-    * The generation each address last served here: a manifest that names a
-    * newer one this replica has not found yet keeps it serving.
+    * The generation each address last served here (the binding store's
+    * memory, `ServedGenerations`): a manifest that names a newer one this
+    * replica has not found yet keeps it serving.
     */
-   private readonly lastServed = new Map<string, ServedGeneration>();
+   private readonly lastServed = new ServedGenerations();
    /** The catalog-unreadable problem last logged, until a read succeeds. */
    private catalogUnreadableLogged: string | undefined;
    /** The last problem logged for each address, so a problem logs once. */
@@ -2473,186 +2178,78 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
-    * What each of `targets` may be read as now: refused at load; else the
-    * generation its manifest entry names, when the destination holds it as
-    * a base table; else the one it last served here, while the destination
-    * still holds it (a replica that has not yet found a newer generation
-    * keeps serving the one it has); else not built.
+    * What each of `targets` may be read as now: the binding store's
+    * resolution of each (`resolveExtracts`), over the manifest entries the
+    * query pinned, read against the destination's catalog.
     */
    private async targetStates(
       targets: readonly BoundTarget[],
       destination: Connection,
    ): Promise<Map<string, TargetState>> {
-      const states = new Map<string, TargetState>();
       const d = this.args.destination;
-      const entries = d ? this.args.manifestEntries() : [];
-      const wanted: {
-         target: BoundTarget;
-         named?: ServedGeneration;
-         last?: ServedGeneration;
-         /** An origin-state finding a bound generation outlasts. */
-         outlasted?: ExtractRefusal;
-      }[] = [];
-      for (const target of targets) {
-         const upstream = this.args.upstreamRefusal(target.address);
-         if (upstream) {
-            states.set(target.address, { state: "refused", refusal: upstream });
-            continue;
-         }
-         const refusal =
-            target.unaddressable ??
-            target.originState ??
-            this.refusals.get(target.address);
-         // A finding from the origin's state, on an extract with a
-         // generation bound, leaves it serving that generation; any other
-         // refuses whatever is bound.
-         const outlasted =
-            refusal &&
-            !target.unaddressable &&
-            originStateVerdict(
-               refusal,
-               !!d && "table" in generationOf(entries, target, d.name),
-            ).state === "bound"
-               ? refusal
-               : undefined;
-         if (refusal && !outlasted) {
-            this.args.outlasted(target.declaration, undefined);
-            states.set(target.address, { state: "refused", refusal });
-            continue;
-         }
-         if (!d) {
-            states.set(target.address, { state: "awaiting_build" });
-            continue;
-         }
-         const found = generationOf(entries, target, d.name);
-         if (!("table" in found)) {
-            if (found.problem) this.logProblem(target, found.problem);
-            states.set(target.address, {
-               state: "awaiting_build",
-               ...(found.problem ? { problem: found.problem } : {}),
-            });
-            continue;
-         }
-         wanted.push({
-            target,
-            named: found,
-            last: this.lastServed.get(target.address),
-            ...(outlasted ? { outlasted } : {}),
-         });
-      }
-      if (wanted.length === 0) return states;
-      let read: Awaited<ReturnType<typeof this.generationFacts>>;
-      try {
-         read = await this.generationFacts(wanted, destination);
-      } catch (error) {
-         // A catalog that cannot be read says nothing of what it holds:
-         // never "not found". A generation served here before keeps
-         // serving; with none, readers are told to retry.
-         const problem = `the destination's catalog could not be read: ${redactSecrets(this.asWritten(errMessage(error)))}`;
-         // Once per failure, not per statement: logged again only after a
-         // read succeeds, or with another error.
-         if (this.catalogUnreadableLogged !== problem) {
-            this.catalogUnreadableLogged = problem;
-            logger.warn(
-               "Extract binding could not read its destination's catalog",
-               {
-                  destination: d?.name,
-                  code: errorCodeOf(error),
-                  error: redactSecrets(this.asWritten(errMessage(error))),
-                  targets: wanted.length,
-               },
-            );
-         }
-         for (const { target, last } of wanted) {
-            states.set(
-               target.address,
-               last
-                  ? {
-                       state: "bound",
-                       served: last,
-                       problem: `${problem}; generation ${last.generation} serves until it can`,
-                    }
-                  : { state: "catalog_unreadable", problem },
-            );
-         }
-         return states;
-      }
-      this.catalogUnreadableLogged = undefined;
-      const { facts, tags, changing } = read;
-      // Its table is one base table, and its snapshot exists, changed that
-      // table, and is tagged with its address and generation (docs/
-      // extracts.md, "Binding checks the echoed snapshot"): a tag alone
-      // could be another table's commit.
-      const holds = (g: ServedGeneration | undefined, address?: string) =>
-         g !== undefined &&
-         facts.get(g.table)?.baseTable === true &&
-         changing.get(g.table)?.has(g.snapshot) === true &&
-         tags.get(g.snapshot)?.address === address &&
-         tags.get(g.snapshot)?.generation === g.generation;
-      for (const { target, named, last, outlasted } of wanted) {
-         if (outlasted && !holds(named, target.address)) {
-            // Only the generation the manifest binds outlasts the finding.
-            states.set(target.address, {
-               state: "refused",
-               refusal: outlasted,
-            });
-            continue;
-         }
-         // A generated extract held while its origin's state stops a load
-         // from deciding it again: only while its text, notes included, is
-         // what its generation was decided from. A generation that records
-         // no decision never matches.
-         const generated = target.declaration.generatedFrom;
-         // Nor while a notebook in the package imports a model: its cells'
-         // gates are not read, so no generated extract's hold could be
-         // decided again.
-         const unheld =
-            !outlasted || !generated
-               ? undefined
-               : target.declaration.gateReadersUnreadable
-                 ? "a notebook in the package imports a model, whose cells are not read, so no generated extract in the package keeps its bound generation"
-                 : tags.get(named!.snapshot)?.decision !==
-                     target.declaration.decisionDigest
-                   ? "its text, its notes included, changed since its bound generation was decided"
-                   : undefined;
-         if (outlasted && unheld) {
-            states.set(target.address, {
-               state: "refused",
-               refusal: {
-                  code: outlasted.code,
-                  message: `${target.declaration.queryName} is not held: ${unheld}, and ${outlasted.message}: it is refused until it can be decided again`,
-               },
-            });
-            continue;
-         }
-         this.args.outlasted(target.declaration, outlasted);
-         if (holds(named, target.address)) {
-            const hostMax = this.hostMaxOf(target.declared, named!.generation);
-            this.lastServed.set(
-               target.address,
-               hostMax !== undefined
-                  ? { ...named!, hostMaxSeconds: hostMax }
-                  : named!,
-            );
-            states.set(target.address, { state: "bound", served: named! });
-         } else if (holds(last, target.address)) {
-            this.logProblem(
-               target,
-               `the generation its manifest entry names, ${named!.generation}, is not in the destination yet; generation ${last!.generation} serves until it is`,
-            );
-            states.set(target.address, { state: "bound", served: last! });
-         } else {
-            this.logProblem(
-               target,
-               `the generation its manifest entry names, ${named!.generation}, is not in the destination as a base table`,
-            );
-            states.set(target.address, {
-               state: "awaiting_build",
-               problem: "not found",
-            });
-         }
-      }
-      return states;
+      const byAddress = new Map(targets.map((t) => [t.address, t]));
+      return resolveExtracts<ExtractRefusal>(
+         targets.map((target) => {
+            const upstream = this.args.upstreamRefusal(target.address);
+            const finding =
+               target.originState ?? this.refusals.get(target.address);
+            return {
+               address: target.address,
+               declared: target.declared,
+               ...(upstream ? { upstream } : {}),
+               ...(target.unaddressable
+                  ? { unaddressable: target.unaddressable }
+                  : {}),
+               ...(finding ? { finding } : {}),
+               queryName: target.declaration.queryName,
+               generated: !!target.declaration.generatedFrom,
+               ...(target.declaration.gateReadersUnreadable
+                  ? { gateReadersUnreadable: true }
+                  : {}),
+               ...(target.declaration.decisionDigest !== undefined
+                  ? { decisionDigest: target.declaration.decisionDigest }
+                  : {}),
+            };
+         }),
+         {
+            entries: d ? this.args.manifestEntries() : [],
+            destination: d?.name,
+            served: this.lastServed,
+            outlasts: (finding, generationBound) =>
+               originStateVerdict(finding, generationBound).state === "bound",
+            readCatalog: (wanted) => this.generationFacts(wanted, destination),
+            unreadable: (error, handles) => {
+               const problem = `the destination's catalog could not be read: ${redactSecrets(this.asWritten(errMessage(error)))}`;
+               // Once per failure, not per statement: logged again only
+               // after a read succeeds, or with another error.
+               if (this.catalogUnreadableLogged !== problem) {
+                  this.catalogUnreadableLogged = problem;
+                  logger.warn(
+                     "Extract binding could not read its destination's catalog",
+                     {
+                        destination: d?.name,
+                        code: errorCodeOf(error),
+                        error: redactSecrets(this.asWritten(errMessage(error))),
+                        targets: handles,
+                     },
+                  );
+               }
+               return problem;
+            },
+            readable: () => {
+               this.catalogUnreadableLogged = undefined;
+            },
+            problem: (address, problem) =>
+               this.logProblem(byAddress.get(address)!, problem),
+            outlasted: (address, finding) =>
+               this.args.outlasted(
+                  byAddress.get(address)!.declaration,
+                  finding,
+               ),
+            hostMaxOf: (declared, generation) =>
+               this.hostMaxOf(declared, generation),
+         },
+      );
    }
 
    /**
